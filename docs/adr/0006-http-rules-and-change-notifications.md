@@ -5,7 +5,6 @@
 - Recorded: 2026-11-13
 - Kind: Retrospective
 - Historical evidence: `3a61812`, 2016-08-22; `0a09489`/`ecd611c`, 2016-08-28 (author dates)
-- Responsible brief: 00; HTTP/lifecycle verification in 06/07/08
 - Implementation: Nancy source and five tests inspected at `cb1b245`; tests unrun
 - Supersedes: None
 - Superseded by: None

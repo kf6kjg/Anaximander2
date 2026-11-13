@@ -5,7 +5,6 @@
 - Recorded: 2026-11-13
 - Kind: Retrospective
 - Historical evidence: `e7f514e`, 2017-01-07; `e283198`, 2017-01-08 (author dates)
-- Responsible brief: 00; characterization and imaging/cache work in 01/04
 - Implementation: Source observed at `cb1b245`; no tile generation executed
 - Supersedes: None
 - Superseded by: None

@@ -5,7 +5,6 @@
 - Recorded: 2026-11-13
 - Kind: Retrospective
 - Historical evidence: `1ee2606`, 2017-01-01 (author date), introduces run-once/server flag
-- Responsible brief: 00; preservation and lifecycle work in 01/07
 - Implementation: Observed in source at `cb1b245`; not executed in this session
 - Supersedes: None
 - Superseded by: None
@@ -33,7 +32,7 @@ notification routes. Retain this separate application boundary during modernizat
 Operators can render without a permanently running notification listener.
 Parallel region work and shared zoom/output state need coordination. The existing
 named wait handle and forced process exit are observed lifecycle mechanisms,
-not architectural requirements; brief 07 will replace them. Independence adds
+not architectural requirements. A portable lifecycle can replace them. Independence adds
 configuration and deployment work; that tradeoff is our assessment, not recovered
 author rationale.
 

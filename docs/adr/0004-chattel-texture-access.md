@@ -5,7 +5,6 @@
 - Recorded: 2026-11-13
 - Kind: Retrospective
 - Historical evidence: `048b86b`, 2017-03-11 (author date), replaces the local AssetReader
-- Responsible brief: 00; dependency bridge and consumer port in 02/04
 - Implementation: Legacy Chattel integration observed at `cb1b245`; no asset reads executed
 - Supersedes: None
 - Superseded by: None

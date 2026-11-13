@@ -7,18 +7,18 @@ architecture, and update the record and this index alongside implementation.
 
 Accepted means the direction is selected, not that it builds, runs or has passed
 tests. The Implementation field reports that separately. Proposed means an option
-still needs evaluation by its responsible brief. Retrospective records document
+still needs evaluation. Retrospective records document
 observed historical choices; they do not claim that an ADR was approved then.
 
 All records were recorded on 2026-11-13. Historical dates below are evidence dates,
 not backdated recording dates. Source inspection uses `cb1b24541fe9557a32b47adc12b7855b0b630e11`,
-fast-forwarded from the briefs' `13d6dd0` baseline. Only six package manifests
+fast-forwarded from the initial `13d6dd0` inspection baseline. Only six package manifests
 changed between them (including RestSharp 106.12.0); application source did not.
 No legacy build, listener, renderer or database was executed for these records.
 
-| # | Decision | Status | Kind / responsible work |
+| # | Decision | Status | Kind / evidence or implementation |
 | --- | --- | --- | --- |
-| 0000 | [Record architecture decisions](0000-record-architecture-decisions.md) | Accepted | Process; brief 00 |
+| 0000 | [Record architecture decisions](0000-record-architecture-decisions.md) | Accepted | Process |
 | 0001 | [Separate batch and server cartographer](0001-separate-batch-and-server-cartographer.md) | Accepted | Retrospective; observed by 2017-01-01 |
 | 0002 | [Read core and region databases directly](0002-read-core-and-region-databases-directly.md) | Accepted | Retrospective; 2016-08-18 onward |
 | 0003 | [Render terrain and oriented prim bounds](0003-render-terrain-and-oriented-prim-bounds.md) | Accepted | Retrospective; 2017-01-01 onward |
@@ -26,10 +26,17 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0005 | [Coordinate tiles and zoom hierarchy](0005-coordinate-tiles-and-zoom-hierarchy.md) | Accepted | Retrospective; 2017-01-07 onward |
 | 0006 | [HTTP rules and change notifications](0006-http-rules-and-change-notifications.md) | Accepted | Retrospective; 2016-08-22 onward |
 | 0007 | [Predecessor cartographer lineage](0007-predecessor-cartographer-lineage.md) | Accepted | Retrospective; predecessor evidence from 2014 |
+| 0008 | [Modern .NET toolchain and projects](0008-modern-dotnet-toolchain-and-projects.md) | Accepted | Modernization; unimplemented |
+| 0009 | [Verified Halcyon library snapshots](0009-verified-halcyon-library-snapshots.md) | Accepted | Modernization; unimplemented |
+| 0010 | [Task-based assets and Skia rendering](0010-task-based-assets-and-skia-rendering.md) | Accepted | Modernization; unimplemented |
+| 0011 | [Database compatibility and authoritative snapshots](0011-database-compatibility-and-authoritative-snapshots.md) | Accepted | Modernization; unimplemented |
+| 0012 | [Kestrel contract and bounded updates](0012-kestrel-http-contract-and-bounded-updates.md) | Accepted | Modernization; unimplemented |
+| 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Modernization; unimplemented |
+| 0014 | [Reproducible source builds and distribution](0014-reproducible-source-builds-and-distribution.md) | Accepted | Modernization; unimplemented |
+| 0015 | [Evaluate lossless raw-cache migration](0015-lossless-raw-cache-migration.md) | Proposed | Imaging format/compatibility evaluation |
+| 0016 | [Evaluate telemetry retention or retirement](0016-telemetry-retention-or-retirement.md) | Proposed | Diagnostics/lifecycle evaluation |
 
-The implementation briefs live outside this repository in
-`../anaximander2-modernization/`. Their numbers identify responsibility, not this
-series' numbering. Links to that folder and `../halcyon` are local evidence links;
-they require those sibling checkouts (also `../Anaximander` for predecessor evidence).
-The decisions themselves are recorded here
-so reading them does not depend on those folders surviving.
+Links to `../halcyon` and `../Anaximander` are local evidence links and require
+those sibling checkouts. The decisions themselves are recorded here so reading
+them does not depend on those folders surviving. Execution plans and progress
+reports are separate from this architectural record.

@@ -5,7 +5,6 @@
 - Recorded: 2026-11-13
 - Kind: Retrospective
 - Historical evidence: Anaximander `3732acf` (2014-08-05), `5ed856a` (2014-08-18), author dates
-- Responsible brief: 00; additional history can be recovered in 10
 - Implementation: Documentation/source comparison only; neither application executed
 - Supersedes: None; predecessor and successor records describe different codebases
 - Superseded by: None
@@ -13,7 +12,7 @@
 ## Context
 
 The owner identified `kf6kjg/Anaximander` as Anaximander2's predecessor during
-brief 00. Its README describes a D/ImageMagick cartographer and explains that
+the architecture review on 2026-11-13. Its README describes a D/ImageMagick cartographer and explains that
 slow, Linux-only PHP scripts and a need to run on Windows Server motivated that
 earlier tool. That is evidence about the PHP-to-D step, not the reason for the
 later C# implementation. No inspected commit documents why that rewrite occurred.
@@ -73,7 +72,15 @@ and are excluded from claims about committed behavior.
 After inspecting the predecessor, the author explained the move to Anax-owned
 base rendering: better tiles than region servers could produce, theming, fast
 execution and no requirement for the region to be online. This is first-person
-retrospective testimony supplied during brief 00. It provides rationale for the
+retrospective testimony supplied on 2026-11-13. It provides rationale for the
 change from downloaded region images to independent rendering. It does not claim
 an original decision date, measured performance, or a separate reason for choosing
 C# over D; the earlier statement about missing commit evidence remains true.
+
+The author subsequently clarified the language choice on the same day: use the
+same language as Halcyon to make help from its peers more likely. That hoped-for
+help had not materialized, but remains a reason the author values the choice.
+This resolves the language-motivation unknown through direct retrospective
+testimony, rather than an inferred technical advantage or a newly found commit.
+The author also described OBB as a temporary "better than nothing" renderer;
+[0003](0003-render-terrain-and-oriented-prim-bounds.md) records that clarification.

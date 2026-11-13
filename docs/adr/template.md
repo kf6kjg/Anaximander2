@@ -5,7 +5,6 @@
 - Recorded: YYYY-MM-DD
 - Kind: Modernization / Retrospective / Process
 - Historical evidence: Not applicable; or commit/date and what it establishes
-- Responsible brief: NN (name)
 - Implementation: Not started; or source/commit and verification limits
 - Supersedes: None; or relative link with exact scope
 - Superseded by: None; or relative link with exact scope

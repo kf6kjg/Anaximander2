@@ -1,0 +1,56 @@
+# 0014. Build and distribute from explicit, reproducible inputs
+
+- Status: Accepted
+- Date: 2026-11-13
+- Recorded: 2026-11-13
+- Kind: Modernization
+- Implementation: Not started; existing AppVeyor workflow remains
+- Supersedes: None; legacy packaging has not yet been replaced
+- Superseded by: None
+
+## Context
+
+AppVeyor patches source/version/config files and packages the shared `bin/`
+directory by renaming it. A local copy of that folder includes inputs and operator
+output outside Git. The new copied-library bridge also requires an explicit source
+identity or archive input in CI, not a silently available sibling checkout.
+
+## Decision
+
+Use checked-in build/release scripts with the pinned SDK, central package graph
+and verified [library snapshot](0009-verified-halcyon-library-snapshots.md).
+CI consumes a checksummed snapshot archive/manifest or a pinned captured source
+build through the same importer. Keep missing artifact provisioning visible;
+do not invent a download URL or fall back to old NuGet packages.
+
+Build and test from source, publish into clean `artifacts/` destinations and
+archive only the application, runtime metadata, required managed/native libraries,
+licenses, sanitized templates and provenance. Record Anaximander and library
+snapshot identities and use build metadata for versions rather than source edits.
+Exclude tests, local config/secrets, caches, logs and maps. Verify extraction and
+a representative render outside the source tree with disposable dependencies.
+
+Linux x64 is the first distribution target. Other platform claims require actual
+runtime evidence. CI host, artifact location and framework-dependent versus
+self-contained delivery remain Proposed until the available infrastructure and
+publish behavior are evaluated. Real MySQL/WHIP integration is required; fast unit
+tests alone do not prove a usable archive. Publication is a separate owner action;
+preparing scripts does not authorize pushes, tags or releases.
+
+## Consequences
+
+Clean inputs and provenance make reconstruction and rollback possible, at the
+cost of snapshot distribution and real-service verification. Preserving mixed-bin
+packaging would be simpler initially but cannot establish what was built or keep
+operator data out of releases. No archive, CI run, supported Windows build or
+artifact-hosting arrangement is certified by this decision.
+
+## Evidence
+
+- [Legacy AppVeyor workflow](../../.appveyor.yml),
+  [solution](../../Source/Anaximander.sln),
+  [legacy project output settings](../../Source/Anaximander/Anaximander.csproj), at `cb1b245`.
+- [Toolchain direction](0008-modern-dotnet-toolchain-and-projects.md),
+  [image/native dependencies](0010-task-based-assets-and-skia-rendering.md).
+- Pending evidence: actual CI/input selection, source/snapshot manifest, clean
+  build/test logs, real WHIP/MySQL fixtures, extracted Linux render and license inventory.

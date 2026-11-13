@@ -5,7 +5,6 @@
 - Recorded: 2026-11-13
 - Kind: Retrospective
 - Historical evidence: `6da8c14`, 2017-01-01; `eba8bdb`, 2017-05-21 (author dates)
-- Responsible brief: 00; geometry characterization/port in 01/04
 - Implementation: Source observed at `cb1b245`; no rendered baseline captured
 - Supersedes: None
 - Superseded by: None
@@ -55,3 +54,10 @@ the rendering in Anax. This explains the application-owned base renderer. It doe
 not establish why OBB specifically was selected, nor prove that all theming or
 offline behavior has been characterized in this checkout. Source-derived unknowns
 above remain scoped to those narrower algorithm choices.
+
+In a further clarification on the same day, the author supplied the specific OBB
+rationale: it was a "better than nothing" placeholder until a much better renderer
+could be worked out. That resolves the algorithm-motivation unknown above through
+retrospective testimony. It does not select a replacement algorithm or put a new
+renderer in this modernization's scope; preserving OBB behavior during the backend
+port remains useful while a future rendering decision can deliberately replace it.
