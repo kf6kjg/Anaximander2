@@ -1,4 +1,4 @@
-﻿// Program.cs
+// Program.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -40,11 +40,11 @@ namespace Anaximander {
 	class Application {
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
 
-		private static readonly string EXECUTABLE_DIRECTORY = Path.GetDirectoryName(Assembly.GetEntryAssembly().CodeBase.Replace("file:/", string.Empty));
+		private static readonly string EXECUTABLE_DIRECTORY = AppContext.BaseDirectory;
 
 		private static readonly string DEFAULT_INI_FILE = "Anaximander.ini";
 
-		private static readonly string COMPILED_BY = "?mono?"; // Replaced during automatic packaging.
+		private static readonly string COMPILED_BY = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
 
 		private static readonly string DEFAULT_DB_FOLDER_PATH = "localStorage";
 
@@ -471,7 +471,7 @@ namespace Anaximander {
 
 		private static void LogBootMessage() {
 			LOG.Info("* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *");
-			LOG.Info($"Anaximander2 v{Assembly.GetExecutingAssembly().GetName().Version.ToString()} {COMPILED_BY}");
+			LOG.Info($"Anaximander2 v{Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion} {COMPILED_BY}");
 			var bitdepth = Environment.Is64BitOperatingSystem ? "64bit" : "unknown or 32bit";
 			LOG.Info($"OS: {Environment.OSVersion.VersionString} {bitdepth}");
 			LOG.Info($"Commandline: {Environment.CommandLine}");
@@ -518,15 +518,7 @@ namespace Anaximander {
 										);
 										break;
 									case "cf":
-										serverConnector = new AssetServerCF(
-											sourceName,
-											sourceConfig.GetString("Username", string.Empty),
-											sourceConfig.GetString("APIKey", string.Empty),
-											sourceConfig.GetString("DefaultRegion", string.Empty),
-											sourceConfig.GetBoolean("UseInternalURL", true),
-											sourceConfig.GetString("ContainerPrefix", string.Empty)
-										);
-										break;
+										throw new NotSupportedException($"Asset server [{sourceName}] uses removed Type=cf (Cloud Files). Configure a WHIP source (Type=whip) instead.");
 									default:
 										LOG.Warn($"Unknown asset server type in section [{sourceName}].");
 										break;

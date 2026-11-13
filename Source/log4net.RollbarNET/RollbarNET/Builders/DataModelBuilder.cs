@@ -1,9 +1,10 @@
-﻿// Licensed under the Apache License Version 2.0
+// Licensed under the Apache License Version 2.0
 // See https://github.com/mroach/RollbarSharp/raw/e2e3d4a42b8c73a92826739c75ca0c98eed0ba48/LICENSE.txt
 // Copied from https://github.com/mroach/RollbarSharp as of commit 7d5551393cae7fc43eeec2f37db32326fc5b2bed
 
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
@@ -51,7 +52,7 @@ namespace RollbarNET.Builders {
 		protected DataModel Create(string level, BodyModel body) {
 			var model = new DataModel(level, body);
 
-			model.CodeVersion = System.Reflection.Assembly.GetEntryAssembly().GetName().Version.ToString();
+			model.CodeVersion = Assembly.GetEntryAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
 			model.Environment = Configuration.Environment;
 			model.Platform = Configuration.Platform;
 			model.Language = Configuration.Language;
@@ -69,11 +70,7 @@ namespace RollbarNET.Builders {
 
 			model.Server.GitSha = Configuration.GitSha;
 			model.Server.Machine = Environment.MachineName;
-			#if __MonoCS__
-			model.Custom.Add("Compiler", "Mono");
-			#else
-			model.Custom.Add("Compiler", "VS");
-			#endif
+			model.Custom.Add("Runtime", System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription);
 			model.Custom.Add("Commandline", Environment.CommandLine);
 			model.Custom.Add("CWD", Environment.CurrentDirectory);
 			model.Custom.Add("ProcessorCount", Environment.ProcessorCount);
@@ -101,7 +98,7 @@ namespace RollbarNET.Builders {
 		/// <param name="data"></param>
 		/// <returns></returns>
 		public static string FingerprintHash(string data) {
-			using (var sha = new SHA1Managed()) {
+			using (var sha = SHA1.Create()) {
 				var bytes = Encoding.UTF8.GetBytes(data);
 				var hash = sha.ComputeHash(bytes);
 				return BitConverter.ToString(hash).Replace("-", string.Empty);

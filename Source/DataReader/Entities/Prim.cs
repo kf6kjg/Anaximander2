@@ -1,4 +1,4 @@
-﻿// Prim.cs
+// Prim.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -27,7 +27,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Reflection;
 using log4net;
-using OpenMetaverse;
+using LibreMetaverse;
 
 namespace DataReader {
 	public class Prim {
@@ -227,9 +227,7 @@ namespace DataReader {
 		internal void Offset(Vector2 offset) {
 			if (GroupPosition != null) {
 				var position = (Vector3)GroupPosition;
-				position.X += offset.X;
-				position.Y += offset.Y;
-				GroupPosition = position;
+				GroupPosition = new Vector3(position.X + offset.X, position.Y + offset.Y, position.Z);
 			}
 		}
 

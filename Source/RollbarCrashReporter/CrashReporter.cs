@@ -1,4 +1,4 @@
-﻿// Program.cs
+// Program.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -32,7 +32,7 @@ namespace RollbarCrashReporter {
 	class Application {
 		private static readonly ILog LOG = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
 
-		private static readonly string COMPILED_BY = "?mono?"; // Replaced during automatic packaging.
+		private static readonly string COMPILED_BY = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
 
 		public static void Main(string[] args) {
 			XmlConfigurator.Configure();
@@ -47,7 +47,7 @@ namespace RollbarCrashReporter {
 
 			var raw_input = new byte[char_count];
 
-			Console.OpenStandardInput().Read(raw_input, 0, char_count);
+			Console.OpenStandardInput().ReadExactly(raw_input);
 
 			string msg = System.Text.Encoding.UTF8.GetString(raw_input);
 
@@ -58,7 +58,7 @@ namespace RollbarCrashReporter {
 		private static string GenerateBootMessage() {
 			var output = new StringBuilder();
 			output.AppendLine("* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *");
-			output.AppendLine($"Anaximander2 v{Assembly.GetExecutingAssembly().GetName().Version.ToString()} {COMPILED_BY}");
+			output.AppendLine($"Anaximander2 v{Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion} {COMPILED_BY}");
 			var bitdepth = Environment.Is64BitOperatingSystem ? "64bit" : "unknown or 32bit";
 			output.AppendLine($"OS: {Environment.OSVersion.VersionString} {bitdepth}");
 			output.AppendLine($"Commandline: {Environment.CommandLine}");

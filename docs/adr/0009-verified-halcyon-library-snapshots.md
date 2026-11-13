@@ -4,8 +4,8 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Bridge built/tested 2026-11-13; production SDK wiring pending
-- Supersedes: None; the legacy package integration remains in the application
+- Implementation: Bridge built/tested and production SDK references wired 2026-11-13; application API port pending
+- Supersedes: None; implements the selected library integration
 - Superseded by: None
 
 ## Context
@@ -63,7 +63,9 @@ not the working-tree version. No existing output is certified by this inspection
   [AssetTools project](../../../halcyon/InWorldz/Chattel-AssetTools/Chattel-AssetTools.csproj),
   [WHIP project](../../../halcyon/InWorldz/Halcyon.Whip.Client/Halcyon.Whip.Client.csproj),
   inspected with `git status` and source reads on 2026-11-13.
-- [Legacy package graph](../../Source/Anaximander/packages.config), at `cb1b245`.
+- Historical `Source/Anaximander/packages.config`, at `cb1b245`; current
+  [central packages](../../Directory.Packages.props) and
+  [SDK project](../../Source/Anaximander/Anaximander.csproj).
 - Pending evidence: actual captured snapshot/manifest, tamper/failure validation,
   resolved runtime inventory and successful independent Linux decode/publish runs.
 
@@ -89,3 +91,16 @@ Git-free captured source remain explicit; provenance comes from the manifest.
 The historical inspected source state above remains historical context. Production
 application adaptation, renderer and real-service integration are still pending.
 No library source/binaries or simulator dependency were committed here.
+
+### Production wiring evidence recorded 2026-11-13 (brief 03)
+
+The application SDK project now imports the bridge props/targets and has no old
+Chattel/AssetTools/InWorldz.Whip.Client package references or package HintPaths.
+The selected captured-02 snapshot above validates against the application's
+resolved central graph before compilation; missing selection fails with the
+intended diagnostic. No Halcyon source or working-tree outputs were changed.
+The independent Linux smoke was published/executed again after central package
+expansion: persistence/read, 64 exact JP2 pixels, identities and native loading
+pass, with notices/provenance retained. Five bridge transport/failure checks pass.
+The application still needs the 04 image/task API port and full publish/startup
+verification; see the [SDK checkpoint](../modernization/sdk-projects.md).

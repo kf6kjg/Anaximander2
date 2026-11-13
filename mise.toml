@@ -9,4 +9,20 @@ dotnet = "11.0.100"
 DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 DOTNET_NOLOGO = "1"
 
-# Solution build/test tasks will be added when the modern projects exist.
+# Select HalcyonLibraryRoot/HalcyonSnapshotId explicitly (environment or -p).
+# The foundation checkpoint intentionally exposes unfinished leaf ports.
+[tasks.build]
+description = "Build all six projects (Debug by default)"
+run = "dotnet build Anaximander.slnx"
+
+[tasks.build-release]
+description = "Build all six projects in Release"
+run = "dotnet build Anaximander.slnx -c Release"
+
+[tasks.test]
+description = "Run every NUnit test in the solution"
+run = "dotnet test Anaximander.slnx"
+
+[tasks.test-foundation]
+description = "Run the available pure geometry tests during the leaf ports"
+run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~PrimTransformTests"

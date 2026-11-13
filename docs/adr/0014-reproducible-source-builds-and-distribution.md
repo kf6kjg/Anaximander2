@@ -48,7 +48,7 @@ artifact-hosting arrangement is certified by this decision.
 ## Evidence
 
 - [Legacy AppVeyor workflow](../../.appveyor.yml),
-  [solution](../../Source/Anaximander.sln),
+  historical `Source/Anaximander.sln` (now [SDK solution](../../Anaximander.slnx)),
   [legacy project output settings](../../Source/Anaximander/Anaximander.csproj), at `cb1b245`.
 - [Toolchain direction](0008-modern-dotnet-toolchain-and-projects.md),
   [image/native dependencies](0010-task-based-assets-and-skia-rendering.md).

@@ -1,92 +1,18 @@
-init:
-- ps: if ($env:APPVEYOR_REPO_TAG -eq "true") { $env:TAG_VERSION = "$env:APPVEYOR_REPO_TAG_NAME.$env:APPVEYOR_BUILD_NUMBER" } else { $env:TAG_VERSION = "v2.0.$env:APPVEYOR_BUILD_NUMBER-alpha" }
-- ps: $env:TAG_VERSION = $env:TAG_VERSION -replace 'v',''
-- ps: Write-Host "Setting version to '$env:TAG_VERSION'"
-- ps: Update-AppveyorBuild -Version "$env:TAG_VERSION"
-
-
-image:
-- Visual Studio 2017
-- Ubuntu
-
+# Foundation only: hosted execution and release packaging are verified in brief 09.
+# Runner prerequisites: mise, Python 3.12+, Git, public NuGet access and the
+# owner-provided portable HALCYON_SNAPSHOT_ARCHIVE + trusted HalcyonSnapshotId.
+image: Ubuntu
 configuration: Release
-
-platform:
-- x64
-
-pull_requests:
-  do_not_increment_build_number: true
-
-nuget:
-  disable_publish_on_pr: true
-
-skip_commits:
-  files:
-  - .gitignore
-  - LICENSE
-  - README.md
-
-cache:
-- Source\packages -> Source\**\packages.config
-- '%LocalAppData%\NuGet\Cache'
-
-assembly_info:
-  patch: true
-  assembly_version: '{version}'
-  assembly_file_version: '{version}'
-  assembly_informational_version: '{version}'
-
-before_build:
-- ps: |
-    if ($isLinux) {
-      $env:COMPILED_BY = "Mono"
-      $env:EDITION = "mono"
-    } else {
-      $env:COMPILED_BY = "VS2017"
-      $env:EDITION = "dotnet"
-    }
-- ps: (Get-Content Source\Anaximander\Program.cs) -replace 'COMPILED_BY = "?mono?"', "COMPILED_BY = `"$env:COMPILED_BY`"" | Set-Content Source\Anaximander\Program.cs
-- ps: (Get-Content Source\RollbarCrashReporter\CrashReporter.cs) -replace 'COMPILED_BY = "?mono?"', "COMPILED_BY = `"$env:COMPILED_BY`"" | Set-Content Source\RollbarCrashReporter\CrashReporter.cs
-- nuget restore Source/Anaximander.sln
-
-build:
-  project: Source\Anaximander.sln
-  parallel: true
-  verbosity: minimal
-  publish_nuget: false
-  publish_nuget_symbols: false
-
-for:
--
-  matrix:
-    only:
-    - image: Ubuntu
-  build_script:
-  - msbuild Source/Anaximander.sln
-
-after_build:
-- ps: >-
-      if ($env:APPVEYOR_REPO_TAG -eq "true") {
-        (Get-Content bin\Anaximander.exe.config) -replace 'param name="Environment" value="development"', 'param name="Environment" value="production"' | Set-Content bin\Anaximander.exe.config
-        (Get-Content bin\RollbarCrashReporter.exe.config) -replace 'param name="Environment" value="development"', 'param name="Environment" value="production"' | Set-Content bin\RollbarCrashReporter.exe.config
-      }
-      else {
-        (Get-Content bin\Anaximander.exe.config) -replace 'param name="Environment" value="development"', 'param name="Environment" value="test"' | Set-Content bin\Anaximander.exe.config
-        (Get-Content bin\RollbarCrashReporter.exe.config) -replace 'param name="Environment" value="development"', 'param name="Environment" value="test"' | Set-Content bin\RollbarCrashReporter.exe.config
-      }
-- ps: Rename-Item -Path bin -NewName Anaximander2
-
-artifacts:
-  - path: Anaximander2
-    name: anaximander2-$(EDITION)
-    type: zip
-
-deploy:
-  provider: GitHub
-  auth_token:
-    secure: "QUqhwTOVl7qBikVjSddIdfQ/mJAYlmSwsPPxTW8kSPJKALifV/E3UFycqJyf6USR"
-  artifact: anaximander2-$(EDITION)
-  draft: true
-  prerelease: false
-  on:
-    APPVEYOR_REPO_TAG: true
+build: off
+test: off
+init:
+  - sh: command -v mise || { echo 'Provision mise on this runner before building.'; exit 1; }
+build_script:
+  - sh: mise install
+  - sh: test -n "$HALCYON_SNAPSHOT_ARCHIVE" && test -n "$HalcyonSnapshotId"
+  - sh: eng/import-halcyon-libs import --archive "$HALCYON_SNAPSHOT_ARCHIVE" --expected-id "$HalcyonSnapshotId" --destination "$APPVEYOR_BUILD_FOLDER/artifacts/vendor/ci"
+  - sh: export HalcyonLibraryRoot="$APPVEYOR_BUILD_FOLDER/artifacts/vendor/ci"; mise run build-release -- "-p:Version=1.0.$APPVEYOR_BUILD_NUMBER"
+test_script:
+  - sh: export HalcyonLibraryRoot="$APPVEYOR_BUILD_FOLDER/artifacts/vendor/ci"; mise run test -- -c Release --no-build
+# No source/config patching, legacy bin cleanup/renaming, automatic deployment,
+# or release artifacts. A failing leaf port remains a failing build.

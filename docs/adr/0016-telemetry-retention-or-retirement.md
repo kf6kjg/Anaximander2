@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; Rollbar projects and configuration remain
+- Implementation: Evaluation pending; both SDK projects compile/publish, reporting retained provisionally
 - Supersedes: None
 - Superseded by: None
 
@@ -45,3 +45,14 @@ choice is independent of SDK telemetry opt-out.
   [distribution decision](0014-reproducible-source-builds-and-distribution.md).
 - Pending evidence: an explicit retain/retire decision, local-only fake-transport
   tests where retained, portable process execution and bounded failure/shutdown.
+
+### Foundation evidence recorded 2026-11-13 (brief 03)
+
+Both reporting projects remain in the SDK solution. ConfigurationManager preserves
+appSettings; Newtonsoft.Json and log4net are centrally versioned. Generated build
+metadata replaces source patching, and the stdin reporter now detects truncated
+input with ReadExactly. A Linux publish was executed with a disposable console-only
+configuration: UTF-8 reporting passed and incomplete input failed explicitly.
+No production telemetry was contacted. The old TLS callback/WebRequest transport,
+.exe invocation, delivery bounds, redaction and shutdown still need the evaluation
+above; compilation does not accept a retention decision or retire any behavior.

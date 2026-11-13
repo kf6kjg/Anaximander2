@@ -1,4 +1,4 @@
-﻿// Region.cs
+// Region.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -30,7 +30,7 @@ using System.Linq;
 using System.Net;
 using System.Reflection;
 using log4net;
-using OpenMetaverse;
+using LibreMetaverse;
 
 namespace DataReader {
 	public class Region {

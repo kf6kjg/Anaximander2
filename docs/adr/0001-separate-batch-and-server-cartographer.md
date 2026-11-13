@@ -38,7 +38,7 @@ author rationale.
 
 ## Evidence
 
-- [README](../../README.md), [solution](../../Source/Anaximander.sln),
+- [README](../../README.md), historical `Source/Anaximander.sln` (now [SDK solution](../../Anaximander.slnx)),
   [Program.Main](../../Source/Anaximander/Program.cs),
   [defaults](../../Source/Anaximander/Constants.cs), inspected at `cb1b245`.
 - `git show 1ee2606` (2017-01-01) changes the flag, sample and control flow;

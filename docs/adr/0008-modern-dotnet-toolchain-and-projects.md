@@ -4,8 +4,8 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Partial (2026-11-13); mise SDK verified, legacy projects still target .NET Framework
-- Supersedes: None; implementation has not replaced the legacy build
+- Implementation: Partial (2026-11-13); six SDK projects and central packages wired; rendering/HTTP ports and final checks pending
+- Supersedes: None; implements the selected modernization direction
 - Superseded by: None
 
 ## Context
@@ -47,9 +47,10 @@ versions, full Debug/Release builds and published startup remain unverified.
 
 ## Evidence
 
-- [Solution](../../Source/Anaximander.sln),
-  [application project](../../Source/Anaximander/Anaximander.csproj) and
-  [packages](../../Source/Anaximander/packages.config), at `cb1b245`.
+- Historical `Source/Anaximander.sln`, application csproj and
+  `Source/Anaximander/packages.config`, at `cb1b245`. The current
+  [solution](../../Anaximander.slnx) and
+  [application project](../../Source/Anaximander/Anaximander.csproj) implement the SDK foundation.
 - Halcyon [mise pin](../../../halcyon/mise.toml),
   [build properties](../../../halcyon/Directory.Build.props),
   [SDK decision](../../../halcyon/docs/adr/0008-target-dotnet-11-sdk-projects.md) and
@@ -70,3 +71,25 @@ provide synthetic reference inputs without new application interfaces or package
 pins. SDK projects/central package management and production test execution
 remain unimplemented. This implements part of the accepted direction without
 changing or superseding its reasoning.
+
+### SDK foundation evidence recorded 2026-11-13 (brief 03)
+
+All six projects are now SDK-style net11.0 projects in root Anaximander.slnx,
+with shared artifact output and central PackageReference versions. Meaningful
+assembly metadata/content is preserved; SDK build properties replace source
+version patching. No production files/tests were removed to conceal port failures.
+[SDK checkpoint](../modernization/sdk-projects.md) records commands, package
+choices, exact remaining errors and their owners. LibreMetaverse 3.3.0 namespace
+and immutable component writes are adapted without changing geometry order.
+Four tests execute production Prim offset/linked transforms on .NET 11; all pass.
+OBB pixels remain unverified until 04.
+
+DataReader, RestApi, both Rollbar projects and the test assembly compile in Debug
+and Release. Full solution builds fail with 18 GDI+ signature errors owned by 04;
+a separate compile-only diagnostic exposes two further texture API errors. The
+five existing HTTP tests remain enabled and fail in Nancy startup, owned by 06.
+Nancy/Nini compatibility and Rollbar WebRequest obsolescence warnings are visible.
+MySqlConnector (05), TOML/lifecycle (07) and real integration (08) remain pending.
+Both build configurations include the test project; no solution build or
+application startup/publish success is claimed. The final checkpoint follows
+04–06. These implementation facts do not supersede the accepted decision.

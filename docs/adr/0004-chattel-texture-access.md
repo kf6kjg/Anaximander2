@@ -41,7 +41,7 @@ change and is not represented as already implemented.
 
 - [Texture](../../Source/Anaximander/Texture/Texture.cs),
   [GetServers/GetConfig](../../Source/Anaximander/Program.cs),
-  [legacy packages](../../Source/Anaximander/packages.config), at `cb1b245`.
+  historical `Source/Anaximander/packages.config`, at `cb1b245`.
 - `git show 048b86b` (2017-03-11) removes `Source/AssetReader` and adds Chattel;
   `4482fc3` (2017-03-05) implements serial/parallel grouping in the earlier reader.
 - `git show c31fa43` (2018-03-04) adds the 60-second wait; its message discusses

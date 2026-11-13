@@ -1,4 +1,4 @@
-﻿// MathUtilities.cs
+// MathUtilities.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -24,7 +24,7 @@
 // THE SOFTWARE.
 
 using System;
-using OpenMetaverse;
+using LibreMetaverse;
 
 namespace Anaximander {
 	public static class MathUtilities {

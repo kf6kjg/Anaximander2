@@ -1,4 +1,4 @@
-﻿// OBBRenderer.cs
+// OBBRenderer.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -30,7 +30,7 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 using DataReader;
 using Nini.Config;
-using OpenMetaverse;
+using LibreMetaverse;
 
 namespace Anaximander {
 	public class OBBRenderer : IRegionRenderer {
@@ -367,69 +367,37 @@ namespace Anaximander {
 				6 ++-
 				7 -+-
 				*/
-				rotated_radial_scale.X = -radial_scale.X;
-				rotated_radial_scale.Y = -radial_scale.Y;
-				rotated_radial_scale.Z = radial_scale.Z;
+				rotated_radial_scale = new Vector3(-radial_scale.X, -radial_scale.Y, radial_scale.Z);
 				rotated_radial_scale *= rot;
-				vertices[0].X = pos.X + rotated_radial_scale.X;
-				vertices[0].Y = pos.Y + rotated_radial_scale.Y;
-				vertices[0].Z = pos.Z + rotated_radial_scale.Z;
+				vertices[0] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
 
-				rotated_radial_scale.X = radial_scale.X;
-				rotated_radial_scale.Y = -radial_scale.Y;
-				rotated_radial_scale.Z = radial_scale.Z;
+				rotated_radial_scale = new Vector3(radial_scale.X, -radial_scale.Y, radial_scale.Z);
 				rotated_radial_scale *= rot;
-				vertices[1].X = pos.X + rotated_radial_scale.X;
-				vertices[1].Y = pos.Y + rotated_radial_scale.Y;
-				vertices[1].Z = pos.Z + rotated_radial_scale.Z;
+				vertices[1] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
 
-				rotated_radial_scale.X = radial_scale.X;
-				rotated_radial_scale.Y = radial_scale.Y;
-				rotated_radial_scale.Z = radial_scale.Z;
+				rotated_radial_scale = new Vector3(radial_scale.X, radial_scale.Y, radial_scale.Z);
 				rotated_radial_scale *= rot;
-				vertices[2].X = pos.X + rotated_radial_scale.X;
-				vertices[2].Y = pos.Y + rotated_radial_scale.Y;
-				vertices[2].Z = pos.Z + rotated_radial_scale.Z;
+				vertices[2] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
 
-				rotated_radial_scale.X = -radial_scale.X;
-				rotated_radial_scale.Y = radial_scale.Y;
-				rotated_radial_scale.Z = radial_scale.Z;
+				rotated_radial_scale = new Vector3(-radial_scale.X, radial_scale.Y, radial_scale.Z);
 				rotated_radial_scale *= rot;
-				vertices[3].X = pos.X + rotated_radial_scale.X;
-				vertices[3].Y = pos.Y + rotated_radial_scale.Y;
-				vertices[3].Z = pos.Z + rotated_radial_scale.Z;
+				vertices[3] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
 
-				rotated_radial_scale.X = -radial_scale.X;
-				rotated_radial_scale.Y = -radial_scale.Y;
-				rotated_radial_scale.Z = -radial_scale.Z;
+				rotated_radial_scale = new Vector3(-radial_scale.X, -radial_scale.Y, -radial_scale.Z);
 				rotated_radial_scale *= rot;
-				vertices[4].X = pos.X + rotated_radial_scale.X;
-				vertices[4].Y = pos.Y + rotated_radial_scale.Y;
-				vertices[4].Z = pos.Z + rotated_radial_scale.Z;
+				vertices[4] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
 
-				rotated_radial_scale.X = radial_scale.X;
-				rotated_radial_scale.Y = -radial_scale.Y;
-				rotated_radial_scale.Z = -radial_scale.Z;
+				rotated_radial_scale = new Vector3(radial_scale.X, -radial_scale.Y, -radial_scale.Z);
 				rotated_radial_scale *= rot;
-				vertices[5].X = pos.X + rotated_radial_scale.X;
-				vertices[5].Y = pos.Y + rotated_radial_scale.Y;
-				vertices[5].Z = pos.Z + rotated_radial_scale.Z;
+				vertices[5] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
 
-				rotated_radial_scale.X = radial_scale.X;
-				rotated_radial_scale.Y = radial_scale.Y;
-				rotated_radial_scale.Z = -radial_scale.Z;
+				rotated_radial_scale = new Vector3(radial_scale.X, radial_scale.Y, -radial_scale.Z);
 				rotated_radial_scale *= rot;
-				vertices[6].X = pos.X + rotated_radial_scale.X;
-				vertices[6].Y = pos.Y + rotated_radial_scale.Y;
-				vertices[6].Z = pos.Z + rotated_radial_scale.Z;
+				vertices[6] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
 
-				rotated_radial_scale.X = -radial_scale.X;
-				rotated_radial_scale.Y = radial_scale.Y;
-				rotated_radial_scale.Z = -radial_scale.Z;
+				rotated_radial_scale = new Vector3(-radial_scale.X, radial_scale.Y, -radial_scale.Z);
 				rotated_radial_scale *= rot;
-				vertices[7].X = pos.X + rotated_radial_scale.X;
-				vertices[7].Y = pos.Y + rotated_radial_scale.Y;
-				vertices[7].Z = pos.Z + rotated_radial_scale.Z;
+				vertices[7] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
 
 				/* * * * * * * * * * * * * * * * * * */
 				// ISSUE #22 Megaprim blockage solver
@@ -440,16 +408,16 @@ namespace Anaximander {
 					for (var index = 1; index < 8; ++index) {
 						var curVec = vertices[index];
 						if (curVec.X < minVec.X) {
-							minVec.X = curVec.X;
+							minVec = new Vector2(curVec.X, minVec.Y);
 						}
 						if (curVec.Y < minVec.Y) {
-							minVec.Y = curVec.Y;
+							minVec = new Vector2(minVec.X, curVec.Y);
 						}
 						if (curVec.X > maxVec.X) {
-							maxVec.X = curVec.X;
+							maxVec = new Vector2(curVec.X, maxVec.Y);
 						}
 						if (curVec.Y > maxVec.Y) {
-							maxVec.Y = curVec.Y;
+							maxVec = new Vector2(maxVec.X, curVec.Y);
 						}
 					}
 

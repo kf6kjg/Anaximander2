@@ -1,4 +1,4 @@
-﻿// AuthenticationTests.cs
+// AuthenticationTests.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -27,6 +27,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Net;
 using NUnit.Framework;
+using Assert = NUnit.Framework.Legacy.ClassicAssert;
 using RestSharp;
 using RestApi;
 
@@ -123,7 +124,7 @@ namespace UnitTests {
 			Assert.AreEqual($"{_protocol}://{_domain}:{_port}/wherever_I_want_it_to__be", info["pushNotifyUri"]);
 
 			Assert.That(info.ContainsKey("pushNotifyEvents"), "Missing 'pushNotifyEvents' key in the 'info' object!");
-			var events = (SimpleJson.JsonArray)info["pushNotifyEvents"];
+			var events = (IList)info["pushNotifyEvents"];
 			Assert.IsNotNull(events, "Key 'pushNotifyEvents' must be a JSON array!");
 			Assert.AreEqual("AnyDBUpdate", events[0]);
 		}

@@ -51,8 +51,9 @@ absolute `HalcyonLibraryRoot` and `HalcyonSnapshotId` explicitly. `HalcyonPython
 defaults to python3. The targets validate before reference resolution, compilation
 and publish, including central declarations and the consumer's resolved package
 versions. No ordinary consumer build fetches DLLs or invokes the source build.
-The legacy application is not wired to this bridge until its SDK conversion;
-obsolete packages.config entries are still present there.
+The SDK application now imports this bridge directly; old Chattel/WHIP package
+references and packages.config have been removed. The application still awaits
+the rendering port; see [SDK checkpoint](sdk-projects.md).
 
 The initial captured graph requires these direct, centrally versioned references:
 

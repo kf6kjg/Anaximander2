@@ -1,0 +1,14 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+  </Configurations>
+  <Folder Name="/Source/">
+    <Project Path="Source/Anaximander/Anaximander.csproj" />
+    <Project Path="Source/DataReader/DataReader.csproj" />
+    <Project Path="Source/RestApi/RestApi.csproj" />
+    <Project Path="Source/log4net.RollbarNET/log4net.RollbarNET.csproj" />
+    <Project Path="Source/RollbarCrashReporter/RollbarCrashReporter.csproj" />
+    <Project Path="Source/UnitTests/IntegrationTests.csproj" />
+  </Folder>
+</Solution>

@@ -1,4 +1,4 @@
-﻿// RDBMap.cs
+// RDBMap.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -33,7 +33,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using log4net;
 using Nini.Config;
-using OpenMetaverse;
+using LibreMetaverse;
 
 namespace DataReader {
 	public class RDBMap {

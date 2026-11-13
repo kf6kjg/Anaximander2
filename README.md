@@ -1,3 +1,9 @@
+> Modernization: work on `modernize/dotnet11`. The six-project .NET 11 SDK
+> foundation is in `Anaximander.slnx`; it is not yet a working application.
+> See [build commands and remaining ports](docs/modernization/sdk-projects.md)
+> and the [verified library prerequisite](docs/modernization/halcyon-libraries.md).
+> Historical build/release instructions below describe the legacy application.
+
 <div style="float:right">
 <a href="https://ci.appveyor.com/project/kf6kjg/anaximander2">Appveyor <img alt="Appveyor Build Status" src="https://ci.appveyor.com/api/projects/status/github/kf6kjg/anaximander2?svg=true&branch=master" style="display:block;"/></a>
 </div>
