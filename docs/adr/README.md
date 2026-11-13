@@ -25,9 +25,11 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0004 | [Use Chattel for texture access](0004-chattel-texture-access.md) | Accepted | Retrospective; 2017-03-11 |
 | 0005 | [Coordinate tiles and zoom hierarchy](0005-coordinate-tiles-and-zoom-hierarchy.md) | Accepted | Retrospective; 2017-01-07 onward |
 | 0006 | [HTTP rules and change notifications](0006-http-rules-and-change-notifications.md) | Accepted | Retrospective; 2016-08-22 onward |
+| 0007 | [Predecessor cartographer lineage](0007-predecessor-cartographer-lineage.md) | Accepted | Retrospective; predecessor evidence from 2014 |
 
 The implementation briefs live outside this repository in
 `../anaximander2-modernization/`. Their numbers identify responsibility, not this
 series' numbering. Links to that folder and `../halcyon` are local evidence links;
-they require those sibling checkouts. The decisions themselves are recorded here
+they require those sibling checkouts (also `../Anaximander` for predecessor evidence).
+The decisions themselves are recorded here
 so reading them does not depend on those folders surviving.
