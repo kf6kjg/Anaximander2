@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; legacy projects still target .NET Framework
+- Implementation: Partial (2026-11-13); mise SDK verified, legacy projects still target .NET Framework
 - Supersedes: None; implementation has not replaced the legacy build
 - Superseded by: None
 
@@ -56,3 +56,17 @@ versions, full Debug/Release builds and published startup remain unverified.
   [immutable structs](../../../halcyon/docs/adr/0011-libremetaverse-3-immutable-structs.md),
   inspected 2026-11-13 at HEAD `3d7cc5e7` plus working changes. These are local
   reference choices, not an independently verified upstream release inventory.
+
+### Implementation evidence recorded 2026-11-13
+
+Root `mise.toml` now pins SDK 11.0.100 with telemetry opt-out and no-logo,
+matching Halcyon's inspected pin and Microsoft's official release metadata.
+`mise exec -- dotnet --info` ran successfully on Linux x64. No speculative
+solution build/test tasks were added. The six legacy projects remain unchanged;
+an isolated build failed MSB3644 (missing Framework v4.7 reference assemblies).
+[Baseline](../modernization/baseline.md) distinguishes executed tooling/fixture
+checks from source-derived behavior; [fixtures](../../tests/fixtures/baseline/README.md)
+provide synthetic reference inputs without new application interfaces or package
+pins. SDK projects/central package management and production test execution
+remain unimplemented. This implements part of the accepted direction without
+changing or superseding its reasoning.

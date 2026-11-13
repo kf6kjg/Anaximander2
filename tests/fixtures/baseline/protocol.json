@@ -1,0 +1,59 @@
+{
+  "evidence": "Source-derived examples; no legacy listener executed. Null/URI formatting is not captured wire output.",
+  "regionId": "11111111-2222-3333-4444-555555555555",
+  "lookupText": "1000,1001",
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/test",
+      "status": 200,
+      "body": "OK"
+    },
+    {
+      "method": "GET",
+      "path": "/maprules",
+      "intendedUuid": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "method": "GET",
+      "path": "/maprules/11111111-2222-3333-4444-555555555555"
+    },
+    {
+      "method": "POST",
+      "path": "/updateregion/11111111-2222-3333-4444-555555555555",
+      "headers": {
+        "Authorization": "synthetic-test-key",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "changes": [
+          "TerrainElevation",
+          "Prim"
+        ]
+      },
+      "successStatus": 204,
+      "deniedStatus": 403,
+      "missingDelegateStatus": 502
+    }
+  ],
+  "rulesExample": {
+    "info": {
+      "pushNotifyUri": "http://localhost:6473/",
+      "pushNotifyEvents": [
+        "ValidatedPrimDBUpdate",
+        "TerrainUpdate"
+      ]
+    },
+    "objectFlagMask": null,
+    "partMinScale": null,
+    "partMaxScale": null,
+    "offRegionPrims": "All",
+    "partMinAltitude": null,
+    "partMaxAltitude": null,
+    "partAltitudeReference": null,
+    "pCodesToIgnore": null
+  },
+  "unhandledError": {
+    "error": "Server error.  This error has been sent to the developers."
+  }
+}
