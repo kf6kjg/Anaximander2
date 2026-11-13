@@ -25,152 +25,67 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.Reflection;
-using log4net;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using LibreMetaverse;
+using MySqlConnector;
 
 namespace DataReader {
-	public class Prim {
-		private static readonly ILog LOG = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
+    public class Prim {
+        internal const string Query = @"SELECT pr.UUID, pr.SceneGroupID, pr.LinkNumber, pr.Name, pr.ObjectFlags, ps.State,
+            pr.PositionX,pr.PositionY,pr.PositionZ,pr.GroupPositionX,pr.GroupPositionY,pr.GroupPositionZ,
+            pr.RotationX,pr.RotationY,pr.RotationZ,pr.RotationW,ps.ScaleX,ps.ScaleY,ps.ScaleZ,ps.Texture,
+            root.RotationX AS RootX,root.RotationY AS RootY,root.RotationZ AS RootZ,root.RotationW AS RootW
+            FROM prims pr INNER JOIN primshapes ps USING(UUID)
+            LEFT JOIN prims root ON root.UUID=pr.SceneGroupID AND root.RegionUUID=pr.RegionUUID
+            WHERE pr.GroupPositionZ < 766 AND LENGTH(ps.Texture) > 0
+            AND (pr.ObjectFlags & (0x40000 | 0x20000)) = 0
+            AND ps.ScaleX > 1.0 AND ps.ScaleY > 1.0 AND ps.ScaleZ > 1.0
+            AND ps.PCode NOT IN (255,111,95) AND pr.RegionUUID=@region_id
+            ORDER BY pr.GroupPositionZ,pr.PositionZ,pr.UUID";
 
-		internal static IEnumerable<Prim> LoadPrims(string rdbConnectionString, Guid regionId) {
-			using (var conn = DBHelpers.GetConnection(rdbConnectionString)) {
-				if (conn == null) {
-					LOG.Warn($"Could not get connection to DB for region '{regionId}'.");
-					return null;
-				}
-				using (var cmd = conn.CreateCommand()) {
-					cmd.CommandText = @"SELECT
-							pr.UUID,
-							pr.SceneGroupID,
-							pr.LinkNumber,
-							pr.Name,
-							pr.ObjectFlags,
-							ps.State,
-							pr.PositionX, pr.PositionY, pr.PositionZ,
-							pr.GroupPositionX, pr.GroupPositionY, pr.GroupPositionZ,
-							ps.ScaleX, ps.ScaleY, ps.ScaleZ,
-							pr.RotationX, pr.RotationY, pr.RotationZ, pr.RotationW,
-							ps.Texture
-						FROM
-							prims pr
-							INNER JOIN primshapes ps USING (UUID)
-						WHERE
-							pr.GroupPositionZ < 766 /* = max terrain height (510) + render height (256) */
-							AND LENGTH(ps.Texture) > 0
-							AND pr.ObjectFlags & (0 | 0x40000 | 0x20000) = 0
-							AND ps.ScaleX > 1.0
-							AND ps.ScaleY > 1.0
-							AND ps.ScaleZ > 1.0
-							AND ps.PCode NOT IN (255, 111, 95)
-							AND RegionUUID = @region_id
-						ORDER BY
-							GroupPositionZ, PositionZ
-					";
-					cmd.Parameters.AddWithValue("region_id", regionId);
-					cmd.CommandTimeout = 600;
-					cmd.Prepare();
-					IDataReader reader = null;
-					try {
-						reader = DBHelpers.ExecuteReader(cmd);
-					}
-					catch (Exception e) {
-						LOG.Warn($"Prims DB reader query threw an error when attempting to get prims for region '{regionId}'.", e);
-					}
+        internal static async Task<IReadOnlyList<Prim>> LoadPrimsAsync(string route, Guid regionId, CancellationToken cancellationToken, int timeout) {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
+            try {
+                await using var connection = await DBHelpers.OpenAsync(route, deadline.Token).ConfigureAwait(false);
+                await using var command = DBHelpers.Command(connection, Query, timeout);
+                command.Parameters.AddWithValue("region_id", regionId.ToString("D"));
+                await using var reader = await command.ExecuteReaderAsync(deadline.Token).ConfigureAwait(false);
+                var prims = new List<Prim>();
+                while (await reader.ReadAsync(deadline.Token).ConfigureAwait(false)) prims.Add(FromRecord(reader, regionId));
+                deadline.Token.ThrowIfCancellationRequested();
+                return prims;
+            }
+            catch (MySqlException error) { throw DBHelpers.Failure(error); }
+        }
 
-					if (reader == null) {
-						LOG.Warn($"Prims DB reader query returned nothing for region '{regionId}'.");
-						return null;
-					}
-
-					var prims = new List<Prim>(); // List was chosen because it guarantees that insertion order will be preserved unless explictly sorted.
-
-					var rootPrims = new Dictionary<Guid, Prim>();
-					var childPrims = new List<Prim>(); // List was chosen because it guarantees that insertion order will be preserved unless explictly sorted.
-
-					try {
-						while (reader.Read()) {
-							// Nullables start here
-							var groupPosX = RDBMap.GetDBValueOrNull<double>(reader, "GroupPositionX");
-							var groupPosY = RDBMap.GetDBValueOrNull<double>(reader, "GroupPositionY");
-							var groupPosZ = RDBMap.GetDBValueOrNull<double>(reader, "GroupPositionZ");
-							var posX = RDBMap.GetDBValueOrNull<double>(reader, "PositionX");
-							var posY = RDBMap.GetDBValueOrNull<double>(reader, "PositionY");
-							var posZ = RDBMap.GetDBValueOrNull<double>(reader, "PositionZ");
-							var rotW = RDBMap.GetDBValueOrNull<double>(reader, "RotationW");
-							var rotX = RDBMap.GetDBValueOrNull<double>(reader, "RotationX");
-							var rotY = RDBMap.GetDBValueOrNull<double>(reader, "RotationY");
-							var rotZ = RDBMap.GetDBValueOrNull<double>(reader, "RotationZ");
-
-							var prim = new Prim {
-								GroupPosition = groupPosX != null && groupPosY != null && groupPosZ != null ? new Vector3(
-									(float)groupPosX,
-									(float)groupPosY,
-									(float)groupPosZ
-								) : (Vector3?)null,
-								Id = Guid.Parse(RDBMap.GetDBValue(reader, "UUID")),
-								Name = RDBMap.GetDBValue(reader, "Name"),
-								ObjectFlags = RDBMap.GetDBValue<int>(reader, "ObjectFlags"),
-								Position = posX != null && posY != null && posZ != null ? new Vector3(
-									(float)posX,
-									(float)posY,
-									(float)posZ
-								) : (Vector3?)null,
-								RegionId = regionId,
-								RootRotation = null,
-								Rotation = rotW != null && rotX != null && rotY != null && rotZ != null ? new Quaternion(
-									(float)rotX,
-									(float)rotY,
-									(float)rotZ,
-									(float)rotW
-								) : (Quaternion?)null,
-								Scale = new Vector3(
-									(float)RDBMap.GetDBValue<double>(reader, "ScaleX"),
-									(float)RDBMap.GetDBValue<double>(reader, "ScaleY"),
-									(float)RDBMap.GetDBValue<double>(reader, "ScaleZ")
-								),
-								State = RDBMap.GetDBValue<int>(reader, "State"),
-								Texture = (byte[])reader["Texture"],
-							};
-
-							prims.Add(prim);
-
-							var sogIdStr = RDBMap.GetDBValue(reader, "SceneGroupID");
-							if (Guid.TryParse(sogIdStr, out var sogId)) {
-								prim.SceneGroupId = sogId;
-
-								var linkNumber = RDBMap.GetDBValue<int>(reader, "LinkNumber");
-								if (linkNumber == 1) {
-									rootPrims.Add(sogId, prim);
-								}
-								else if (linkNumber > 1) {
-									childPrims.Add(prim);
-								}
-							}
-						}
-					}
-					finally {
-						reader.Close();
-					}
-
-					foreach (var prim in childPrims) {
-						if (rootPrims.TryGetValue(prim.SceneGroupId, out var rootPrim)) {
-							prim.RootRotation = rootPrim.Rotation;
-						}
-					}
-
-					return prims;
-				}
-			}
-		}
-
+        internal static Prim FromRecord(IDataRecord reader, Guid regionId) {
+            if (DBHelpers.Id(reader,"SceneGroupID") == Guid.Empty) throw new DatabaseException("Missing prim group UUID.");
+            var prim = new Prim {
+                Id = DBHelpers.Id(reader, "UUID"), RegionId = regionId,
+                Name = DBHelpers.Text(reader, "Name"), ObjectFlags = DBHelpers.Required<int>(reader, "ObjectFlags"),
+                State = DBHelpers.Optional<int>(reader, "State"),
+                GroupPosition = new Vector3(DBHelpers.Single(reader,"GroupPositionX"),DBHelpers.Single(reader,"GroupPositionY"),DBHelpers.Single(reader,"GroupPositionZ")),
+                Position = new Vector3(DBHelpers.Single(reader,"PositionX"),DBHelpers.Single(reader,"PositionY"),DBHelpers.Single(reader,"PositionZ")),
+                Rotation = new Quaternion(DBHelpers.Single(reader,"RotationX"),DBHelpers.Single(reader,"RotationY"),DBHelpers.Single(reader,"RotationZ"),DBHelpers.Single(reader,"RotationW")),
+                Scale = new Vector3(DBHelpers.Single(reader,"ScaleX"),DBHelpers.Single(reader,"ScaleY"),DBHelpers.Single(reader,"ScaleZ")),
+                Texture = reader["Texture"] is byte[] bytes && bytes.Length > 0 ? bytes : throw new InvalidDataException("Missing prim texture entry.")
+            };
+            if (DBHelpers.Required<int>(reader, "LinkNumber") > 1) {
+                // Root transforms are fetched independently of render filters (e.g. a tiny root).
+                prim.RootRotation = new Quaternion(DBHelpers.Single(reader,"RootX"),DBHelpers.Single(reader,"RootY"),
+                    DBHelpers.Single(reader,"RootZ"),DBHelpers.Single(reader,"RootW"));
+            }
+            return prim;
+        }
 		#region Public Properties and Accessors
 
 		public Guid Id { get; private set; }
 
 		public string Name { get; private set; }
 
-		private Guid SceneGroupId;
 
 		public Guid? RegionId { get; private set; }
 

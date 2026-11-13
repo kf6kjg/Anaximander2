@@ -30,3 +30,7 @@ run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualif
 [tasks.test-rendering]
 description = "Run the Linux asset, rendering and atomic-output tests"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter TestCategory=Rendering"
+
+[tasks.test-database]
+description = "Run database compatibility checks with disposable MySQL Testcontainers"
+run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~UnitTests.Database"

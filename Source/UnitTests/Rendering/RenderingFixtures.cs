@@ -62,19 +62,14 @@ namespace UnitTests.Rendering {
 		}
 		public static RDBMap Map(params (int X, int Y, Guid Id)[] coordinates) {
 			// No DB constructor/query: synthetic published reader state for the real zoom generator.
-			var map = (RDBMap)RuntimeHelpers.GetUninitializedObject(typeof(RDBMap));
-			var regions = new ConcurrentDictionary<Guid, Region>();
-			var locations = new ConcurrentDictionary<Vector2, Region>();
-			foreach (var point in coordinates) {
-				var region = (Region)Activator.CreateInstance(typeof(Region), BindingFlags.Instance | BindingFlags.NonPublic,
-					binder: null, args: new object[] { null }, culture: null);
-				Set(region, "Id", point.Id); Set(region, "Location", new Vector2(point.X, point.Y));
-				regions[point.Id] = region; locations[new Vector2(point.X, point.Y)] = region;
-			}
-			typeof(RDBMap).GetField("MAP", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(map, regions);
-			typeof(RDBMap).GetField("COORD_MAP", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(map, locations);
-			return map;
-		}
+            var regions = new List<Region>();
+            foreach (var point in coordinates) {
+                var region = new Region(null) { Id = point.Id, Location = new Vector2(point.X, point.Y), Size = new Vector2(256,256) };
+                regions.Add(region);
+            }
+            return new RDBMap(regions);
+        }
+
 		public static void Review(string name, SKBitmap bitmap) {
 			string folder = Environment.GetEnvironmentVariable("ANAX_RENDER_REVIEW_DIR");
 			if (string.IsNullOrEmpty(folder)) return;

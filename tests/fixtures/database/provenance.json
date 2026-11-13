@@ -1,0 +1,20 @@
+{
+  "head": "4a29767e90c2eb2f0eb33726091cd8bdccc9336c",
+  "source_files": {
+    "bin/halcyon-core-base.sql": "b15ebad225bc23c5f7ba7d913315a4822b3cb7e4ebaf41295dadd04434b2d5e1",
+    "bin/halcyon-rdb-base.sql": "4be60e57d451580f6958373870d1f1e9baf5f9235b38e73fc51db2bb824dfdf9",
+    "OpenSim/Region/Data/MySQL/MySQLRegionData.cs": "1f125d88c1aacc3c882658b63103d4aa81969b59b367ccfa00de242bcefc2e49"
+  },
+  "mysql_image": "mysql@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902",
+  "legacy_texture_entry": {
+    "package": "LibreMetaverse 1.2.5.188 (and matching Types/StructuredData)",
+    "namespace": "OpenMetaverse",
+    "sha256": "75bd09a5fc6676a4114fcc2e699638afc1a187cdf6e06bb9cecb8722d4aa07dd",
+    "generator": "texture-entry-generator.cs.txt",
+    "decoded_default_tint_bytes": [
+      63,
+      127,
+      191
+    ]
+  }
+}

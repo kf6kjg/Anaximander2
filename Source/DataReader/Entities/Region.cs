@@ -25,181 +25,61 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Net;
-using System.Reflection;
-using log4net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 using LibreMetaverse;
 
 namespace DataReader {
-	public class Region {
-		private static readonly ILog LOG = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
+    public class Region {
+        public Guid Id { get; internal set; }
+        public Vector2? Location { get; internal set; }
+        public string Name { get; internal set; }
+        public string ServerIP { get; internal set; }
+        public int? ServerPort { get; internal set; }
+        public Vector2 Size { get; internal set; }
+        internal IEnumerable<Region> _adjacentRegions;
+        internal string _rdbConnectionString;
+        internal string ConnectionString => _rdbConnectionString;
+        internal Action ReadFailed;
+        private readonly int _timeout;
+        private static readonly HttpClient StatusClient = new() { Timeout = TimeSpan.FromSeconds(10) };
+        internal Region(string route) : this(route, 30) { }
+        internal Region(string route, int timeout) { _rdbConnectionString = route; _timeout = timeout; }
+        internal Region Copy() => (Region)MemberwiseClone();
+        internal Region WithLocation(Vector2 location) { var copy = Copy(); copy.Location = location; return copy; }
 
-		#region Public Properties and Accessors
-
-		public Guid Id { get; internal set; }
-
-		public Vector2? Location { get; internal set; }
-
-		public string Name { get; internal set; }
-
-		public string ServerIP { get; internal set; }
-
-		public int? ServerPort { get; internal set; }
-
-		public Vector2 Size { get; internal set; }
-
-		#endregion
-
-		#region Private/Internal Properties
-
-		internal IEnumerable<Region> _adjacentRegions;
-
-		internal string _rdbConnectionString = null;
-
-		#endregion
-
-		#region Public Methods
-
-		/// <summary>
-		/// Gets the prims for this region and all adjacent from the DB.
-		/// </summary>
-		/// <returns>The prims.</returns>
-		public IEnumerable<Prim> GetPrims() {
-			if (!HasKnownCoordinates()) {
-				return null;
-			}
-			var watch = System.Diagnostics.Stopwatch.StartNew();
-			LOG.Debug($"Loading region-local prims for region {Id} named '{Name}'.");
-
-			var prims = Prim.LoadPrims(_rdbConnectionString, Id);
-
-			watch.Stop();
-			LOG.Debug($"Loading region-local prims for region {Id} named '{Name}' took {watch.ElapsedMilliseconds}ms " + (prims != null ? $"for {prims.Count()} prims." : "but failed to update from DB."));
-			watch.Reset();
-
-			if (prims != null && _adjacentRegions != null) {
-				prims = _adjacentRegions.Select(adjacentRegion => {
-					if (adjacentRegion.HasKnownCoordinates()) {
-						watch.Start();
-						LOG.Debug($"Loading prims for region {Id} named '{Name}' from adjacent region {adjacentRegion.Id} named '{adjacentRegion.Name}'.");
-
-						var adjacentRegionPrims = Prim.LoadPrims(adjacentRegion._rdbConnectionString, adjacentRegion.Id);
-
-						watch.Stop();
-						LOG.Debug($"Loading prims for region {Id} named '{Name}' from adjacent region {adjacentRegion.Id} named '{adjacentRegion.Name}' took {watch.ElapsedMilliseconds}ms " + (adjacentRegionPrims != null ? $"for {adjacentRegionPrims.Count()} prims." : "but failed to update from DB."));
-						watch.Reset();
-
-						if (adjacentRegionPrims != null) {
-							watch.Start();
-							LOG.Debug($"Offsetting prims for region {Id} named '{Name}' from adjacent region {adjacentRegion.Id} named '{adjacentRegion.Name}'.");
-
-							foreach (var prim in adjacentRegionPrims) {
-								var regionOffset = (Vector2)adjacentRegion.Location - (Vector2)Location;
-
-								prim.Offset(regionOffset * Size); // Assumes constant size regions.
-							}
-
-							watch.Stop();
-							LOG.Debug($"Offsetting prims for region {Id} named '{Name}' from adjacent region {adjacentRegion.Id} named '{adjacentRegion.Name}' took {watch.ElapsedMilliseconds}ms for {adjacentRegionPrims.Count()} prims.");
-							watch.Reset();
-						}
-
-						return adjacentRegionPrims;
-					}
-
-					return null;
-				})
-				.Where(region => region != null)
-				.Aggregate(prims, (primAccumulation, regionPrims) => primAccumulation.Concat(regionPrims));
-			}
-
-			return prims;
-		}
-
-		/// <summary>
-		/// Gets the current terrain data for the current region from the DB.  Make sure you've run Update first!
-		/// </summary>
-		/// <returns>The terrain.</returns>
-		public Terrain GetTerrain() {
-			var watch = System.Diagnostics.Stopwatch.StartNew();
-			LOG.Debug($"Loading terrain for region {Id} named '{Name}'.");
-
-			var terrain = new Terrain(_rdbConnectionString, Id);
-
-			var result = terrain.Update();
-
-			watch.Stop();
-			LOG.Debug($"Loading terrain for region {Id} named '{Name}' took {watch.ElapsedMilliseconds}ms and " + (result ? "was successful." : "failed to update from DB."));
-
-			return result ? terrain : null;
-		}
-
-		/// <summary>
-		/// Whether or not the region is listed as online or not, were we able to dig up some coordinates for this region?
-		/// </summary>
-		/// <returns><c>true</c>, if region has good coordinates, <c>false</c> otherwise.</returns>
-		public bool HasKnownCoordinates() {
-			return Location != null;
-		}
-
-		/// <summary>
-		/// Queries the region server simstatus to detect if the region is online and accessable at this moment.
-		/// </summary>
-		/// <returns><c>true</c> if this instance is region currently up; otherwise, <c>false</c>.</returns>
-		public bool IsCurrentlyAccessable() {
-			var watch = System.Diagnostics.Stopwatch.StartNew();
-			LOG.Debug($"Testing if region {Id} named '{Name}' is up.");
-			if (ServerIP != null) {
-				var wrGETURL = WebRequest.Create($"http://{ServerIP}:{ServerPort}/simstatus/");
-				wrGETURL.Timeout = 10000; // Limit to something reasonable.  If the region can't respond in that time, it's not really accessable ATM.
-				try {
-					// Total time for 1000 passing tests against a server on the Internet: 42352ms, for an avg of 42.352 ms per check.
-					var objStream = wrGETURL.GetResponse().GetResponseStream();
-					var objReader = new StreamReader(objStream);
-
-					var result = objReader.ReadLine();
-
-					watch.Stop();
-					LOG.Debug($"Testing if region {Id} named '{Name}' is up took {watch.ElapsedMilliseconds}ms and the server returned '{result}'.");
-
-					return result == "OK";
-				}
-				catch (WebException) {
-					// Total time for 1000 fail tests against localhost: 848ms, for an avg of 0.848 ms per check.
-
-					watch.Stop();
-					LOG.Debug($"Testing if region {Id} named '{Name}' is up took {watch.ElapsedMilliseconds}ms and the server never returned a value so is not up.");
-
-					return false;
-				}
-			}
-
-			watch.Stop();
-			LOG.Debug($"Testing if region {Id} named '{Name}' is up took {watch.ElapsedMilliseconds}ms but the region doesn't have a known IP so the test was skipped.");
-
-			// Total time for 1000 False tests against nothing: 2ms, for an avg of 0.002 ms per check.
-			return false;
-		}
-
-		/// <summary>
-		/// Is the region marked in the database as online.  Does not mean the region is actually online as it could have crashed or locked up.
-		/// </summary>
-		/// <returns><c>true</c>, if region is listed as online, <c>false</c> otherwise.</returns>
-		public bool IsListedAsOnline() {
-			return Name != null;
-		}
-
-		#endregion
-
-		#region Constructors
-
-		internal Region(string rdbConnectionString) {
-			_rdbConnectionString = rdbConnectionString;
-		}
-
-		#endregion
-	}
+        public IEnumerable<Prim> GetPrims() => GetPrimsAsync().GetAwaiter().GetResult();
+        public async Task<IReadOnlyList<Prim>> GetPrimsAsync(CancellationToken cancellationToken = default) {
+            try {
+                if (!Location.HasValue) throw new DatabaseException("Region has no known coordinates.");
+                var prims = (await Prim.LoadPrimsAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false)).ToList();
+                foreach (var adjacent in _adjacentRegions ?? Array.Empty<Region>()) {
+                    if (!adjacent.Location.HasValue) continue;
+                    var neighboring = await Prim.LoadPrimsAsync(adjacent._rdbConnectionString, adjacent.Id, cancellationToken, _timeout).ConfigureAwait(false);
+                    foreach (var prim in neighboring) { prim.Offset((adjacent.Location.Value - Location.Value) * Size); prims.Add(prim); }
+                }
+                return prims;
+            }
+            catch { ReadFailed?.Invoke(); throw; }
+        }
+        public Terrain GetTerrain() => GetTerrainAsync().GetAwaiter().GetResult();
+        public async Task<Terrain> GetTerrainAsync(CancellationToken cancellationToken = default) {
+            try {
+                return await Terrain.LoadAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false)
+                    ?? throw new DatabaseException("Region terrain/settings row is missing.");
+            }
+            catch { ReadFailed?.Invoke(); throw; }
+        }
+        public bool HasKnownCoordinates() => Location.HasValue;
+        public bool IsListedAsOnline() => Name != null;
+        public bool IsCurrentlyAccessable() => IsCurrentlyAccessibleAsync().GetAwaiter().GetResult();
+        public async Task<bool> IsCurrentlyAccessibleAsync(CancellationToken cancellationToken = default) {
+            if (ServerIP == null || ServerPort == null) return false;
+            try { return (await StatusClient.GetStringAsync(new UriBuilder("http", ServerIP, ServerPort.Value, "simstatus/").Uri, cancellationToken).ConfigureAwait(false)).Trim() == "OK"; }
+            catch (HttpRequestException) { return false; }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return false; }
+        }
+    }
 }
-

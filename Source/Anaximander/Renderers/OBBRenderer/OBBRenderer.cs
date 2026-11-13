@@ -89,9 +89,9 @@ namespace Anaximander {
 
 		public async Task<DirectBitmap> RenderTileFromAsync(Region region, DirectBitmap bitmap, CancellationToken cancellationToken = default) {
 			cancellationToken.ThrowIfCancellationRequested();
-			var terrain = region.GetTerrain() ?? throw new InvalidOperationException($"Terrain read failed for {region.Id}.");
+			var terrain = await region.GetTerrainAsync(cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Terrain read failed for {region.Id}.");
 			cancellationToken.ThrowIfCancellationRequested();
-			var prims = region.GetPrims() ?? throw new InvalidOperationException($"Prim read failed for {region.Id}.");
+			var prims = await region.GetPrimsAsync(cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Prim read failed for {region.Id}.");
 			cancellationToken.ThrowIfCancellationRequested();
 			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken).ConfigureAwait(false);
 		}

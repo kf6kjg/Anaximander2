@@ -226,7 +226,7 @@ namespace Anaximander {
 
 
 				// Remove all tiles that do not have a corresponding entry in the map.
-				_tileWriter.RemoveDeadTiles(_rdbMap, superGen.AllNodesById);
+				CleanupTiles(superGen.AllNodesById);
 
 				watch.Stop();
 				LOG.Info($"Removed all old tiles in {watch.ElapsedMilliseconds} ms.");
@@ -348,7 +348,7 @@ namespace Anaximander {
 
 				// Time for cleanup: make sure that we only have what we need.
 				superGen.PreloadTileTrees(_rdbMap.GetRegionUUIDs());
-				_tileWriter.RemoveDeadTiles(_rdbMap, superGen.AllNodesById);
+				CleanupTiles(superGen.AllNodesById);
 
 				watch.Stop();
 				LOG.Info($"Rebuilt region id '{uuid}', parent tree, and did filesystem cleanup in {watch.ElapsedMilliseconds} ms.");
@@ -367,6 +367,14 @@ namespace Anaximander {
 				.Contains(apiKey)
 				?? true;
 		}
+
+        private static void CleanupTiles(IEnumerable<string> nodes) {
+            if (!_rdbMap.CanAuthorizeCleanup) {
+                LOG.Warn("Tile cleanup withheld: the database snapshot or member coordinates are incomplete.");
+                return;
+            }
+            _tileWriter.RemoveDeadTiles(_rdbMap, nodes);
+        }
 
 		private static void UpdateRegionTile(Guid region_id) {
 			_updates.EnterReadLock();
@@ -438,6 +446,7 @@ namespace Anaximander {
 						var coordsList = coords.Split(',').Select(coord => int.Parse(coord)).ToArray();
 
 						_rdbMap.UpdateRegionLocation(region_id, coordsList[0], coordsList[1]);
+                        region = _rdbMap.GetRegionByUUID(region_id);
 
 						if (offlineTechnique == RegionErrorDisplayTechnique.IMAGE) {
 							LOG.Info($"Generating an offline-style imaged based region tile for {region_id} as the DB reports it as offline.");

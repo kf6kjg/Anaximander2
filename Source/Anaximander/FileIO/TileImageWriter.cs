@@ -138,6 +138,7 @@ namespace Anaximander {
 
 		// This really doesn't belong here, but where should it be?
 		public void RemoveDeadTiles(DataReader.RDBMap rdbMap, IEnumerable<string> superTiles) {
+            using var authoritative = rdbMap.AcquireCleanupLease();
 			LOG.Info("Checking for base region tiles that need to be removed.");
 
 			var files = Directory.EnumerateFiles(_tileFolder.FullName);

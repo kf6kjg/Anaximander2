@@ -23,3 +23,6 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 // Assembly attributes are generated from build properties by the SDK.
+
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("IntegrationTests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Rendering.Smoke")]

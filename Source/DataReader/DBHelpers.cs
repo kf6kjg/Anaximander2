@@ -1,4 +1,4 @@
-﻿// DBHelpers.cs
+// DBHelpers.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -24,53 +24,63 @@
 // THE SOFTWARE.
 using System;
 using System.Data;
-using System.Reflection;
-using log4net;
-using MySql.Data.MySqlClient;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using MySqlConnector;
 
 namespace DataReader {
-	public static class DBHelpers {
-		private static readonly ILog LOG = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
+    public static class DBHelpers {
+        internal static string Normalize(string connectionString) {
+            try {
+                var builder = new MySqlConnectionStringBuilder(connectionString);
+                if (!builder.ContainsKey("GuidFormat") && !builder.ContainsKey("OldGuids")) builder.GuidFormat = MySqlGuidFormat.Char36;
+                builder.PersistSecurityInfo = false;
+                return builder.ConnectionString;
+            }
+            catch (ArgumentException) { throw new DatabaseException("Invalid MySQL connection options; see database migration notes."); }
+        }
 
-		public static MySqlConnection GetConnection(string connection_string) {
-			try {
-				var conn = new MySqlConnection(connection_string);
-				conn.Open();
+        internal static async Task<MySqlConnection> OpenAsync(string connectionString, CancellationToken cancellationToken) {
+            var connection = new MySqlConnection(connectionString);
+            try { await connection.OpenAsync(cancellationToken).ConfigureAwait(false); return connection; }
+            catch (MySqlException error) { await connection.DisposeAsync(); throw Failure(error); }
+            catch { await connection.DisposeAsync(); throw; }
+        }
 
-				return conn;
-			}
-			catch (MySqlException e) {
-				throw new DatabaseException("MySQL server refused connection or is not running.", e);
-			}
-		}
+        internal static async Task<object> ScalarAsync(MySqlCommand command, CancellationToken cancellationToken) {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
+        }
 
-		public static IDataReader ExecuteReader(IDbCommand c) {
-			IDataReader reader = null;
-			bool errorSeen = false;
+        internal static DatabaseException Failure(MySqlException error) =>
+            new DatabaseException($"MySQL operation failed (code {error.Number}). Existing state is retained.");
 
-			try {
-				while (true) {
-					try {
-						reader = c.ExecuteReader();
-					}
-					catch (Exception) {
-						if (!errorSeen) {
-							errorSeen = true;
-							continue;
-						}
-						throw;
-					}
+        internal static MySqlCommand Command(MySqlConnection connection, string sql, int timeout) =>
+            new MySqlCommand(sql, connection) { CommandTimeout = timeout };
 
-					break;
-				}
-			}
-			catch (MySqlException e) {
-				LOG.Error($"MySQL query failed or the MySQL server was not available.\n{Environment.StackTrace}", e);
-			}
-
-			return reader;
-		}
-
-	}
+        internal static T? Optional<T>(IDataRecord record, string name) where T : struct {
+            var value = record[name];
+            if (value is DBNull) return null;
+            return (T)Convert.ChangeType(value, typeof(T), CultureInfo.InvariantCulture);
+        }
+        internal static T Required<T>(IDataRecord record, string name) where T : struct =>
+            Optional<T>(record, name) ?? throw new DatabaseException($"Required database field '{name}' is null.");
+        internal static string Text(IDataRecord record, string name) => record[name] is DBNull ? null : Convert.ToString(record[name], CultureInfo.InvariantCulture);
+        internal static Guid Id(IDataRecord record, string name) =>
+            record[name] is Guid value ? value : Guid.TryParse(Text(record, name), out var parsed) ? parsed
+            : throw new DatabaseException($"Invalid UUID field '{name}'.");
+        internal static float Single(IDataRecord record, string name) {
+            float value = (float)Finite(record,name);
+            if (!float.IsFinite(value)) throw new DatabaseException($"Out-of-range geometry field '{name}'.");
+            return value;
+        }
+        internal static double Finite(IDataRecord record, string name) {
+            double value = Required<double>(record, name);
+            if (!double.IsFinite(value)) throw new DatabaseException($"Non-finite database field '{name}'.");
+            return value;
+        }
+    }
 }
-

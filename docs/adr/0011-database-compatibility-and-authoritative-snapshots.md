@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; current queries/driver have not been ported or exercised
+- Implementation: Brief 05 implemented; MySqlConnector and disposable MySQL compatibility/failure checks executed
 - Supersedes: None; direct-read boundary in 0002 is retained
 - Superseded by: None
 
@@ -54,3 +54,22 @@ using separate core/region schemas rather than bypassing discovery with one tabl
 - Pending evidence: pinned Halcyon writer/schema revision, legacy binary fixtures,
   MySqlConnector option comparison, asymmetric terrain/rotated-child results and
   container-backed failure/cleanup tests. These checks have not run.
+
+### Implementation evidence recorded 2026-11-13 (brief 05)
+
+The [database port](../modernization/database-compatibility.md) uses cancellable
+MySqlConnector reads, complete staged map publication and an authoritative cleanup
+lease. All SQL remains read-only. Failed core/RDB/terrain/prim operations preserve
+published state/output and revoke cleanup; successful empty membership is distinct.
+Discovery/removal use estate_map.RegionID consistently and preserve offline estates.
+The concrete snapshot/index/lease choice refines this decision without superseding
+its accepted reasoning. Offline coordinate fallback and unknown-coordinate cleanup
+withholding are explicit. Root joins independently preserve filtered-root transforms.
+
+Exact [schema/writer provenance](../../tests/fixtures/database/provenance.json),
+legacy-library texture bytes, asymmetric terrain and two independently routed
+MySQL Testcontainers exercise the actual reader and a DB-backed Skia render.
+[Tests](../../Source/UnitTests/Database/DatabaseTests.cs) cover routing, membership,
+outages/reconnect, malformed/partial state, terrain/prim data and cancellation.
+No Halcyon working-tree change or simulator assembly was introduced. Full
+notification/process integration remains 07–08.

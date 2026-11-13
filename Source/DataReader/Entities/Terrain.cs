@@ -1,4 +1,4 @@
-﻿// RegionTerrainData.cs
+// RegionTerrainData.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -23,15 +23,15 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 using System;
+using System.Buffers.Binary;
 using System.Data;
 using System.IO;
-using System.Reflection;
-using log4net;
+using System.Threading;
+using System.Threading.Tasks;
+using MySqlConnector;
 
 namespace DataReader {
-	public class Terrain {
-		private static readonly ILog LOG = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
-
+    public class Terrain {
 		public Guid TerrainTexture1 { get; private set; }
 		public Guid TerrainTexture2 { get; private set; }
 		public Guid TerrainTexture3 { get; private set; }
@@ -53,120 +53,83 @@ namespace DataReader {
 		private readonly Guid _regionId;
 		private readonly string _rdbConnectionString;
 
-		internal Terrain(string rdbConnectionString, Guid regionId) {
-			_rdbConnectionString = rdbConnectionString;
-			_regionId = regionId;
-		}
+        internal Terrain(string connectionString, Guid regionId) { _rdbConnectionString = connectionString; _regionId = regionId; }
+        public bool Update() => UpdateAsync().GetAwaiter().GetResult();
+        public async Task<bool> UpdateAsync(CancellationToken cancellationToken = default, int timeoutSeconds = 30) {
+            var loaded = await LoadAsync(_rdbConnectionString, _regionId, cancellationToken, timeoutSeconds).ConfigureAwait(false);
+            if (loaded == null) return false;
+            TerrainTexture1 = loaded.TerrainTexture1;
+            TerrainTexture2 = loaded.TerrainTexture2;
+            TerrainTexture3 = loaded.TerrainTexture3;
+            TerrainTexture4 = loaded.TerrainTexture4;
+            ElevationNWLow = loaded.ElevationNWLow;
+            ElevationNWHigh = loaded.ElevationNWHigh;
+            ElevationNELow = loaded.ElevationNELow;
+            ElevationNEHigh = loaded.ElevationNEHigh;
+            ElevationSWLow = loaded.ElevationSWLow;
+            ElevationSWHigh = loaded.ElevationSWHigh;
+            ElevationSELow = loaded.ElevationSELow;
+            ElevationSEHigh = loaded.ElevationSEHigh;
+            WaterHeight = loaded.WaterHeight;
+            TerrainHeightMin = loaded.TerrainHeightMin;
+            Array.Copy(loaded._heightmap, _heightmap, _heightmap.Length);
+            return true;
+        }
 
-		public bool Update() {
-			using (var conn = DBHelpers.GetConnection(_rdbConnectionString)) {
-				if (conn == null) {
-					LOG.Warn($"Could not get connection to DB for region '{_regionId}'.");
-					return false;
-				}
-				using (var cmd = conn.CreateCommand()) {
-					cmd.CommandText = @"SELECT terrain_texture_1, terrain_texture_2, terrain_texture_3, terrain_texture_4, elevation_1_nw, elevation_2_nw, elevation_1_ne, elevation_2_ne, elevation_1_sw, elevation_2_sw, elevation_1_se, elevation_2_se, water_height, Heightfield
-						FROM regionsettings NATURAL JOIN terrain
-						WHERE RegionUUID = @region_id
-					";
-					cmd.Parameters.AddWithValue("region_id", _regionId.ToString());
-					cmd.Prepare();
-					IDataReader reader = null;
-					try {
-						reader = DBHelpers.ExecuteReader(cmd);
-					}
-					catch (Exception e) {
-						LOG.Warn($"Prims query DB reader threw an error when attempting to get prims for region '{_regionId}'.", e);
-					}
+        internal static async Task<Terrain> LoadAsync(string route, Guid id, CancellationToken cancellationToken, int timeout) {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
+            try {
+                await using var connection = await DBHelpers.OpenAsync(route, deadline.Token).ConfigureAwait(false);
+                const string sql = @"SELECT s.terrain_texture_1,s.terrain_texture_2,s.terrain_texture_3,s.terrain_texture_4,
+                    s.elevation_1_nw,s.elevation_2_nw,s.elevation_1_ne,s.elevation_2_ne,
+                    s.elevation_1_sw,s.elevation_2_sw,s.elevation_1_se,s.elevation_2_se,s.water_height,t.Heightfield
+                    FROM regionsettings s INNER JOIN terrain t ON t.RegionUUID=s.regionUUID
+                    WHERE s.regionUUID=@region_id ORDER BY t.Revision DESC LIMIT 1";
+                await using var command = DBHelpers.Command(connection, sql, timeout);
+                command.Parameters.AddWithValue("region_id", id.ToString("D"));
+                await using var reader = await command.ExecuteReaderAsync(deadline.Token).ConfigureAwait(false);
+                if (!await reader.ReadAsync(deadline.Token).ConfigureAwait(false)) return null;
+                var parsed = FromRecord(reader, id);
+                deadline.Token.ThrowIfCancellationRequested();
+                return parsed;
+            }
+            catch (MySqlException error) { throw DBHelpers.Failure(error); }
+        }
 
-					if (reader == null) {
-						LOG.Warn($"Terrain DB reader query returned nothing for region '{_regionId}'.");
-						return false;
-					}
+        internal static Terrain FromRecord(IDataRecord reader, Guid id) {
+            var terrain = new Terrain(null, id) {
+                TerrainTexture1 = DBHelpers.Id(reader, "terrain_texture_1"), TerrainTexture2 = DBHelpers.Id(reader, "terrain_texture_2"),
+                TerrainTexture3 = DBHelpers.Id(reader, "terrain_texture_3"), TerrainTexture4 = DBHelpers.Id(reader, "terrain_texture_4"),
+                ElevationNWLow = DBHelpers.Finite(reader, "elevation_1_nw"), ElevationNWHigh = DBHelpers.Finite(reader, "elevation_2_nw"),
+                ElevationNELow = DBHelpers.Finite(reader, "elevation_1_ne"), ElevationNEHigh = DBHelpers.Finite(reader, "elevation_2_ne"),
+                ElevationSWLow = DBHelpers.Finite(reader, "elevation_1_sw"), ElevationSWHigh = DBHelpers.Finite(reader, "elevation_2_sw"),
+                ElevationSELow = DBHelpers.Finite(reader, "elevation_1_se"), ElevationSEHigh = DBHelpers.Finite(reader, "elevation_2_se"),
+                WaterHeight = DBHelpers.Finite(reader, "water_height")
+            };
+            if (reader["Heightfield"] is not byte[] bytes) throw new DatabaseException("Missing terrain heightfield.");
+            terrain.ReadHeightfield(bytes);
+            return terrain;
+        }
+        internal void ReadHeightfield(ReadOnlySpan<byte> bytes) {
+            if (bytes.Length != 256 * 256 * sizeof(double)) throw new InvalidDataException("Terrain requires exactly 256x256 little-endian doubles.");
+            var staged = new double[256,256]; double minimum = double.PositiveInfinity;
+            for (int x = 0; x < 256; ++x)
+            for (int y = 0; y < 256; ++y) {
+                double height = BinaryPrimitives.ReadDoubleLittleEndian(bytes.Slice((x * 256 + y) * 8, 8));
+                if (!double.IsFinite(height)) throw new InvalidDataException("Non-finite terrain height.");
+                staged[x,y] = height; minimum = Math.Min(minimum, height);
+            }
+            Array.Copy(staged, _heightmap, staged.Length); TerrainHeightMin = minimum;
+        }
 
-					try {
-						reader.Read();
-
-						TerrainTexture1 = Guid.Parse(RDBMap.GetDBValue(reader, "terrain_texture_1"));
-						TerrainTexture2 = Guid.Parse(RDBMap.GetDBValue(reader, "terrain_texture_2"));
-						TerrainTexture3 = Guid.Parse(RDBMap.GetDBValue(reader, "terrain_texture_3"));
-						TerrainTexture4 = Guid.Parse(RDBMap.GetDBValue(reader, "terrain_texture_4"));
-
-						ElevationNWLow = RDBMap.GetDBValue<double>(reader, "elevation_1_nw");
-						ElevationNWHigh = RDBMap.GetDBValue<double>(reader, "elevation_2_nw");
-						ElevationNELow = RDBMap.GetDBValue<double>(reader, "elevation_1_ne");
-						ElevationNEHigh = RDBMap.GetDBValue<double>(reader, "elevation_2_ne");
-						ElevationSWLow = RDBMap.GetDBValue<double>(reader, "elevation_1_sw");
-						ElevationSWHigh = RDBMap.GetDBValue<double>(reader, "elevation_2_sw");
-						ElevationSELow = RDBMap.GetDBValue<double>(reader, "elevation_1_se");
-						ElevationSEHigh = RDBMap.GetDBValue<double>(reader, "elevation_2_se");
-
-						WaterHeight = RDBMap.GetDBValue<double>(reader, "water_height");
-
-						_heightmap.Initialize();
-
-						var minHeightFound = 510.0; // Max terrain height
-
-						var br = new BinaryReader(new MemoryStream((byte[])reader["Heightfield"]));
-						for (int x = 0; x < _heightmap.GetLength(0); x++) {
-							for (int y = 0; y < _heightmap.GetLength(1); y++) {
-								var height = br.ReadDouble();
-								_heightmap[x, y] = height;
-								if (height < minHeightFound) {
-									minHeightFound = height;
-								}
-							}
-						}
-
-						TerrainHeightMin = minHeightFound;
-					}
-					finally {
-						reader.Close();
-					}
-				}
-			}
-
-			return true;
-		}
-
-		/// <summary>
-		/// Gets the height at the specified location, blending the value depending on the proximity to the pixel center.
-		/// AKA: bilinear filtering.
-		/// </summary>
-		/// <returns>The height in meters.</returns>
-		/// <param name="x">The x coordinate.</param>
-		/// <param name="y">The y coordinate.</param>
-		public double GetBlendedHeight(double x, double y) {
-			int x_0 = (int)x, y_0 = (int)y;
-			int x_1 = x_0 + 1, y_1 = y_0 + 1;
-
-			var x_ratio = x - x_0; // The fractional part gives the 0-1 ratio needed.
-			var y_ratio = y - y_0;
-
-			// Unit square interpretation of bilinear filtering.
-			if (x_0 < _heightmap.GetLength(0) - 1 && y_0 < _heightmap.GetLength(1) - 1) {
-				return
-					_heightmap[x_0, y_0] * (1 - x_ratio) * (1 - y_ratio) +
-					_heightmap[x_1, y_0] * x_ratio * (1 - y_ratio) +
-					_heightmap[x_0, y_1] * (1 - x_ratio) * y_ratio +
-					_heightmap[x_1, y_1] * x_ratio * y_ratio;
-			}
-
-			if (x_0 < _heightmap.GetLength(0) - 1) {
-				return
-					_heightmap[x_0, y_0] * (1 - x_ratio) * (1 - y_ratio) +
-					_heightmap[x_1, y_0] * x_ratio * (1 - y_ratio);
-			}
-
-			if (y_0 < _heightmap.GetLength(1) - 1) {
-				return
-					_heightmap[x_0, y_0] * (1 - x_ratio) * (1 - y_ratio) +
-					_heightmap[x_0, y_1] * (1 - x_ratio) * y_ratio;
-			}
-
-			return
-				_heightmap[x_0, y_0];
-		}
-	}
+        public double GetBlendedHeight(double x, double y) {
+            if (!double.IsFinite(x) || !double.IsFinite(y) || x < 0 || y < 0 || x > 255 || y > 255)
+                throw new ArgumentOutOfRangeException(nameof(x), "Terrain coordinates must be finite and in [0,255].");
+            int x0 = (int)x, y0 = (int)y, x1 = Math.Min(x0 + 1, 255), y1 = Math.Min(y0 + 1, 255);
+            double dx = x - x0, dy = y - y0;
+            return _heightmap[x0,y0] * (1-dx)*(1-dy) + _heightmap[x1,y0] * dx*(1-dy)
+                + _heightmap[x0,y1] * (1-dx)*dy + _heightmap[x1,y1] * dx*dy;
+        }
+    }
 }
-

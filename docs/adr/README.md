@@ -29,7 +29,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0008 | [Modern .NET toolchain and projects](0008-modern-dotnet-toolchain-and-projects.md) | Accepted | Modernization; partial — six SDK projects wired; final leaf-port/build/publish checkpoint pending |
 | 0009 | [Verified Halcyon library snapshots](0009-verified-halcyon-library-snapshots.md) | Accepted | Modernization; bridge and independent Linux smoke verified; production references and Linux rendering wired/tested |
 | 0010 | [Task-based assets and Skia rendering](0010-task-based-assets-and-skia-rendering.md) | Accepted | Modernization; Linux rendering, asset deadlines, atomic output and native workload tested |
-| 0011 | [Database compatibility and authoritative snapshots](0011-database-compatibility-and-authoritative-snapshots.md) | Accepted | Modernization; unimplemented |
+| 0011 | [Database compatibility and authoritative snapshots](0011-database-compatibility-and-authoritative-snapshots.md) | Accepted | MySqlConnector, staged snapshots/cleanup leases and two-server MySQL checks implemented |
 | 0012 | [Kestrel contract and bounded updates](0012-kestrel-http-contract-and-bounded-updates.md) | Accepted | Modernization; unimplemented |
 | 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Partial — render cancellation/draining wired; configuration/host/refresh ports pending |
 | 0014 | [Reproducible source builds and distribution](0014-reproducible-source-builds-and-distribution.md) | Accepted | Modernization; unimplemented |

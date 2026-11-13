@@ -1,0 +1,5 @@
+using System; using System.IO; using OpenMetaverse;
+var entry = new Primitive.TextureEntry(new UUID("11111111-2222-3333-4444-555555555555"));
+entry.DefaultTexture.RGBA = new Color4(0.25f,0.5f,0.75f,1f);
+var face = entry.CreateFace(2); face.TextureID = new UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"); face.RGBA = new Color4(1f,0f,0f,0.5f);
+File.WriteAllBytes(args[0], entry.GetBytes()); Console.WriteLine("Wrote legacy texture-entry fixture.");
