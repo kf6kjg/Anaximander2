@@ -19,3 +19,5 @@ At this time, only the following operating systems are being supported and teste
 * Ubuntu Linux 16.04 and newer
 
 Open source contributions are very welcome - especially as regards testing and correcting for other operating systems.
+
+Architecture and modernization decisions are recorded in [docs/adr](docs/adr/README.md).

@@ -1,0 +1,48 @@
+# 0003. Render terrain and oriented prim bounds
+
+- Status: Accepted
+- Date: 2026-11-13
+- Recorded: 2026-11-13
+- Kind: Retrospective
+- Historical evidence: `6da8c14`, 2017-01-01; `eba8bdb`, 2017-05-21 (author dates)
+- Responsible brief: 00; geometry characterization/port in 01/04
+- Implementation: Source observed at `cb1b245`; no rendered baseline captured
+- Supersedes: None
+- Superseded by: None
+
+## Context
+
+The cartographer renders terrain and structures from persisted data. The current
+renderer is an oriented bounding box (OBB) approximation, not a full viewer scene
+renderer. The prim-rendering commit says it derives from the author's Halcyon
+patch, but does not explain why OBB was preferred to other rendering algorithms.
+
+## Decision
+
+Record the existing approach: blend terrain colors from terrain texture averages,
+elevation settings and water, then draw sorted faces of rotated prim bounds using
+texture-entry color/alpha and texture averages. Root/child world transforms,
+size/altitude/flag/PCode filters and adjacent-region prims affect the picture.
+
+`TileGenerator` selects OBB rendering, with a flat renderer for ocean/constant
+tiles; unknown configured renderers currently fall back to OBB. The default OBB
+selection was explicitly added in `eba8bdb`. GDI+ Bitmap/Graphics and DirectBitmap
+are the current backend, not a requirement to retain GDI+ during the port.
+
+## Consequences
+
+The result approximates visible shapes and texture color rather than rendering
+full meshes or surface detail. This is an assessment of the algorithm. Geometry,
+orientation, alpha and filters must be characterized before replacing its image
+backend. A package/compiler port alone cannot prove visual compatibility; no
+pixel comparison was run here. Historical alternatives and their rejection are unknown.
+
+## Evidence
+
+- [OBB renderer](../../Source/Anaximander/Renderers/OBBRenderer/OBBRenderer.cs),
+  [tile generator](../../Source/Anaximander/Renderers/TileGenerator.cs),
+  [prim transforms](../../Source/DataReader/Entities/Prim.cs),
+  [adjacent prim reads](../../Source/DataReader/Entities/Region.cs), at `cb1b245`.
+- `git show 6da8c14` (2017-01-01), historical path
+  `Source/Anaximander/PrimDrawing/PrimColoredOBBRenderer.cs`;
+  `git show eba8bdb` (2017-05-21), renderer selection/default and sample change.
