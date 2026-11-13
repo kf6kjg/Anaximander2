@@ -67,3 +67,13 @@ and are excluded from claims about committed behavior.
   and downloads; `5ed856a` (2014-08-18) adds zoom composition and `88901f1`
   (2014-08-24) changes the default to eight levels. Original reasons for these
   individual conventions remain unknown.
+
+### Additional author evidence recorded 2026-11-13
+
+After inspecting the predecessor, the author explained the move to Anax-owned
+base rendering: better tiles than region servers could produce, theming, fast
+execution and no requirement for the region to be online. This is first-person
+retrospective testimony supplied during brief 00. It provides rationale for the
+change from downloaded region images to independent rendering. It does not claim
+an original decision date, measured performance, or a separate reason for choosing
+C# over D; the earlier statement about missing commit evidence remains true.

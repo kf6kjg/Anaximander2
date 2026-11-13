@@ -51,3 +51,13 @@ can be claimed. New protections and MySqlConnector belong to brief 05.
 - `git show b19449b` includes the early reader and a message about per-RDB batching;
   it does not establish a motive for direct SQL itself.
 - `git show b268743` (2019-01-27), message and diff: same-host mappings are optional.
+
+### Additional author evidence recorded 2026-11-13
+
+The author explained during brief 00 that Anax could render better tiles than
+the region servers, support theming, run quickly and avoid requiring the region
+to be online. This supplies the previously missing motivation for taking over
+base-tile rendering and reading persisted data. It is retrospective first-person
+testimony from this session, not a contemporaneous commit or a measured benchmark.
+It does not establish the reason for each SQL/schema detail or prove offline
+coverage for every state in the current implementation.

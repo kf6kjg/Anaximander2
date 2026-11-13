@@ -46,3 +46,12 @@ pixel comparison was run here. Historical alternatives and their rejection are u
 - `git show 6da8c14` (2017-01-01), historical path
   `Source/Anaximander/PrimDrawing/PrimColoredOBBRenderer.cs`;
   `git show eba8bdb` (2017-05-21), renderer selection/default and sample change.
+
+### Additional author evidence recorded 2026-11-13
+
+The author recalled that producing better tiles than the region servers, enabling
+theming, rendering quickly and working without an online region motivated doing
+the rendering in Anax. This explains the application-owned base renderer. It does
+not establish why OBB specifically was selected, nor prove that all theming or
+offline behavior has been characterized in this checkout. Source-derived unknowns
+above remain scoped to those narrower algorithm choices.
