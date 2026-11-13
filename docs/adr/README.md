@@ -27,14 +27,15 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0006 | [HTTP rules and change notifications](0006-http-rules-and-change-notifications.md) | Accepted | Retrospective; 2016-08-22 onward |
 | 0007 | [Predecessor cartographer lineage](0007-predecessor-cartographer-lineage.md) | Accepted | Retrospective; predecessor evidence from 2014 |
 | 0008 | [Modern .NET toolchain and projects](0008-modern-dotnet-toolchain-and-projects.md) | Accepted | Modernization; partial — six SDK projects wired; final leaf-port/build/publish checkpoint pending |
-| 0009 | [Verified Halcyon library snapshots](0009-verified-halcyon-library-snapshots.md) | Accepted | Modernization; bridge and independent Linux smoke verified; production SDK references wired; API port pending |
-| 0010 | [Task-based assets and Skia rendering](0010-task-based-assets-and-skia-rendering.md) | Accepted | Modernization; unimplemented |
+| 0009 | [Verified Halcyon library snapshots](0009-verified-halcyon-library-snapshots.md) | Accepted | Modernization; bridge and independent Linux smoke verified; production references and Linux rendering wired/tested |
+| 0010 | [Task-based assets and Skia rendering](0010-task-based-assets-and-skia-rendering.md) | Accepted | Modernization; Linux rendering, asset deadlines, atomic output and native workload tested |
 | 0011 | [Database compatibility and authoritative snapshots](0011-database-compatibility-and-authoritative-snapshots.md) | Accepted | Modernization; unimplemented |
 | 0012 | [Kestrel contract and bounded updates](0012-kestrel-http-contract-and-bounded-updates.md) | Accepted | Modernization; unimplemented |
-| 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Modernization; unimplemented |
+| 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Partial — render cancellation/draining wired; configuration/host/refresh ports pending |
 | 0014 | [Reproducible source builds and distribution](0014-reproducible-source-builds-and-distribution.md) | Accepted | Modernization; unimplemented |
-| 0015 | [Evaluate lossless raw-cache migration](0015-lossless-raw-cache-migration.md) | Proposed | Imaging format/compatibility evaluation |
+| 0015 | [Evaluate lossless raw-cache migration](0015-lossless-raw-cache-migration.md) | Superseded by 0017 | Evaluation concluded; versioned PNG selected |
 | 0016 | [Evaluate telemetry retention or retirement](0016-telemetry-retention-or-retirement.md) | Proposed | SDK projects compile/publish; diagnostics/lifecycle evaluation pending |
+| 0017 | [Bound decoded colors and version PNG zoom caches](0017-skia-ownership-and-png-zoom-caches.md) | Accepted | Brief 04; scoped TIFF supersession, ownership and lossless partial-update checks |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

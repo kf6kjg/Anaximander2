@@ -1,4 +1,4 @@
-﻿// OceanTileGenerator.cs
+// OceanTileGenerator.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -25,11 +25,13 @@
 
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
+using SkiaSharp;
+using System.Threading;
+using System.Threading.Tasks;
 using Nini.Config;
 
 namespace Anaximander {
-	public class TileGenerator {
+	public class TileGenerator : IDisposable {
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
 		private readonly int _pixelSize;
@@ -38,20 +40,24 @@ namespace Anaximander {
 
 		private readonly FlatTileRenderer _flatRenderer;
 
-		private static Bitmap _oceanOverlay;
+		private SKBitmap _oceanOverlay;
+		private readonly TimeSpan _renderTimeout;
 
-		public TileGenerator(IConfigSource config) {
+		public TileGenerator(IConfigSource config, TextureCache textures) {
 			var tileInfo = config.Configs["MapTileInfo"];
+			_renderTimeout = TimeSpan.FromSeconds(tileInfo?.GetInt("RenderTimeoutSeconds", 120) ?? 120);
+			if (_renderTimeout <= TimeSpan.Zero || _renderTimeout.TotalMilliseconds > uint.MaxValue - 1)
+				throw new ArgumentOutOfRangeException("RenderTimeoutSeconds");
 			_pixelSize = tileInfo?.GetInt("PixelScale", Constants.PixelScale) ?? Constants.PixelScale;
 			var rendererName = tileInfo?.GetString("RenderTechnique", Constants.RenderTechnique) ?? Constants.RenderTechnique;
 
 			switch (rendererName.ToLowerInvariant()) {
 				case "obbrenderer":
-					_regionRenderer = new OBBRenderer(config);
+					_regionRenderer = new OBBRenderer(config, textures);
 					break;
 				default:
 					LOG.Error($"Unknown renderer '{rendererName}', defaulting to 'OBBRenderer'.");
-					_regionRenderer = new OBBRenderer(config);
+					_regionRenderer = new OBBRenderer(config, textures);
 					break;
 			}
 
@@ -63,14 +69,8 @@ namespace Anaximander {
 
 			if (!string.IsNullOrWhiteSpace(oceanOverlayPath)) {
 				try {
-					var overlay = new Bitmap(Image.FromFile(oceanOverlayPath));
-
-					_oceanOverlay = new Bitmap(pixelScale, pixelScale);
-
-					using (var gfx = Graphics.FromImage(_oceanOverlay)) {
-						gfx.CompositingMode = CompositingMode.SourceCopy;
-						gfx.DrawImage(overlay, 0, 0, pixelScale, pixelScale);
-					}
+					using var overlay = Imaging.Decode(oceanOverlayPath);
+					_oceanOverlay = Imaging.Resize(overlay, pixelScale, pixelScale);
 				}
 				catch (Exception e) {
 					LOG.Warn($"Error loading ocean overlay file '{oceanOverlayPath}', skipping.", e);
@@ -80,17 +80,21 @@ namespace Anaximander {
 
 		public DirectBitmap GenerateOceanTile() {
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
-			_flatRenderer.RenderToBitmap(bitmap, _oceanOverlay);
-			return bitmap;
+			try { _flatRenderer.RenderToBitmap(bitmap, _oceanOverlay); return bitmap; }
+			catch { bitmap.Dispose(); throw; }
 		}
 
 		public DirectBitmap GenerateConstantColorTile(Color color) {
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
-			FlatTileRenderer.RenderToBitmap(color, bitmap);
-			return bitmap;
+			try { FlatTileRenderer.RenderToBitmap(color, bitmap); return bitmap; }
+			catch { bitmap.Dispose(); throw; }
 		}
 
-		public DirectBitmap RenderRegionTile(DataReader.Region region) {
+		public async Task<DirectBitmap> RenderRegionTileAsync(DataReader.Region region, CancellationToken cancellationToken = default) {
+			using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			deadline.CancelAfter(_renderTimeout);
+			var ct = deadline.Token;
+			ct.ThrowIfCancellationRequested();
 			var watch = System.Diagnostics.Stopwatch.StartNew();
 
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
@@ -100,12 +104,18 @@ namespace Anaximander {
 			// Draw the terrain.
 			LOG.Debug($"Rendering region {region.Id}");
 			watch.Restart();
-			_regionRenderer.RenderTileFrom(region, bitmap);
+			try {
+				await _regionRenderer.RenderTileFromAsync(region, bitmap, ct).ConfigureAwait(false);
+				ct.ThrowIfCancellationRequested();
+			}
+			catch { bitmap.Dispose(); throw; }
 			watch.Stop();
 			LOG.Info($"Completed render for {region.Id} in " + (watch.ElapsedMilliseconds) + " ms");
 
 			return bitmap;
 		}
+		public void Dispose() { _oceanOverlay?.Dispose(); _oceanOverlay = null; }
+
 	}
 }
 

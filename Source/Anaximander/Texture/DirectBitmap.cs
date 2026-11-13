@@ -1,4 +1,4 @@
-﻿// DirectBitmap.cs
+// DirectBitmap.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -24,41 +24,24 @@
 // THE SOFTWARE.
 
 using System;
-using System.Drawing;
-using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
+using SkiaSharp;
 
 namespace Anaximander {
-	/// <summary>
-	/// A very fast, but special purpose, tool for doing lots of drawing operations.
-	/// </summary>
-	public class DirectBitmap : IDisposable {
-		public Bitmap Bitmap { get; private set; }
-
-		public Int32[] Bits { get; private set; }
-
+	/// <summary>Owns a Skia BGRA premultiplied pixel buffer. No pinned managed memory.</summary>
+	public sealed class DirectBitmap : IDisposable {
+		public SKBitmap Bitmap { get; }
+		public int Width => Bitmap.Width;
+		public int Height => Bitmap.Height;
 		public bool Disposed { get; private set; }
-
-		public int Height { get; private set; }
-
-		public int Width { get; private set; }
-
-		protected GCHandle BitsHandle { get; private set; }
-
 		public DirectBitmap(int width, int height) {
-			Width = width;
-			Height = height;
-			Bits = new int[width * height];
-			BitsHandle = GCHandle.Alloc(Bits, GCHandleType.Pinned);
-			Bitmap = new Bitmap(width, height, width * 4, PixelFormat.Format32bppPArgb, BitsHandle.AddrOfPinnedObject());
+			if (width < 1 || height < 1) throw new ArgumentOutOfRangeException(nameof(width));
+			Bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
+			Bitmap.Erase(SKColors.Transparent);
 		}
-
 		public void Dispose() {
-			if (Disposed)
-				return;
+			if (Disposed) return;
 			Disposed = true;
 			Bitmap.Dispose();
-			BitsHandle.Free();
 		}
 	}
 }

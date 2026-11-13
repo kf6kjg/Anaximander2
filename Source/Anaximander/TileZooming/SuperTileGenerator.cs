@@ -1,4 +1,4 @@
-﻿// SuperTileGenerator.cs
+// SuperTileGenerator.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -29,9 +29,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Drawing;
+using System.IO;
+using System.Threading;
+using SkiaSharp;
 
 namespace Anaximander {
-	public class SuperTileGenerator {
+	public class SuperTileGenerator : IDisposable {
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
 		private readonly int _tilePixelSize;
@@ -48,6 +51,7 @@ namespace Anaximander {
 		private readonly Color _oceanColor;
 
 		private readonly bool _serverMode;
+		private bool _rebuildAll;
 
 		public SuperTileGenerator(IConfigSource config, RDBMap rdbmap) {
 			var tileInfo = config.Configs["MapTileInfo"];
@@ -72,14 +76,31 @@ namespace Anaximander {
 		}
 
 		public void PreloadTileTrees(IEnumerable<Guid> region_ids) {
-			_rootNodeIds.Clear();
+			_rebuildAll = false;
+			BuildTrees(region_ids);
+			if (!_serverMode) return;
+			foreach (var node in _allNodesById.Values.Where(n => n.Zoom > 1)) {
+				bool valid;
+				try { using var cached = _imageWriter.LoadRawTile(node.X, node.Y, node.Zoom); valid = cached != null; }
+				catch (Exception error) when (error is IOException or InvalidDataException) { LOG.Warn($"Raw cache for {node.Id} cannot be reused; rebuilding zoom trees.", error); valid = false; }
+				if (!valid) {
+					_rebuildAll = true;
+					BuildTrees(_rdbMap.GetRegionUUIDs());
+					break;
+				}
+			}
+		}
+
+		private void BuildTrees(IEnumerable<Guid> region_ids) {
+			foreach (var node in _allNodesById.Values) node.Dispose();
 			_allNodesById.Clear();
+			_rootNodeIds.Clear();
 
 			LOG.Debug($"Preparing tree: loading bottom layer of {region_ids?.Count()} tiles...");
 			// Preload the base layer as given.
 			foreach (var region_id in region_ids) {
 				var region = _rdbMap.GetRegionByUUID(region_id);
-				if (!region.HasKnownCoordinates()) {
+				if (region == null || !region.HasKnownCoordinates()) {
 					continue; // Skip over the regions that have no known location.
 				}
 
@@ -171,112 +192,117 @@ namespace Anaximander {
 			LOG.Debug($"Preparing tree complete.");
 		}
 
-		public void GeneratePreloadedTree() {
-			// Build the tile images using a post-order depth-first algorithm on the above trees.
-			// Turns out this is not a trivial problem to solve.  Many thanks to Dave Remy: http://blogs.msdn.com/b/daveremy/archive/2010/03/16/non-recursive-post-order-depth-first-traversal.aspx
-			var count = 0;
-			foreach (var node_id in _rootNodeIds) {
-				var ids_to_visit = new Stack<string>();
-				var visited_ancestor_ids = new Stack<string>();
-				ids_to_visit.Push(node_id);
+		public void GeneratePreloadedTree(CancellationToken cancellationToken = default) {
+			try {
+				// Build the tile images using a post-order depth-first algorithm on the above trees.
+				// Turns out this is not a trivial problem to solve.  Many thanks to Dave Remy: http://blogs.msdn.com/b/daveremy/archive/2010/03/16/non-recursive-post-order-depth-first-traversal.aspx
+				var count = 0;
+				foreach (var node_id in _rootNodeIds) {
+					var ids_to_visit = new Stack<string>();
+					var visited_ancestor_ids = new Stack<string>();
+					ids_to_visit.Push(node_id);
 
-				LOG.Debug($"Drawing tree: processing root node {++count} of {_rootNodeIds.Count}...");
+					LOG.Debug($"Drawing tree: processing root node {++count} of {_rootNodeIds.Count}...");
 
-				var children = 0;
-				while (ids_to_visit.Count > 0) {
-					LOG.Debug($"Drawing tree: processing (grand)child node {++children} of {ids_to_visit.Count} and appending any further children to this list...");
+					var children = 0;
+					while (ids_to_visit.Count > 0) {
+						cancellationToken.ThrowIfCancellationRequested();
+						LOG.Debug($"Drawing tree: processing (grand)child node {++children} of {ids_to_visit.Count} and appending any further children to this list...");
 
-					var branch_id = ids_to_visit.Peek();
-					var branch = _allNodesById[branch_id];
+						var branch_id = ids_to_visit.Peek();
+						var branch = _allNodesById[branch_id];
 
-					if (branch.ChildNodeIds.Any()) {
-						if (visited_ancestor_ids.Count == 0 || visited_ancestor_ids.Peek() != branch_id) {
-							visited_ancestor_ids.Push(branch_id);
+						if (branch.ChildNodeCount > 0) {
+							if (visited_ancestor_ids.Count == 0 || visited_ancestor_ids.Peek() != branch_id) {
+								visited_ancestor_ids.Push(branch_id);
 
-							// Append the child list, but in reverse.
-							var index = branch.ChildNodeCount;
-							while (--index >= 0) {
-								ids_to_visit.Push(branch.ChildNodeIds[index]);
+								// Append the child list, but in reverse.
+								var index = branch.ChildNodeCount;
+								while (--index >= 0) {
+									ids_to_visit.Push(branch.ChildNodeIds[index]);
+								}
+
+								continue;
 							}
 
-							continue;
+							visited_ancestor_ids.Pop();
 						}
 
-						visited_ancestor_ids.Pop();
-					}
+						if (branch.Zoom == 1) {
+							// Zoom 1 is the definition of a leaf.
+							using var image = _imageWriter.LoadTile(branch.X, branch.Y, branch.Zoom);
 
-					if (branch.Zoom == 1) {
-						// Zoom 1 is the definition of a leaf.
-						var image = _imageWriter.LoadTile(branch.X, branch.Y, branch.Zoom);
-
-						if (image != null) {
+							// Missing/corrupt base tiles abort this branch; retain its last public parent.
 							branch.CreateImage(_tilePixelSize, _tilePixelSize, image);
 						}
-						else {
-							// We couldn't find or load the image for the region! Just fill with ocean as this meant DB trouble or something else that caused a failure to render.
-							branch.CreateImage(_tilePixelSize, _tilePixelSize, _oceanColor);
-						}
-					}
 
-					// Ah, you are ready for reduction, export, and compiling into your parent then!
+						// Ah, you are ready for reduction, export, and compiling into your parent then!
 
-					// But if you are a leaf (region tile) then we'll let you slide...
-					else { //if (branch.Zoom > 1) {
-						// Save off fullres uncompressed bitmaps of the super tile for helping with future partial updates.
-						if (_serverMode) {
-							_imageWriter.WriteRawTile(branch.X, branch.Y, branch.Zoom, branch.Image);
-						}
-
-						// Scale down to _tilePixelSize
-						branch.CreateImage(_tilePixelSize, _tilePixelSize, branch.Image);
-
-						// Save to disk.
-						_imageWriter.WriteTile(branch.X, branch.Y, branch.Zoom, Guid.Empty, branch.Image);
-					}
-
-					// Compile into parent tile.  Unless we are at the root of this tree!
-					if (!string.IsNullOrWhiteSpace(branch.ParentNodeId) && branch.Image != null) {
-						var parent = _allNodesById[branch.ParentNodeId];
-
-						if (parent.Image == null) {
-							// if this is server mode, attempt to load from disk and update it instead of just wiping out all the data during partial updates.
-							var image = _serverMode ? _imageWriter.LoadRawTile(parent.X, parent.Y, parent.Zoom) : null;
-
-							if (image != null) {
-								parent.CreateImage(_tilePixelSize * 2, _tilePixelSize * 2, image); // In theory there won't be any scaling - unless the resolution was changed between runs.
+						// But if you are a leaf (region tile) then we'll let you slide...
+						else { //if (branch.Zoom > 1) {
+						  // Save off fullres uncompressed bitmaps of the super tile for helping with future partial updates.
+							if (_serverMode) {
+								_imageWriter.WriteRawTile(branch.X, branch.Y, branch.Zoom, branch.Image, cancellationToken);
 							}
-							else {
-								// Just fill with ocean.
-								parent.CreateImage(_tilePixelSize * 2, _tilePixelSize * 2, _oceanColor);
+
+							// Scale down to _tilePixelSize
+							branch.CreateImage(_tilePixelSize, _tilePixelSize, branch.Image);
+
+							// Save to disk.
+							_imageWriter.WriteTile(branch.X, branch.Y, branch.Zoom, Guid.Empty, branch.Image, cancellationToken);
+						}
+
+						// Compile into parent tile.  Unless we are at the root of this tree!
+						if (!string.IsNullOrWhiteSpace(branch.ParentNodeId) && branch.Image != null) {
+							var parent = _allNodesById[branch.ParentNodeId];
+
+							if (parent.Image == null) {
+								// if this is server mode, attempt to load from disk and update it instead of just wiping out all the data during partial updates.
+								using var image = _serverMode && !_rebuildAll ? _imageWriter.LoadRawTile(parent.X, parent.Y, parent.Zoom) : null;
+
+								if (image != null) {
+									parent.CreateImage(_tilePixelSize * 2, _tilePixelSize * 2, image); // In theory there won't be any scaling - unless the resolution was changed between runs.
+								}
+								else {
+									if (_serverMode && !_rebuildAll)
+										throw new InvalidDataException($"Raw cache disappeared during partial update: {parent.Id}. Retry to rebuild all zoom trees.");
+									// Full rebuilds visit every known child; empty grid quadrants remain ocean.
+									parent.CreateImage(_tilePixelSize * 2, _tilePixelSize * 2, _oceanColor);
+								}
 							}
+
+							var offset_x = Math.Abs(((branch.X - parent.X) * _tilePixelSize) >> (branch.Zoom - 1));
+							var offset_y = _tilePixelSize - Math.Abs(((branch.Y - parent.Y) * _tilePixelSize) >> (branch.Zoom - 1)); // Y coordinates are reversed between images (+Y is down) and grid maps (+Y is up).
+
+							// Composite the branch image onto the parent image at the offset position.
+							Imaging.Composite(parent.Image, branch.Image,
+								new SKRect(offset_x, offset_y, offset_x + _tilePixelSize, offset_y + _tilePixelSize));
 						}
 
-						var offset_x = Math.Abs(((branch.X - parent.X) * _tilePixelSize) >> (branch.Zoom - 1));
-						var offset_y = _tilePixelSize - Math.Abs(((branch.Y - parent.Y) * _tilePixelSize) >> (branch.Zoom - 1)); // Y coordinates are reversed between images (+Y is down) and grid maps (+Y is up).
+						// Remove from memory.
+						branch.DisposeImage();
 
-						// Composite the branch image onto the parent image at the offset position.
-						using (var g = Graphics.FromImage(parent.Image)) {
-							g.DrawImage(branch.Image, offset_x, offset_y, _tilePixelSize, _tilePixelSize);
-						}
+						// Done.
+						ids_to_visit.Pop();
 					}
-
-					// Remove from memory.
-					branch.DisposeImage();
-
-					// Done.
-					ids_to_visit.Pop();
 				}
+
+
+				LOG.Debug($"Drawing tree: cleanup...");
+
+				// All trees have been compiled, no need to keep this data in memory!
+				_rootNodeIds.Clear();
+
+				LOG.Debug($"Drawing tree complete.");
 			}
+			finally { Dispose(); }
 
-
-			LOG.Debug($"Drawing tree: cleanup...");
-
-			// All trees have been compiled, no need to keep this data in memory!
-			_rootNodeIds.Clear();
-			_allNodesById.Clear();
-
-			LOG.Debug($"Drawing tree complete.");
 		}
+		public void Dispose() {
+			foreach (var node in _allNodesById.Values) node.Dispose();
+			_allNodesById.Clear(); _rootNodeIds.Clear();
+		}
+
 	}
 }
 

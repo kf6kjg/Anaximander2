@@ -14,6 +14,12 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../RestApi/RestApi.csproj" />
+    <ProjectReference Include="../Anaximander/Anaximander.csproj" />
     <ProjectReference Include="../DataReader/DataReader.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="../../tests/fixtures/baseline/**/*" Link="fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="../../eng/HalcyonLibraries.props" />
+  <Import Project="../../eng/HalcyonLibraries.targets" />
 </Project>

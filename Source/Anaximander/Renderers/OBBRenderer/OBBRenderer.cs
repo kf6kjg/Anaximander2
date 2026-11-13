@@ -26,7 +26,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
+using SkiaSharp;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Linq;
 using DataReader;
 using Nini.Config;
@@ -42,11 +44,14 @@ namespace Anaximander {
 
 		public struct DrawStruct {
 			public float SortOrder;
-			public SolidBrush Brush;
+			public Color Color;
 			public Point[] Vertices;
 		}
 
-		public OBBRenderer(IConfigSource config) {
+		private readonly TextureCache _textures;
+
+		public OBBRenderer(IConfigSource config, TextureCache textures) {
+			_textures = textures;
 			var tileInfo = config.Configs["MapTileInfo"];
 
 			_waterColor = Color.FromArgb(
@@ -64,114 +69,52 @@ namespace Anaximander {
 
 			var pixelScale = tileInfo?.GetInt("PixelScale", Constants.PixelScale) ?? Constants.PixelScale;
 
-			DirectBitmap waterOverlay;
-
 			if (!string.IsNullOrWhiteSpace(waterOverlayPath)) {
 				try {
-					var overlay = new Bitmap(Image.FromFile(waterOverlayPath));
-
-					waterOverlay = new DirectBitmap(pixelScale, pixelScale);
-					using (var gfx = Graphics.FromImage(waterOverlay.Bitmap)) {
-						gfx.CompositingMode = CompositingMode.SourceCopy;
-						gfx.DrawImage(overlay, 0, 0, pixelScale, pixelScale);
-					}
+					using var overlay = Imaging.Decode(waterOverlayPath);
+					using var scaled = Imaging.Resize(overlay, pixelScale, pixelScale);
+					_waterOverlay = new Color[pixelScale, pixelScale];
+					for (int y = 0; y < pixelScale; ++y)
+						for (int x = 0; x < pixelScale; ++x) {
+							var c = scaled.GetPixel(x, y);
+							_waterOverlay[x, y] = Color.FromArgb(c.Alpha,
+								c.Red * c.Alpha / 255, c.Green * c.Alpha / 255, c.Blue * c.Alpha / 255);
+						}
 				}
 				catch (Exception e) {
-					LOG.Warn($"Error loading water overlay file '{waterOverlayPath}', skipping.", e);
-					waterOverlay = null;
-				}
-
-				if (waterOverlay != null) {
-					_waterOverlay = new Color[waterOverlay.Bitmap.Width, waterOverlay.Bitmap.Height];
-
-					// Convert to premultiplied alpha
-					for (int y = 0; y < waterOverlay.Bitmap.Height; y++) {
-						for (int x = 0; x < waterOverlay.Bitmap.Width; x++) {
-							var c = waterOverlay.Bitmap.GetPixel(x, y);
-
-							var r = c.R * c.A / 255;
-							var g = c.G * c.A / 255;
-							var b = c.B * c.A / 255;
-
-							var result = Color.FromArgb(c.A, r, g, b);
-
-							_waterOverlay[x, y] = result;
-						}
-					}
+					LOG.Warn($"Error loading water overlay '{waterOverlayPath}', skipping.", e);
 				}
 			}
 		}
 
-		public DirectBitmap RenderTileFrom(DataReader.Region region, DirectBitmap bitmap) {
-			var watch = System.Diagnostics.Stopwatch.StartNew();
+		public async Task<DirectBitmap> RenderTileFromAsync(Region region, DirectBitmap bitmap, CancellationToken cancellationToken = default) {
+			cancellationToken.ThrowIfCancellationRequested();
+			var terrain = region.GetTerrain() ?? throw new InvalidOperationException($"Terrain read failed for {region.Id}.");
+			cancellationToken.ThrowIfCancellationRequested();
+			var prims = region.GetPrims() ?? throw new InvalidOperationException($"Prim read failed for {region.Id}.");
+			cancellationToken.ThrowIfCancellationRequested();
+			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken).ConfigureAwait(false);
+		}
 
-			// Draw the terrain.
-			LOG.Debug($"Rendering Maptile Terrain (Textured) for region {region.Id} named '{region.Name}'");
-			watch.Restart();
-			var terrain = TerrainToBitmap(region, bitmap);
-			watch.Stop();
-			LOG.Info($"Completed terrain for region {region.Id} named '{region.Name}' in {watch.ElapsedMilliseconds}ms");
-
-			// Get the prims
-			LOG.Debug($"Getting prims for region {region.Id} named '{region.Name}'");
-			watch.Restart();
-			var prims = region.GetPrims();
-			watch.Stop();
-			LOG.Debug($"Completed getting {prims?.Count()} prims for region {region.Id} named '{region.Name}' in {watch.ElapsedMilliseconds}ms");
-
-			if (prims != null) {
-				// Draw the prims.
-				LOG.Debug($"Rendering OBB prims for region {region.Id} named '{region.Name}'");
-				watch.Restart();
-				DrawObjects(prims, terrain, bitmap);
-				watch.Stop();
-				LOG.Debug($"Completed OBB prims for region {region.Id} named '{region.Name}' in {watch.ElapsedMilliseconds}ms");
-			}
-			else {
-				LOG.Debug($"Unable to render OBB prims for region {region.Id} named '{region.Name}': there was a problem getting the prims from the DB.");
-			}
-
+		// The same production render path is used by synthetic pixel/geometry fixtures without DB I/O.
+		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
+				DirectBitmap bitmap, CancellationToken cancellationToken = default) {
+			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken).ConfigureAwait(false);
+			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken).ConfigureAwait(false);
 			return bitmap;
 		}
 
-		private Terrain TerrainToBitmap(DataReader.Region region, DirectBitmap mapbmp) {
-			var terrain = region.GetTerrain();
-
+		private async Task TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken) {
+			var ids = new[] { terrain.TerrainTexture1, terrain.TerrainTexture2, terrain.TerrainTexture3, terrain.TerrainTexture4 };
+			var defaults = new[] { Texture.TERRAIN_TEXTURE_1_COLOR, Texture.TERRAIN_TEXTURE_2_COLOR, Texture.TERRAIN_TEXTURE_3_COLOR, Texture.TERRAIN_TEXTURE_4_COLOR };
 			var textures = new Texture[4];
-			try {
-				textures[0] = Texture.GetByUUID(terrain.TerrainTexture1, Texture.TERRAIN_TEXTURE_1_COLOR);
-			}
-			catch (InvalidOperationException e) {
-				LOG.Warn($"Error decoding image asset {terrain.TerrainTexture1} for terrain texture 1 in region {region.Id}, continuing using default texture color.", e);
-
-				textures[0] = new Texture(color: Texture.TERRAIN_TEXTURE_1_COLOR);
-			}
-
-			try {
-				textures[1] = Texture.GetByUUID(terrain.TerrainTexture2, Texture.TERRAIN_TEXTURE_2_COLOR);
-			}
-			catch (InvalidOperationException e) {
-				LOG.Warn($"Error decoding image asset {terrain.TerrainTexture2} for terrain texture 2 in region {region.Id}, continuing using default texture color.", e);
-
-				textures[1] = new Texture(color: Texture.TERRAIN_TEXTURE_2_COLOR);
-			}
-
-			try {
-				textures[2] = Texture.GetByUUID(terrain.TerrainTexture3, Texture.TERRAIN_TEXTURE_3_COLOR);
-			}
-			catch (InvalidOperationException e) {
-				LOG.Warn($"Error decoding image asset {terrain.TerrainTexture3} for terrain texture 3 in region {region.Id}, continuing using default texture color.", e);
-
-				textures[2] = new Texture(color: Texture.TERRAIN_TEXTURE_3_COLOR);
-			}
-
-			try {
-				textures[3] = Texture.GetByUUID(terrain.TerrainTexture4, Texture.TERRAIN_TEXTURE_4_COLOR);
-			}
-			catch (InvalidOperationException e) {
-				LOG.Warn($"Error decoding image asset {terrain.TerrainTexture4} for terrain texture 4 in region {region.Id}, continuing using default texture color.", e);
-
-				textures[3] = new Texture(color: Texture.TERRAIN_TEXTURE_4_COLOR);
+			for (int i = 0; i < 4; ++i) {
+				cancellationToken.ThrowIfCancellationRequested();
+				try { textures[i] = await _textures.GetAsync(ids[i], defaults[i], cancellationToken).ConfigureAwait(false); }
+				catch (TextureDecodeException error) {
+					LOG.Warn($"Corrupt terrain texture {ids[i]}; using fallback color without caching the failure.", error);
+					textures[i] = new Texture(defaults[i]);
+				}
 			}
 
 			// the four terrain colors as HSVs for interpolation
@@ -181,6 +124,7 @@ namespace Anaximander {
 			var hsv4 = new HSV(textures[3].AverageColor);
 
 			for (int x = 0; x < mapbmp.Width; x++) {
+				cancellationToken.ThrowIfCancellationRequested();
 				var columnRatio = (double)x / (mapbmp.Width - 1); // 0 - 1, for interpolation
 
 				for (int y = 0; y < mapbmp.Height; y++) {
@@ -209,8 +153,8 @@ namespace Anaximander {
 					//float hmod = heightvalue + smallNoise * 3f + S(S(bigNoise)) * 10f;
 					var hmod =
 						heightvalue +
-						TerrainUtil.InterpolatedNoise(tileScalarX * (x + 33 + (int)region.Location?.X * mapbmp.Width), tileScalarY * (y + 43 + (int)region.Location?.Y * mapbmp.Height)) * 1.5f + 1.5f + // 0 - 3
-						MathUtilities.SCurve(MathUtilities.SCurve(TerrainUtil.InterpolatedNoise(tileScalarX * (x + (int)region.Location?.X * mapbmp.Width) / 8.0, tileScalarY * (y + (int)region.Location?.Y * mapbmp.Height) / 8.0) * .5f + .5f)) * 10f; // 0 - 10
+						TerrainUtil.InterpolatedNoise(tileScalarX * (x + 33 + (int)location.X * mapbmp.Width), tileScalarY * (y + 43 + (int)location.Y * mapbmp.Height)) * 1.5f + 1.5f + // 0 - 3
+						MathUtilities.SCurve(MathUtilities.SCurve(TerrainUtil.InterpolatedNoise(tileScalarX * (x + (int)location.X * mapbmp.Width) / 8.0, tileScalarY * (y + (int)location.Y * mapbmp.Height) / 8.0) * .5f + .5f)) * 10f; // 0 - 10
 
 					// find the low/high values for this point (interpolated bilinearily)
 					// (and remember, x=0,y=0 is SW)
@@ -307,14 +251,13 @@ namespace Anaximander {
 					//	}
 					//}
 
-					mapbmp.Bitmap.SetPixel(x, yr, result);
+					mapbmp.Bitmap.SetPixel(x, yr, result.ToSkia());
 				}
 			}
 
-			return terrain;
 		}
 
-		private static DirectBitmap DrawObjects(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp) {
+		private async Task<DirectBitmap> DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken) {
 			var scale_factor = mapbmp.Height / 256f;
 
 			var drawdata_for_sorting = new List<DrawStruct>();
@@ -325,6 +268,7 @@ namespace Anaximander {
 
 			// Get all the faces for valid prims and prep them for drawing.
 			foreach (var prim in prims) {
+				cancellationToken.ThrowIfCancellationRequested();
 				DrawStruct drawdata;
 
 				var vertices = new Vector3[8];
@@ -348,61 +292,11 @@ namespace Anaximander {
 					return null;
 				}
 
-				var radial_scale = prim.Scale * 0.5f;
-				Vector3 rotated_radial_scale;
-
-				/* * * * * * * * * * * * * * * * * * */
-				// OBB VERTEX COMPUTATION
-				/* * * * * * * * * * * * * * * * * * */
-
-				/*
-				Vertex pattern:
-				# XYZ
-				0 --+
-				1 +-+
-				2 +++
-				3 -++
-				4 ---
-				5 +--
-				6 ++-
-				7 -+-
-				*/
-				rotated_radial_scale = new Vector3(-radial_scale.X, -radial_scale.Y, radial_scale.Z);
-				rotated_radial_scale *= rot;
-				vertices[0] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
-
-				rotated_radial_scale = new Vector3(radial_scale.X, -radial_scale.Y, radial_scale.Z);
-				rotated_radial_scale *= rot;
-				vertices[1] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
-
-				rotated_radial_scale = new Vector3(radial_scale.X, radial_scale.Y, radial_scale.Z);
-				rotated_radial_scale *= rot;
-				vertices[2] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
-
-				rotated_radial_scale = new Vector3(-radial_scale.X, radial_scale.Y, radial_scale.Z);
-				rotated_radial_scale *= rot;
-				vertices[3] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
-
-				rotated_radial_scale = new Vector3(-radial_scale.X, -radial_scale.Y, -radial_scale.Z);
-				rotated_radial_scale *= rot;
-				vertices[4] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
-
-				rotated_radial_scale = new Vector3(radial_scale.X, -radial_scale.Y, -radial_scale.Z);
-				rotated_radial_scale *= rot;
-				vertices[5] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
-
-				rotated_radial_scale = new Vector3(radial_scale.X, radial_scale.Y, -radial_scale.Z);
-				rotated_radial_scale *= rot;
-				vertices[6] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
-
-				rotated_radial_scale = new Vector3(-radial_scale.X, radial_scale.Y, -radial_scale.Z);
-				rotated_radial_scale *= rot;
-				vertices[7] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+				vertices = ComputeVertices(pos, rot, prim.Scale);
 
 				/* * * * * * * * * * * * * * * * * * */
 				// ISSUE #22 Megaprim blockage solver
-				/* * * * * * * * * * * * * * * * * * */
-				{
+				/* * * * * * * * * * * * * * * * * * */ {
 					var minVec = new Vector2(vertices[0].X, vertices[0].Y);
 					var maxVec = new Vector2(vertices[0].X, vertices[0].Y);
 					for (var index = 1; index < 8; ++index) {
@@ -457,7 +351,7 @@ namespace Anaximander {
 
 				// Compute face 0 of OBB and add if facing up.
 				if (MathUtilities.ZOfCrossDiff(ref vertices[0], ref vertices[1], ref vertices[3]) > 0) {
-					drawdata.Brush = GetFaceBrush(prim, 0);
+					drawdata.Color = await GetFaceColorAsync(prim, 0, cancellationToken).ConfigureAwait(false);
 
 					drawdata.Vertices = new Point[4];
 					drawdata.Vertices[0].X = (int)(vertices[0].X * scale_factor);
@@ -478,7 +372,7 @@ namespace Anaximander {
 				// Compute face 1 of OBB and add if facing up.
 				if (MathUtilities.ZOfCrossDiff(ref vertices[4], ref vertices[5], ref vertices[0]) > 0) {
 
-					drawdata.Brush = GetFaceBrush(prim, 1);
+					drawdata.Color = await GetFaceColorAsync(prim, 1, cancellationToken).ConfigureAwait(false);
 
 					drawdata.Vertices = new Point[4];
 					drawdata.Vertices[0].X = (int)(vertices[4].X * scale_factor);
@@ -498,7 +392,7 @@ namespace Anaximander {
 
 				// Compute face 2 of OBB and add if facing up.
 				if (MathUtilities.ZOfCrossDiff(ref vertices[5], ref vertices[6], ref vertices[1]) > 0) {
-					drawdata.Brush = GetFaceBrush(prim, 2);
+					drawdata.Color = await GetFaceColorAsync(prim, 2, cancellationToken).ConfigureAwait(false);
 
 					drawdata.Vertices = new Point[4];
 					drawdata.Vertices[0].X = (int)(vertices[5].X * scale_factor);
@@ -518,7 +412,7 @@ namespace Anaximander {
 
 				// Compute face 3 of OBB and add if facing up.
 				if (MathUtilities.ZOfCrossDiff(ref vertices[6], ref vertices[7], ref vertices[2]) > 0) {
-					drawdata.Brush = GetFaceBrush(prim, 3);
+					drawdata.Color = await GetFaceColorAsync(prim, 3, cancellationToken).ConfigureAwait(false);
 
 					drawdata.Vertices = new Point[4];
 					drawdata.Vertices[0].X = (int)(vertices[6].X * scale_factor);
@@ -538,7 +432,7 @@ namespace Anaximander {
 
 				// Compute face 4 of OBB and add if facing up.
 				if (MathUtilities.ZOfCrossDiff(ref vertices[7], ref vertices[4], ref vertices[3]) > 0) {
-					drawdata.Brush = GetFaceBrush(prim, 4);
+					drawdata.Color = await GetFaceColorAsync(prim, 4, cancellationToken).ConfigureAwait(false);
 
 					drawdata.Vertices = new Point[4];
 					drawdata.Vertices[0].X = (int)(vertices[7].X * scale_factor);
@@ -558,7 +452,7 @@ namespace Anaximander {
 
 				// Compute face 5 of OBB and add if facing up.
 				if (MathUtilities.ZOfCrossDiff(ref vertices[7], ref vertices[6], ref vertices[4]) > 0) {
-					drawdata.Brush = GetFaceBrush(prim, 5);
+					drawdata.Color = await GetFaceColorAsync(prim, 5, cancellationToken).ConfigureAwait(false);
 
 					drawdata.Vertices = new Point[4];
 					drawdata.Vertices[0].X = (int)(vertices[7].X * scale_factor);
@@ -581,15 +475,14 @@ namespace Anaximander {
 			drawdata_for_sorting.Sort((h1, h2) => h1.SortOrder.CompareTo(h2.SortOrder));
 
 			// Draw the faces
-			using (var g = Graphics.FromImage(mapbmp.Bitmap)) {
-				g.CompositingMode = CompositingMode.SourceCopy;
-				g.CompositingQuality = CompositingQuality.HighSpeed;
-				g.SmoothingMode = SmoothingMode.None;
-				g.PixelOffsetMode = PixelOffsetMode.None;
-				g.InterpolationMode = InterpolationMode.NearestNeighbor;
-
-				for (int s = 0; s < drawdata_for_sorting.Count; s++) {
-					g.FillPolygon(drawdata_for_sorting[s].Brush, drawdata_for_sorting[s].Vertices);
+			using (var canvas = new SKCanvas(mapbmp.Bitmap))
+			using (var paint = new SKPaint { BlendMode = SKBlendMode.Src, IsAntialias = false, Style = SKPaintStyle.Fill }) {
+				foreach (var face in drawdata_for_sorting) {
+					cancellationToken.ThrowIfCancellationRequested();
+					using var path = new SKPath { FillType = SKPathFillType.EvenOdd };
+					path.AddPoly(face.Vertices.Select(p => new SKPoint(p.X, p.Y)).ToArray(), close: true);
+					paint.Color = face.Color.ToSkia();
+					canvas.DrawPath(path, paint);
 				}
 			}
 
@@ -598,11 +491,66 @@ namespace Anaximander {
 
 		#region Utility Helpers
 
-		private static readonly SolidBrush DefaultBrush = new SolidBrush(Color.Black);
-		private static SolidBrush GetFaceBrush(Prim prim, uint face) {
+		internal static Vector3[] ComputeVertices(Vector3 pos, Quaternion rot, Vector3 scale) {
+			var vertices = new Vector3[8];
+			var radial_scale = scale * 0.5f;
+			Vector3 rotated_radial_scale;
+
+			/* * * * * * * * * * * * * * * * * * */
+			// OBB VERTEX COMPUTATION
+			/* * * * * * * * * * * * * * * * * * */
+
+			/*
+			Vertex pattern:
+			# XYZ
+			0 --+
+			1 +-+
+			2 +++
+			3 -++
+			4 ---
+			5 +--
+			6 ++-
+			7 -+-
+			*/
+			rotated_radial_scale = new Vector3(-radial_scale.X, -radial_scale.Y, radial_scale.Z);
+			rotated_radial_scale *= rot;
+			vertices[0] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+
+			rotated_radial_scale = new Vector3(radial_scale.X, -radial_scale.Y, radial_scale.Z);
+			rotated_radial_scale *= rot;
+			vertices[1] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+
+			rotated_radial_scale = new Vector3(radial_scale.X, radial_scale.Y, radial_scale.Z);
+			rotated_radial_scale *= rot;
+			vertices[2] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+
+			rotated_radial_scale = new Vector3(-radial_scale.X, radial_scale.Y, radial_scale.Z);
+			rotated_radial_scale *= rot;
+			vertices[3] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+
+			rotated_radial_scale = new Vector3(-radial_scale.X, -radial_scale.Y, -radial_scale.Z);
+			rotated_radial_scale *= rot;
+			vertices[4] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+
+			rotated_radial_scale = new Vector3(radial_scale.X, -radial_scale.Y, -radial_scale.Z);
+			rotated_radial_scale *= rot;
+			vertices[5] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+
+			rotated_radial_scale = new Vector3(radial_scale.X, radial_scale.Y, -radial_scale.Z);
+			rotated_radial_scale *= rot;
+			vertices[6] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+
+			rotated_radial_scale = new Vector3(-radial_scale.X, radial_scale.Y, -radial_scale.Z);
+			rotated_radial_scale *= rot;
+			vertices[7] = new Vector3(pos.X + rotated_radial_scale.X, pos.Y + rotated_radial_scale.Y, pos.Z + rotated_radial_scale.Z);
+
+			return vertices;
+		}
+
+		private async Task<Color> GetFaceColorAsync(Prim prim, uint face, CancellationToken cancellationToken) {
 			// Block sillyness that would cause an exception.
 			if (face >= Primitive.TextureEntry.MAX_FACES) {
-				return DefaultBrush;
+				return Color.Black;
 			}
 
 			var textures = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
@@ -614,9 +562,9 @@ namespace Anaximander {
 			Texture texture = null;
 
 			try {
-				texture = Texture.GetByUUID(facetexture.TextureID.Guid);
+				texture = await _textures.GetAsync(facetexture.TextureID.Guid, cancellationToken: cancellationToken).ConfigureAwait(false);
 			}
-			catch (Exception e) {
+			catch (TextureDecodeException e) {
 				var location = prim.ComputeWorldPosition();
 				LOG.Warn($"Error decoding image asset {facetexture.TextureID} on face {face} of prim {prim.Id} named '{prim.Name}' at {location} in region {prim.RegionId}, continuing using default texture.", e);
 			}
@@ -625,11 +573,11 @@ namespace Anaximander {
 				texture = Texture.DEFAULT;
 			}
 
-			return new SolidBrush(Color.FromArgb(
+			return Color.FromArgb(
 				Math.Max(0, Math.Min(255, (int)(facetexture.RGBA.R * 255f) * texture.AverageColor.R / 255)),
 				Math.Max(0, Math.Min(255, (int)(facetexture.RGBA.G * 255f) * texture.AverageColor.G / 255)),
 				Math.Max(0, Math.Min(255, (int)(facetexture.RGBA.B * 255f) * texture.AverageColor.B / 255))
-			));
+			);
 			// FromARGB can throw an exception if a parameter is outside 0-255, but that is prevented.
 		}
 

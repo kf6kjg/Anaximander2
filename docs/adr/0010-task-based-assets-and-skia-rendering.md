@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; source still uses callback waits and GDI+
+- Implementation: Brief 04 implemented; Linux asset/pixel/zoom/cancellation tests and publish evidence recorded
 - Supersedes: None; historical behavior in 0003/0004 has not been replaced
 - Superseded by: None
 
@@ -63,3 +63,21 @@ stability or cancellation/shutdown behavior has been demonstrated yet.
   inspected 2026-11-13. Halcyon's no-simulator-cache policy is not adopted here.
 - Pending evidence: synthetic geometry/quadrants/alpha tests, real JPEG 2000 decode,
   retry/timeouts/shared-read tests, repeated native-resource workload and Linux publish.
+
+### Implementation evidence recorded 2026-11-13 (brief 04)
+
+The application now uses task reads, scoped cancellation and Skia throughout.
+[0017](0017-skia-ownership-and-png-zoom-caches.md) selects bounded decoded-color
+reuse after proving no renderer samples retained texture images, and replaces
+only the historical TIFF cache choice with versioned PNG. Misses/corrupt data can
+be retried; failure/timeout/cancellation abort publication. Atomic output protects
+individual images/copies/lookups. All render/decode/encode/zoom native resources
+have explicit owners; no GDI+, pinned buffer or callback wait remains.
+
+[Rendering tests](../../Source/UnitTests/Rendering/TextureTests.cs) execute real
+staged Chattel/AssetTools, synthetic terrain/linked geometry, alpha, zoom partial
+updates, failure/atomic replacement and a repeated native-resource workload.
+[Verification notes](../modernization/linux-rendering.md) distinguish tested
+components/published rendering from still-unported HTTP/DB/process behavior and
+record measured memory, comparison artifacts and limits. Main's render/write
+drain wiring is source reviewed; full host shutdown/integration belongs to 06–08.

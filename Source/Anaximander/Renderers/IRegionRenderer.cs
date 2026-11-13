@@ -1,4 +1,4 @@
-﻿// IRegionRenderer.cs
+// IRegionRenderer.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -25,6 +25,6 @@
 
 namespace Anaximander {
 	public interface IRegionRenderer {
-		DirectBitmap RenderTileFrom(DataReader.Region region, DirectBitmap bitmap);
+		System.Threading.Tasks.Task<DirectBitmap> RenderTileFromAsync(DataReader.Region region, DirectBitmap bitmap, System.Threading.CancellationToken cancellationToken = default);
 	}
 }

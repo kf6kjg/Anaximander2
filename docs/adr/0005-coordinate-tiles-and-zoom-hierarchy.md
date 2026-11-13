@@ -7,7 +7,7 @@
 - Historical evidence: `e7f514e`, 2017-01-07; `e283198`, 2017-01-08 (author dates)
 - Implementation: Source observed at `cb1b245`; no tile generation executed
 - Supersedes: None
-- Superseded by: None
+- Superseded by: [0017](0017-skia-ownership-and-png-zoom-caches.md), only the internal TIFF cache choice; public contracts retained
 
 ## Context
 

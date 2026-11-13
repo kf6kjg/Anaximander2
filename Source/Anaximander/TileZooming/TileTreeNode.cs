@@ -1,4 +1,4 @@
-﻿// TileTreeNode.cs
+// TileTreeNode.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -26,6 +26,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using SkiaSharp;
 
 namespace Anaximander {
 	public class TileTreeNode : IDisposable {
@@ -35,7 +36,7 @@ namespace Anaximander {
 
 		public string Id { get { return MakeId(X, Y, Zoom); } }
 
-		public Bitmap Image { get; private set; }
+		public SKBitmap Image { get; private set; }
 
 		public bool Disposed { get; private set; }
 
@@ -55,10 +56,6 @@ namespace Anaximander {
 			_childNodeIds.Initialize();
 		}
 
-		~TileTreeNode() {
-			Image?.Dispose();
-			Image = null;
-		}
 
 		public void Dispose() {
 			if (Disposed) {
@@ -75,18 +72,17 @@ namespace Anaximander {
 		}
 
 		public void CreateImage(int width, int height, Color fill_color) {
+			ObjectDisposedException.ThrowIf(Disposed, this);
 			DisposeImage();
 
-			Image = new Bitmap(width, height);
-			using (var gfx = Graphics.FromImage(Image))
-			using (var brush = new SolidBrush(fill_color)) {
-				gfx.FillRectangle(brush, 0, 0, width, height);
-			}
+			Image = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
+			Image.Erase(fill_color.ToSkia());
 		}
 
-		public void CreateImage(int width, int height, Bitmap old_image) {
+		public void CreateImage(int width, int height, SKBitmap old_image) {
+			ObjectDisposedException.ThrowIf(Disposed, this);
 			// Don't dispose of the old until the new is made in case someone uses this to scale the image in place.  Which I do.
-			var image = new Bitmap(old_image, width, height);
+			var image = Imaging.Resize(old_image, width, height);
 
 			DisposeImage();
 

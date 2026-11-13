@@ -1,4 +1,4 @@
-﻿// OceanMapTileRenderer.cs
+// OceanMapTileRenderer.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -25,6 +25,7 @@
 
 using System.Drawing;
 using Nini.Config;
+using SkiaSharp;
 
 namespace Anaximander {
 	public class FlatTileRenderer {
@@ -36,28 +37,21 @@ namespace Anaximander {
 
 		public DirectBitmap RenderToBitmap(DirectBitmap mapbmp) => RenderToBitmap(mapbmp, null);
 
-		public DirectBitmap RenderToBitmap(DirectBitmap mapbmp, Bitmap overlay) {
+		public DirectBitmap RenderToBitmap(DirectBitmap mapbmp, SKBitmap overlay) {
 			var dbitmap = RenderToBitmap(Color.FromArgb(
 				_tileInfo?.GetInt("OceanColorRed", Constants.OceanColor.R) ?? Constants.OceanColor.R,
 				_tileInfo?.GetInt("OceanColorGreen", Constants.OceanColor.G) ?? Constants.OceanColor.G,
 				_tileInfo?.GetInt("OceanColorBlue", Constants.OceanColor.B) ?? Constants.OceanColor.B
 			), mapbmp);
 
-			if (overlay != null) {
-				using (var gfx = Graphics.FromImage(dbitmap.Bitmap)) {
-					gfx.DrawImage(overlay, 0, 0, dbitmap.Width, dbitmap.Height);
-				}
-			}
+			if (overlay != null) Imaging.Composite(dbitmap.Bitmap, overlay,
+				new SKRect(0, 0, dbitmap.Width, dbitmap.Height));
 
 			return dbitmap;
 		}
 
 		public static DirectBitmap RenderToBitmap(Color color, DirectBitmap mapbmp) {
-			using (var gfx = Graphics.FromImage(mapbmp.Bitmap)) {
-				using (var brush = new SolidBrush(color)) {
-					gfx.FillRectangle(brush, 0, 0, mapbmp.Width, mapbmp.Height);
-				}
-			}
+			mapbmp.Bitmap.Erase(color.ToSkia());
 			return mapbmp;
 		}
 	}

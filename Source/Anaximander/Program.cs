@@ -55,10 +55,37 @@ namespace Anaximander {
 		private static RDBMap _rdbMap;
 
 		private static TileGenerator _tileGenerator;
+		private static TextureCache _textures;
+		private static readonly CancellationTokenSource _renderStop = new();
+		private static readonly ReaderWriterLockSlim _updates = new(LockRecursionPolicy.SupportsRecursion);
+		private static bool _httpStarted;
 
 		private static TileImageWriter _tileWriter;
 
 		public static int Main(string[] args) {
+			ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; _renderStop.Cancel(); };
+			Console.CancelKeyPress += cancel;
+			try { return Run(args); }
+			catch (OperationCanceledException) when (_renderStop.IsCancellationRequested) { return 130; }
+			catch (Exception error) { LOG.Error("Map generation failed; existing complete tiles are retained.", error); return 1; }
+			finally {
+				_renderStop.Cancel();
+				try { if (_httpStarted) RestApi.RestAPI.StopHost(); }
+				finally {
+					// Drain accepted update/render/write scopes before releasing native resources.
+					_updates.EnterWriteLock();
+					try {
+						_textures?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+						_tileGenerator?.Dispose();
+					}
+					finally { _updates.ExitWriteLock(); Console.CancelKeyPress -= cancel; }
+				}
+				// WHIP transports cannot abort every accepted request. Keep connectors alive
+				// until process exit; all Chattel reads use SkipWrite so late results cannot write.
+			}
+		}
+
+		private static int Run(string[] args) {
 			// First line, hook the appdomain to the crash reporter
 #pragma warning disable RECS0164 // Explicit delegate creation expression is redundant
 			// Analysis disable once RedundantDelegateCreation // The "new" is required.
@@ -116,8 +143,9 @@ namespace Anaximander {
 			// Create an IPC wait handle with a unique identifier.
 			var serverMode = startupConfig.GetBoolean("ServerMode", Constants.KeepRunningDefault);
 			var createdNew = true;
-			var waitHandle = serverMode ? new EventWaitHandle(false, EventResetMode.AutoReset, "4d1ede7a-7f81-4934-bc59-f4fe10396408", out createdNew) : null;
+			using var waitHandle = serverMode ? new EventWaitHandle(false, EventResetMode.AutoReset, "4d1ede7a-7f81-4934-bc59-f4fe10396408", out createdNew) : null;
 			var serverState = serverMode ? ServerState.Starting : ServerState.Ignored;
+			using var stopWait = _renderStop.Token.Register(() => waitHandle?.Set());
 
 			// If the handle was already there, inform the user and die.
 			if (serverState == ServerState.Starting && !createdNew) {
@@ -130,7 +158,10 @@ namespace Anaximander {
 			var readerLocalStorage = new AssetStorageSimpleFolderTree(chattelConfigRead);
 
 			var chattelReader = new ChattelReader(chattelConfigRead, readerLocalStorage); // TODO: add purge flag to CLI
-			Texture.Initialize(chattelReader);
+			_textures = new TextureCache(chattelReader, readerLocalStorage,
+				configRead?.GetInt("DecodedColorCacheEntries", 4096) ?? 4096,
+				TimeSpan.FromSeconds(configRead?.GetInt("ReadTimeoutSeconds", 60) ?? 60),
+				configRead?.GetInt("MaxConcurrentTextureDecodes", 4) ?? 4);
 
 			watch.Stop();
 			LOG.Info($"Read configuration in {watch.ElapsedMilliseconds} ms.");
@@ -150,27 +181,20 @@ namespace Anaximander {
 			LOG.Info($"Loaded region DB in {watch.ElapsedMilliseconds} ms for a total of {_rdbMap.GetRegionCount()} regions, resulting in an average of {(float)watch.ElapsedMilliseconds / _rdbMap.GetRegionCount()} ms / region.");
 			watch.Restart();
 
-			/* Issues to watch for:
-			 * Region delete - The DBA will need to actually remove the estate record to cause a map tile delete.
-			 * TODO: Tile image read during write - The web server could attempt to read a file while the file is being written.
-			 *  - Possible solution: write to a random filename then try { mv rndname to finalname with overwrite } catch { try again later for a max of N times }
-			 *    This should provide as much atomicity as possible, and allow anything that's blocking access to be bypassed via time delay. Needs to just fail under exceptions that indicate always-fail conditions.
-			 */
-
-			{
+ {
 				LOG.Debug("Initializing writer and generator.");
 				_tileWriter = new TileImageWriter(configSource);
-				_tileGenerator = new TileGenerator(configSource);
+				_tileGenerator = new TileGenerator(configSource, _textures);
 
 				LOG.Debug("Writing ocean tile.");
 				// Generate & replace ocean tile
 				using (var ocean_tile = _tileGenerator.GenerateOceanTile()) {
-					_tileWriter.WriteOceanTile(ocean_tile.Bitmap);
+					_tileWriter.WriteOceanTile(ocean_tile.Bitmap, _renderStop.Token);
 				}
 
 				LOG.Debug("Generating a full batch of region tiles.");
 				// Generate region tiles - all existing are nearly guaranteed to be out of date.
-				var options = new ParallelOptions { MaxDegreeOfParallelism = startupConfig.GetInt("MaxParallelism", Constants.MaxDegreeParallism) }; // -1 means full parallel.  1 means non-parallel.
+				var options = new ParallelOptions { MaxDegreeOfParallelism = startupConfig.GetInt("MaxParallelism", Constants.MaxDegreeParallism), CancellationToken = _renderStop.Token }; // -1 means full parallel.  1 means non-parallel.
 				Parallel.ForEach(_rdbMap.GetRegionUUIDs(), options, (region_id) => {
 					var oldPriority = Thread.CurrentThread.Priority;
 
@@ -192,7 +216,7 @@ namespace Anaximander {
 				// Generate zoom level tiles.
 				// Just quickly build the tile tree so that lookups of the super tiles can be done.
 
-				var superGen = new SuperTileGenerator(configSource, _rdbMap);
+				using var superGen = new SuperTileGenerator(configSource, _rdbMap);
 
 				superGen.PreloadTileTrees(_rdbMap.GetRegionUUIDs());
 
@@ -210,7 +234,7 @@ namespace Anaximander {
 
 
 				// Actually generate the zoom level tiles.
-				superGen.GeneratePreloadedTree();
+				superGen.GeneratePreloadedTree(_renderStop.Token);
 
 				watch.Stop();
 				LOG.Info($"Created all super tiles in {watch.ElapsedMilliseconds} ms.");
@@ -218,10 +242,7 @@ namespace Anaximander {
 
 			// Activate server process
 			if (serverState == ServerState.Starting) {
-				System.Console.CancelKeyPress += (sender, cargs) => {
-					cargs.Cancel = true;
-					waitHandle.Set();
-				};
+				_renderStop.Token.ThrowIfCancellationRequested();
 
 				serverState = ServerState.Running;
 
@@ -243,12 +264,12 @@ namespace Anaximander {
 					useSSL
 				);
 
+				_httpStarted = true;
 				waitHandle.WaitOne();
 				serverState = ServerState.Stopping;
 			}
 
-			// I don't care what's still connected or keeping things running, it's time to die!
-			Environment.Exit(0);
+			// Return through Main's drain/disposal scope; cooperative hosting is completed in 07.
 			return 0;
 		}
 
@@ -278,6 +299,12 @@ namespace Anaximander {
 		}
 
 		private static void UpdateRegionDelegate(Guid uuid, RestApi.ChangeInfo changeData) {
+			_updates.EnterReadLock();
+			try { _renderStop.Token.ThrowIfCancellationRequested(); UpdateRegionCore(uuid, changeData); }
+			finally { _updates.ExitReadLock(); }
+		}
+
+		private static void UpdateRegionCore(Guid uuid, RestApi.ChangeInfo changeData) {
 			var watch = System.Diagnostics.Stopwatch.StartNew();
 			var redraw = false;
 
@@ -307,17 +334,17 @@ namespace Anaximander {
 				}
 			}
 			else { // New region, maybe.
-				//redraw = _rdbMap.CreateRegion(uuid);
+			  //redraw = _rdbMap.CreateRegion(uuid);
 			}
 
 			if (redraw) {
 				UpdateRegionTile(uuid);
 
-				var superGen = new SuperTileGenerator(_configSource, _rdbMap);
+				using var superGen = new SuperTileGenerator(_configSource, _rdbMap);
 
 				// Only update that portion of the tree that's affected by the change.
 				superGen.PreloadTileTrees(new[] { uuid });
-				superGen.GeneratePreloadedTree();
+				superGen.GeneratePreloadedTree(_renderStop.Token);
 
 				// Time for cleanup: make sure that we only have what we need.
 				superGen.PreloadTileTrees(_rdbMap.GetRegionUUIDs());
@@ -342,6 +369,12 @@ namespace Anaximander {
 		}
 
 		private static void UpdateRegionTile(Guid region_id) {
+			_updates.EnterReadLock();
+			try { _renderStop.Token.ThrowIfCancellationRequested(); UpdateRegionTileCore(region_id); }
+			finally { _updates.ExitReadLock(); }
+		}
+
+		private static void UpdateRegionTileCore(Guid region_id) {
 			var defaultTiles = _configSource.Configs["DefaultTiles"];
 			var techniqueConfig = defaultTiles?.GetString("OfflineRegion", Constants.OfflineRegion.ToString()) ?? Constants.OfflineRegion.ToString();
 			if (!Enum.TryParse(techniqueConfig.ToUpperInvariant(), out RegionErrorDisplayTechnique offlineTechnique)) {
@@ -360,8 +393,8 @@ namespace Anaximander {
 
 					if (crashedTechnique == RegionErrorDisplayTechnique.IGNORE || region.IsCurrentlyAccessable()) {
 						LOG.Info($"Generating a full region tile for {region_id}.");
-						using (var tile_image = _tileGenerator.RenderRegionTile(region)) {
-							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap);
+						using (var tile_image = _tileGenerator.RenderRegionTileAsync(region, _renderStop.Token).GetAwaiter().GetResult()) {
+							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, _renderStop.Token);
 						}
 						LOG.Debug($"Completed full region tile for {region_id}.");
 					}
@@ -370,7 +403,7 @@ namespace Anaximander {
 							LOG.Info($"Generating a crashed-style imaged based region tile for {region_id} as the DB reports it as online, but the region itself is not responding.");
 							var filename = defaultTiles?.GetString("CrashedRegionImage", Constants.CrashedRegionImage) ?? Constants.CrashedRegionImage;
 
-							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, filename);
+							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, filename, _renderStop.Token);
 						}
 						else if (crashedTechnique == RegionErrorDisplayTechnique.COLOR) {
 							LOG.Info($"Generating a crashed-style color based region tile for {region_id} as the DB reports it as online, but the region itself is not responding.");
@@ -379,7 +412,7 @@ namespace Anaximander {
 							var colorB = defaultTiles?.GetInt("CrashedRegionBlue", Constants.CrashedRegionColor.B) ?? Constants.CrashedRegionColor.B;
 
 							using (var tile_image = _tileGenerator.GenerateConstantColorTile(Color.FromArgb(colorR, colorG, colorB))) {
-								_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap);
+								_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, _renderStop.Token);
 							}
 						}
 						else {
@@ -410,7 +443,7 @@ namespace Anaximander {
 							LOG.Info($"Generating an offline-style imaged based region tile for {region_id} as the DB reports it as offline.");
 							var filename = defaultTiles?.GetString("OfflineRegionImage", Constants.OfflineRegionImage) ?? Constants.OfflineRegionImage;
 
-							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, filename);
+							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, filename, _renderStop.Token);
 						}
 						else if (offlineTechnique == RegionErrorDisplayTechnique.COLOR) {
 							LOG.Info($"Generating an offline-style color based region tile for {region_id} as the DB reports it as offline.");
@@ -419,7 +452,7 @@ namespace Anaximander {
 							var colorB = defaultTiles?.GetInt("OfflineRegionBlue", Constants.OfflineRegionColor.B) ?? Constants.OfflineRegionColor.B;
 
 							using (var tile_image = _tileGenerator.GenerateConstantColorTile(Color.FromArgb(colorR, colorG, colorB))) {
-								_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap);
+								_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, _renderStop.Token);
 							}
 						}
 					}
@@ -430,6 +463,7 @@ namespace Anaximander {
 			}
 			catch (Exception e) {
 				LOG.Error($"Exception processing region {region_id} with name '{region.Name}'", e);
+				throw;
 			}
 		}
 
@@ -564,7 +598,9 @@ namespace Anaximander {
 				localStorageFolder = new DirectoryInfo(localStoragePath);
 				LOG.Info($"Local storage of assets enabled at {localStorageFolder.FullName}");
 			}
-			return new ChattelConfiguration(localStoragePath, serialParallelAssetServers);
+			return new ChattelConfiguration(localStorageFolder?.FullName, serialParallelAssetServers) {
+				ReadGroupTimeout = TimeSpan.FromSeconds(assetConfig?.GetInt("ReadGroupTimeoutSeconds", 30) ?? 30)
+			};
 		}
 
 		#endregion

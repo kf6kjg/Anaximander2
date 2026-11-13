@@ -1,12 +1,12 @@
 # 0015. Evaluate a lossless raw-cache migration
 
-- Status: Proposed
+- Status: Superseded
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; current internal cache is TIFF
+- Implementation: Evaluation concluded in brief 04; versioned PNG selected in 0017
 - Supersedes: None; if accepted and implemented, supersede only 0005's TIFF-cache choice
-- Superseded by: None
+- Superseded by: [0017](0017-skia-ownership-and-png-zoom-caches.md)
 
 ## Context
 
@@ -44,3 +44,11 @@ reciprocal supersession links only when the replacement takes effect.
 - `e283198` (2017-01-08) and `4698051` (2017-01-12), TIFF rationale/server-only use.
 - [Selected imaging backend](0010-task-based-assets-and-skia-rendering.md);
   encoder/migration benchmarks and correctness tests are still pending.
+
+### Evaluation concluded 2026-11-13
+
+The selected Skia API has no TIFF encoder. Brief 04 implemented and tested
+versioned lossless PNG, legacy-TIFF isolation and full zoom reconstruction on a
+missing/corrupt new cache. See [0017](0017-skia-ownership-and-png-zoom-caches.md)
+for the accepted choice and reciprocal scoped supersession of 0005. The evaluation
+text above is preserved as the question that led to this decision.

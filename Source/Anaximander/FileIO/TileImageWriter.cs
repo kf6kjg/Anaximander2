@@ -1,4 +1,4 @@
-﻿// TileImageWriter.cs
+// TileImageWriter.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -25,199 +25,115 @@
 
 using System;
 using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Nini.Config;
+using SkiaSharp;
 
 namespace Anaximander {
 	public class TileImageWriter {
-		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
-
+		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(TileImageWriter));
 		private readonly ImageFormats _imageFormat;
 		private readonly DirectoryInfo _tileFolder;
 		private readonly DirectoryInfo _reverseLookupFolder;
 		private readonly DirectoryInfo _rawImageFolder;
 		private readonly string _tileNameFormat;
 		private readonly string _oceanTileName;
-
+		private readonly int _pixelSize;
 		private readonly ParallelOptions PARALLELISM_OPTIONS;
 
 		public TileImageWriter(IConfigSource config) {
-			var tileinfo = config.Configs["MapTileInfo"];
-
-			var format = tileinfo?.GetString("ImageFormat", Constants.ImageFormat.ToString()) ?? Constants.ImageFormat.ToString();
-			if (!Enum.TryParse(format, out _imageFormat)) {
-				LOG.Error($"Invalid image format '{format}' in configuration.");
-			}
-
-			_tileNameFormat = tileinfo?.GetString("TileNameFormat", Constants.TileNameFormat) ?? Constants.TileNameFormat;
-
-			_oceanTileName = tileinfo?.GetString("OceanTileName", Constants.OceanTileName) ?? Constants.OceanTileName;
-
-			var folderinfo = config.Configs["Folders"];
-
-			var tilepath = folderinfo?.GetString("MapTilePath", Constants.MapTilePath) ?? Constants.MapTilePath;
-			try {
-				_tileFolder = Directory.CreateDirectory(tilepath);
-			}
-			catch (Exception e) {
-				LOG.Fatal($"Error creating folder '{tilepath}': {e}");
-				throw;
-			}
-
-			try {
-				_reverseLookupFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.ReverseLookupPath));
-			}
-#pragma warning disable RECS0022 // A catch clause that catches System.Exception and has an empty body
-			catch { // Don't care if this fails.
-#pragma warning restore RECS0022 // A catch clause that catches System.Exception and has an empty body
-			}
-
-			var startupConfig = config.Configs["Startup"];
-
-			if (startupConfig.GetBoolean("ServerMode", Constants.KeepRunningDefault)) {
-				try {
-					_rawImageFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.RawImagePath));
-				}
-#pragma warning disable RECS0022 // A catch clause that catches System.Exception and has an empty body
-				catch { // Don't care if this fails.
-#pragma warning restore RECS0022 // A catch clause that catches System.Exception and has an empty body
-				}
-			}
-
-			PARALLELISM_OPTIONS = new ParallelOptions { MaxDegreeOfParallelism = startupConfig.GetInt("MaxParallelism", Constants.MaxDegreeParallism) }; // -1 means full parallel.  1 means non-parallel.
+			var tile = config.Configs["MapTileInfo"];
+			string format = tile?.GetString("ImageFormat", Constants.ImageFormat.ToString()) ?? Constants.ImageFormat.ToString();
+			if (!Enum.TryParse(format, true, out _imageFormat) || !Enum.IsDefined(_imageFormat))
+				throw new ArgumentException($"Invalid image format '{format}'. Expected JPEG or PNG.");
+			_tileNameFormat = tile?.GetString("TileNameFormat", Constants.TileNameFormat) ?? Constants.TileNameFormat;
+			_oceanTileName = tile?.GetString("OceanTileName", Constants.OceanTileName) ?? Constants.OceanTileName;
+			_pixelSize = tile?.GetInt("PixelScale", Constants.PixelScale) ?? Constants.PixelScale;
+			if (_pixelSize < 1) throw new ArgumentOutOfRangeException("PixelScale");
+			_tileFolder = Directory.CreateDirectory(config.Configs["Folders"]?.GetString("MapTilePath", Constants.MapTilePath) ?? Constants.MapTilePath);
+			_reverseLookupFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.ReverseLookupPath));
+			if (config.Configs["Startup"]?.GetBoolean("ServerMode", Constants.KeepRunningDefault) ?? Constants.KeepRunningDefault)
+				_rawImageFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.RawImagePath,
+					"png-v1", _pixelSize.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+			PARALLELISM_OPTIONS = new ParallelOptions {
+				MaxDegreeOfParallelism = config.Configs["Startup"]?.GetInt("MaxParallelism", Constants.MaxDegreeParallism) ?? Constants.MaxDegreeParallism
+			};
 		}
 
-		public DateTimeOffset? GetTileModDate(int locationX, int locationY, int locationZ) {
-			try {
-				return File.GetLastWriteTimeUtc(Path.Combine(_tileFolder.FullName, PrepareTileFilename(locationX, locationY, locationZ)));
-			}
-			catch (FileNotFoundException) {
-				// Don't care.
-			}
-
-			return null;
+		public DateTimeOffset? GetTileModDate(int x, int y, int zoom) {
+			var path = TilePath(x, y, zoom);
+			return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
 		}
 
-		/// <summary>
-		/// Writes the tile to disk with the formatting specified in the INI file, and in the config-file specified folder.
-		/// Also writes a file with the specified UUID into a "by_uuid" folder under the config-file specified folder for later recall of previous coordinates.
-		/// </summary>
-		/// <param name="locationX">Region location x.</param>
-		/// <param name="locationY">Region location y.</param>
-		/// <param name="locationZ">Region location z.</param>
-		/// <param name="regionId">Region UUID.</param>
-		/// <param name="bitmap">Bitmap of the region.</param>
-		public void WriteTile(int locationX, int locationY, int locationZ, Guid regionId, Bitmap bitmap) {
-			if (locationZ == 1 && _reverseLookupFolder != null && Guid.Empty != regionId) { // Only if a region.
-				LOG.Debug($"Writing reverse lookup file for {regionId}.");
-				try { // Store the reverse lookup file.
-					File.WriteAllText(Path.Combine(_reverseLookupFolder.FullName, regionId.ToString()), $"{locationX},{locationY}");
-				}
-				// Analysis disable once EmptyGeneralCatchClause
-#pragma warning disable RECS0022 // A catch clause that catches System.Exception and has an empty body
-				catch { // I don't care if this fails for some reason.
-#pragma warning restore RECS0022 // A catch clause that catches System.Exception and has an empty body
-				}
-			}
-			WriteTile(PrepareTileFilename(locationX, locationY, locationZ), bitmap);
+		public void WriteTile(int x, int y, int zoom, Guid regionId, SKBitmap bitmap, CancellationToken cancellationToken = default) {
+			WriteImage(TilePath(x, y, zoom), bitmap,
+				_imageFormat == ImageFormats.PNG ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg, cancellationToken);
+			WriteLookup(x, y, zoom, regionId, cancellationToken);
 		}
 
-		/// <summary>
-		/// Copies the specified tile with the formatting specified in the INI file, and in the config-file specified folder.
-		/// Also writes a file with the specified UUID into a "by_uuid" folder under the config-file specified folder for later recall of previous coordinates.
-		/// </summary>
-		/// <param name="locationX">Region location x.</param>
-		/// <param name="locationY">Region location y.</param>
-		/// <param name="locationZ">Region location z.</param>
-		/// <param name="regionId">Region UUID.</param>
-		/// <param name="file">File to be copied.</param>
-		public void WriteTile(int locationX, int locationY, int locationZ, Guid regionId, string file) {
-			if (locationZ == 1 && _reverseLookupFolder != null && Guid.Empty != regionId) { // Only if a region.
-				LOG.Debug($"Writing reverse lookup file for {regionId}, copying from {file}.");
-				try { // Store the reverse lookup file.
-					File.WriteAllText(Path.Combine(_reverseLookupFolder.FullName, regionId.ToString()), $"{locationX},{locationY}");
-				}
-				// Analysis disable once EmptyGeneralCatchClause
-#pragma warning disable RECS0022 // A catch clause that catches System.Exception and has an empty body
-				catch { // I don't care if this fails for some reason.
-#pragma warning restore RECS0022 // A catch clause that catches System.Exception and has an empty body
-				}
-			}
-			LOG.Debug($"Writing tile for {regionId}, copying from {file}.");
-			File.Copy(file, Path.Combine(_tileFolder.FullName, PrepareTileFilename(locationX, locationY, locationZ)));
+		public void WriteTile(int x, int y, int zoom, Guid regionId, string file, CancellationToken cancellationToken = default) {
+			// Preserve supplied placeholder bytes and public naming, but publish the copy atomically.
+			AtomicFile.Write(TilePath(x, y, zoom), output => {
+				using var input = File.OpenRead(file);
+				input.CopyTo(output);
+			}, cancellationToken);
+			WriteLookup(x, y, zoom, regionId, cancellationToken);
 		}
 
-		/// <summary>
-		/// Writes an uncompressed raw format in a "raw" folder under the config-file specified folder for later recall during super tile regeneration.
-		/// </summary>
-		/// <param name="locationX">Region location x.</param>
-		/// <param name="locationY">Region location y.</param>
-		/// <param name="locationZ">Region location z.</param>
-		/// <param name="bitmap">Bitmap of the region.</param>
-		public void WriteRawTile(int locationX, int locationY, int locationZ, Bitmap bitmap) {
-			var filename = $"{TileTreeNode.MakeId(locationX, locationY, locationZ)}.tiff";
-			LOG.Debug($"Writing raw image file {filename} for later use.");
-			try {
-				bitmap.Save(Path.Combine(_rawImageFolder.FullName, filename), ImageFormat.Tiff);
-			}
-			catch (Exception e) {
-				LOG.Error($"Error writing map image tile to disk: {e}");
-			}
+		private void WriteLookup(int x, int y, int zoom, Guid id, CancellationToken cancellationToken) {
+			if (zoom != 1 || id == Guid.Empty) return;
+			byte[] bytes = Encoding.UTF8.GetBytes($"{x},{y}");
+			AtomicFile.Write(Path.Combine(_reverseLookupFolder.FullName, id.ToString()),
+				stream => stream.Write(bytes), cancellationToken);
 		}
 
-		/// <summary>
-		/// Writes the tile to disk named as the ocean tile, and in the config-file specified folder.
-		/// </summary>
-		/// <param name="bitmap">Bitmap of the region.</param>
-		public void WriteOceanTile(Bitmap bitmap) {
-			WriteTile(PrepareTileFilename(_oceanTileName), bitmap);
+		public void WriteRawTile(int x, int y, int zoom, SKBitmap bitmap, CancellationToken cancellationToken = default) {
+			if (_rawImageFolder == null) throw new InvalidOperationException("Raw caches require server mode.");
+			if (bitmap.Width != _pixelSize * 2 || bitmap.Height != _pixelSize * 2)
+				throw new InvalidDataException("Raw zoom cache dimensions differ from twice PixelScale.");
+			WriteImage(RawPath(x, y, zoom), bitmap, SKEncodedImageFormat.Png, cancellationToken);
 		}
 
-		/// <summary>
-		/// Writes the tile to disk in the config-file specified folder.  Prefer the use of the more specific overloads if they fit.
-		/// </summary>
-		/// <param name="filename">Filename.</param>
-		/// <param name="bitmap">Bitmap.</param>
-		private void WriteTile(string filename, Bitmap bitmap) {
-			var format = ImageFormat.Jpeg;
-			if (_imageFormat == ImageFormats.JPEG) {
-				format = ImageFormat.Jpeg;
-			}
-			else if (_imageFormat == ImageFormats.PNG) {
-				format = ImageFormat.Png;
-			}
+		public void WriteOceanTile(SKBitmap bitmap, CancellationToken cancellationToken = default) =>
+			WriteImage(Path.Combine(_tileFolder.FullName, PrepareTileFilename(_oceanTileName)), bitmap,
+				_imageFormat == ImageFormats.PNG ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg, cancellationToken);
 
-			LOG.Debug($"Writing image file {filename}.");
-			try {
-				bitmap.Save(Path.Combine(_tileFolder.FullName, filename), format);
-			}
-			catch (Exception e) {
-				LOG.Error($"Error writing map image tile to disk: {e}");
-			}
+		private static void WriteImage(string path, SKBitmap bitmap, SKEncodedImageFormat format, CancellationToken cancellationToken) {
+			AtomicFile.Write(path, output => {
+				using var image = SKImage.FromBitmap(bitmap);
+				using var encoded = image.Encode(format, format == SKEncodedImageFormat.Jpeg ? 75 : 100)
+					?? throw new InvalidDataException($"Skia cannot encode {format}.");
+				encoded.SaveTo(output);
+			}, cancellationToken);
 		}
 
-		private string PrepareTileFilename(int locationX, int locationY, int locationZ) {
-			return PrepareTileFilename(_tileNameFormat.Replace("{X}", locationX.ToString()).Replace("{Y}", locationY.ToString()).Replace("{Z}", locationZ.ToString()));
-		}
+		private string TilePath(int x, int y, int zoom) => Path.Combine(_tileFolder.FullName, PrepareTileFilename(x, y, zoom));
+		private string RawPath(int x, int y, int zoom) => Path.Combine(_rawImageFolder.FullName, $"{TileTreeNode.MakeId(x, y, zoom)}.png");
+		private string PrepareTileFilename(int x, int y, int zoom) => PrepareTileFilename(_tileNameFormat
+			.Replace("{X}", x.ToString()).Replace("{Y}", y.ToString()).Replace("{Z}", zoom.ToString()));
+		private string PrepareTileFilename(string name) => name + (_imageFormat == ImageFormats.PNG ? ".png" : ".jpg");
 
-		private string PrepareTileFilename(string filename) {
-			string extension = string.Empty;
-			switch (_imageFormat) {
-				case ImageFormats.JPEG:
-					extension = ".jpg";
-					break;
-				case ImageFormats.PNG:
-					extension = ".png";
-					break;
-			}
-
-			return filename + extension;
+		public SKBitmap LoadTile(int x, int y, int zoom) => Imaging.Decode(TilePath(x, y, zoom));
+		public SKBitmap LoadRawTile(int x, int y, int zoom) {
+			if (_rawImageFolder == null) return null;
+			string path = RawPath(x, y, zoom);
+			if (!File.Exists(path)) return null;
+			// Check actual encoding, not only the extension. Legacy TIFF is never probed.
+			using var stream = File.OpenRead(path);
+			Span<byte> signature = stackalloc byte[8];
+			stream.ReadExactly(signature);
+			if (!signature.SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+				throw new InvalidDataException($"Raw cache is not PNG: {path}");
+			stream.Position = 0;
+			var bitmap = SKBitmap.Decode(stream) ?? throw new InvalidDataException($"Corrupt raw cache: {path}");
+			if (bitmap.Width == _pixelSize * 2 && bitmap.Height == _pixelSize * 2) return bitmap;
+			bitmap.Dispose();
+			throw new InvalidDataException($"Raw cache dimensions differ: {path}");
 		}
 
 		// This really doesn't belong here, but where should it be?
@@ -230,7 +146,9 @@ namespace Anaximander {
 				.Where(str => str.Contains("}"))
 				.Select(str => str[0])
 			);
-			var region_tile_regex = new Regex("/" + PrepareTileFilename(Regex.Replace(_tileNameFormat, "{[XYZ]}", "([0-9]+)")) + "$");
+			var pattern = Regex.Escape(PrepareTileFilename(_tileNameFormat));
+			foreach (var token in new[] { "{X}", "{Y}", "{Z}" }) pattern = pattern.Replace(Regex.Escape(token), "([0-9]+)");
+			var region_tile_regex = new Regex("/" + pattern + "$");
 
 			var counter = 0;
 
@@ -362,7 +280,7 @@ namespace Anaximander {
 			if (_rawImageFolder != null) {
 				counter = 0;
 
-				var raw_image_regex = new Regex("/[^/]+.tiff$");
+				var raw_image_regex = new Regex(@"/([0-9]+-[0-9]+-[0-9]+)\.png$");
 				files = Directory.EnumerateFiles(_rawImageFolder.FullName);
 				Parallel.ForEach(files, PARALLELISM_OPTIONS, (filename) => {
 					var match = raw_image_regex.Match(filename);
@@ -372,7 +290,7 @@ namespace Anaximander {
 					}
 
 					// Delete all uuid lookup files for regions that have been explicitly removed from the DB.  For the new guy: this does not remove regions that are simply just offline.
-					var key = match.Value.Substring(1, match.Value.Length - 6);
+					var key = match.Groups[1].Value;
 					if (!superTiles.Contains(key)) {
 						// Remove the file.
 						try {
@@ -392,33 +310,5 @@ namespace Anaximander {
 			}
 		}
 
-		[System.Obsolete("These load methods should be in their own 'reader' class")]
-		public Bitmap LoadTile(int locationX, int locationY, int locationZ) {
-			var image_path = Path.Combine(_tileFolder.FullName, PrepareTileFilename(locationX, locationY, locationZ));
-
-			try {
-				return new Bitmap(Image.FromFile(image_path));
-			}
-			catch (Exception e) {
-				LOG.Error($"Error reading map image tile from disk: {e}");
-			}
-
-			return null;
-		}
-
-		[System.Obsolete("These load methods should be in their own 'reader' class")]
-		public Bitmap LoadRawTile(int locationX, int locationY, int locationZ) {
-			var image_path = Path.Combine(_rawImageFolder.FullName, $"{TileTreeNode.MakeId(locationX, locationY, locationZ)}.tiff");
-
-			try {
-				return new Bitmap(Image.FromFile(image_path));
-			}
-			catch (Exception e) {
-				LOG.Warn($"Error reading raw image tile from disk: {e}");
-			}
-
-			return null;
-		}
 	}
 }
-

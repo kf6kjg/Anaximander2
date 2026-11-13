@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Bridge built/tested and production SDK references wired 2026-11-13; application API port pending
+- Implementation: Bridge and production task/Skia API wiring tested 2026-11-13
 - Supersedes: None; implements the selected library integration
 - Superseded by: None
 
@@ -104,3 +104,6 @@ expansion: persistence/read, 64 exact JP2 pixels, identities and native loading
 pass, with notices/provenance retained. Five bridge transport/failure checks pass.
 The application still needs the 04 image/task API port and full publish/startup
 verification; see the [SDK checkpoint](../modernization/sdk-projects.md).
+
+Brief 04 subsequently implemented the application task/image API port and verified
+[published Linux rendering](../modernization/linux-rendering.md) against captured-02.

@@ -26,3 +26,7 @@ run = "dotnet test Anaximander.slnx"
 [tasks.test-foundation]
 description = "Run the available pure geometry tests during the leaf ports"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~PrimTransformTests"
+
+[tasks.test-rendering]
+description = "Run the Linux asset, rendering and atomic-output tests"
+run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter TestCategory=Rendering"

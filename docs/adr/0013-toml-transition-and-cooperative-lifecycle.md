@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; Nini, named wait handle and forced exit remain
+- Implementation: Partial — brief 04 adds render cancellation/draining; Nini, named wait handle and forced exit remain
 - Supersedes: None; batch/server boundary in 0001 is retained
 - Superseded by: None
 
@@ -69,3 +69,12 @@ images, not inferred from redraw callbacks. Telemetry fate remains Proposed in
 - Pending evidence: INI/TOML effective-value equivalence, parser metadata,
   precedence/path tests, second-instance/shutdown checks and each notification's
   real DB/output effects, including failed reads and moved/offline regions.
+
+### Rendering prerequisite recorded 2026-11-13 (brief 04)
+
+Main returns through render/cache disposal rather than forced successful exit.
+Render/update/write scopes check a shared cancellation token and drain before
+native-resource release. This implements the imaging ownership prerequisite,
+not this entire decision. Named IPC wait handles, Nini/TOML, real host lifecycle,
+refresh correctness and portable reporter invocation remain for 07 (hosting also
+requires 06). Cache cancellation tests do not claim an executed server shutdown.

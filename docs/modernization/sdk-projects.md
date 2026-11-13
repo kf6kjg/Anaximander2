@@ -1,5 +1,11 @@
 # .NET 11 SDK foundation (brief 03)
 
+**Brief 04 update:** all six projects now build in Debug/Release. The historical
+18 rendering errors and two texture API errors listed below are resolved.
+See [Linux rendering evidence](linux-rendering.md). The final 03 checkpoint still
+awaits 05–06 and startup/publish review.
+
+
 The root `Anaximander.slnx` replaces `Source/Anaximander.sln`. All six original
 projects remain, with their assembly names and namespaces. Both Debug and Release
 include the NUnit project. This is a **foundation checkpoint, not a working
