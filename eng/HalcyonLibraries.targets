@@ -1,0 +1,8 @@
+<Project>
+  <Target Name="ValidateHalcyonLibraries" BeforeTargets="ResolveAssemblyReferences;CoreCompile;ComputeFilesToPublish">
+    <Error Condition="'$(HalcyonLibraryRoot)' == '' or '$(HalcyonSnapshotId)' == ''"
+           Text="Set HalcyonLibraryRoot and HalcyonSnapshotId to an explicitly imported snapshot; see docs/modernization/halcyon-libraries.md." />
+    <Error Condition="'$(TargetFramework)' != 'net11.0'" Text="Halcyon bridge requires net11.0." />
+    <Exec Command="&quot;$(HalcyonPython)&quot; &quot;$(HalcyonBridgeDirectory)import-halcyon-libs&quot; validate --snapshot &quot;$(HalcyonLibraryRoot)&quot; --expected-id &quot;$(HalcyonSnapshotId)&quot; --tfm &quot;$(TargetFramework)&quot; --consumer-packages &quot;$(HalcyonBridgeDirectory)../Directory.Packages.props&quot; --consumer-assets &quot;$(ProjectAssetsFile)&quot;" />
+  </Target>
+</Project>

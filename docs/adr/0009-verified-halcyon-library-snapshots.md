@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; no libraries built, copied or tested here
+- Implementation: Bridge built/tested 2026-11-13; production SDK wiring pending
 - Supersedes: None; the legacy package integration remains in the application
 - Superseded by: None
 
@@ -66,3 +66,26 @@ not the working-tree version. No existing output is certified by this inspection
 - [Legacy package graph](../../Source/Anaximander/packages.config), at `cb1b245`.
 - Pending evidence: actual captured snapshot/manifest, tamper/failure validation,
   resolved runtime inventory and successful independent Linux decode/publish runs.
+
+### Implementation evidence recorded 2026-11-13
+
+[Importer/validator](../../eng/import-halcyon-libs), private reference props/targets,
+central runtime package closure and [operator documentation](../modernization/halcyon-libraries.md)
+implement the accepted bridge. Builds operate on a hashed disposable capture;
+consumer builds select an immutable snapshot path/ID and verify hashes and package
+versions. Portable archives use the same validator. CI requires an explicit
+owner-provided archive/expected ID; no hosting source is configured.
+
+Halcyon capture at `5b7312946b3f6de7e7295c02ef6f20101773a032` built net11.0
+Release using SDK 11.0.100. Snapshot
+`14ace1aadbe68a937e4791a79bfe471e1ca9afa36def8d6f8af7893e4ad667a9`
+was imported into an independent disposable consumer. Published Linux x64 output
+included libSkiaSharp.so; Chattel persistence/read and all 64 lossless JPEG 2000
+fixture pixels passed through AssetTools/CoreJ2K/Skia. Failure/transport checks
+cover tampering, missing files, stale identity, mismatched TFM/RID/config/packages,
+failed builds and preservation of existing snapshots. SourceLink warnings for the
+Git-free captured source remain explicit; provenance comes from the manifest.
+
+The historical inspected source state above remains historical context. Production
+application adaptation, renderer and real-service integration are still pending.
+No library source/binaries or simulator dependency were committed here.

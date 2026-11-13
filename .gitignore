@@ -254,3 +254,6 @@ paket-files/
 *.sln.iml
 
 Source/DataReader/docs/
+
+# Python importer verification
+__pycache__/
