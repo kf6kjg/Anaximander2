@@ -22,10 +22,7 @@
     <PackageVersion Include="System.Configuration.ConfigurationManager" Version="11.0.0" />
   </ItemGroup>
   <ItemGroup Label="Temporary leaf-port dependencies; remove in briefs 05, 06 and 07">
-    <PackageVersion Include="Nancy" Version="1.4.4" />
-    <PackageVersion Include="Nancy.Hosting.Self" Version="1.4.1" />
     <PackageVersion Include="Trove.Nini" Version="1.1.0" />
-    <PackageVersion Include="RestSharp" Version="106.12.0" />
   </ItemGroup>
   <ItemGroup Label="Testing">
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />

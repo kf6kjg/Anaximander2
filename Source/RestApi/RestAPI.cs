@@ -1,4 +1,4 @@
-﻿// RestAPI.cs
+// RestAPI.cs
 //
 // Author:
 //       Ricky Curtice <ricky@rwcproductions.com>
@@ -23,90 +23,184 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 using System;
-using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
-using log4net;
-using Nancy;
-using Nancy.ModelBinding;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace RestApi {
-	public class RestAPI : NancyModule {
-		private static readonly ILog LOG = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
+	/// <summary>Isolated Kestrel host and bounded, single-worker update scheduler.</summary>
+	public sealed class RestAPI : IAsyncDisposable {
+		private sealed record Work(Guid Id, ChangeInfo Changes, CancellationToken Aborted, TaskCompletionSource Completion);
+		private readonly WebApplication _application;
+		private readonly HostOptions _options;
+		private readonly Handlers _handlers;
+		private readonly byte[][] _keys;
+		private readonly Channel<Work> _queue;
+		private readonly CancellationTokenSource _shutdown = new();
+		private readonly Task _worker;
+		private readonly object _lifetime = new();
+		private Task _dispose;
+		private bool _started;
+		private volatile bool _stopping;
+		private static readonly log4net.ILog Log = log4net.LogManager.GetLogger(typeof(RestAPI));
+		private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) {
+			DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+			UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+			MaxDepth = 16,
+			Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+		};
 
-		public delegate void UpdateRegionDelegate(Guid uuid, ChangeInfo changeData);
-		public delegate RulesModel GetMapRulesDelegate(Guid uuid = new Guid());
-		public delegate bool CheckAPIKeyDelegate(string apiKey, Guid uuid);
-
-		private static UpdateRegionDelegate _updateRegionDelegate;
-		private static GetMapRulesDelegate _getMapRulesDelegate;
-		private static CheckAPIKeyDelegate _checkAPIKeyDelegate;
-		private static Nancy.Hosting.Self.NancyHost _host;
-
-		private static readonly BindingConfig BINDING_CONFIG = new BindingConfig();
-
-		public static void StartHost(UpdateRegionDelegate update, GetMapRulesDelegate rules, CheckAPIKeyDelegate keychecker, string domain = "localhost", uint port = 6473, bool useSSL = true) {
-			_updateRegionDelegate = update;
-			_getMapRulesDelegate = rules;
-			_checkAPIKeyDelegate = keychecker;
-
-			var protocol = useSSL ? "https" : "http";
-
-			BINDING_CONFIG.BodyOnly = true;
-
-			_host = new Nancy.Hosting.Self.NancyHost(new Uri($"{protocol}://{domain}:{port}"));
-			_host.Start();
+		public RestAPI(HostOptions options, Handlers handlers) {
+			_options = options ?? throw new ArgumentNullException(nameof(options));
+			_handlers = handlers ?? throw new ArgumentNullException(nameof(handlers));
+			var keys = (options.ApiKeys ?? Array.Empty<string>()).Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k.Trim()).Distinct().ToArray();
+			if (keys.Length == 0) throw new ArgumentException("Configure at least one nonblank API key before starting server mode.");
+			if (options.Port < 0 || options.Port > 65535 || options.UpdateQueueCapacity < 1 || options.MaxRequestBodyBytes < 1)
+				throw new ArgumentException("Invalid server port, queue capacity or request body limit.");
+			if (string.IsNullOrWhiteSpace(options.Domain)) throw new ArgumentException("Domain is required.");
+			if (options.AdvertisedBaseUri != null && (!options.AdvertisedBaseUri.IsAbsoluteUri ||
+				(options.AdvertisedBaseUri.Scheme != "http" && options.AdvertisedBaseUri.Scheme != "https")))
+				throw new ArgumentException("AdvertisedBaseUri must be an absolute HTTP(S) URI.");
+			string listen = options.ListenAddress ?? options.Domain;
+			var address = listen.Equals("localhost", StringComparison.OrdinalIgnoreCase) ? IPAddress.Loopback
+				: IPAddress.TryParse(listen, out var parsed) ? parsed
+				: throw new ArgumentException("ListenAddress must be an IP address or localhost; use Domain/AdvertisedBaseUri for public DNS.");
+			if (options.UseSsl && string.IsNullOrWhiteSpace(options.CertificatePath))
+				throw new ArgumentException("UseSSL requires CertificatePath, or terminate TLS at a reverse proxy and configure AdvertisedBaseUri.");
+			_keys = keys.Select(k => SHA256.HashData(Encoding.UTF8.GetBytes(k))).ToArray();
+			var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = Array.Empty<string>(), ApplicationName = typeof(RestAPI).Assembly.FullName });
+			builder.Configuration.Sources.Clear();
+			builder.Logging.ClearProviders();
+			builder.WebHost.ConfigureKestrel(server => {
+				server.Limits.MaxRequestBodySize = options.MaxRequestBodyBytes;
+				server.Listen(address, options.Port, endpoint => {
+					if (options.UseSsl) endpoint.UseHttps(options.CertificatePath, options.CertificatePassword);
+				});
+			});
+			_application = builder.Build();
+			_queue = Channel.CreateBounded<Work>(new BoundedChannelOptions(options.UpdateQueueCapacity) {
+				SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait, AllowSynchronousContinuations = false
+			});
+			_worker = ProcessUpdatesAsync();
+			_application.MapGet("/test", () => Results.Text("OK", "text/plain"));
+			_application.MapGet("/maprules", (Delegate)((HttpContext context) => RulesAsync(context, Guid.Empty)));
+			_application.MapGet("/maprules/{uuid}", (HttpContext context, string uuid) =>
+				Guid.TryParse(uuid, out var id) ? RulesAsync(context, id) : Task.FromResult(Invalid()));
+			_application.MapPost("/updateregion/{uuid}", UpdateAsync);
 		}
 
-		public static void StopHost() {
-			_host.Stop();
+		public Uri BoundUri => new(_application.Urls.Single());
+		public Uri AdvertisedUri => _options.AdvertisedBaseUri ?? new UriBuilder(_options.UseSsl ? "https" : "http", _options.Domain, BoundUri.Port).Uri;
+		public int PendingUpdates => _queue.Reader.Count;
+		public CancellationToken ApplicationStopping => _application.Lifetime.ApplicationStopping;
+
+		public async Task StartAsync(CancellationToken cancellationToken = default) {
+			lock (_lifetime) {
+				if (_started || _dispose != null) throw new InvalidOperationException("Host may only be started once.");
+				_started = true;
+			}
+			try { await _application.StartAsync(cancellationToken).ConfigureAwait(false); }
+			catch { await DisposeAsync(); throw; }
 		}
 
-		public RestAPI() {
-			Get["/test"] = _ => {
-				LOG.Debug($"test called by IP '{Request.UserHostAddress}'.");
+		private bool Authorized(HttpContext context) {
+			if (context.Request.Headers.Authorization.Count != 1) return false;
+			string value = context.Request.Headers.Authorization[0];
+			if (string.IsNullOrWhiteSpace(value)) return false;
+			var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+			bool accepted = false;
+			foreach (var key in _keys) accepted |= CryptographicOperations.FixedTimeEquals(hash, key);
+			return accepted;
+		}
+		private static IResult Invalid() => Results.Json(new { error = "Invalid request." }, statusCode: 400);
+		private static IResult Unavailable() => Results.Json(new { error = "Handler unavailable." }, statusCode: 502);
+		private static IResult Failure() => Results.Json(new { error = "Server error." }, statusCode: 500);
 
-				return (Response) "OK";
-			};
+		private async Task<IResult> RulesAsync(HttpContext context, Guid id) {
+			if (_handlers.GetMapRules == null) return Unavailable();
+			try {
+				var result = await _handlers.GetMapRules(id, context.RequestAborted).ConfigureAwait(false);
+				if (result == null) return Unavailable();
+				return Results.Json(result, Json);
+			}
+			catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { return Results.StatusCode(499); }
+			catch (Exception error) { Log.Error("Map rules failed: " + error.GetType().Name); return Failure(); }
+		}
 
-			Post["/updateregion/{uuid}"] = parameters => {
-				//this.RequiresHttps();
-				LOG.Debug($"Update region called by IP '{Request.UserHostAddress}' for region id {parameters.uuid}.");
+		private async Task<IResult> UpdateAsync(HttpContext context, string uuid) {
+			if (!Guid.TryParse(uuid, out var id) || id == Guid.Empty) return Invalid();
+			if (!Authorized(context)) return Results.StatusCode(403);
+			if (_stopping) return Results.StatusCode(503);
+			if (_handlers.UpdateRegion == null) return Unavailable();
+			ChangeInfo changes;
+			try {
+				if (context.Request.ContentLength > _options.MaxRequestBodyBytes) return Results.StatusCode(413);
+				if (!context.Request.HasJsonContentType()) return Invalid();
+				using var body = await JsonDocument.ParseAsync(context.Request.Body,
+					new JsonDocumentOptions { MaxDepth = 16 }, context.RequestAborted).ConfigureAwait(false);
+				if (body.RootElement.ValueKind != JsonValueKind.Object) return Invalid();
+				var properties = body.RootElement.EnumerateObject().ToArray();
+				if (properties.Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != properties.Length) return Invalid();
+				var property = properties.FirstOrDefault(p => p.Name.Equals("changes", StringComparison.OrdinalIgnoreCase));
+				if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() is < 1 or > 64) return Invalid();
+				var names = Enum.GetNames<ChangeCategory>();
+				foreach (var value in property.Value.EnumerateArray())
+					if (value.ValueKind != JsonValueKind.String || !names.Contains(value.GetString(), StringComparer.Ordinal)) return Invalid();
+				changes = body.RootElement.Deserialize<ChangeInfo>(Json);
+				if (changes?.Changes == null || changes.Changes.Count == 0 || changes.Changes.Any(c => !Enum.IsDefined(c))) return Invalid();
+				changes.Changes = changes.Changes.Distinct().ToList();
+			}
+			catch (JsonException) { return Invalid(); }
+			catch (BadHttpRequestException error) { return Results.StatusCode(error.StatusCode == 413 ? 413 : 400); }
+			catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { return Results.StatusCode(499); }
+			var work = new Work(id, changes, context.RequestAborted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+			// Observe failures even if a disconnected client no longer awaits its result.
+			_ = work.Completion.Task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+				TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+			if (!_queue.Writer.TryWrite(work)) {
+				context.Response.Headers.RetryAfter = "1";
+				return Results.StatusCode(_stopping ? 503 : 429);
+			}
+			try { await work.Completion.Task.WaitAsync(context.RequestAborted).ConfigureAwait(false); return Results.NoContent(); }
+			catch (OperationCanceledException) { return Results.StatusCode(context.RequestAborted.IsCancellationRequested ? 499 : 503); }
+			catch (Exception error) { Log.Error("Region update failed: " + error.GetType().Name); return Failure(); }
+		}
 
-				if (_updateRegionDelegate == null || _checkAPIKeyDelegate == null) {
-					return (Response) HttpStatusCode.BadGateway;
+		private async Task ProcessUpdatesAsync() {
+			await foreach (var work in _queue.Reader.ReadAllAsync().ConfigureAwait(false)) {
+				using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token, work.Aborted);
+				try {
+					cancellation.Token.ThrowIfCancellationRequested();
+					await _handlers.UpdateRegion(work.Id, work.Changes, cancellation.Token).ConfigureAwait(false);
+					cancellation.Token.ThrowIfCancellationRequested();
+					work.Completion.TrySetResult();
 				}
+				catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { work.Completion.TrySetCanceled(cancellation.Token); }
+				catch (Exception error) { work.Completion.TrySetException(error); }
+			}
+		}
 
-				// Read the API key and verify.
-				var authtoken = Request.Headers["Authorization"]?.FirstOrDefault();
-				if (!_checkAPIKeyDelegate.EndInvoke(_checkAPIKeyDelegate.BeginInvoke(authtoken, parameters.uuid, null, null))) {
-					LOG.Info($"UpdateRegion: By IP '{Request.UserHostAddress}', API key '{authtoken}' failed verification for region ID '{parameters.uuid}'");
-					return (Response) HttpStatusCode.Forbidden;
-				}
-
-				// Read in the change data object and pass on to delegate.
-				var changeData = this.Bind<ChangeInfo>(BINDING_CONFIG);
-				_updateRegionDelegate.EndInvoke(_updateRegionDelegate.BeginInvoke(parameters.uuid, changeData, null, null));
-
-				return (Response) HttpStatusCode.NoContent;
-			};
-
-			Get["/maprules/{uuid?}"] = parameters => {
-				if (parameters["uuid"]?.Value == null) {
-					LOG.Debug($"Map rules called by IP '{Request.UserHostAddress}'.");
-				}
-				else {
-					LOG.Debug($"Map rules called by IP '{Request.UserHostAddress}' for region id {parameters.uuid}.");
-				}
-
-				if (_getMapRulesDelegate == null) {
-					return (Response) HttpStatusCode.BadGateway;
-				}
-
-				var result = _getMapRulesDelegate.BeginInvoke(parameters["uuid"].Value, null, null);
-
-				return _getMapRulesDelegate.EndInvoke(result);
-			};
+		public ValueTask DisposeAsync() {
+			lock (_lifetime) return new ValueTask(_dispose ??= StopCoreAsync());
+		}
+		private async Task StopCoreAsync() {
+			_stopping = true; _queue.Writer.TryComplete();
+			try { _shutdown.Cancel(); } catch (AggregateException) { Log.Error("Update cancellation callback failed."); }
+			await _worker.ConfigureAwait(false); // Never release renderer ownership while an accepted callback still runs.
+			try { await _application.StopAsync().ConfigureAwait(false); }
+			finally { await _application.DisposeAsync().ConfigureAwait(false); _shutdown.Dispose(); }
 		}
 	}
 }

@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; Nancy and the fixed-port tests remain
+- Implementation: Brief 06; Kestrel protocol, authentication, TLS and bounded scheduler tested
 - Supersedes: None; historical protocol in 0006 is retained pending implementation
 - Superseded by: None
 
@@ -59,3 +59,16 @@ Mock handlers cannot prove database refresh or tile correctness.
 - Pending evidence: HTTP serialization/auth/validation/lifecycle tests, nondefault
   binding/URI tests, measured scheduler bounds, cancellation/overload semantics
   and database-backed notification effects. No host port is complete yet.
+
+
+### Implementation evidence recorded 2026-11-13 (brief 06)
+
+Nancy/bootstrapper/enum converter and RestSharp are removed. Isolated Kestrel
+hosts use explicit System.Text.Json options, raw-key validation and bounded
+single-worker channels. [0018](0018-update-queue-and-output-lease.md) resolves the
+previously Proposed queue, overload, TLS and ownership mechanisms without
+changing this decision's protocol. [Migration notes](../modernization/http-api.md)
+record validation tightening and configuration. Real ephemeral HTTP/TLS tests
+cover the original useful assertions, all enum names, nondefault binding,
+sanitized failures, cancellation, overlap, overload and repeated disposal.
+DB notification transition correctness remains 07–08.

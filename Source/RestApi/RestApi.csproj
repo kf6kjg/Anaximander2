@@ -8,7 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="log4net" />
-    <PackageReference Include="Nancy" />
-    <PackageReference Include="Nancy.Hosting.Self" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 </Project>

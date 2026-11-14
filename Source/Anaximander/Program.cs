@@ -57,35 +57,32 @@ namespace Anaximander {
 		private static TileGenerator _tileGenerator;
 		private static TextureCache _textures;
 		private static readonly CancellationTokenSource _renderStop = new();
-		private static readonly ReaderWriterLockSlim _updates = new(LockRecursionPolicy.SupportsRecursion);
-		private static bool _httpStarted;
+		private static RestApi.RestAPI _api;
+		private static FileStream _instanceLease;
 
 		private static TileImageWriter _tileWriter;
 
-		public static int Main(string[] args) {
+		public static async Task<int> Main(string[] args) {
 			ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; _renderStop.Cancel(); };
 			Console.CancelKeyPress += cancel;
-			try { return Run(args); }
+			try { return await RunAsync(args).ConfigureAwait(false); }
 			catch (OperationCanceledException) when (_renderStop.IsCancellationRequested) { return 130; }
 			catch (Exception error) { LOG.Error("Map generation failed; existing complete tiles are retained.", error); return 1; }
 			finally {
 				_renderStop.Cancel();
-				try { if (_httpStarted) RestApi.RestAPI.StopHost(); }
+				try { if (_api != null) await _api.DisposeAsync().ConfigureAwait(false); }
 				finally {
-					// Drain accepted update/render/write scopes before releasing native resources.
-					_updates.EnterWriteLock();
-					try {
-						_textures?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-						_tileGenerator?.Dispose();
+					try { if (_textures != null) await _textures.DisposeAsync().ConfigureAwait(false); }
+					finally {
+						_tileGenerator?.Dispose(); _instanceLease?.Dispose();
+						Console.CancelKeyPress -= cancel;
 					}
-					finally { _updates.ExitWriteLock(); Console.CancelKeyPress -= cancel; }
 				}
-				// WHIP transports cannot abort every accepted request. Keep connectors alive
-				// until process exit; all Chattel reads use SkipWrite so late results cannot write.
+				// Legacy WHIP transport reads can outlive cancellation; SkipWrite removes their write authority.
 			}
 		}
 
-		private static int Run(string[] args) {
+		private static async Task<int> RunAsync(string[] args) {
 			// First line, hook the appdomain to the crash reporter
 #pragma warning disable RECS0164 // Explicit delegate creation expression is redundant
 			// Analysis disable once RedundantDelegateCreation // The "new" is required.
@@ -140,17 +137,14 @@ namespace Anaximander {
 			var serversRead = GetServers(configSource, configRead, _assetServersByName);
 			var chattelConfigRead = GetConfig(configRead, serversRead);
 
-			// Create an IPC wait handle with a unique identifier.
 			var serverMode = startupConfig.GetBoolean("ServerMode", Constants.KeepRunningDefault);
-			var createdNew = true;
-			using var waitHandle = serverMode ? new EventWaitHandle(false, EventResetMode.AutoReset, "4d1ede7a-7f81-4934-bc59-f4fe10396408", out createdNew) : null;
-			var serverState = serverMode ? ServerState.Starting : ServerState.Ignored;
-			using var stopWait = _renderStop.Token.Register(() => waitHandle?.Set());
-
-			// If the handle was already there, inform the user and die.
-			if (serverState == ServerState.Starting && !createdNew) {
-				LOG.Error("Server process alredy started, please stop that server first.");
-				return 2;
+			if (serverMode) {
+				_api = new RestApi.RestAPI(ReadServerOptions(configSource), new RestApi.Handlers {
+					GetMapRules = (id, ct) => Task.FromResult(MapRulesDelegate(id)),
+					UpdateRegion = UpdateRegionAsync
+				});
+				try { _instanceLease = AcquireOutputLease(configSource); }
+				catch (IOException) { LOG.Error("Cannot acquire an exclusive lease on the map output directory."); return 2; }
 			}
 
 			LOG.Info($"Configured for max degree of parallelism of {startupConfig.GetInt("MaxParallelism", Constants.MaxDegreeParallism)}");
@@ -169,7 +163,7 @@ namespace Anaximander {
 
 			// Load the RDB map
 			try {
-				_rdbMap = new RDBMap(configSource);
+				_rdbMap = new RDBMap(configSource, _renderStop.Token);
 			}
 			catch (DatabaseException e) {
 				LOG.Error($"Unable to continue without database connection. Aborting.", e);
@@ -181,7 +175,7 @@ namespace Anaximander {
 			LOG.Info($"Loaded region DB in {watch.ElapsedMilliseconds} ms for a total of {_rdbMap.GetRegionCount()} regions, resulting in an average of {(float)watch.ElapsedMilliseconds / _rdbMap.GetRegionCount()} ms / region.");
 			watch.Restart();
 
- {
+			{
 				LOG.Debug("Initializing writer and generator.");
 				_tileWriter = new TileImageWriter(configSource);
 				_tileGenerator = new TileGenerator(configSource, _textures);
@@ -195,18 +189,8 @@ namespace Anaximander {
 				LOG.Debug("Generating a full batch of region tiles.");
 				// Generate region tiles - all existing are nearly guaranteed to be out of date.
 				var options = new ParallelOptions { MaxDegreeOfParallelism = startupConfig.GetInt("MaxParallelism", Constants.MaxDegreeParallism), CancellationToken = _renderStop.Token }; // -1 means full parallel.  1 means non-parallel.
-				Parallel.ForEach(_rdbMap.GetRegionUUIDs(), options, (region_id) => {
-					var oldPriority = Thread.CurrentThread.Priority;
-
-					try {
-						Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-
-						UpdateRegionTile(region_id);
-					}
-					finally {
-						Thread.CurrentThread.Priority = oldPriority;
-					}
-				});
+				await Parallel.ForEachAsync(_rdbMap.GetRegionUUIDs(), options,
+					async (regionId, ct) => await UpdateRegionTileAsync(regionId, ct).ConfigureAwait(false)).ConfigureAwait(false);
 
 				watch.Stop();
 				LOG.Info($"Created full res map tiles in {watch.ElapsedMilliseconds} ms all regions with known locations, resulting in an average of {(float)watch.ElapsedMilliseconds / _rdbMap.GetRegionCount()} ms / region.");
@@ -240,52 +224,45 @@ namespace Anaximander {
 				LOG.Info($"Created all super tiles in {watch.ElapsedMilliseconds} ms.");
 			}
 
-			// Activate server process
-			if (serverState == ServerState.Starting) {
-				_renderStop.Token.ThrowIfCancellationRequested();
-
-				serverState = ServerState.Running;
-
-				var server_config = configSource.Configs["Server"];
-
-				var domain = server_config?.GetString("UseSSL", Constants.ServerDomain) ?? Constants.ServerDomain;
-				var port = (uint)(server_config?.GetInt("UseSSL", Constants.ServerPort) ?? Constants.ServerPort);
-				var useSSL = server_config?.GetBoolean("UseSSL", Constants.ServerUseSSL) ?? Constants.ServerUseSSL;
-
-				var protocol = useSSL ? "https" : "http";
-				LOG.Info($"Activating server on '{protocol}://{domain}:{port}', listening for region updates.");
-
-				RestApi.RestAPI.StartHost(
-					UpdateRegionDelegate,
-					MapRulesDelegate,
-					CheckAPIKeyDelegate,
-					domain,
-					port,
-					useSSL
-				);
-
-				_httpStarted = true;
-				waitHandle.WaitOne();
-				serverState = ServerState.Stopping;
+			if (serverMode) {
+				await _api.StartAsync(_renderStop.Token).ConfigureAwait(false);
+				LOG.Info($"Notification API listening on {_api.BoundUri}; advertised URI {_api.AdvertisedUri}");
+				using var hostStop = _api.ApplicationStopping.Register(() => _renderStop.Cancel());
+				await Task.Delay(Timeout.Infinite, _renderStop.Token).ConfigureAwait(false);
 			}
-
-			// Return through Main's drain/disposal scope; cooperative hosting is completed in 07.
 			return 0;
+		}
+
+		internal static FileStream AcquireOutputLease(IConfigSource config) {
+			string folder = config.Configs["Folders"]?.GetString("MapTilePath", Constants.MapTilePath) ?? Constants.MapTilePath;
+			Directory.CreateDirectory(folder);
+			// Retain the empty lock file on release; unlinking would permit two inode owners.
+			return new FileStream(Path.Combine(folder, ".anaximander.server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+		}
+
+		internal static RestApi.HostOptions ReadServerOptions(IConfigSource config) {
+			var server = config.Configs["Server"];
+			string advertised = server?.GetString("AdvertisedBaseUri", "") ?? "";
+			return new RestApi.HostOptions {
+				Domain = server?.GetString("Domain", Constants.ServerDomain) ?? Constants.ServerDomain,
+				ListenAddress = server?.GetString("ListenAddress", null),
+				Port = server?.GetInt("Port", Constants.ServerPort) ?? Constants.ServerPort,
+				UseSsl = server?.GetBoolean("UseSSL", Constants.ServerUseSSL) ?? Constants.ServerUseSSL,
+				CertificatePath = server?.GetString("CertificatePath", null),
+				CertificatePassword = server?.GetString("CertificatePassword", null),
+				AdvertisedBaseUri = string.IsNullOrWhiteSpace(advertised) ? null : new Uri(advertised, UriKind.Absolute),
+				ApiKeys = (server?.GetString("APIKeys", "") ?? "").Split(',').Select(key => key.Trim()).Where(key => key.Length > 0).ToArray(),
+				UpdateQueueCapacity = server?.GetInt("UpdateQueueCapacity", 32) ?? 32,
+				MaxRequestBodyBytes = server?.GetInt("MaxRequestBodyBytes", 16384) ?? 16384
+			};
 		}
 
 		#region Server Mode handlers
 
 		private static RestApi.RulesModel MapRulesDelegate(Guid uuid = new Guid()) {
-			var server_config = _configSource.Configs["Server"];
-
-			var domain = server_config?.GetString("Domain", Constants.ServerDomain) ?? Constants.ServerDomain;
-			var port = (uint)(server_config?.GetInt("Port", Constants.ServerPort) ?? Constants.ServerPort);
-			var useSSL = server_config?.GetBoolean("UseSSL", Constants.ServerUseSSL) ?? Constants.ServerUseSSL;
-
-			var protocol = useSSL ? "https" : "http";
 			var rules = new RestApi.RulesModel {
 				Info = new RestApi.GeneralRulesModel {
-					PushNotifyUri = new Uri($"{protocol}://{domain}:{port}"),
+					PushNotifyUri = _api.AdvertisedUri,
 					PushNotifyEvents = new List<RestApi.PushNotifyOn> {
 						RestApi.PushNotifyOn.ValidatedPrimDBUpdate,
 						RestApi.PushNotifyOn.TerrainUpdate,
@@ -298,91 +275,30 @@ namespace Anaximander {
 			return rules;
 		}
 
-		private static void UpdateRegionDelegate(Guid uuid, RestApi.ChangeInfo changeData) {
-			_updates.EnterReadLock();
-			try { _renderStop.Token.ThrowIfCancellationRequested(); UpdateRegionCore(uuid, changeData); }
-			finally { _updates.ExitReadLock(); }
+		private static async Task UpdateRegionAsync(Guid uuid, RestApi.ChangeInfo changes, CancellationToken cancellationToken) {
+			// One scheduler worker owns refresh/render/zoom/cleanup as a complete update.
+			await _rdbMap.UpdateMapAsync(cancellationToken).ConfigureAwait(false);
+			if (_rdbMap.GetRegionByUUID(uuid) == null) throw new InvalidOperationException("Region is not an estate member.");
+			await UpdateRegionTileAsync(uuid, cancellationToken).ConfigureAwait(false);
+			using var zoom = new SuperTileGenerator(_configSource, _rdbMap);
+			zoom.PreloadTileTrees(new[] { uuid });
+			zoom.GeneratePreloadedTree(cancellationToken);
+			cancellationToken.ThrowIfCancellationRequested();
+			zoom.PreloadTileTrees(_rdbMap.GetRegionUUIDs());
+			CleanupTiles(zoom.AllNodesById);
 		}
 
-		private static void UpdateRegionCore(Guid uuid, RestApi.ChangeInfo changeData) {
-			var watch = System.Diagnostics.Stopwatch.StartNew();
-			var redraw = false;
-
-			if (_rdbMap.GetRegionByUUID(uuid) != null) {
-				foreach (var change in changeData.Changes) {
-					switch (change) {
-						case RestApi.ChangeCategory.RegionStart:
-							// Get all new data.
-							//redraw = _rdbMap.CreateRegion(uuid);
-							break;
-						case RestApi.ChangeCategory.RegionStop:
-							// RegionStop just means redraw but no need to update source data.
-							redraw = true;
-							break;
-						case RestApi.ChangeCategory.TerrainElevation:
-						case RestApi.ChangeCategory.TerrainTexture:
-							//_rdbMap.UpdateRegionTerrainData(uuid);
-							redraw = true;
-							break;
-						case RestApi.ChangeCategory.Prim:
-							//_rdbMap.UpdateRegionPrimData(uuid);
-							redraw = true;
-							break;
-						default:
-							throw new InvalidOperationException($"Unexpected value change = {change}");
-					}
-				}
+		private static void CleanupTiles(IEnumerable<string> nodes) {
+			if (!_rdbMap.CanAuthorizeCleanup) {
+				LOG.Warn("Tile cleanup withheld: the database snapshot or member coordinates are incomplete.");
+				return;
 			}
-			else { // New region, maybe.
-			  //redraw = _rdbMap.CreateRegion(uuid);
-			}
-
-			if (redraw) {
-				UpdateRegionTile(uuid);
-
-				using var superGen = new SuperTileGenerator(_configSource, _rdbMap);
-
-				// Only update that portion of the tree that's affected by the change.
-				superGen.PreloadTileTrees(new[] { uuid });
-				superGen.GeneratePreloadedTree(_renderStop.Token);
-
-				// Time for cleanup: make sure that we only have what we need.
-				superGen.PreloadTileTrees(_rdbMap.GetRegionUUIDs());
-				CleanupTiles(superGen.AllNodesById);
-
-				watch.Stop();
-				LOG.Info($"Rebuilt region id '{uuid}', parent tree, and did filesystem cleanup in {watch.ElapsedMilliseconds} ms.");
-			}
-			else {
-				watch.Stop();
-				LOG.Info($"Got request to rebuild region id '{uuid}', but there was nothing to do.");
-			}
+			_tileWriter.RemoveDeadTiles(_rdbMap, nodes);
 		}
 
-		private static bool CheckAPIKeyDelegate(string apiKey, Guid uuid) {
-			return _configSource.Configs["Server"]
-				?.GetString("APIKeys", string.Empty)
-				.Split(',')
-				.Select(key => key.Trim())
-				.Contains(apiKey)
-				?? true;
-		}
 
-        private static void CleanupTiles(IEnumerable<string> nodes) {
-            if (!_rdbMap.CanAuthorizeCleanup) {
-                LOG.Warn("Tile cleanup withheld: the database snapshot or member coordinates are incomplete.");
-                return;
-            }
-            _tileWriter.RemoveDeadTiles(_rdbMap, nodes);
-        }
-
-		private static void UpdateRegionTile(Guid region_id) {
-			_updates.EnterReadLock();
-			try { _renderStop.Token.ThrowIfCancellationRequested(); UpdateRegionTileCore(region_id); }
-			finally { _updates.ExitReadLock(); }
-		}
-
-		private static void UpdateRegionTileCore(Guid region_id) {
+		private static async Task UpdateRegionTileAsync(Guid region_id, CancellationToken cancellationToken) {
+			cancellationToken.ThrowIfCancellationRequested();
 			var defaultTiles = _configSource.Configs["DefaultTiles"];
 			var techniqueConfig = defaultTiles?.GetString("OfflineRegion", Constants.OfflineRegion.ToString()) ?? Constants.OfflineRegion.ToString();
 			if (!Enum.TryParse(techniqueConfig.ToUpperInvariant(), out RegionErrorDisplayTechnique offlineTechnique)) {
@@ -401,8 +317,8 @@ namespace Anaximander {
 
 					if (crashedTechnique == RegionErrorDisplayTechnique.IGNORE || region.IsCurrentlyAccessable()) {
 						LOG.Info($"Generating a full region tile for {region_id}.");
-						using (var tile_image = _tileGenerator.RenderRegionTileAsync(region, _renderStop.Token).GetAwaiter().GetResult()) {
-							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, _renderStop.Token);
+						using (var tile_image = await _tileGenerator.RenderRegionTileAsync(region, cancellationToken).ConfigureAwait(false)) {
+							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, cancellationToken);
 						}
 						LOG.Debug($"Completed full region tile for {region_id}.");
 					}
@@ -411,7 +327,7 @@ namespace Anaximander {
 							LOG.Info($"Generating a crashed-style imaged based region tile for {region_id} as the DB reports it as online, but the region itself is not responding.");
 							var filename = defaultTiles?.GetString("CrashedRegionImage", Constants.CrashedRegionImage) ?? Constants.CrashedRegionImage;
 
-							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, filename, _renderStop.Token);
+							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, filename, cancellationToken);
 						}
 						else if (crashedTechnique == RegionErrorDisplayTechnique.COLOR) {
 							LOG.Info($"Generating a crashed-style color based region tile for {region_id} as the DB reports it as online, but the region itself is not responding.");
@@ -420,7 +336,7 @@ namespace Anaximander {
 							var colorB = defaultTiles?.GetInt("CrashedRegionBlue", Constants.CrashedRegionColor.B) ?? Constants.CrashedRegionColor.B;
 
 							using (var tile_image = _tileGenerator.GenerateConstantColorTile(Color.FromArgb(colorR, colorG, colorB))) {
-								_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, _renderStop.Token);
+								_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, cancellationToken);
 							}
 						}
 						else {
@@ -446,13 +362,13 @@ namespace Anaximander {
 						var coordsList = coords.Split(',').Select(coord => int.Parse(coord)).ToArray();
 
 						_rdbMap.UpdateRegionLocation(region_id, coordsList[0], coordsList[1]);
-                        region = _rdbMap.GetRegionByUUID(region_id);
+						region = _rdbMap.GetRegionByUUID(region_id);
 
 						if (offlineTechnique == RegionErrorDisplayTechnique.IMAGE) {
 							LOG.Info($"Generating an offline-style imaged based region tile for {region_id} as the DB reports it as offline.");
 							var filename = defaultTiles?.GetString("OfflineRegionImage", Constants.OfflineRegionImage) ?? Constants.OfflineRegionImage;
 
-							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, filename, _renderStop.Token);
+							_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, filename, cancellationToken);
 						}
 						else if (offlineTechnique == RegionErrorDisplayTechnique.COLOR) {
 							LOG.Info($"Generating an offline-style color based region tile for {region_id} as the DB reports it as offline.");
@@ -461,7 +377,7 @@ namespace Anaximander {
 							var colorB = defaultTiles?.GetInt("OfflineRegionBlue", Constants.OfflineRegionColor.B) ?? Constants.OfflineRegionColor.B;
 
 							using (var tile_image = _tileGenerator.GenerateConstantColorTile(Color.FromArgb(colorR, colorG, colorB))) {
-								_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, _renderStop.Token);
+								_tileWriter.WriteTile((int)region.Location?.X, (int)region.Location?.Y, 1, region_id, tile_image.Bitmap, cancellationToken);
 							}
 						}
 					}
@@ -681,11 +597,5 @@ namespace Anaximander {
 
 		#endregion
 
-		private enum ServerState {
-			Ignored,
-			Starting,
-			Running,
-			Stopping
-		}
 	}
 }

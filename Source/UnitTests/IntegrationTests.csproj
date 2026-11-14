@@ -10,7 +10,6 @@
     <PackageReference Include="NUnit" />
     <PackageReference Include="NUnit3TestAdapter" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" PrivateAssets="all" />
-    <PackageReference Include="RestSharp" />
     <PackageReference Include="Testcontainers.MySql" />
   </ItemGroup>
   <ItemGroup>

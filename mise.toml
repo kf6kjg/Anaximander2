@@ -10,7 +10,7 @@ DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 DOTNET_NOLOGO = "1"
 
 # Select HalcyonLibraryRoot/HalcyonSnapshotId explicitly (environment or -p).
-# The foundation checkpoint intentionally exposes unfinished leaf ports.
+# See docs/modernization/sdk-projects.md for the verification prerequisites.
 [tasks.build]
 description = "Build all six projects (Debug by default)"
 run = "dotnet build Anaximander.slnx"
@@ -34,3 +34,8 @@ run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter TestCategor
 [tasks.test-database]
 description = "Run database compatibility checks with disposable MySQL Testcontainers"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~UnitTests.Database"
+
+
+[tasks.test-http]
+description = "Run isolated Kestrel HTTP contract and scheduler checks"
+run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~AuthenticationTests"

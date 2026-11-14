@@ -54,7 +54,7 @@ namespace DataReader {
             LEFT JOIN regions r ON r.uuid = e.RegionID
             ORDER BY e.RegionID";
 
-        public RDBMap(IConfigSource config) {
+        public RDBMap(IConfigSource config, CancellationToken cancellationToken = default) {
             var database = config.Configs["Database"] ?? throw new DatabaseException("Missing Database configuration.");
             string configuredCore = database.GetString("MasterDatabaseConnectionString", "");
             if (string.IsNullOrWhiteSpace(configuredCore)) throw new DatabaseException("Missing master database connection string.");
@@ -63,7 +63,7 @@ namespace DataReader {
             _timeout = database.GetInt("CommandTimeoutSeconds", 30);
             if (_timeout < 1 || _timeout > 3600) throw new DatabaseException("CommandTimeoutSeconds must be 1..3600.");
             _lookupFolder = Path.Combine(config.Configs["Folders"]?.GetString("MapTilePath", "./maptiles") ?? "./maptiles", "by_uuid");
-            UpdateMapAsync().GetAwaiter().GetResult();
+            UpdateMapAsync(cancellationToken).GetAwaiter().GetResult();
         }
 
         // Synthetic/read-only composition snapshots use the same map/adjacency representation.

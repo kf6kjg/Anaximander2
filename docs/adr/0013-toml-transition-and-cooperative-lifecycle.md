@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Partial — brief 04 adds render cancellation/draining; Nini, named wait handle and forced exit remain
+- Implementation: Partial — render and Kestrel cancellation/draining plus output lease wired; TOML, complete refresh transitions and reporter lifecycle remain
 - Supersedes: None; batch/server boundary in 0001 is retained
 - Superseded by: None
 
@@ -78,3 +78,15 @@ native-resource release. This implements the imaging ownership prerequisite,
 not this entire decision. Named IPC wait handles, Nini/TOML, real host lifecycle,
 refresh correctness and portable reporter invocation remain for 07 (hosting also
 requires 06). Cache cancellation tests do not claim an executed server shutdown.
+
+
+### Hosting prerequisite recorded 2026-11-13 (brief 06)
+
+Named IPC and delegate BeginInvoke/EndInvoke are removed. Main awaits the host,
+cancellation, update worker and cache, holding an output-scoped portable file
+lease through disposal. [0018](0018-update-queue-and-output-lease.md) specifies
+the implemented mechanism. Contract tests prove host ownership and exclusive
+lease acquisition; process-level startup checks follow at the 03 final checkpoint.
+Authoritative discovery now refreshes before notification rendering, but complete
+old/new ancestor and removal transitions, TOML precedence and reporter invocation
+still require 07. No configuration migration or telemetry retirement is implied.

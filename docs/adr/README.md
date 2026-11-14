@@ -30,12 +30,13 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0009 | [Verified Halcyon library snapshots](0009-verified-halcyon-library-snapshots.md) | Accepted | Modernization; bridge and independent Linux smoke verified; production references and Linux rendering wired/tested |
 | 0010 | [Task-based assets and Skia rendering](0010-task-based-assets-and-skia-rendering.md) | Accepted | Modernization; Linux rendering, asset deadlines, atomic output and native workload tested |
 | 0011 | [Database compatibility and authoritative snapshots](0011-database-compatibility-and-authoritative-snapshots.md) | Accepted | MySqlConnector, staged snapshots/cleanup leases and two-server MySQL checks implemented |
-| 0012 | [Kestrel contract and bounded updates](0012-kestrel-http-contract-and-bounded-updates.md) | Accepted | Modernization; unimplemented |
-| 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Partial — render cancellation/draining wired; configuration/host/refresh ports pending |
+| 0012 | [Kestrel contract and bounded updates](0012-kestrel-http-contract-and-bounded-updates.md) | Accepted | Kestrel protocol/auth/TLS and bounded single-worker HTTP tests implemented |
+| 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Partial — render/host draining and output lease wired; configuration/full refresh transitions pending |
 | 0014 | [Reproducible source builds and distribution](0014-reproducible-source-builds-and-distribution.md) | Accepted | Modernization; unimplemented |
 | 0015 | [Evaluate lossless raw-cache migration](0015-lossless-raw-cache-migration.md) | Superseded by 0017 | Evaluation concluded; versioned PNG selected |
 | 0016 | [Evaluate telemetry retention or retirement](0016-telemetry-retention-or-retirement.md) | Proposed | SDK projects compile/publish; diagnostics/lifecycle evaluation pending |
 | 0017 | [Bound decoded colors and version PNG zoom caches](0017-skia-ownership-and-png-zoom-caches.md) | Accepted | Brief 04; scoped TIFF supersession, ownership and lossless partial-update checks |
+| 0018 | [Serialize completed updates and hold output leases](0018-update-queue-and-output-lease.md) | Accepted | Brief 06; FIFO capacity/overload, cancellation/draining and portable lease mechanisms |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading
