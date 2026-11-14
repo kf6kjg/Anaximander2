@@ -1,6 +1,7 @@
 > Modernization: work on `modernize/dotnet11`. The six-project .NET 11 SDK
-> foundation is in `Anaximander.slnx`; it is not yet a working application.
-> See [build commands and remaining ports](docs/modernization/sdk-projects.md)
+> solution is `Anaximander.slnx`; Debug/Release, tests and Linux published startup
+> pass through briefs 03–06. TOML/full refresh integration and releases remain.
+> See [build commands and remaining work](docs/modernization/sdk-projects.md)
 > and the [verified library prerequisite](docs/modernization/halcyon-libraries.md).
 > Historical build/release instructions below describe the legacy application.
 

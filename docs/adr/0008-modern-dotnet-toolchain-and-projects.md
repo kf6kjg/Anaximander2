@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Partial (2026-11-13); six SDK projects and central packages wired; rendering/HTTP ports and final checks pending
+- Implementation: Complete SDK checkpoint (2026-11-13); Debug/Release, 73 tests and fresh Linux publish/startup verified
 - Supersedes: None; implements the selected modernization direction
 - Superseded by: None
 
@@ -93,3 +93,31 @@ MySqlConnector (05), TOML/lifecycle (07) and real integration (08) remain pendin
 Both build configurations include the test project; no solution build or
 application startup/publish success is claimed. The final checkpoint follows
 04–06. These implementation facts do not supersede the accepted decision.
+
+
+### Final SDK checkpoint recorded 2026-11-13 (after briefs 04–06)
+
+All six projects build through mise in Debug and Release. The full Release suite
+passes **73 tests**, none skipped, including real disposable MySQL and Kestrel,
+native rendering and the actual published process. A fresh framework-dependent
+Linux x64 application publish ran from a disposable directory with explicit
+INI/log paths. Batch writes, DB-backed terrain notification and changed tile
+bytes before 204, exclusive server output lease, SIGTERM/SIGINT and restart pass.
+The independent published native rendering smoke also passes from /tmp.
+
+Trove.Nini is replaced by the API-compatible portable nini-core 0.9.2.16 package
+to remove the final Framework-only restored target; INI remains the transition
+interface pending 07. Nancy/RestSharp and MySql.Data are removed by 06 and 05.
+Published deps/assets have no Framework-only or legacy-bin dependencies; the
+three staged assembly hashes match the explicit snapshot, notices/provenance
+are present, and Linux x64 libSkiaSharp loads. Missing snapshot selection still
+fails with the actionable bridge diagnostic.
+
+The two visible SYSLIB0014 warnings belong to retained Rollbar transport APIs;
+no warnings are suppressed. Both reporting projects compile; the separate
+reporter and its legacy invocation are explicitly not a verified Linux crash
+path. TOML/CLI policy, complete refresh transitions and telemetry evaluation
+remain 07; real WHIP/full-grid integration is 08 and release packaging is 09.
+[SDK verification notes](../modernization/sdk-projects.md) record commands,
+published runtime requirements and limits. This completes the project/package
+checkpoint without claiming the remaining runtime modernization is complete.

@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using NUnit.Framework;
+using SkiaSharp;
+
+namespace UnitTests.Database {
+	public partial class DatabaseTests {
+		// Run the real executable in a different working directory with synthetic DBs.
+		// Set ANAX_PROCESS_APP_DLL to a fresh publish to check that artifact instead.
+		[Test]
+		public async Task ExecutableRunsBatchAndServerWithDisposableConfiguration() {
+			await Execute(_core, "DELETE FROM estate_map WHERE RegionID<>@id", ("id", _localId.ToString()));
+			await SeedTerrain(_local, _localId, File.ReadAllBytes(UnitTests.Rendering.Fixtures.Input("terrain.f64le")));
+			string configuration = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Name;
+			string app = Environment.GetEnvironmentVariable("ANAX_PROCESS_APP_DLL") ??
+				Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "Anaximander", configuration, "Anaximander.dll"));
+			Assert.That(File.Exists(app), Is.True, "Build the application or select ANAX_PROCESS_APP_DLL.");
+			string maps = Path.Combine(_output.FullName, "maps");
+			string ini = Path.Combine(_output.FullName, "smoke.ini");
+			string log = Path.Combine(_output.FullName, "console.config");
+			File.WriteAllText(log, """
+				<log4net><appender name="Console" type="log4net.Appender.ConsoleAppender">
+				<layout type="log4net.Layout.PatternLayout"><conversionPattern value="%message%newline" /></layout>
+				</appender><root><level value="INFO" /><appender-ref ref="Console" /></root></log4net>
+				""");
+			string Config(bool server) => $$"""
+				[Startup]
+				ServerMode={{server}}
+				MaxParallelism=1
+				[Database]
+				MasterDatabaseConnectionString="{{_core}}"
+				RDBConnectionStringPartial="Database=region_data;User ID=root;Password=anax-fixture-only;Pooling=false;"
+				CommandTimeoutSeconds=5
+				[Folders]
+				MapTilePath="{{maps}}"
+				[AssetsRead]
+				DatabaseFolderPath=""
+				Servers=""
+				[MapTileInfo]
+				PixelScale=8
+				ImageFormat=PNG
+				[TileZooming]
+				HighestZoomLevel=2
+				[Server]
+				Domain=maps.example.invalid
+				ListenAddress=127.0.0.1
+				Port=0
+				UseSSL=false
+				AdvertisedBaseUri="https://maps.example.invalid/cartographer/"
+				APIKeys=fixture-process-key
+				""";
+			File.WriteAllText(ini, Config(false));
+			await using (var batch = new ChildApplication(app, ini, log, _output.FullName)) {
+				Assert.That(await batch.Exit(), Is.Zero, batch.Output);
+			}
+			string tile = Path.Combine(maps, "map-1-1000-1000-objects.png");
+			using (var image = SKBitmap.Decode(tile)) {
+				Assert.That(image, Is.Not.Null); Assert.That(image.Width, Is.EqualTo(8));
+			}
+			Assert.That(File.Exists(Path.Combine(maps, "ocean.png")), Is.True);
+
+			File.WriteAllText(ini, Config(true));
+			await using var host = new ChildApplication(app, ini, log, _output.FullName);
+			var uri = await host.Listening();
+			Assert.That(Directory.GetFiles(Path.Combine(maps, "raw"), "*.png", SearchOption.AllDirectories), Is.Not.Empty);
+			using var client = new HttpClient { BaseAddress = uri, Timeout = TimeSpan.FromSeconds(15) };
+			Assert.That(await client.GetStringAsync("test"), Is.EqualTo("OK"));
+			using (var rules = JsonDocument.Parse(await client.GetStringAsync("maprules"))) {
+				Assert.That(rules.RootElement.GetProperty("info").GetProperty("pushNotifyUri").GetString(),
+					Is.EqualTo("https://maps.example.invalid/cartographer/"));
+			}
+			byte[] previous = File.ReadAllBytes(tile);
+			using (var denied = await client.PostAsync("updateregion/" + _localId, Body()))
+				Assert.That(denied.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+			client.DefaultRequestHeaders.Add("Authorization", "fixture-process-key");
+			await Execute(_local, "UPDATE regionsettings SET water_height=1000 WHERE regionUUID=@id", ("id", _localId.ToString()));
+			using (var updated = await client.PostAsync("updateregion/" + _localId, Body()))
+				Assert.That(updated.StatusCode, Is.EqualTo(HttpStatusCode.NoContent), host.Output);
+			Assert.That(File.ReadAllBytes(tile), Is.Not.EqualTo(previous), "204 follows a real terrain DB read and tile replacement.");
+			await using (var competitor = new ChildApplication(app, ini, log, _output.FullName))
+				Assert.That(await competitor.Exit(), Is.EqualTo(2), competitor.Output);
+
+			// Send SIGTERM only to the child we own. Main must drain and release the lease.
+			await host.Signal("-TERM");
+			Assert.That(await host.Exit(), Is.EqualTo(130), host.Output);
+			await using (var restarted = new ChildApplication(app, ini, log, _output.FullName)) {
+				Assert.That(await restarted.Listening(), Is.Not.Null);
+				await restarted.Signal("-INT");
+				Assert.That(await restarted.Exit(), Is.EqualTo(130), restarted.Output);
+			}
+			Assert.That(File.Exists(Path.Combine(maps, ".anaximander.server.lock")), Is.True);
+			TestContext.Out.WriteLine("Process smoke passed: " + app);
+		}
+
+		private static StringContent Body() => new("{\"changes\":[\"TerrainElevation\"]}", Encoding.UTF8, "application/json");
+
+		private sealed class ChildApplication : IAsyncDisposable {
+			private readonly Process _process;
+			private readonly ConcurrentQueue<string> _lines = new();
+			private readonly Task _stdout, _stderr;
+			private readonly TaskCompletionSource<Uri> _listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
+			public string Output => string.Join(Environment.NewLine, _lines);
+
+			public ChildApplication(string app, string ini, string log, string workingDirectory) {
+				string executable = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+				var start = new ProcessStartInfo(executable) {
+					WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
+				};
+				foreach (string argument in new[] { app, "--inifile=" + ini, "--logconfig=" + log }) start.ArgumentList.Add(argument);
+				_process = Process.Start(start);
+				_stdout = Read(_process.StandardOutput); _stderr = Read(_process.StandardError);
+			}
+			private async Task Read(StreamReader reader) {
+				while (await reader.ReadLineAsync() is { } line) {
+					_lines.Enqueue(line);
+					var match = Regex.Match(line, @"Notification API listening on (http://[^;]+);");
+					if (match.Success) _listening.TrySetResult(new Uri(match.Groups[1].Value));
+				}
+			}
+			public async Task<Uri> Listening() {
+				var exit = _process.WaitForExitAsync();
+				var completed = await Task.WhenAny(_listening.Task, exit).WaitAsync(TimeSpan.FromSeconds(30));
+				if (completed == exit) {
+					await Task.WhenAll(_stdout, _stderr);
+					Assert.Fail("Application exited before listening: " + Output);
+				}
+				return await _listening.Task;
+			}
+			public async Task<int> Exit() {
+				await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+				await Task.WhenAll(_stdout, _stderr);
+				return _process.ExitCode;
+			}
+			public async Task Signal(string signal) {
+				using var sender = Process.Start(new ProcessStartInfo("kill") {
+					ArgumentList = { signal, _process.Id.ToString() }, UseShellExecute = false
+				});
+				await sender.WaitForExitAsync(); Assert.That(sender.ExitCode, Is.Zero);
+			}
+			public async ValueTask DisposeAsync() {
+				if (!_process.HasExited) _process.Kill(entireProcessTree: true);
+				await _process.WaitForExitAsync();
+				await Task.WhenAll(_stdout, _stderr);
+				_process.Dispose();
+			}
+		}
+	}
+}

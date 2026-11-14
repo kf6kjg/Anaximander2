@@ -107,3 +107,14 @@ verification; see the [SDK checkpoint](../modernization/sdk-projects.md).
 
 Brief 04 subsequently implemented the application task/image API port and verified
 [published Linux rendering](../modernization/linux-rendering.md) against captured-02.
+
+
+### Final application verification recorded 2026-11-13
+
+The 03 final checkpoint publishes the real application against captured-02.
+All three staged DLL hashes are unchanged in the fresh Linux output; managed
+closure, Linux Skia asset and notices/provenance are present. The application
+starts in an unrelated disposable working directory, reads synthetic MySQL,
+writes native tiles and serves a completed terrain notification. The separately
+published native smoke passes again. No production DB/WHIP or sibling working
+tree is involved; full WHIP integration remains brief 08.

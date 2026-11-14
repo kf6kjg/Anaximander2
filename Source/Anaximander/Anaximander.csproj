@@ -9,7 +9,7 @@
   <ItemGroup>
     <PackageReference Include="LibreMetaverse" />
     <PackageReference Include="log4net" />
-    <PackageReference Include="Trove.Nini" />
+    <PackageReference Include="nini-core" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../log4net.RollbarNET/log4net.RollbarNET.csproj" />

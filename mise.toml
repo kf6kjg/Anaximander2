@@ -1,5 +1,6 @@
 # Match the verified Halcyon SDK. Install with `mise install`.
-# Docker is a later integration-test prerequisite; unit tests must not install it.
+# The full test task requires Docker for disposable MySQL integration fixtures.
+# Tests never install Docker or operate on pre-existing containers.
 min_version = "2025.1.0"
 
 [tools]

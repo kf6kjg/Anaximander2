@@ -9,9 +9,10 @@ Work on `modernize/dotnet11` for the modernization. Protect local `.vscode/`,
 configuration, assets, maps and caches. Legacy `bin/` mixes binaries and operator
 data; use disposable output/workspaces for verification and never clean it.
 
-The solution is `Anaximander.slnx`; the SDK foundation targets .NET 11.
-Brief 03 remains partial until the leaf ports and final build/publish checks pass.
-Read `docs/modernization/sdk-projects.md` for commands and known failures.
+The solution is `Anaximander.slnx`, targeting .NET 11. Briefs 03–06 have
+passed the SDK, rendering, database and HTTP checkpoints. Read
+`docs/modernization/sdk-projects.md` for commands, prerequisites and remaining
+07–09 runtime/integration/release work.
 Accepted modernization ADRs do not by themselves establish a completed port.
 Halcyon remains a separate repository. Do not introduce simulator assembly
 dependencies or modify its working tree as a side effect of this application's work.

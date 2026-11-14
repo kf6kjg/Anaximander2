@@ -90,3 +90,15 @@ lease acquisition; process-level startup checks follow at the 03 final checkpoin
 Authoritative discovery now refreshes before notification rendering, but complete
 old/new ancestor and removal transitions, TOML precedence and reporter invocation
 still require 07. No configuration migration or telemetry retirement is implied.
+
+
+### Process evidence recorded 2026-11-13 (brief 03 final checkpoint)
+
+The published process now passes batch/server startup from a disposable
+directory, explicit INI/log CLI aliases, exclusive competing-process exit 2,
+SIGTERM and SIGINT cancellation exit 130 and subsequent restart. These checks
+exercise actual composition and release of the output lease. They include one
+real terrain DB change and completed notification; they do not prove the full
+move/removal/offline transition matrix above. The portable nini-core package
+replaces Framework-only Trove.Nini without changing INI configuration semantics;
+TOML conversion/precedence and final exit-code policy still belong to 07.

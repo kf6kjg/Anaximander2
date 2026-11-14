@@ -14,7 +14,7 @@ using Testcontainers.MySql;
 
 namespace UnitTests.Database {
     [TestFixture, Category("Integration"), NonParallelizable]
-    public class DatabaseTests {
+    public partial class DatabaseTests {
         private const string Image = "mysql@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902";
         private MySqlContainer _coreContainer, _remoteContainer;
         private string _core, _local, _remote;
