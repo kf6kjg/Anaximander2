@@ -10,7 +10,7 @@ tests. The Implementation field reports that separately. Proposed means an optio
 still needs evaluation. Retrospective records document
 observed historical choices; they do not claim that an ADR was approved then.
 
-Records 0000–0018 were recorded on 2026-11-13; 0019–0020 on 2026-11-14.
+Records 0000–0018 were recorded on 2026-11-13; 0019–0021 on 2026-11-14.
 Historical dates below are evidence dates,
 not backdated recording dates. Source inspection uses `cb1b24541fe9557a32b47adc12b7855b0b630e11`,
 fast-forwarded from the initial `13d6dd0` inspection baseline. Only six package manifests
@@ -40,6 +40,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0018 | [Serialize completed updates and hold output leases](0018-update-queue-and-output-lease.md) | Accepted | Brief 06; FIFO capacity/overload, cancellation/draining and portable lease mechanisms |
 | 0019 | [Typed configuration and incremental refresh](0019-typed-configuration-and-incremental-refresh.md) | Accepted | Brief 07; parser/precedence, old/new ancestors, safe cleanup and failure recovery tested |
 | 0020 | [Retire legacy telemetry](0020-retire-legacy-telemetry.md) | Accepted | Brief 07; retired client/reporter/config, published local logging verified |
+| 0021 | [Isolated service integration](0021-isolated-service-integration.md) | Accepted | Brief 08; real WHIP, MySQL and source-isolated published processes |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

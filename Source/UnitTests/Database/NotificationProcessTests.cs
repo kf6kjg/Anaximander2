@@ -15,23 +15,24 @@ namespace UnitTests.Database;
 public partial class DatabaseTests {
     [Test]
     public async Task NotificationsRefreshEveryCategoryMovesOfflineMembershipAndSafeCleanup() {
+        await using var whip = await WhipService.Start();
+        ConfigureWhip(whip);
         await Execute(_core, "DELETE FROM estate_map WHERE RegionID=@id", ("id", _offlineId.ToString()));
         byte[] heights = File.ReadAllBytes(Rendering.Fixtures.Input("terrain.f64le"));
         await SeedTerrain(_local, _localId, heights); await SeedTerrain(_remote, _remoteId, heights);
-        Guid far = Guid.NewGuid(); await AddMembership(far, 1024, 1000); await SeedTerrain(_local, far, heights);
+        Guid far = Guid.Parse("44444444-4444-4444-4444-444444444444"); await AddMembership(far, 1024, 1000); await SeedTerrain(_local, far, heights);
         _config.MapTileInfo.PixelScale = 32; _config.TileZooming.HighestZoomLevel = 3;
         _config.DefaultTiles.OfflineRegion = "color";
         _config.Server.ListenAddress = "127.0.0.1"; _config.Server.Port = 0; _config.Server.APIKeys = "never-print-fixture-key";
-        _config.AssetsRead.DatabaseFolderPath = Directory.CreateDirectory(Path.Combine(_output.FullName, "assets")).FullName;
-        var asset = Rendering.Fixtures.Asset();
-        await new Chattel.ChattelWriter(new Chattel.ChattelConfiguration(_config.AssetsRead.DatabaseFolderPath)).PutAssetAsync(asset);
+        var asset = Rendering.Fixtures.Asset(Guid.Parse("88888888-8888-8888-8888-888888888888"));
+        await whip.Put(asset);
         string toml = Path.Combine(_output.FullName, "server.toml");
         File.WriteAllText(toml, TomlSerializer.Serialize(_config));
         string log = Path.Combine(_output.FullName, "console.xml");
         File.WriteAllText(log, "<log4net><appender name='Console' type='log4net.Appender.ConsoleAppender'><layout type='log4net.Layout.PatternLayout'><conversionPattern value='%message%newline'/></layout></appender><root><level value='INFO'/><appender-ref ref='Console'/></root></log4net>");
         string configuration = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Name;
         string app = Environment.GetEnvironmentVariable("ANAX_PROCESS_APP_DLL") ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "Anaximander", configuration, "Anaximander.dll"));
-        await using var host = new ChildApplication(app, toml, log, _output.FullName);
+        await using var host = new ChildApplication(app, toml, log, _output.FullName, isolated: true);
         using var client = new HttpClient { BaseAddress = await host.Listening(), Timeout = TimeSpan.FromSeconds(30) };
         client.DefaultRequestHeaders.Add("Authorization", _config.Server.APIKeys);
         string Tile(int x, int y, int z = 1) => Path.Combine(_output.FullName, $"map-{z}-{x}-{y}-objects.png");
@@ -52,7 +53,7 @@ public partial class DatabaseTests {
         await Notify(_localId, "TerrainTexture");
         Assert.That(Read(1000, 1000), Is.Not.EqualTo(before)); Assert.That(Read(1000, 1000, 3), Is.Not.EqualTo(parent));
         before = Read(1000, 1000); parent = Read(1000, 1000, 3);
-        Guid prim = Guid.NewGuid(); await AddPrim(prim, prim, 1, 96, altitude: 200);
+        Guid prim = Guid.Parse("55555555-5555-5555-5555-555555555555"); await AddPrim(prim, prim, 1, 96, altitude: 200);
         await Notify(_localId, "Prim");
         Assert.That(Read(1000, 1000), Is.Not.EqualTo(before)); Assert.That(Read(1000, 1000, 3), Is.Not.EqualTo(parent));
         Assert.That(Read(1001, 1000), Is.EqualTo(neighbor));
@@ -74,7 +75,7 @@ public partial class DatabaseTests {
             using var sibling = SKBitmap.Decode(Tile(1001, 1000));
             Assert.That(raw.GetPixel(40, 40), Is.EqualTo(sibling.GetPixel(8, 8)), "Unchanged sibling survives.");
         }
-        Guid added = Guid.NewGuid(); await AddMembership(added, 1006, 1000); await SeedTerrain(_local, added, heights);
+        Guid added = Guid.Parse("66666666-6666-6666-6666-666666666666"); await AddMembership(added, 1006, 1000); await SeedTerrain(_local, added, heights);
         await Notify(added, "RegionStart"); Assert.That(File.Exists(Tile(1006, 1000)), Is.True);
         parent = Read(1004, 1000, 3);
         await Execute(_core, "DELETE FROM estate_map WHERE RegionID=@id", ("id", _localId.ToString()));
@@ -99,7 +100,7 @@ public partial class DatabaseTests {
         // Authoritative empty startup is a successful batch, not divide-by-zero or failure.
         await Execute(_core, "DELETE FROM estate_map");
         _config.Startup.ServerMode = false; File.WriteAllText(toml, TomlSerializer.Serialize(_config));
-        await using var empty = new ChildApplication(app, toml, null, _output.FullName);
+        await using var empty = new ChildApplication(app, toml, null, _output.FullName, isolated: true);
         Assert.That(await empty.Exit(), Is.Zero, empty.Output);
         Assert.That(Directory.GetFiles(_output.FullName, "map-*.png"), Is.Empty);
         Assert.That(File.ReadAllText(notes), Is.EqualTo("keep me")); Assert.That(File.ReadAllText(unrelated), Is.EqualTo("other format"));

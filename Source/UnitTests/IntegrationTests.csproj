@@ -18,6 +18,7 @@
     <ProjectReference Include="../DataReader/DataReader.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../../tests/fixtures/whip/**/*" Link="whip-fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../tests/fixtures/database/**/*" Link="database-fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../tests/fixtures/baseline/**/*" Link="fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

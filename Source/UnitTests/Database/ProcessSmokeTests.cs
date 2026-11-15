@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -116,18 +117,38 @@ namespace UnitTests.Database {
 		private static StringContent Body() => new("{\"changes\":[\"TerrainElevation\"]}", Encoding.UTF8, "application/json");
 
 		private sealed class ChildApplication : IAsyncDisposable {
+			// .NET runtime only; application/source/legacy bin cannot be resolved from this filesystem.
+			private const string RuntimeImage = "mcr.microsoft.com/dotnet/aspnet@sha256:4b8a4aa9ede33b3a99dfe48c6155ccdad29fe3e840adc15b8b8ad7866a5d7153";
+			private readonly string _containerName;
 			private readonly Process _process;
 			private readonly ConcurrentQueue<string> _lines = new();
 			private readonly Task _stdout, _stderr;
 			private readonly TaskCompletionSource<Uri> _listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
 			public string Output => string.Join(Environment.NewLine, _lines);
 
-			public ChildApplication(string app, string ini, string log, string workingDirectory) {
+			public ChildApplication(string app, string ini, string log, string workingDirectory, bool isolated = false) {
 				string executable = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+				if (isolated) {
+					Assert.That(Environment.GetEnvironmentVariable("ANAX_PROCESS_APP_DLL"), Is.Not.Null.And.Not.Empty,
+						"Run mise run test:integration to select a fresh publish.");
+					executable = "docker";
+					_containerName = "anax-process-" + Guid.NewGuid().ToString("N");
+				}
 				var start = new ProcessStartInfo(executable) {
 					WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
 				};
-				foreach (string argument in new[] { app, "--inifile=" + ini, "--logconfig=" + log }) start.ArgumentList.Add(argument);
+				if (isolated) {
+					string user = Environment.GetEnvironmentVariable("ANAX_TEST_CONTAINER_USER");
+					Assert.That(user, Is.Not.Null.And.Not.Empty, "Use mise run test:integration to supply the output owner UID/GID.");
+					foreach (string argument in new[] { "run", "--rm", "--name", _containerName, "--network", "host", "--read-only", "--tmpfs", "/tmp", "--env", "HOME=/tmp",
+						"--user", user, "--mount", "type=bind,src=" + Path.GetDirectoryName(app) + ",dst=/app,readonly",
+						"--mount", "type=bind,src=" + workingDirectory + ",dst=" + workingDirectory, "--workdir", workingDirectory,
+						RuntimeImage, "dotnet" }) start.ArgumentList.Add(argument);
+					app = "/app/Anaximander.dll";
+				}
+				foreach (string name in start.Environment.Keys.Where(k => k.StartsWith("ANAX__", StringComparison.OrdinalIgnoreCase)).ToArray()) start.Environment.Remove(name);
+				foreach (string argument in new[] { app, "--config=" + ini }) start.ArgumentList.Add(argument);
+				if (log != null) start.ArgumentList.Add("--logconfig=" + log);
 				_process = Process.Start(start);
 				_stdout = Read(_process.StandardOutput); _stderr = Read(_process.StandardError);
 			}
@@ -153,15 +174,22 @@ namespace UnitTests.Database {
 				return _process.ExitCode;
 			}
 			public async Task Signal(string signal) {
+				if (_containerName != null) {
+					await WhipService.Docker(TimeSpan.FromSeconds(15), "kill", "--signal", signal.TrimStart('-'), _containerName); return;
+				}
 				using var sender = Process.Start(new ProcessStartInfo("kill") {
 					ArgumentList = { signal, _process.Id.ToString() }, UseShellExecute = false
 				});
 				await sender.WaitForExitAsync(); Assert.That(sender.ExitCode, Is.Zero);
 			}
 			public async ValueTask DisposeAsync() {
+				if (_containerName != null && !_process.HasExited)
+					await WhipService.Docker(TimeSpan.FromSeconds(15), "rm", "--force", _containerName);
 				if (!_process.HasExited) _process.Kill(entireProcessTree: true);
 				await _process.WaitForExitAsync();
 				await Task.WhenAll(_stdout, _stderr);
+				if (TestContext.CurrentContext.Result.Outcome.Status == NUnit.Framework.Interfaces.TestStatus.Failed)
+					TestContext.Error.WriteLine("Child application output:\n" + Output);
 				_process.Dispose();
 			}
 		}

@@ -89,3 +89,14 @@ protect failure recovery without copying the whole output tree for each request.
   [bounded probes](../../Source/UnitTests/Database/ProbeTests.cs).
 - Actual WHIP transport integration and release packaging remain briefs 08–09;
   copied library provenance remains ADR 0009's verified snapshot.
+
+### Brief 08 service-boundary evidence (2026-11-14)
+
+[0021](0021-isolated-service-integration.md) supplies the deferred real WHIP and
+published-process checks. TOML-configured batch/server processes run with no
+source or legacy-bin mount against disposable MySQL and the source-pinned C++
+server. Missing assets recover under the same ID; corrupt assets use documented
+fallbacks; outages/delayed replies preserve complete images and retries recover.
+Every notification category, movement/removal/empty membership, concurrent
+convergence, atomic readability and in-flight WHIP shutdown are exercised. This
+adds evidence without changing the accepted refresh/ownership decisions.

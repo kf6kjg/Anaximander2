@@ -1,0 +1,39 @@
+{
+  "date": "2026-11-14",
+  "sdk": "11.0.100",
+  "snapshot_id": "14ace1aadbe68a937e4791a79bfe471e1ca9afa36def8d6f8af7893e4ad667a9",
+  "source_pins": "../../../tests/fixtures/whip/provenance.json",
+  "whip_recipe_config_sha256": "b39420cea36665764a4965ae2ee0261049ae74367b444dfa4cb784d864c45942",
+  "whip_executable_sha256": "07c6f887041d92e6f49b2dba50068b21f992e3d29985a624c88614909a44490a",
+  "verification": {
+    "release_unit": {
+      "passed": 79,
+      "failed": 0,
+      "skipped": 0,
+      "nunit_seconds": 55
+    },
+    "final_test_all": {
+      "debug_unit_passed": 79,
+      "debug_unit_nunit_seconds": 92,
+      "release_integration_passed": 17,
+      "release_integration_nunit_seconds": 62,
+      "integration_command_seconds": 85.1,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "published_dll_sha256": {
+    "Chattel.dll": "64217a43e9b7c79642d40b1efcef062db93f0d179f6fe3b7feaa5927af3eda67",
+    "Chattel-AssetTools.dll": "35487bc38bdd372c036540b906b4969922f7daf3e208b1636dd0b663ffcff5d9",
+    "Halcyon.Whip.Client.dll": "f4a8380165ca8d1630d56f62a0b632d6ada4c68bcc0504bc7da5d6d99e7c9acb"
+  },
+  "images": {
+    "brief08-map.png": "5b3e4c55a2e09d78ee721e05dbafb1e4deef79caf46f105c4d0ab1b19a569666",
+    "brief08-region.png": "00fbbb99a7d517d869761a1181e225292d355011b5f8febf71ce613883821cb2"
+  },
+  "visual_review": "Synthetic map/region inspected: northwest offline black, northeast/southeast ocean blue, southwest asymmetric gray land with southwest water and a rotated red linked child.",
+  "remaining_visual_review": "Operator comparison of styling on representative real grid content before deployment; no live grid was used.",
+  "scope": "All 96 tests pass; hosted CI execution, service installation and release archives remain brief 09.",
+  "observed_whip_image_id": "sha256:4e0f04ca07c5cfbfa28459e75eee7a6f2f9aa025b37d0e66bcf012088f4a5814",
+  "observed_cxx_compiler": "g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0"
+}

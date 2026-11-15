@@ -1,0 +1,18 @@
+{
+  "source_url": "https://github.com/HalcyonGrid/whip-server",
+  "source_revision": "2b80d01b0029d93a4bfcc2fc2c0900002bedbfb3",
+  "archive_url": "https://codeload.github.com/HalcyonGrid/whip-server/tar.gz/2b80d01b0029d93a4bfcc2fc2c0900002bedbfb3",
+  "archive_sha256": "8a54f6b901b78dc7f2e71cd1dd83d9e64bbcb7299978426da4a735e88e525e5b",
+  "base_image": "ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214",
+  "mysql_image": "mysql@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902",
+  "process_image": "mcr.microsoft.com/dotnet/aspnet@sha256:4b8a4aa9ede33b3a99dfe48c6155ccdad29fe3e840adc15b8b8ad7866a5d7153",
+  "adaptation": "Halcyon tests/Chattel.IntegrationTests/Whip standalone C++ recipe; pinned base and checked archive. Retired Conan replaced by distribution Boost and SQLite; no server source edits.",
+  "observed_build_inputs": "NUnit output records recipe/config hash, image ID, dpkg compiler/dependency versions and executable SHA-256 on every WHIP fixture startup.",
+  "scope": "Test-only legacy WHIP server; no Halcyon simulator assemblies, source mounts or operator data.",
+  "recipe_reference": {
+    "halcyon_head_at_inspection": "4d95a52fda2593769c2dd77da6f9b94e0b91fa3c",
+    "dockerfile_sha256": "f4d1e4fe8a840bc1a34fa1cc5cb4375c84c9006992fc6752dbcdae77622030d1",
+    "config_sha256": "9e1d0e10ef92656a0921bf7b010be77c86a93cd357fdd76c9609d5bf5d2fd54a",
+    "note": "Read-only recipe reference; no claim that the sibling checkout was clean."
+  }
+}

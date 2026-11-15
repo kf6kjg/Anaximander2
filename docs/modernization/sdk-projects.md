@@ -19,6 +19,7 @@ export HalcyonSnapshotId=EXPECTED_MANIFEST_ID
 mise run build
 mise run build-release
 mise run test -- -c Release
+mise run test:integration
 ```
 
 Outputs default to ignored artifacts/, separated by project/configuration.
@@ -28,12 +29,16 @@ exclude bin/obj/packages/artifacts and nested project sources. All five projects
 including tests and typed configuration, participate in Debug and Release.
 No source or test was excluded to conceal a port failure.
 
-The complete test task includes real ephemeral Kestrel and disposable MySQL
-Testcontainers checks. Docker must already be available; tests never install it
-or operate on existing containers. Linux process checks use the kill utility
-only against children they start. Focused tasks are test-foundation (geometry),
-test-rendering, test-database, test-http and test-configuration. The legacy IntegrationTests assembly
-name is retained; it contains both unit and integration checks.
+The default test task runs container-free unit/native-rendering and real ephemeral
+Kestrel checks. `mise run test:integration` requires Docker and freshly publishes
+an isolated Linux process against real MySQL/WHIP; `mise run test:all` runs both.
+Docker absence fails integration with an actionable diagnostic. Tests never
+install Docker or operate on existing containers. See
+[integration instructions and pins](integration-tests.md). Focused tasks include
+test-foundation, test-rendering, test-database, test-http and test-configuration;
+test-database is an alias for the complete integration runner, including a fresh
+publish and caller UID/GID for isolation. The legacy IntegrationTests
+assembly name is retained; NUnit categories separate unit and integration checks.
 
 ## Dependencies and metadata
 
@@ -89,7 +94,8 @@ mise exec -- dotnet publish Source/Anaximander/Anaximander.csproj \
   -c Release -r linux-x64 --self-contained false \
   -p:ArtifactsPath=/tmp/anax-publish-build -o /tmp/anax-published
 ANAX_PROCESS_APP_DLL=/tmp/anax-published/Anaximander.dll \
-  mise run test -- -c Release -p:ArtifactsPath=/tmp/anax-test-build
+  mise exec -- dotnet test Anaximander.slnx -c Release -p:ArtifactsPath=/tmp/anax-test-build \
+  --filter FullyQualifiedName~ExecutableRunsBatchAndServerWithDisposableConfiguration
 ```
 
 The executable smoke in Database/ProcessSmokeTests.cs starts the real application
@@ -129,7 +135,7 @@ records shutdown deadlines and the synchronous native/transport ownership limit.
 
 | Concern | Owner / limit |
 | --- | --- |
-| Real WHIP server/transport failures and full-grid integration | 08; local persisted asset and MySQL/process tests do not replace this |
+| Real WHIP/MySQL transport, failure and full-process integration | 08 complete; [isolated process evidence and pins](integration-tests.md) |
 | Hosted CI, source release archives, full dependency notices and service installation layout | 09 / ADR 0014 |
 | Removal of INI reader and transition CLI aliases | After the transition release with operator migration evidence; no invented date |
 
@@ -141,3 +147,14 @@ configuration, rather than excluding an unresolved port from the build. The
 AppVeyor file invokes modern tasks with an explicitly provisioned snapshot and
 no old-bin cleanup, source/config rewriting, deployment or publication. Hosted
 provisioning remains unexecuted.
+
+## Brief 08 service integration
+
+[ADR 0021](../adr/0021-isolated-service-integration.md) adds explicitly selected
+Integration tests against a source-pinned standalone WHIP server and disposable
+MySQL. The runner freshly publishes Linux x64, verifies copied DLL hashes and
+manifest identity, and launches real batch/server processes inside a pinned
+ASP.NET runtime with only publish/workspace mounts. Source, Halcyon and legacy
+bin are absent. Default unit tests remain container-free; CI explicitly invokes
+`test:integration`. See [exact pins, commands and coverage](integration-tests.md)
+and the checked-in comparison maps. Hosted CI/release delivery remains brief 09.

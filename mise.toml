@@ -1,5 +1,5 @@
 # Match the verified Halcyon SDK. Install with `mise install`.
-# The full test task requires Docker for disposable MySQL integration fixtures.
+# Integration tasks require Docker for disposable MySQL/WHIP fixtures.
 # Tests never install Docker or operate on pre-existing containers.
 min_version = "2025.1.0"
 
@@ -21,8 +21,8 @@ description = "Build all projects in Release"
 run = "dotnet build Anaximander.slnx -c Release"
 
 [tasks.test]
-description = "Run every NUnit test in the solution"
-run = "dotnet test Anaximander.slnx"
+description = "Run fast container-free unit and HTTP tests"
+run = "dotnet test Anaximander.slnx --filter TestCategory!=Integration"
 
 [tasks.test-foundation]
 description = "Run the available pure geometry tests during the leaf ports"
@@ -33,8 +33,8 @@ description = "Run the Linux asset, rendering and atomic-output tests"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter TestCategory=Rendering"
 
 [tasks.test-database]
-description = "Run database compatibility checks with disposable MySQL Testcontainers"
-run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~UnitTests.Database"
+description = "Run database and published process integration with disposable MySQL/WHIP"
+run = "python3 eng/test-integration.py"
 
 
 [tasks.test-http]
@@ -44,3 +44,11 @@ run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualif
 [tasks.test-configuration]
 description = "Run typed configuration, conversion and validation tests"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~UnitTests.Configuration"
+
+[tasks."test:integration"]
+description = "Fresh Linux publish, isolated process and real MySQL/WHIP integration (Docker required)"
+run = "python3 eng/test-integration.py"
+
+[tasks."test:all"]
+description = "Run unit tests, then publish and run container integration explicitly"
+run = ["mise run test", "mise run test:integration"]

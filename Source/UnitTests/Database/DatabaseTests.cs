@@ -28,8 +28,10 @@ namespace UnitTests.Database {
         [OneTimeSetUp]
         public async Task StartDatabases() {
             _coreContainer = new MySqlBuilder(Image).WithDatabase("core_data").WithUsername("root").WithPassword("anax-fixture-only")
+                .WithPortBinding(WhipService.AvailablePort(), 3306)
                 .WithCommand("--sql-mode=").Build();
             _remoteContainer = new MySqlBuilder(Image).WithDatabase("region_data").WithUsername("root").WithPassword("anax-fixture-only")
+                .WithPortBinding(WhipService.AvailablePort(), 3306)
                 .WithCommand("--sql-mode=").Build();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             await Task.WhenAll(_coreContainer.StartAsync(deadline.Token), _remoteContainer.StartAsync(deadline.Token));
