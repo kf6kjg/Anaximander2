@@ -20,6 +20,8 @@ It refuses tracked dirty inputs. It never copies legacy bin, test outputs, local
 configuration, maps, logs or caches. Archive extraction is verified with the
 complete disposable MySQL/WHIP Integration suite using the extracted DLL inside
 the source-isolated runtime container. No download URL for snapshots is invented.
+SPDX text inputs are pinned at 31846481de7ea17d92f2f46fad76abe58b2e9bb0.
+Archive timestamps are not normalized; bit-identical tarballs are not promised.
 Distro/native compiler reproducibility limits remain documented in integration notes.
 
 GitHub Actions replaces AppVeyor by owner direction. The dispatch-only workflow

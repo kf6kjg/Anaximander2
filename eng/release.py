@@ -38,14 +38,14 @@ def main():
             if expression:
                 for license_id in re.findall(r'[A-Za-z0-9.+-]+',expression):
                     if license_id in ('AND','OR','WITH'):continue
-                    url=f'https://raw.githubusercontent.com/spdx/license-list-data/main/text/{license_id}.txt'
+                    url=f'https://raw.githubusercontent.com/spdx/license-list-data/31846481de7ea17d92f2f46fad76abe58b2e9bb0/text/{license_id}.txt'
                     (target/(license_id+'.txt')).write_bytes(urllib.request.urlopen(url,timeout=30).read());found=True
             if not found:
                 url=next((n.text for n in nuspec.iter() if n.tag.endswith('}licenseUrl')),None)
                 if not url:raise RuntimeError('No license for '+key)
                 (target/'upstream-license').write_bytes(urllib.request.urlopen(url,timeout=30).read())
             packages.append(key)
-        provenance={'source_commit':identity,'version':a.version,'rid':'linux-x64','distribution':'framework-dependent','halcyon_snapshot':manifest['id'],'packages':packages}
+        provenance={'source_commit':identity,'version':a.version,'rid':'linux-x64','distribution':'framework-dependent','halcyon_snapshot':manifest['id'],'packages':packages,'spdx_license_revision':'31846481de7ea17d92f2f46fad76abe58b2e9bb0'}
         (pub/'release-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
         hashes={str(f.relative_to(pub)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(pub.rglob('*')) if f.is_file()}
         (pub/'SHA256SUMS.json').write_text(json.dumps(hashes,indent=2)+'\n')

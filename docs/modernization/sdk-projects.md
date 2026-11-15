@@ -144,7 +144,7 @@ errors and five Nancy startup failures. They were recorded rather than hidden;
 04 and 06 resolved them. Brief 03 retained and compiled the two custom telemetry
 projects provisionally; brief 07 deliberately retired them together with their
 configuration, rather than excluding an unresolved port from the build. The
-AppVeyor file invokes modern tasks with an explicitly provisioned snapshot and
+At that historical checkpoint the AppVeyor file invoked modern tasks with an explicitly provisioned snapshot and
 no old-bin cleanup, source/config rewriting, deployment or publication. Hosted
 provisioning remains unexecuted.
 
@@ -157,4 +157,6 @@ manifest identity, and launches real batch/server processes inside a pinned
 ASP.NET runtime with only publish/workspace mounts. Source, Halcyon and legacy
 bin are absent. Default unit tests remain container-free; CI explicitly invokes
 `test:integration`. See [exact pins, commands and coverage](integration-tests.md)
-and the checked-in comparison maps. Hosted CI/release delivery remains brief 09.
+and the checked-in comparison maps. Brief 09 supplies clean-source Linux archives and the GitHub Actions workflow; hosted snapshot provisioning and execution remain owner close-out prerequisites.
+
+Current delivery uses [GitHub Actions and verified archives](../delivery.md); AppVeyor was retired by owner direction during brief 09.
