@@ -61,6 +61,8 @@ jobs:
           CHECKSUM=$(cut -d ' ' -f1 "$ARCHIVE.sha256")
           python3 eng/container-image.py --archive "$ARCHIVE" --sha256 "$CHECKSUM" --tag "$IMAGE"
           echo "ANAX_PROCESS_CONTAINER_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+      - name: Verify inherited Compose healthcheck
+        run: python3 eng/test-compose-health.py --image "$ANAX_PROCESS_CONTAINER_IMAGE"
       - name: Verify installed container application with real services
         run: mise run test:integration
       - name: Save verified image candidate

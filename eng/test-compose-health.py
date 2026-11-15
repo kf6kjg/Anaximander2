@@ -42,7 +42,7 @@ try:
             until(lambda: bool(health().get('Log')))
             initial=health();assert initial['Status']=='starting' and initial['Log'][-1]['ExitCode']==1,initial
             state['ready']=True
-            run('up','-d','--wait')
+            run('up','-d')
             assert health()['Status']=='healthy'
             assert run('ps','-q','consumer'),'Compose did not start the healthy-dependent consumer'
             state['ready']=False;until(lambda: health()['Status']=='unhealthy')

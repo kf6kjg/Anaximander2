@@ -34,7 +34,7 @@ The configured API keys, databases and WHIP credentials belong in the mounted
 Secret/config, not the image. Logging defaults to stdout. Batch mode can use:
 
 ```sh
-docker run --rm --mount type=bind,src=/absolute/config,dst=/config,readonly \
+docker run --rm --no-healthcheck --mount type=bind,src=/absolute/config,dst=/config,readonly \
   --mount type=bind,src=/absolute/data,dst=/data \
   ghcr.io/kf6kjg/anaximander2:VERSION \
   --config /config/Anaximander.toml --server-mode false \
@@ -127,3 +127,10 @@ This disposable test uses a controlled HTTP endpoint to drive starting, healthy,
 unhealthy and recovered states and checks a `service_healthy` dependent starts.
 It tests the image's actual .NET probe command; application startup/render/drain
 behavior is covered by the separate real HTTP and MySQL process suites.
+
+Compose verification on 2026-11-14: 35 focused HTTP tests pass; the fresh
+1.0.0-compose archive/image builds successfully. Docker Compose v2.15.1 verifies
+the inherited check command, startup grace, healthy-dependent startup, unhealthy
+status and recovery. The fixture cleans only its unique project. The image's
+normal defaults remain 30s/5s/30m/3; the fixture shortens intervals for testing.
+This check is included in the GitHub image verification workflow before publishing.
