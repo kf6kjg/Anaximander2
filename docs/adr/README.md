@@ -46,3 +46,7 @@ Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading
 them does not depend on those folders surviving. Execution plans and progress
 reports are separate from this architectural record.
+
+The 2026-11-14 brief 10 audit adds [history](../history.md) and external issue/PR
+triage, including actual wiki and experimental branch inspection. These findings
+confirm existing records 0001–0007; they do not invent another historical decision.
