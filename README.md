@@ -36,4 +36,4 @@ dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.to
 Server mode requires configured API keys. See [configuration and lifecycle](docs/modernization/configuration-and-lifecycle.md),
 [configuration defaults](docs/configuration-reference.md), [architecture](docs/architecture.md),
 [upgrade/rollback](docs/upgrade.md), [delivery](docs/delivery.md),
-[history](docs/history.md) and [architecture decisions](docs/adr/README.md).
+[container image and Kubernetes probes](docs/containers.md), [history](docs/history.md) and [architecture decisions](docs/adr/README.md).

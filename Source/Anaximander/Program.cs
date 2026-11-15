@@ -109,6 +109,7 @@ namespace Anaximander {
                 });
                 try { _instanceLease = AcquireOutputLease(configSource); }
                 catch (IOException) { LOG.Error("Cannot acquire an exclusive lease on the map output directory."); return 2; }
+                await _api.StartAsync(_renderStop.Token, ready: false).ConfigureAwait(false);
             }
 
             LOG.Info($"Configured for max degree of parallelism of {startupConfig.MaxParallelism}");
@@ -185,7 +186,7 @@ namespace Anaximander {
             }
 
             if (serverMode) {
-                await _api.StartAsync(_renderStop.Token).ConfigureAwait(false);
+                _api.MarkReady();
                 LOG.Info($"Notification API listening on {_api.BoundUri}; advertised URI {_api.AdvertisedUri}");
                 using var hostStop = _api.ApplicationStopping.Register(() => _renderStop.Cancel());
                 await Task.Delay(Timeout.Infinite, _renderStop.Token).ConfigureAwait(false);

@@ -70,6 +70,42 @@ namespace UnitTests {
 			while(!condition()) await Task.Delay(5,deadline.Token);
 		}
 
+        [Test]
+        public async Task HealthDistinguishesInitializationAndDrainWithoutBlockingOnUpdates() {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var host = new RestApi.RestAPI(Options(), new Handlers {
+                UpdateRegion = async (_,_,ct) => { entered.SetResult(); await release.Task; }
+            });
+            await host.StartAsync(ready: false);
+            using var client = Client(host);
+            async Task Check(string path, HttpStatusCode status) {
+                using var response = await client.GetAsync(path);
+                Assert.That(response.StatusCode, Is.EqualTo(status));
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                Assert.That(json.RootElement.GetProperty("status").GetString(), Is.EqualTo(status == HttpStatusCode.OK ? "Healthy" : "Unhealthy"));
+            }
+            await Check("health/live", HttpStatusCode.OK);
+            await Check("health/ready", HttpStatusCode.ServiceUnavailable);
+            await Check("health/startup", HttpStatusCode.ServiceUnavailable);
+            using (var denied = await Post(client)) Assert.That(denied.StatusCode, Is.EqualTo(HttpStatusCode.ServiceUnavailable));
+            host.MarkReady();
+            await Check("health/startup", HttpStatusCode.OK);
+            var pending = Post(client);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            try {
+                await Check("health/ready", HttpStatusCode.OK);
+                var draining = host.DisposeAsync().AsTask();
+                await Check("health/ready", HttpStatusCode.ServiceUnavailable);
+                await Check("health/live", HttpStatusCode.OK);
+                await Check("health/startup", HttpStatusCode.OK);
+                release.SetResult();
+                await draining;
+                using var response = await pending;
+                Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.ServiceUnavailable));
+            } finally { release.TrySetResult(); }
+        }
+
 		[Test]
 		public async Task CheckActive() {
 			await using var host=await Start(); using var client=Client(host);

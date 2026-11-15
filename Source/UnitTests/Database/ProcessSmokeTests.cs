@@ -141,14 +141,25 @@ namespace UnitTests.Database {
 					string user = Environment.GetEnvironmentVariable("ANAX_TEST_CONTAINER_USER");
 					Assert.That(user, Is.Not.Null.And.Not.Empty, "Use mise run test:integration to supply the output owner UID/GID.");
 					foreach (string argument in new[] { "run", "--rm", "--name", _containerName, "--network", "host", "--read-only", "--tmpfs", "/tmp", "--env", "HOME=/tmp",
-						"--user", user, "--mount", "type=bind,src=" + Path.GetDirectoryName(app) + ",dst=/app,readonly",
+						"--user", user, "--entrypoint", "dotnet",
 						"--mount", "type=bind,src=" + workingDirectory + ",dst=" + workingDirectory, "--workdir", workingDirectory,
-						RuntimeImage, "dotnet" }) start.ArgumentList.Add(argument);
-					app = "/app/Anaximander.dll";
+						Environment.GetEnvironmentVariable("ANAX_PROCESS_CONTAINER_IMAGE") ?? RuntimeImage, "dotnet" }) start.ArgumentList.Add(argument);
+					if (Environment.GetEnvironmentVariable("ANAX_PROCESS_CONTAINER_IMAGE") == null) {
+                        // Insert the bind before the image argument.
+                        int index = start.ArgumentList.Count - 2;
+                        start.ArgumentList.Insert(index, "--mount");
+                        start.ArgumentList.Insert(index + 1, "type=bind,src=" + Path.GetDirectoryName(app) + ",dst=/app,readonly");
+                    }
+                    app = "/app/Anaximander.dll";
 				}
 				foreach (string name in start.Environment.Keys.Where(k => k.StartsWith("ANAX__", StringComparison.OrdinalIgnoreCase)).ToArray()) start.Environment.Remove(name);
 				foreach (string argument in new[] { app, "--config=" + ini }) start.ArgumentList.Add(argument);
 				if (log != null) start.ArgumentList.Add("--logconfig=" + log);
+                if (isolated && Environment.GetEnvironmentVariable("ANAX_PROCESS_CONTAINER_IMAGE") != null) {
+                    var config = Anaximander.Configuration.ConfigurationLoader.ReadFile(ini);
+                    foreach (string argument in new[] { "--Startup.ServerMode=" + config.Startup.ServerMode,
+                        "--Server.ListenAddress=127.0.0.1", "--Server.Port=0", "--Folders.MapTilePath=" + config.Folders.MapTilePath }) start.ArgumentList.Add(argument);
+                }
 				_process = Process.Start(start);
 				_stdout = Read(_process.StandardOutput); _stderr = Read(_process.StandardError);
 			}

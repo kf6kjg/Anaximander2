@@ -54,6 +54,7 @@ namespace RestApi {
 		private Task _dispose;
 		private bool _started;
 		private volatile bool _stopping;
+        private volatile bool _ready, _initialized;
 		private static readonly log4net.ILog Log = log4net.LogManager.GetLogger(typeof(RestAPI));
 		private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) {
 			DefaultIgnoreCondition = JsonIgnoreCondition.Never,
@@ -94,7 +95,10 @@ namespace RestApi {
 				SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait, AllowSynchronousContinuations = false
 			});
 			_worker = ProcessUpdatesAsync();
-			_application.MapGet("/test", () => Results.Text("OK", "text/plain"));
+			_application.MapGet("/health/live", () => Health(!_worker.IsCompleted));
+            _application.MapGet("/health/ready", () => Health(_ready && !_stopping && !_worker.IsCompleted));
+            _application.MapGet("/health/startup", () => Health(_initialized));
+            _application.MapGet("/test", () => Results.Text("OK", "text/plain"));
 			_application.MapGet("/maprules", (Delegate)((HttpContext context) => RulesAsync(context, Guid.Empty)));
 			_application.MapGet("/maprules/{uuid}", (HttpContext context, string uuid) =>
 				Guid.TryParse(uuid, out var id) ? RulesAsync(context, id) : Task.FromResult(Invalid()));
@@ -106,16 +110,19 @@ namespace RestApi {
 		public int PendingUpdates => _queue.Reader.Count;
 		public CancellationToken ApplicationStopping => _application.Lifetime.ApplicationStopping;
 
-		public async Task StartAsync(CancellationToken cancellationToken = default) {
+		public async Task StartAsync(CancellationToken cancellationToken = default, bool ready = true) {
 			lock (_lifetime) {
 				if (_started || _dispose != null) throw new InvalidOperationException("Host may only be started once.");
 				_started = true;
 			}
-			try { await _application.StartAsync(cancellationToken).ConfigureAwait(false); }
+			try { await _application.StartAsync(cancellationToken).ConfigureAwait(false); if (ready) MarkReady(); }
 			catch { await DisposeAsync(); throw; }
 		}
 
-		private bool Authorized(HttpContext context) {
+		public void MarkReady() { if (!_stopping) { _initialized = true; _ready = true; } }
+        private static IResult Health(bool healthy) => Results.Json(new { status = healthy ? "Healthy" : "Unhealthy" }, statusCode: healthy ? 200 : 503);
+
+        private bool Authorized(HttpContext context) {
 			if (context.Request.Headers.Authorization.Count != 1) return false;
 			string value = context.Request.Headers.Authorization[0];
 			if (string.IsNullOrWhiteSpace(value)) return false;
@@ -129,7 +136,8 @@ namespace RestApi {
 		private static IResult Failure() => Results.Json(new { error = "Server error." }, statusCode: 500);
 
 		private async Task<IResult> RulesAsync(HttpContext context, Guid id) {
-			if (_handlers.GetMapRules == null) return Unavailable();
+			if (!_ready || _stopping) return Results.StatusCode(503);
+            if (_handlers.GetMapRules == null) return Unavailable();
 			try {
 				var result = await _handlers.GetMapRules(id, context.RequestAborted).ConfigureAwait(false);
 				if (result == null) return Unavailable();
@@ -142,7 +150,7 @@ namespace RestApi {
 		private async Task<IResult> UpdateAsync(HttpContext context, string uuid) {
 			if (!Guid.TryParse(uuid, out var id) || id == Guid.Empty) return Invalid();
 			if (!Authorized(context)) return Results.StatusCode(403);
-			if (_stopping) return Results.StatusCode(503);
+			if (_stopping || !_ready) return Results.StatusCode(503);
 			if (_handlers.UpdateRegion == null) return Unavailable();
 			ChangeInfo changes;
 			try {
@@ -196,7 +204,7 @@ namespace RestApi {
 			lock (_lifetime) return new ValueTask(_dispose ??= StopCoreAsync());
 		}
 		private async Task StopCoreAsync() {
-			_stopping = true; _queue.Writer.TryComplete();
+			_stopping = true; _ready = false; _queue.Writer.TryComplete();
 			try { _shutdown.Cancel(); } catch (AggregateException) { Log.Error("Update cancellation callback failed."); }
 			await _worker.ConfigureAwait(false); // Never release renderer ownership while an accepted callback still runs.
 			using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));

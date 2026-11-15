@@ -1,0 +1,52 @@
+# Create anax-config Secret containing Anaximander.toml and anax-maps PVC first.
+# Replace candidate tag with an actually published version or pinned image digest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: anaximander
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: anaximander}
+  template:
+    metadata:
+      labels: {app: anaximander}
+    spec:
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+      containers:
+        - name: anax
+          image: ghcr.io/kf6kjg/anaximander2:1.0.0-candidate
+          ports:
+            - {name: http, containerPort: 8080}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          startupProbe:
+            httpGet: {path: /health/startup, port: http}
+            periodSeconds: 10
+            failureThreshold: 180
+          livenessProbe:
+            httpGet: {path: /health/live, port: http}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /health/ready, port: http}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: maps, mountPath: /data}
+            - {name: temporary, mountPath: /tmp}
+      volumes:
+        - name: config
+          secret: {secretName: anax-config}
+        - name: maps
+          persistentVolumeClaim: {claimName: anax-maps}
+        - name: temporary
+          emptyDir: {}
