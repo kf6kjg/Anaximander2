@@ -1,11 +1,10 @@
-# Linux assets and rendering (brief 04)
+# Assets, rendering and tile output
 
-The production OBB/terrain/zoom pipeline now uses SkiaSharp/CoreJ2K and the
-verified Chattel 3 snapshot. No GDI+, libgdiplus, pinned pixel buffer, CSJ2K
-registration or callback/AutoResetEvent texture read remains. System.Drawing
-Color/Point value types remain; System.Drawing.Common is absent from the graph.
-This port retains the terrain and OBB algorithm. Full database/HTTP/process ports
-remain separate work; a rendering smoke is not a successful server startup.
+The terrain, oriented bounding-box (OBB) and zoom pipeline uses SkiaSharp/CoreJ2K
+and the verified Chattel library snapshot. The OBB renderer approximates prims
+with oriented bounds; full mesh geometry, depth intersection and face alpha are
+outside its scope. System.Drawing Color/Point value types remain, without a
+System.Drawing.Common runtime dependency.
 
 ## Ownership, failures and deadlines
 
@@ -31,7 +30,7 @@ shared read needed by another caller. JPEG 2000 codestream/JP2 and JPEG signatur
 are checked before AssetTools decoding; unsupported TGA stays a retryable decode
 failure, rather than a silently cached color.
 
-Optional current INI settings (their TOML transition belongs to brief 07):
+The following settings are available in [TOML configuration](configuration-and-lifecycle.md):
 
 | Section / setting | Default | Meaning |
 | --- | --- | --- |
@@ -43,17 +42,15 @@ Optional current INI settings (their TOML transition belongs to brief 07):
 
 Values must be positive. Existing synchronous codec/local disk calls cannot be
 interrupted midway; cancellation is checked before/after and shutdown drains
-accepted work. Database I/O still needs the cancellation port in 05. WHIP cannot
-abort every accepted transport request, so connectors remain alive until process
-exit; their late reads have no write authority. Main's native-resource disposal
-and update/write drain wiring is manually reviewed; complete hosted shutdown
-needs 06–08. The named IPC handle is still a 07 portability concern.
+accepted work. WHIP cannot abort every accepted transport request, so shutdown
+retains connector ownership until work drains; late reads have no write authority.
+See [configuration and lifecycle](configuration-and-lifecycle.md) for shutdown limits.
 
-## PNG raw-cache migration and atomic output
+## PNG zoom caches and atomic output
 
-[ADR 0017](../adr/0017-skia-ownership-and-png-zoom-caches.md) supersedes only the
+[ADR 0017](adr/0017-skia-ownership-and-png-zoom-caches.md) supersedes only the
 old TIFF intermediate choice. The selected Skia API has no TIFF encoder.
-New server caches live in `raw/png-v1/<PixelScale>/<zoom>-<x>-<y>.png`, with PNG
+Server caches live in `raw/png-v1/<PixelScale>/<zoom>-<x>-<y>.png`, with PNG
 signature and twice-PixelScale dimensions checked on load. Old `raw/*.tiff`
 files are never read, renamed, converted or deleted by this migration. Public
 JPEG/PNG filenames and by_uuid X,Y text remain unchanged.
@@ -64,7 +61,7 @@ on the first partial update after migration. A base tile that cannot be loaded
 aborts its composition instead of replacing good public output with ocean. A
 cache lost after preload aborts that update; retry preloads and reconstructs it.
 Raw-cache presence never authorizes public cleanup. Membership-driven cleanup
-still requires the authoritative DB work in 05.
+requires a successful [authoritative database snapshot](database-compatibility.md).
 
 Safe regeneration: run a full batch to regenerate base tiles and zoom trees, or
 let the next server preload reconstruct zoom trees from existing base tiles.
@@ -88,18 +85,12 @@ Select the snapshot as in [the bridge documentation](halcyon-libraries.md):
 ```sh
 export HalcyonLibraryRoot=/absolute/path/to/verified-snapshot
 export HalcyonSnapshotId=EXPECTED_MANIFEST_ID
-export ANAX_RENDER_REVIEW_DIR="$PWD/artifacts/brief04-review"
+export ANAX_RENDER_REVIEW_DIR="$PWD/artifacts/render-review"
 mise run build
 mise run build-release
 mise run test-rendering -- -c Release
 python3 scripts/render-review.py "$ANAX_RENDER_REVIEW_DIR"
 ```
-
-Brief 04 executed with captured-02 ID
-`14ace1aadbe68a937e4791a79bfe471e1ca9afa36def8d6f8af7893e4ad667a9`
-and SDK 11.0.100. Debug/Release solution builds pass. All **23 rendering tests
-pass**, with none skipped. Four original Prim tests also pass; five original
-Nancy tests still fail at startup, owned by 06. They remain enabled.
 
 Tests cover actual AssetTools JPEG/JP2 decoding and average channels, shared reads,
 cancelled waiters, misses/corruption/retry, deadlines/late responses, cache bounds,
@@ -111,13 +102,10 @@ PNG round trips and cache reconstruction/untouched siblings.
 
 The generated review directory contains index.html, comparisons.json, memory.json,
 native images, independent references, enlarged prim crops and a difference image.
-Current comparisons: JP2 and JPEG fixture decode max channel delta **0** versus
-Pillow references; water overlay and all raw quadrant pixels match exactly.
-The Pillow polygon reference differs at **10 boundary pixels** from Skia. This is
-a rasterizer-coverage difference; world vertices agree within 0.00002 and sampled
-interior colors agree exactly. Fixture corner order is --,-+,++,+-; tests map it
-to the retained renderer winding --,+-,++,-+. No legacy render was captured in 01,
-so these comparisons do not claim a measured GDI+ visual equivalence.
+Polygon edge coverage can differ between Pillow and Skia even when world
+vertices and interior colors agree. These synthetic comparisons do not establish
+visual equivalence with historical GDI+ output; compare representative grid
+content before deployment.
 
 Tolerances: exact opaque/flat colors, water source-over and lossless raw pixels;
 2 channel levels allowed for JPEG fixture decoder differences; 3 for newly encoded
@@ -125,17 +113,9 @@ flat JPEG at explicit quality 75; 1 for independent bilinear-weight samples.
 Polygon boundaries and resampling seams can differ from other rasterizers. PNG
 public dimensions/names and JPEG/PNG format selection are tested.
 
-The Release resource workload runs 100 warm-up renders then three 100-render
-batches at 256×256, rotating 64 JP2 IDs through a 16-color cache. Every iteration
-renders terrain/prim, writes PNG, composes a 512×512 parent, writes/reads its raw
-PNG and resizes it, with explicit disposal. At post-batch collections, measured
-process-private bytes were **216371200, 219189248, 219160576, 219238400**. The final
-three samples span 77824 bytes after the initial warm-up/JIT growth; memory settled
-rather than growing with each batch. All 400 decodes complete with no pending cache
-entries and at most 16 retained colors. Total workload ~50.1 seconds; raw PNG
-write/read averaged ~9.88 ms, and the final mostly-flat raw PNG was 2268 bytes.
-These are Linux x64 measurements for this synthetic workload, not universal memory
-or throughput limits and not an assertion of an arbitrary zero RSS delta.
+The resource workload exercises repeated decoding, rendering, PNG cache
+composition and disposal with a bounded color cache. Its measurements apply to
+the synthetic workload; they do not define a universal memory or throughput limit.
 
 For independent published execution:
 
@@ -146,9 +126,7 @@ mise exec -- dotnet /tmp/anax-render-smoke/Rendering.Smoke.dll
 ```
 
 The smoke references the actual application and shares only fixture construction
-code with tests. It needs no NUnit test host or external DB/WHIP service. Published
-execution passed real Chattel persistence/task reads, all 64 JP2 pixels, terrain
-plus rotated linked prim, PNG output and all 256 raw quadrant pixels. Linux native
-Skia and staged notices/provenance are retained. A plain NUnit `dotnet publish`
-omits its test host; an attempted published VSTest run was explicitly aborted,
-not reported successful. The standalone smoke supplies the publish execution proof.
+code with tests. It needs no NUnit test host or external DB/WHIP service. It checks
+real Chattel persistence/task reads, JP2 pixels, terrain and rotated
+linked prims, PNG output and raw quadrant pixels. Published output includes the
+Linux native Skia library and snapshot notices/provenance.

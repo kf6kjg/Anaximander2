@@ -54,6 +54,6 @@ the TOML samples and no live telemetry tests are necessary for a removed transpo
 - [Published process tests](../../Source/UnitTests/Database/NotificationProcessTests.cs)
   exercise the default installation log file from a disposable CWD; existing smoke
   exercises a custom explicit log path. Error/output checks exclude fixture secrets.
-- [Migration notes](../modernization/configuration-and-lifecycle.md) document the
+- [Migration notes](../configuration-and-lifecycle.md) document the
   loss of remote reporting and local diagnostics. No claim of a modern working
   Rollbar transport is made.

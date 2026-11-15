@@ -57,7 +57,7 @@ using separate core/region schemas rather than bypassing discovery with one tabl
 
 ### Implementation evidence recorded 2026-11-13 (brief 05)
 
-The [database port](../modernization/database-compatibility.md) uses cancellable
+The [database port](../database-compatibility.md) uses cancellable
 MySqlConnector reads, complete staged map publication and an authoritative cleanup
 lease. All SQL remains read-only. Failed core/RDB/terrain/prim operations preserve
 published state/output and revoke cleanup; successful empty membership is distinct.

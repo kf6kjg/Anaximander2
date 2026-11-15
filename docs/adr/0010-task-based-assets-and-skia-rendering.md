@@ -77,7 +77,7 @@ have explicit owners; no GDI+, pinned buffer or callback wait remains.
 [Rendering tests](../../Source/UnitTests/Rendering/TextureTests.cs) execute real
 staged Chattel/AssetTools, synthetic terrain/linked geometry, alpha, zoom partial
 updates, failure/atomic replacement and a repeated native-resource workload.
-[Verification notes](../modernization/linux-rendering.md) distinguish tested
+[Verification notes](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/linux-rendering.md) distinguish tested
 components/published rendering from still-unported HTTP/DB/process behavior and
 record measured memory, comparison artifacts and limits. Main's render/write
 drain wiring is source reviewed; full host shutdown/integration belongs to 06–08.

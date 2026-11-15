@@ -59,4 +59,4 @@ the existing serialized owner, without promising multi-file transactions.
   [notification matrix](../../Source/UnitTests/Database/NotificationProcessTests.cs),
   [WHIP lifecycle](../../Source/UnitTests/Database/WhipService.cs),
   [publish runner](../../eng/test-integration.py).
-- [Commands, exact pins and verification results](../modernization/integration-tests.md).
+- [Commands, exact pins and verification results](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/integration-tests.md).

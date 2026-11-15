@@ -1,16 +1,15 @@
-# Read-only Halcyon database compatibility (brief 05)
+# Halcyon database compatibility
 
-DataReader uses MySqlConnector 2.6.2. It issues SELECTs only; schemas are neither
+DataReader uses MySqlConnector. It issues SELECTs only; schemas are neither
 migrated nor written by the application. Schema/table/column names and terrain/
 texture bytes come from the recorded Halcyon writers and dumps, not a simulator
-assembly. The [fixture provenance](../../tests/fixtures/database/provenance.json)
+assembly. The [fixture provenance](../tests/fixtures/database/provenance.json)
 records source file hashes, observed HEAD, legacy texture package and MySQL digest.
-Halcyon's working tree was not modified. HEAD advanced independently during
-inspection, so use those file hashes rather than assuming a clean checkout SHA.
+Use the recorded file hashes when comparing schema/writer revisions.
 
-## Connection and operation changes
+## Connections and operations
 
-MasterDatabaseConnectionString still selects the core schema.
+MasterDatabaseConnectionString selects the core schema.
 RDBConnectionStringPartial selects region credentials/schema/options. An unmapped
 region uses the core server, including its nondefault port unless the partial
 explicitly configures a port. Mapped RdbHosts.host_name selects the host; an optional
@@ -69,8 +68,7 @@ refresh or failing a terrain/prim read revokes authority. Publication cannot rac
 an active cleanup lease. Genuine successful empty membership permits removal;
 a failed read does not. No local raw-cache miss creates this authority. Source DB
 outage tests retain existing public files and assert cleanup refusal. A later
-successful complete refresh restores authority. Future refresh orchestration in
-07 uses the same map API; this does not create another region database model.
+successful complete refresh restores authority. Notification refresh uses the same authoritative snapshot and cleanup lease.
 
 ## Persisted terrain and prims
 
@@ -111,10 +109,6 @@ locations, malformed routing/null coordinates, missing settings/root, real terra
 bytes and interpolation, all prim filters, legacy texture overrides, query
 cancellation and sanitized authentication failure. A database-backed terrain and
 rotated child are rendered through the actual Skia path; malformed later terrain
-retains the written tile and revokes cleanup authority. Larger real-grid data,
-WHIP services, notifications and repeated process lifecycle remain 07–08 work.
-
-Executed checkpoint: **12/12 database checks pass (11 container cases + one pure
-terrain-boundary test), none skipped**, in Release on SDK 11.0.100. The raw legacy
-texture fixture was independently decoded with 1.2.5.188 to confirm original
-tint bytes (63,127,191); the database-backed Skia render asserts those exact bytes.
+retains the written tile and revokes cleanup authority. Real WHIP services, notifications and repeated process lifecycles are covered by
+[integration tests](integration-tests.md). Representative live-grid styling remains
+an operator acceptance check.

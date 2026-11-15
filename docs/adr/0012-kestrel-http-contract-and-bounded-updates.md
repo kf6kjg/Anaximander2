@@ -67,7 +67,7 @@ Nancy/bootstrapper/enum converter and RestSharp are removed. Isolated Kestrel
 hosts use explicit System.Text.Json options, raw-key validation and bounded
 single-worker channels. [0018](0018-update-queue-and-output-lease.md) resolves the
 previously Proposed queue, overload, TLS and ownership mechanisms without
-changing this decision's protocol. [Migration notes](../modernization/http-api.md)
+changing this decision's protocol. [Migration notes](../http-api.md)
 record validation tightening and configuration. Real ephemeral HTTP/TLS tests
 cover the original useful assertions, all enum names, nondefault binding,
 sanitized failures, cancellation, overlap, overload and repeated disposal.

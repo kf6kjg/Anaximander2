@@ -63,7 +63,7 @@ cancels active/queued requests, and disposal waits even for a disconnected
 uncooperative callback. Repeated hosts release ports. A generated certificate
 exercises actual HTTPS without changing global certificate validation.
 [Program](../../Source/Anaximander/Program.cs) binds keys correctly and owns the
-lease until final disposal. [Migration notes](../modernization/http-api.md)
+lease until final disposal. [Migration notes](../http-api.md)
 describe wire differences and remaining integration work.
 
 ### Brief 07 integration evidence recorded 2026-11-14

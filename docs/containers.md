@@ -70,20 +70,19 @@ already exist; static tile serving remains separate.
 References: [Kubernetes probe semantics](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
 and [GitHub GHCR publishing](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).
 
-## Local verification (2026-11-14)
+## Verify the image
 
-All 80 Release unit tests pass (57 seconds), including 34 focused HTTP tests and
-initializing/ready/draining probe states. The extracted archive passes 18 real
-MySQL/WHIP integration tests (66 seconds). With
-`ANAX_PROCESS_CONTAINER_IMAGE=anaximander:container-verified mise run test:integration`,
-all 18 tests pass again (66 seconds; command including build 94.6 seconds), using
-the installed image application for isolated cases. A locked-terrain startup test
-observes live=200 and startup/ready=503 before initialization, then all three 200
-after actual rendering. It runs against the installed image when selected.
-Image filesystem checks verify UID 1654, writable mounted data, read-only install
-and retained provenance; incorrect archive checksums fail before build.
-Workflow and Kubernetes YAML parse and workflow shell blocks pass `bash -n`.
-No image was pushed and no Kubernetes cluster was changed.
+Run the real-service suite against the installed image application:
+
+```sh
+ANAX_PROCESS_CONTAINER_IMAGE=anaximander:container-verified mise run test:integration
+```
+
+Use the image tag you built and select the trusted library snapshot as described
+in [building](building.md). The suite checks startup/render/drain behavior,
+including live=200 with startup/ready=503 during blocked initial database work,
+followed by all three returning 200 after rendering. Image filesystem checks cover
+UID 1654, writable mounted data, read-only installation and retained provenance.
 
 ## Docker Compose health
 
@@ -128,9 +127,5 @@ unhealthy and recovered states and checks a `service_healthy` dependent starts.
 It tests the image's actual .NET probe command; application startup/render/drain
 behavior is covered by the separate real HTTP and MySQL process suites.
 
-Compose verification on 2026-11-14: 35 focused HTTP tests pass; the fresh
-1.0.0-compose archive/image builds successfully. Docker Compose v2.15.1 verifies
-the inherited check command, startup grace, healthy-dependent startup, unhealthy
-status and recovery. The fixture cleans only its unique project. The image's
-normal defaults remain 30s/5s/30m/3; the fixture shortens intervals for testing.
-This check is included in the GitHub image verification workflow before publishing.
+The fixture cleans only its unique project and shortens healthcheck intervals for
+testing. The GitHub image verification workflow runs this check before publishing.

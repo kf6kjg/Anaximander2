@@ -29,7 +29,7 @@ No Nini facade, simulator dependency or plugin discovery is introduced.
 Precedence: defaults, file, ANAX__Section__Key environment, CLI. Preserve --inifile,
 --logconfig, -p and --ServerMode aliases for one transition release. Modern options,
 file selection, all-CWD relative path semantics and conversion are specified in
-[operator notes](../modernization/configuration-and-lifecycle.md). Conversion creates
+[operator notes](../configuration-and-lifecycle.md). Conversion creates
 new private files, serializes effective settings and preserves comments at the top.
 An isolated INI reader remains, without a Nini dependency. Broken/duplicate/unknown
 settings fail with sanitized source diagnostics. Default blank asset storage is

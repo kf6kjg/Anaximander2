@@ -30,6 +30,6 @@ lasts through shutdown. SIGINT/SIGTERM cancel accepted work, drain owners and th
 dispose cache, native resources and transports. Synchronous native/disk/transport
 work cannot safely be abandoned while retaining write authority.
 
-See ADRs 0001–0006 for historical boundaries, 0008–0013 for modernization direction,
+See ADRs 0001–0006 for historical boundaries, 0008–0013 for toolchain and service decisions,
 0017–0021 for concrete ownership, cache, refresh and integration decisions, and
 [the decision index](adr/README.md) for implementation evidence.

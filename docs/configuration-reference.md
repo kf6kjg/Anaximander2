@@ -1,7 +1,7 @@
 # Configuration defaults
 
 Generated from Source/Configuration/AppConfiguration.cs. TOML sample values may intentionally override these defaults.
-See [binding, validation, aliases and precedence](modernization/configuration-and-lifecycle.md). Upstreams.NAME uses UpstreamOptions; unsupported Cloud Files is rejected.
+See [binding, validation, aliases and precedence](configuration-and-lifecycle.md). Upstreams.NAME uses UpstreamOptions; unsupported Cloud Files is rejected.
 
 | Section | Key | Type | Default |
 | --- | --- | --- | --- |

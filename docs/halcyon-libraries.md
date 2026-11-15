@@ -51,22 +51,15 @@ absolute `HalcyonLibraryRoot` and `HalcyonSnapshotId` explicitly. `HalcyonPython
 defaults to python3. The targets validate before reference resolution, compilation
 and publish, including central declarations and the consumer's resolved package
 versions. No ordinary consumer build fetches DLLs or invokes the source build.
-The SDK application now imports this bridge directly; old Chattel/WHIP package
-references and packages.config have been removed. The application still awaits
-the rendering port; see [SDK checkpoint](sdk-projects.md).
+The application imports this bridge directly. See [building](building.md) for
+consumer commands and [rendering](rendering.md) for native asset verification.
 
-The initial captured graph requires these direct, centrally versioned references:
+[Directory.Packages.props](../Directory.Packages.props) declares the managed and
+native package closure, including protobuf-net, CoreJ2K, SkiaSharp and
+System.IO.Hashing. The selected snapshot manifest must match those versions;
+update the snapshot and central package graph together. SourceLink and its
+build-only dependencies stay out of the consumer.
 
-| Packages | Matched resolved version |
-| --- | --- |
-| protobuf-net, protobuf-net.Core | 3.4.40 |
-| CoreJ2K, CoreJ2K.Skia | 2.4.1.108 |
-| SkiaSharp, SkiaSharp.NativeAssets.Linux.NoDependencies, SkiaSharp.NativeAssets.Win32, SkiaSharp.NativeAssets.macOS | 3.119.4 |
-| System.IO.Hashing | 11.0.0 |
-
-These are the actual build's runtime closure, not independent upgrades. Versions
-were checked against each package's official NuGet flat-container version index
-on 2026-11-13. SourceLink and its build-only dependencies stay out of the consumer.
 The Skia platform packages preserve the portable package graph; only Linux x64
 has execution evidence. Notices include the library licences, embedded third-party
 source copyright headers (including BSD StratusAsset) and package nuspec/license
@@ -88,8 +81,8 @@ python3 eng/test-halcyon-import.py /absolute/path/to/snapshot
 The smoke performs a real local Chattel protobuf persistence/read, byte equality,
 all 64 exact lossless JP2 pixel comparisons via AssetTools/CoreJ2K/Skia, disposal,
 and assembly identity checks. It uses disposable storage and no WHIP/DB service.
-This is not a renderer or network integration test. Those need the later real
-application and disposable services.
+See [rendering verification](rendering.md) and [service integration](integration-tests.md)
+for the application and network checks.
 
 ## Portable archive and CI input
 
@@ -105,30 +98,11 @@ the same manifest validation. The independently supplied expected ID authenticat
 the selected manifest identity; payload hashes detect corruption. Transfer it
 through a trusted channel, not solely inside an untrusted archive.
 
-**Explicit CI input:** an owner-provided snapshot archive and expected manifest ID,
-plus public NuGet access/cache and the SDK. There is no hosted archive source
-configured yet. CI must provision this input or fail with the missing snapshot
-error; no skip, phantom download URL or old-package fallback. The tested independent
-consumer lives under /tmp with its own archive-imported vendor folder, bridge,
-central package file, smoke source and fixture; no sibling checkout is needed.
-Archives, captured DLLs and outputs stay ignored under artifacts/.
-
-## Verified snapshot, 2026-11-13
-
-- Directory: `artifacts/vendor/halcyon/captured-02` (ignored local input).
-- Manifest ID: `14ace1aadbe68a937e4791a79bfe471e1ca9afa36def8d6f8af7893e4ad667a9`.
-- Halcyon HEAD: `5b7312946b3f6de7e7295c02ef6f20101773a032`, branch
-  modernize/dotnet11; clean at capture, no change during build.
-- Captured input identity: `7b3c4102c3def46209b61db4394007493fc5b99163e64f4c9b501a3f035c860d`;
-  49 input files, 35 staged payloads, SDK 11.0.100, Release/net11.0, portable RID.
-- Chattel/AssetTools package versions 3.0.0 (assembly 3.0.0.0), WHIP 2.1.0
-  (assembly 2.1.0.0); source declares net10.0;net11.0, build overrides
-  TargetFrameworks=net11.0 and uses -f net11.0.
-- Export `captured-02.tar.gz` SHA-256:
-  `95bf5060169c2880d5222679cfeea0837cfb76b8b5a34b8461a244671b6554d9`.
-- Independent Linux publish/execute passed, with `libSkiaSharp.so` present.
-  Transport/tamper/stale/missing/package/failing-build tests passed. Early
-  `captured-01` was exploratory; select captured-02 for subsequent work.
+CI requires an owner-provided snapshot archive and expected manifest ID,
+plus public NuGet access/cache and the SDK. The [GitHub workflow](delivery.md)
+also requires the independently trusted archive checksum. It has no default hosted
+snapshot source; provision these inputs before dispatching it. Archives, captured
+DLLs and outputs stay ignored under artifacts/.
 
 ## Replacing the bridge
 
@@ -136,5 +110,4 @@ A future separately tested change can replace private DLL references with
 published Chattel, Chattel-AssetTools and Halcyon.Whip.Client package identities.
 Remove bridge imports/validation and snapshot provisioning, resolve the new
 central graph and rerun decode/publish, map and real integration tests. Package
-availability does not by itself prove equivalent runtime closure. This work does
-not authorize publication, tags or changes to the library repositories.
+availability does not by itself prove equivalent runtime closure.

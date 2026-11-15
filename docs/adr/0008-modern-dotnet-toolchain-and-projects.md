@@ -65,7 +65,7 @@ matching Halcyon's inspected pin and Microsoft's official release metadata.
 `mise exec -- dotnet --info` ran successfully on Linux x64. No speculative
 solution build/test tasks were added. The six legacy projects remain unchanged;
 an isolated build failed MSB3644 (missing Framework v4.7 reference assemblies).
-[Baseline](../modernization/baseline.md) distinguishes executed tooling/fixture
+[Baseline](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/baseline.md) distinguishes executed tooling/fixture
 checks from source-derived behavior; [fixtures](../../tests/fixtures/baseline/README.md)
 provide synthetic reference inputs without new application interfaces or package
 pins. SDK projects/central package management and production test execution
@@ -78,7 +78,7 @@ All six projects are now SDK-style net11.0 projects in root Anaximander.slnx,
 with shared artifact output and central PackageReference versions. Meaningful
 assembly metadata/content is preserved; SDK build properties replace source
 version patching. No production files/tests were removed to conceal port failures.
-[SDK checkpoint](../modernization/sdk-projects.md) records commands, package
+[SDK checkpoint](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/sdk-projects.md) records commands, package
 choices, exact remaining errors and their owners. LibreMetaverse 3.3.0 namespace
 and immutable component writes are adapted without changing geometry order.
 Four tests execute production Prim offset/linked transforms on .NET 11; all pass.
@@ -118,6 +118,6 @@ no warnings are suppressed. Both reporting projects compile; the separate
 reporter and its legacy invocation are explicitly not a verified Linux crash
 path. TOML/CLI policy, complete refresh transitions and telemetry evaluation
 remain 07; real WHIP/full-grid integration is 08 and release packaging is 09.
-[SDK verification notes](../modernization/sdk-projects.md) record commands,
+[SDK verification notes](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/sdk-projects.md) record commands,
 published runtime requirements and limits. This completes the project/package
 checkpoint without claiming the remaining runtime modernization is complete.

@@ -65,7 +65,7 @@ images, not inferred from redraw callbacks. Telemetry fate remains Proposed in
   [render-time SQL reads](../../Source/DataReader/Entities/Region.cs), at `cb1b245`.
 - Halcyon [TOML decision](../../../halcyon/docs/adr/0016-toml-configuration.md) is a
   design reference, not a completed Anaximander parser. Its compatibility framing
-  was superseded by [0018](../../../halcyon/docs/adr/0018-migration-path-for-myworld-grids.md).
+  was superseded by [0018](../../../halcyon/docs/adr/0018-migration-path-for-website-toolkit-grids.md).
 - Pending evidence: INI/TOML effective-value equivalence, parser metadata,
   precedence/path tests, second-instance/shutdown checks and each notification's
   real DB/output effects, including failed reads and moved/offline regions.
@@ -114,5 +114,5 @@ failed move. Process checks include active locked-DB cancellation, default/expli
 logging, exclusive/released leases and empty batch output. Bounded network probes
 replace synchronous worker probes. [0020](0020-retire-legacy-telemetry.md) retires
 the optional custom reporter rather than claiming its old invocation works.
-See [operator notes](../modernization/configuration-and-lifecycle.md) for exact
+See [operator notes](../configuration-and-lifecycle.md) for exact
 shutdown deadlines and the noninterruptible native/transport ownership limit.

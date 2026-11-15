@@ -1,39 +1,86 @@
 # Anaximander2
 
-An independent Halcyon grid cartographer: reads core/region MySQL data and WHIP
-textures, renders terrain and oriented prim bounds, and writes coordinate tiles
-and zoom ancestors. It runs once in batch mode or accepts authenticated change
-notifications after an initial render. Serve public tile files with your web server.
+Anaximander2 generates map tiles for Halcyon virtual-world grids. It reads core
+and region MySQL databases and WHIP texture assets, renders terrain and oriented
+prim bounds, and writes tiles for individual regions and the zoom levels above
+them. It runs independently of the simulator.
 
-The supported, tested platform is **Linux x64 with .NET 11** (both the .NET and
-ASP.NET Core 11 runtimes). Install the pinned SDK with `mise install` for builds.
-Windows/macOS and older Ubuntu/Mono configurations are not certified by this port.
+Use **batch mode** for a complete render, or **server mode** to render once and
+then accept authenticated change notifications. Serve the generated map files
+with a separate web server. The renderer draws bounding boxes for prims; it does
+not render full mesh geometry, depth intersection or face alpha.
 
-Import a verified library snapshot first; ordinary builds do not build Halcyon:
+## Run the application
+
+The tested platform is **Linux x64**. The framework-dependent distribution
+requires both the **.NET 11 and ASP.NET Core 11 runtimes**. Other operating
+systems and self-contained distributions have not been verified.
+
+Extract a verified release archive into its own installation directory. Keep
+configuration, maps and asset storage outside it. Copy the included
+`Anaximander.sample.toml` to a private configuration file. When working from source,
+the sample is at [Source/Anaximander/Anaximander.sample.toml](Source/Anaximander/Anaximander.sample.toml).
+
+Before starting, configure:
+
+- Read-only access to the core and region databases in `[Database]`.
+- WHIP endpoints in `[Upstreams.NAME]`, selected by `AssetsRead.Servers`.
+- A writable `Folders.MapTilePath` for generated output.
+- Nonblank `Server.APIKeys` and the listen address when using server mode.
+
+All relative paths resolve from the **process working directory**, including
+paths inside the configuration file. Choose that directory explicitly in your
+launcher or service definition.
 
 ```sh
+# Complete render, then exit.
+dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.toml
+
+# Initial render, then listen for updates.
+dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.toml --server-mode true
+```
+
+Server mode uses port 6473 by default. `/health/ready` returns HTTP 200 after the
+initial render completes. Change notifications send a raw API key in the
+`Authorization` header; a successful HTTP 204 means the update has finished.
+See the [HTTP API](docs/http-api.md) for requests, TLS and overload handling.
+
+SIGINT/SIGTERM trigger cancellation and resource draining. Allow the process to
+exit before restarting against the same output. Keep any previous installation
+and its maps intact when [upgrading](docs/upgrade.md); older `bin/` directories
+can contain operator data alongside binaries.
+
+## Build and test
+
+Install mise, Python 3.12+ and Git, then install the pinned SDK. Restore requires
+NuGet access or a populated cache. Builds also require a
+[verified Halcyon library snapshot](docs/halcyon-libraries.md) and its independently
+trusted manifest ID. Ordinary builds consume that snapshot without building Halcyon.
+
+```sh
+mise install
 export HalcyonLibraryRoot=/absolute/path/to/imported-snapshot
 export HalcyonSnapshotId=INDEPENDENTLY_TRUSTED_MANIFEST_ID
 mise run build
 mise run build-release
 mise run test -- -c Release
-mise run test:integration
 ```
 
-See [snapshot import](docs/modernization/halcyon-libraries.md),
-[build requirements](docs/modernization/sdk-projects.md) and
-[integration tests](docs/modernization/integration-tests.md). Docker is required
-for integration; default unit tests are container-free.
+Build output goes under `artifacts/`. Unit, native rendering and HTTP tests are
+container-free. To test published processes with disposable MySQL and WHIP
+services, run `mise run test:integration` on Linux x64 with Docker available.
+The runner creates a fresh publish and its own service fixtures.
 
-Copy Anaximander.sample.toml to a private operator directory, edit database and
-asset endpoints, and use a separate output directory. Never overwrite old bin/:
+See [building](docs/building.md) for project layout and publish commands, and
+[delivery](docs/delivery.md) for verified release packaging and GitHub Actions.
 
-```sh
-dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.toml
-dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.toml --server-mode true
-```
+## Documentation
 
-Server mode requires configured API keys. See [configuration and lifecycle](docs/modernization/configuration-and-lifecycle.md),
-[configuration defaults](docs/configuration-reference.md), [architecture](docs/architecture.md),
-[upgrade/rollback](docs/upgrade.md), [delivery](docs/delivery.md),
-[container image and Kubernetes probes](docs/containers.md), [history](docs/history.md) and [architecture decisions](docs/adr/README.md).
+- [Documentation index](docs/README.md)
+- [Configuration and lifecycle](docs/configuration-and-lifecycle.md) and [setting defaults](docs/configuration-reference.md)
+- [Containers, Compose and Kubernetes](docs/containers.md)
+- [Architecture](docs/architecture.md), [rendering](docs/rendering.md) and [database compatibility](docs/database-compatibility.md)
+- [Integration tests](docs/integration-tests.md)
+- [Project history](docs/history.md) and [architecture decisions](docs/adr/README.md)
+
+Anaximander2 is licensed under the [MIT License](LICENSE).

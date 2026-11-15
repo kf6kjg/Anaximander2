@@ -1,6 +1,6 @@
-# Configuration and lifecycle (brief 07)
+# Configuration and lifecycle
 
-Use the tracked [TOML sample](../../Source/Anaximander/Anaximander.sample.toml).
+Use the tracked [TOML sample](../Source/Anaximander/Anaximander.sample.toml).
 The application, database reader and renderers consume typed options from the
 small Configuration project. No Nini dependency, runtime provider discovery,
 simulator reference or implicit exe.config loading remains.
@@ -105,7 +105,7 @@ configuration and crash subprocess path. No automatic remote crash reporting is
 provided. Console/stderr and an explicit rolling log4net file remain; capture stderr
 with the service manager for runtime-fatal failures. Operators can configure their
 own external log forwarding independently. Do not reuse the legacy Rollbar appender
-configuration. [ADR 0020](../adr/0020-retire-legacy-telemetry.md) records the decision.
+configuration. [ADR 0020](adr/0020-retire-legacy-telemetry.md) records the decision.
 
 ## Notification refresh and safe cleanup
 
@@ -143,7 +143,7 @@ matching uses Path.GetFileName on all platforms. Other formats, legacy TIFF cach
 other scales and operator files remain untouched. These reserved filename patterns
 must not be used for unrelated operator data.
 
-## Verification and follow-ups
+## Verification and compatibility
 
 ConfigurationTests prove sample equivalence, conversion/no overwrite, aliases,
 precedence, path policy, validation and secret-safe diagnostics. MySQL-backed
@@ -153,8 +153,7 @@ members, failed discovery and failed-move retry. ProcessSmokeTests cover batch,
 server, exclusive/released lease, SIGTERM/SIGINT and active DB cancellation; ProbeTests
 cover bounded requests and cancellation. All use disposable data and outputs.
 
-Remove the INI reader and transition CLI aliases after the transition release,
-with operator migration evidence; no calendar date is assigned. Brief 08 still owns
-actual WHIP transport/full-grid integration. Brief 09 owns hosted CI, deployment
-layout, notices/release packaging and service-manager examples. No remote publication
-or Halcyon working-tree change is part of this brief.
+The INI reader and transition CLI aliases remain available for the transition
+release. Removing them requires operator migration evidence. Real WHIP/MySQL and
+published-process coverage is described in [integration tests](integration-tests.md);
+release packaging and CI are described in [delivery](delivery.md).

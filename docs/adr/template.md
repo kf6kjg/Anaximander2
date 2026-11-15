@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: YYYY-MM-DD
 - Recorded: YYYY-MM-DD
-- Kind: Modernization / Retrospective / Process
+- Kind: Change / Retrospective / Process
 - Historical evidence: Not applicable; or commit/date and what it establishes
 - Implementation: Not started; or source/commit and verification limits
 - Supersedes: None; or relative link with exact scope

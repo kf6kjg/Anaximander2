@@ -95,5 +95,5 @@ alpha at documented rounding and JPEG/resampling at documented tolerances.
 - [Rendering tests](../../Source/UnitTests/Rendering/TextureTests.cs),
   [pixel tests](../../Source/UnitTests/Rendering/PixelTests.cs),
   [output/cache tests](../../Source/UnitTests/Rendering/OutputTests.cs).
-- [Operator and verification notes](../modernization/linux-rendering.md) record
+- [Operator and verification notes](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/linux-rendering.md) record
   commands, actual results, resource measurements and review artifacts.

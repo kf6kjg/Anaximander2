@@ -72,7 +72,7 @@ not the working-tree version. No existing output is certified by this inspection
 ### Implementation evidence recorded 2026-11-13
 
 [Importer/validator](../../eng/import-halcyon-libs), private reference props/targets,
-central runtime package closure and [operator documentation](../modernization/halcyon-libraries.md)
+central runtime package closure and [operator documentation](../halcyon-libraries.md)
 implement the accepted bridge. Builds operate on a hashed disposable capture;
 consumer builds select an immutable snapshot path/ID and verify hashes and package
 versions. Portable archives use the same validator. CI requires an explicit
@@ -103,10 +103,10 @@ The independent Linux smoke was published/executed again after central package
 expansion: persistence/read, 64 exact JP2 pixels, identities and native loading
 pass, with notices/provenance retained. Five bridge transport/failure checks pass.
 The application still needs the 04 image/task API port and full publish/startup
-verification; see the [SDK checkpoint](../modernization/sdk-projects.md).
+verification; see the [SDK checkpoint](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/sdk-projects.md).
 
 Brief 04 subsequently implemented the application task/image API port and verified
-[published Linux rendering](../modernization/linux-rendering.md) against captured-02.
+[published Linux rendering](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/linux-rendering.md) against captured-02.
 
 
 ### Final application verification recorded 2026-11-13

@@ -38,9 +38,9 @@ choice is independent of SDK telemetry opt-out.
 ## Evidence
 
 - [Crash startup](../../Source/Anaximander/Program.cs),
-  [log configuration](../../Source/Anaximander/app.config),
-  [reporter](../../Source/RollbarCrashReporter/CrashReporter.cs),
-  [appender](../../Source/log4net.RollbarNET/RollbarAppender.cs), at `cb1b245`.
+  [log configuration](https://github.com/kf6kjg/Anaximander2/blob/cb1b24541fe9557a32b47adc12b7855b0b630e11/Source/Anaximander/app.config),
+  [reporter](https://github.com/kf6kjg/Anaximander2/blob/cb1b24541fe9557a32b47adc12b7855b0b630e11/Source/RollbarCrashReporter/CrashReporter.cs),
+  [appender](https://github.com/kf6kjg/Anaximander2/blob/cb1b24541fe9557a32b47adc12b7855b0b630e11/Source/log4net.RollbarNET/RollbarAppender.cs), at `cb1b245`.
 - [Lifecycle decision](0013-toml-transition-and-cooperative-lifecycle.md) and
   [distribution decision](0014-reproducible-source-builds-and-distribution.md).
 - Pending evidence: an explicit retain/retire decision, local-only fake-transport

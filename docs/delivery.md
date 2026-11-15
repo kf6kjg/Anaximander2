@@ -1,9 +1,12 @@
 # Build and delivery
 
-Only Linux x64 framework-dependent distribution is certified. Operators need
-Microsoft.NETCore.App and Microsoft.AspNetCore.App 11.0; self-contained and other
-RIDs require separate evidence. Source builds use mise's SDK 11.0.100, Python
-3.12+ and the explicitly imported trusted Halcyon snapshot.
+The verified distribution is Linux x64 and framework-dependent. Operators need
+Microsoft.NETCore.App and Microsoft.AspNetCore.App 11.0; self-contained output
+and other runtime identifiers require separate verification. Source builds use
+the SDK pinned in [mise.toml](../mise.toml), Python 3.12+ and an explicitly
+selected [trusted Halcyon snapshot](halcyon-libraries.md).
+
+## Package an archive
 
 From committed source, with HalcyonLibraryRoot and HalcyonSnapshotId set:
 
@@ -12,48 +15,53 @@ mise exec -- python3 eng/release.py --version 1.0.0-candidate --verify
 ```
 
 The script exports tracked HEAD into a disposable clean workspace, publishes
-with version/informational-version metadata, collects all resolved package
-notices/nuspecs and applicable SPDX license texts, adds application license,
-docs, sanitized samples and source/snapshot provenance, hashes all archive files
-and emits artifacts/releases/Anaximander-VERSION-linux-x64.tar.gz and its checksum.
-It refuses tracked dirty inputs. It never copies legacy bin, test outputs, local
-configuration, maps, logs or caches. Archive extraction is verified with the
-complete disposable MySQL/WHIP Integration suite using the extracted DLL inside
-the source-isolated runtime container. No download URL for snapshots is invented.
-SPDX text inputs are pinned at 31846481de7ea17d92f2f46fad76abe58b2e9bb0.
-Archive timestamps are not normalized; bit-identical tarballs are not promised.
-Distro/native compiler reproducibility limits remain documented in integration notes.
+with version/informational-version metadata, collects resolved package notices,
+nuspecs and applicable SPDX license texts, and adds the application license,
+docs, sanitized samples and source/snapshot provenance. It hashes archive files
+and emits `artifacts/releases/Anaximander-VERSION-linux-x64.tar.gz` and its checksum.
+Tracked dirty inputs are refused. Local configuration, maps, logs, caches and
+older bin/ contents are excluded.
 
-GitHub Actions replaces AppVeyor by owner direction. The dispatch-only workflow
-requires a real owner-provisioned HTTPS archive URL, independently trusted archive
-SHA-256 and manifest ID. Host provisioning is a close-out prerequisite, not a
-claim that hosting already exists. Input values pass through environment
-variables rather than executable YAML interpolation. Actions are pinned to
-inspected upstream tag commits. Read-only repository permissions suffice;
-workflow artifacts are candidates, not published releases. Hosted execution has
-not been performed here. Automatic PR CI awaits a provisioned stable snapshot
-input; do not add a fallback to adjacent source or obsolete packages.
+Verification extracts the archive and runs the disposable MySQL/WHIP integration
+suite using its DLL inside the source-isolated runtime container. SPDX text inputs
+are pinned at `31846481de7ea17d92f2f46fad76abe58b2e9bb0`.
+Archive timestamps are not normalized, so bit-identical tarballs are not promised.
+See [integration tests](integration-tests.md) for native compilation limits.
 
-Release notes: .NET 11/Skia/CoreJ2K, MySqlConnector and Kestrel replace Framework,
-GDI+, MySql.Data and Nancy. TOML has a one-release INI transition, explicit key/TLS
-policy and cooperative shutdown. Incremental refresh rereads DB data and updates
-old/new ancestors; raw caches are PNG. Remote Rollbar telemetry is retired.
-See [upgrade and rollback](upgrade.md) and [known rendering limits](architecture.md).
+## GitHub Actions
 
-Owner publication checklist (brief 99):
+The [dispatch-only workflow](../.github/workflows/build.yml) requires an
+owner-provisioned HTTPS snapshot archive URL, independently trusted archive
+SHA-256 and manifest ID. There is no default hosted snapshot source. Automatic
+PR CI requires a stable provisioned snapshot input first; ordinary builds do
+not fall back to adjacent Halcyon source or obsolete packages.
 
-1. Provision the immutable snapshot input and trusted checksums, review license
-   inventory, and run the GitHub workflow on the intended commit.
+The workflow builds Debug/Release, runs unit and service integration tests,
+packages and verifies the extracted archive, then builds and verifies the
+[container image](containers.md), including its Compose healthcheck. Build/test
+jobs have read-only repository permissions and upload candidate artifacts.
+Actions are pinned to commit identities. Hosted workflow execution remains an
+owner verification step.
+
+The `publish_image` input defaults to false. Selecting it enables a separate
+GHCR job with `packages:write` permission, which publishes the exact verified
+image with version and full source-SHA tags.
+
+## Publish a release
+
+Publication is an explicit owner action:
+
+1. Provision the immutable snapshot input and trusted checksums. Review the
+   license inventory and run the GitHub workflow on the intended commit.
 2. Review extracted-archive tests, checksum inventory, source/snapshot identities
-   and representative live-grid styling; approve remaining platform limits.
-3. Choose release version and tag only after review. Push/tag/create release and
-   upload the exact verified archives only with explicit owner authorization.
-4. Update external wiki/service instructions and issue/PR dispositions from the
-   out-of-tree issue-triage report after the branch is integrated. Keep rollback
-   binaries/config/maps until operator acceptance. Do not archive this repository.
+   and representative live-grid styling; accept the documented platform limits.
+3. Choose the release version and tag after review. Publish the exact verified
+   archives and checksums; select image publication explicitly if required.
+4. Update external wiki/service instructions and review relevant issue/PR
+   dispositions. Keep rollback binaries, configuration and maps until operator
+   acceptance.
 
-The [standard OCI image](containers.md) is built from the verified archive.
-The GitHub workflow defaults to build/test only; its explicit publish_image flag
-controls a separate GHCR job with packages:write permissions. Version and source
-SHA tags are published only through that owner-selected path. Build/test jobs
-retain read-only repository permissions.
+Operators migrating from Framework/Mono should follow [upgrade and rollback](upgrade.md).
+It covers TOML/INI conversion, database options, key/TLS policy, PNG caches and
+service shutdown. The [architecture guide](architecture.md) describes rendering
+and output guarantees.
