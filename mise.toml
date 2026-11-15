@@ -52,3 +52,27 @@ run = "python3 eng/test-integration.py"
 [tasks."test:all"]
 description = "Run unit tests, then publish and run container integration explicitly"
 run = ["mise run test", "mise run test:integration"]
+
+[tasks."dev:init"]
+description = "Create a private local dev config without overwriting existing files"
+run = "python3 eng/dev.py init"
+
+[tasks.dev]
+description = "Run locally with hot reload and automatic restart for unsupported edits"
+run = "python3 eng/dev.py host"
+
+[tasks."dev:build"]
+description = "Publish Debug output and notify the watched dev container after success"
+run = "python3 eng/dev.py build"
+
+[tasks."dev:container"]
+description = "Build and run the watched runtime container against local grid services"
+run = "python3 eng/dev.py container"
+
+[tasks."dev:down"]
+description = "Remove the dev container, preserving its configuration, maps and asset cache"
+run = "python3 eng/dev.py down"
+
+[tasks."dev:logs"]
+description = "Follow the dev container's console logs"
+run = "python3 eng/dev.py logs"

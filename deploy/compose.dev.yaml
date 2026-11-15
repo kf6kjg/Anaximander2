@@ -1,0 +1,20 @@
+# Runtime-only development container. eng/dev.py supplies absolute private mounts.
+# Keep this project independent of Halcyon's grid; host networking reaches its local ports.
+services:
+  anax-dev:
+    platform: linux/amd64
+    network_mode: host
+    read_only: true
+    working_dir: /data
+    environment:
+      HOME: /tmp
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    tmpfs:
+      - /tmp
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "dotnet", "/app/Anaximander.dll", "--health-check"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30m
+      retries: 3

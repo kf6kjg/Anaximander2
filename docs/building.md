@@ -47,6 +47,10 @@ All five projects participate in Debug and Release:
 The test assembly retains the name `IntegrationTests`; NUnit categories select
 the container-free and service-backed suites.
 
+For a running development session, use `mise run dev:init` then `mise run dev`.
+`mise run dev:container` runs a watched runtime container. Both require configuring
+local grid endpoints first; see [developing](developing.md) for the full workflow.
+
 ## Test
 
 ```sh

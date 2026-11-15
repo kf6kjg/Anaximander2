@@ -73,6 +73,9 @@ The runner creates a fresh publish and its own service fixtures.
 
 See [building](docs/building.md) for project layout and publish commands, and
 [delivery](docs/delivery.md) for verified release packaging and GitHub Actions.
+For live code edits, run `mise run dev:init`, configure the local grid connections,
+then `mise run dev`. Use `mise run dev:container` for the container loop; the
+[development guide](docs/developing.md) covers both and the Halcyon developer grid.
 
 ## Documentation
 

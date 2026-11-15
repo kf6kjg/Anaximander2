@@ -1,5 +1,9 @@
 # Standard OCI image and server probes
 
+For source development with a local grid, use `mise run dev:container` and
+`mise run dev:build`; see [developing](developing.md). That workflow uses the
+pinned runtime with mounted Debug output and requires no release archive.
+
 The image contract is `ghcr.io/kf6kjg/anaximander2:VERSION` and
 `:sha-COMMIT`, Linux amd64, built from the verified framework-dependent release
 archive and pinned ASP.NET 11 base. Version tags identify release candidates;
