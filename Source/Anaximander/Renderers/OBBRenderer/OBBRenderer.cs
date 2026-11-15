@@ -31,7 +31,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Linq;
 using DataReader;
-using Nini.Config;
+using Anaximander.Configuration;
 using LibreMetaverse;
 
 namespace Anaximander {
@@ -50,24 +50,24 @@ namespace Anaximander {
 
 		private readonly TextureCache _textures;
 
-		public OBBRenderer(IConfigSource config, TextureCache textures) {
+		public OBBRenderer(AppConfiguration config, TextureCache textures) {
 			_textures = textures;
-			var tileInfo = config.Configs["MapTileInfo"];
+			var tileInfo = config.MapTileInfo;
 
 			_waterColor = Color.FromArgb(
-				tileInfo?.GetInt("OceanColorRed", Constants.OceanColor.R) ?? Constants.OceanColor.R,
-				tileInfo?.GetInt("OceanColorGreen", Constants.OceanColor.G) ?? Constants.OceanColor.G,
-				tileInfo?.GetInt("OceanColorBlue", Constants.OceanColor.B) ?? Constants.OceanColor.B
+				tileInfo.OceanColorRed,
+				tileInfo.OceanColorGreen,
+				tileInfo.OceanColorBlue
 			);
 			_beachColor = Color.FromArgb(
-				tileInfo?.GetInt("BeachColorRed", Constants.BeachColor.R) ?? Constants.BeachColor.R,
-				tileInfo?.GetInt("BeachColorGreen", Constants.BeachColor.G) ?? Constants.BeachColor.G,
-				tileInfo?.GetInt("BeachColorBlue", Constants.BeachColor.B) ?? Constants.BeachColor.B
+				tileInfo.BeachColorRed,
+				tileInfo.BeachColorGreen,
+				tileInfo.BeachColorBlue
 			);
 
-			var waterOverlayPath = tileInfo?.GetString("WaterOverlay", Constants.WaterOverlay) ?? Constants.WaterOverlay;
+			var waterOverlayPath = tileInfo.WaterOverlay;
 
-			var pixelScale = tileInfo?.GetInt("PixelScale", Constants.PixelScale) ?? Constants.PixelScale;
+			var pixelScale = tileInfo.PixelScale;
 
 			if (!string.IsNullOrWhiteSpace(waterOverlayPath)) {
 				try {

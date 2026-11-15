@@ -13,11 +13,11 @@ DOTNET_NOLOGO = "1"
 # Select HalcyonLibraryRoot/HalcyonSnapshotId explicitly (environment or -p).
 # See docs/modernization/sdk-projects.md for the verification prerequisites.
 [tasks.build]
-description = "Build all six projects (Debug by default)"
+description = "Build all projects (Debug by default)"
 run = "dotnet build Anaximander.slnx"
 
 [tasks.build-release]
-description = "Build all six projects in Release"
+description = "Build all projects in Release"
 run = "dotnet build Anaximander.slnx -c Release"
 
 [tasks.test]
@@ -40,3 +40,7 @@ run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualif
 [tasks.test-http]
 description = "Run isolated Kestrel HTTP contract and scheduler checks"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~AuthenticationTests"
+
+[tasks.test-configuration]
+description = "Run typed configuration, conversion and validation tests"
+run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~UnitTests.Configuration"

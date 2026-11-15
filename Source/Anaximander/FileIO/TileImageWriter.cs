@@ -30,8 +30,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Threading.Tasks;
-using Nini.Config;
+using Anaximander.Configuration;
 using SkiaSharp;
 
 namespace Anaximander {
@@ -44,25 +43,22 @@ namespace Anaximander {
 		private readonly string _tileNameFormat;
 		private readonly string _oceanTileName;
 		private readonly int _pixelSize;
-		private readonly ParallelOptions PARALLELISM_OPTIONS;
 
-		public TileImageWriter(IConfigSource config) {
-			var tile = config.Configs["MapTileInfo"];
-			string format = tile?.GetString("ImageFormat", Constants.ImageFormat.ToString()) ?? Constants.ImageFormat.ToString();
+		public TileImageWriter(AppConfiguration config) {
+			var tile = config.MapTileInfo;
+			string format = tile.ImageFormat;
 			if (!Enum.TryParse(format, true, out _imageFormat) || !Enum.IsDefined(_imageFormat))
 				throw new ArgumentException($"Invalid image format '{format}'. Expected JPEG or PNG.");
-			_tileNameFormat = tile?.GetString("TileNameFormat", Constants.TileNameFormat) ?? Constants.TileNameFormat;
-			_oceanTileName = tile?.GetString("OceanTileName", Constants.OceanTileName) ?? Constants.OceanTileName;
-			_pixelSize = tile?.GetInt("PixelScale", Constants.PixelScale) ?? Constants.PixelScale;
+			_tileNameFormat = tile.TileNameFormat;
+			_oceanTileName = tile.OceanTileName;
+			_pixelSize = tile.PixelScale;
 			if (_pixelSize < 1) throw new ArgumentOutOfRangeException("PixelScale");
-			_tileFolder = Directory.CreateDirectory(config.Configs["Folders"]?.GetString("MapTilePath", Constants.MapTilePath) ?? Constants.MapTilePath);
+			_tileFolder = Directory.CreateDirectory(config.Folders.MapTilePath);
 			_reverseLookupFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.ReverseLookupPath));
-			if (config.Configs["Startup"]?.GetBoolean("ServerMode", Constants.KeepRunningDefault) ?? Constants.KeepRunningDefault)
+			if (config.Startup.ServerMode)
 				_rawImageFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.RawImagePath,
 					"png-v1", _pixelSize.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-			PARALLELISM_OPTIONS = new ParallelOptions {
-				MaxDegreeOfParallelism = config.Configs["Startup"]?.GetInt("MaxParallelism", Constants.MaxDegreeParallism) ?? Constants.MaxDegreeParallism
-			};
+
 		}
 
 		public DateTimeOffset? GetTileModDate(int x, int y, int zoom) {
@@ -136,180 +132,30 @@ namespace Anaximander {
 			throw new InvalidDataException($"Raw cache dimensions differ: {path}");
 		}
 
-		// This really doesn't belong here, but where should it be?
-		public void RemoveDeadTiles(DataReader.RDBMap rdbMap, IEnumerable<string> superTiles) {
-            using var authoritative = rdbMap.AcquireCleanupLease();
-			LOG.Info("Checking for base region tiles that need to be removed.");
-
-			var files = Directory.EnumerateFiles(_tileFolder.FullName);
-
-			var order = string.Join(string.Empty, _tileNameFormat.Split('{')
-				.Where(str => str.Contains("}"))
-				.Select(str => str[0])
-			);
-			var pattern = Regex.Escape(PrepareTileFilename(_tileNameFormat));
-			foreach (var token in new[] { "{X}", "{Y}", "{Z}" }) pattern = pattern.Replace(Regex.Escape(token), "([0-9]+)");
-			var region_tile_regex = new Regex("/" + pattern + "$");
-
-			var counter = 0;
-
-			Parallel.ForEach(files, PARALLELISM_OPTIONS, (filename) => {
-				var oldPriority = Thread.CurrentThread.Priority;
-				Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-
-				var match = region_tile_regex.Match(filename);
-
-				if (!match.Success) {
-					return;
-				}
-
-				int x, y, z;
-				switch (order) {
-					case "XYZ":
-						x = int.Parse(match.Groups[1].Value);
-						y = int.Parse(match.Groups[2].Value);
-						z = int.Parse(match.Groups[3].Value);
-						break;
-					case "XZY":
-						x = int.Parse(match.Groups[1].Value);
-						z = int.Parse(match.Groups[2].Value);
-						y = int.Parse(match.Groups[3].Value);
-						break;
-					case "YXZ":
-						y = int.Parse(match.Groups[1].Value);
-						x = int.Parse(match.Groups[2].Value);
-						z = int.Parse(match.Groups[3].Value);
-						break;
-					case "YZX":
-						y = int.Parse(match.Groups[1].Value);
-						z = int.Parse(match.Groups[2].Value);
-						x = int.Parse(match.Groups[3].Value);
-						break;
-					case "ZXY":
-						z = int.Parse(match.Groups[1].Value);
-						x = int.Parse(match.Groups[2].Value);
-						y = int.Parse(match.Groups[3].Value);
-						break;
-					//case "ZYX":
-					default:
-						z = int.Parse(match.Groups[1].Value);
-						y = int.Parse(match.Groups[2].Value);
-						x = int.Parse(match.Groups[3].Value);
-						break;
-				}
-
-				// Delete all region tiles for regions that have been explicitly removed from the DB.  For the new guy: this does not remove regions that are simply just offline.
-				if (z == 1) {
-					DataReader.Region region = null;
-
-					try {
-						region = rdbMap.GetRegionByLocation(x, y);
-					}
-					catch (KeyNotFoundException) {
-						// Don't care
-					}
-
-					if (region == null) {
-						// Remove the region tile.
-						try {
-							File.Delete(filename);
-							counter++;
-						}
-						catch (IOException) {
-							// File was in use.  Skip for now.
-							LOG.Warn($"Attempted removal of {filename} failed as file was in-use.");
-						}
-					}
-				}
-				else {
-					// Check the super tiles for posible removals.  Not a high likelyhood on a growing grid, but will happen in all other cases.
-					var key = TileTreeNode.MakeId(x, y, z);
-					if (!superTiles.Contains(key)) {
-						try {
-							File.Delete(filename);
-							counter++;
-						}
-						catch (IOException) {
-							// File was in use.  Skip for now.
-							LOG.Warn($"Attempted removal of {filename} failed as file was in-use.");
-						}
-					}
-				}
-
-				Thread.CurrentThread.Priority = oldPriority;
-			});
-
-			if (counter > 0) {
-				LOG.Info($"Deleted {counter} region tiles for removed regions and consequent super tiles.");
-			}
-
-
-			// Go clean up the uuid reverse lookup folder.
-			if (_reverseLookupFolder != null) {
-				counter = 0;
-
-				var uuid_regex = new Regex("/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
-				files = Directory.EnumerateFiles(_reverseLookupFolder.FullName);
-				Parallel.ForEach(files, PARALLELISM_OPTIONS, (filename) => {
-					var match = uuid_regex.Match(filename);
-
-					if (!match.Success) {
-						return;
-					}
-
-					// Delete all uuid lookup files for regions that have been explicitly removed from the DB.  For the new guy: this does not remove regions that are simply just offline.
-					var uuid = Guid.Parse(match.Value.Substring(1));
-					if (!rdbMap.GetRegionUUIDs().Contains(uuid)) {
-						// Remove the file.
-						try {
-							File.Delete(filename);
-							counter++;
-						}
-						catch (IOException) {
-							// File was in use.  Skip for now.
-							LOG.Warn($"Attempted removal of {filename} failed as file was in-use.");
-						}
-					}
-				});
-
-				if (counter > 0) {
-					LOG.Info($"Deleted {counter} uuid lookup files for removed regions.");
-				}
-			}
-
-			// Go clean up the raw image folder.
-			if (_rawImageFolder != null) {
-				counter = 0;
-
-				var raw_image_regex = new Regex(@"/([0-9]+-[0-9]+-[0-9]+)\.png$");
-				files = Directory.EnumerateFiles(_rawImageFolder.FullName);
-				Parallel.ForEach(files, PARALLELISM_OPTIONS, (filename) => {
-					var match = raw_image_regex.Match(filename);
-
-					if (!match.Success) {
-						return;
-					}
-
-					// Delete all uuid lookup files for regions that have been explicitly removed from the DB.  For the new guy: this does not remove regions that are simply just offline.
-					var key = match.Groups[1].Value;
-					if (!superTiles.Contains(key)) {
-						// Remove the file.
-						try {
-							File.Delete(filename);
-							counter++;
-						}
-						catch (IOException) {
-							// File was in use.  Skip for now.
-							LOG.Warn($"Attempted removal of {filename} failed as file was in-use.");
-						}
-					}
-				});
-
-				if (counter > 0) {
-					LOG.Info($"Deleted {counter} raw image files for removed super tiles.");
-				}
-			}
-		}
-
-	}
+        public void RemoveDeadTiles(DataReader.RDBMap map, IEnumerable<string> superTiles, CancellationToken cancellationToken = default) {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var authoritative = map.AcquireCleanupLease();
+            var live = new HashSet<string>(superTiles);
+            string pattern = Regex.Escape(PrepareTileFilename(_tileNameFormat));
+            foreach (string axis in new[] { "X", "Y", "Z" }) pattern = pattern.Replace(Regex.Escape("{" + axis + "}"), "(?<" + axis + ">[0-9]+)");
+            var names = new Regex("^" + pattern + "\\z", RegexOptions.CultureInvariant);
+            foreach (string path in Directory.EnumerateFiles(_tileFolder.FullName)) {
+                cancellationToken.ThrowIfCancellationRequested();
+                var match = names.Match(Path.GetFileName(path));
+                if (!match.Success || !int.TryParse(match.Groups["X"].Value, out int x)
+                    || !int.TryParse(match.Groups["Y"].Value, out int y) || !int.TryParse(match.Groups["Z"].Value, out int z)) continue;
+                if (z == 1 ? map.GetRegionByLocation(x, y) == null : z > 1 && !live.Contains(TileTreeNode.MakeId(x, y, z))) File.Delete(path);
+            }
+            foreach (string path in Directory.EnumerateFiles(_reverseLookupFolder.FullName)) {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Guid.TryParseExact(Path.GetFileName(path), "D", out var id) && map.GetRegionByUUID(id) == null) File.Delete(path);
+            }
+            if (_rawImageFolder != null)
+                foreach (string path in Directory.EnumerateFiles(_rawImageFolder.FullName)) {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string name = Path.GetFileName(path);
+                    if (Regex.IsMatch(name, @"^[0-9]+-[0-9]+-[0-9]+\.png\z") && !live.Contains(Path.GetFileNameWithoutExtension(name))) File.Delete(path);
+                }
+        }
+    }
 }

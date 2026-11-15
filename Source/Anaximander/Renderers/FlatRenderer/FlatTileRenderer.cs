@@ -24,24 +24,24 @@
 // THE SOFTWARE.
 
 using System.Drawing;
-using Nini.Config;
+using Anaximander.Configuration;
 using SkiaSharp;
 
 namespace Anaximander {
 	public class FlatTileRenderer {
-		private readonly IConfig _tileInfo;
+		private readonly MapTileInfoOptions _tileInfo;
 
-		public FlatTileRenderer(IConfigSource config) {
-			_tileInfo = config.Configs["MapTileInfo"];
+		public FlatTileRenderer(AppConfiguration config) {
+			_tileInfo = config.MapTileInfo;
 		}
 
 		public DirectBitmap RenderToBitmap(DirectBitmap mapbmp) => RenderToBitmap(mapbmp, null);
 
 		public DirectBitmap RenderToBitmap(DirectBitmap mapbmp, SKBitmap overlay) {
 			var dbitmap = RenderToBitmap(Color.FromArgb(
-				_tileInfo?.GetInt("OceanColorRed", Constants.OceanColor.R) ?? Constants.OceanColor.R,
-				_tileInfo?.GetInt("OceanColorGreen", Constants.OceanColor.G) ?? Constants.OceanColor.G,
-				_tileInfo?.GetInt("OceanColorBlue", Constants.OceanColor.B) ?? Constants.OceanColor.B
+				_tileInfo.OceanColorRed,
+				_tileInfo.OceanColorGreen,
+				_tileInfo.OceanColorBlue
 			), mapbmp);
 
 			if (overlay != null) Imaging.Composite(dbitmap.Bitmap, overlay,

@@ -1,0 +1,102 @@
+using System;
+using System.Collections;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Anaximander;
+using Anaximander.Configuration;
+using NUnit.Framework;
+
+namespace UnitTests.Configuration;
+
+[TestFixture]
+public class ConfigurationTests {
+    private DirectoryInfo _folder;
+    [SetUp] public void Setup() => _folder = Directory.CreateTempSubdirectory("anax-config-");
+    [TearDown] public void Cleanup() => _folder.Delete(true);
+    private string Write(string name, string text) { string path = Path.Combine(_folder.FullName, name); File.WriteAllText(path, text); return path; }
+
+    [Test]
+    public void SamplesAndConversionPreserveEffectiveValuesAndComments() {
+        string samples = Path.Combine(AppContext.BaseDirectory, "config-fixtures");
+        var ini = ConfigurationLoader.ReadFile(Path.Combine(samples, "Anaximander.sample.ini"));
+        var toml = ConfigurationLoader.ReadFile(Path.Combine(samples, "Anaximander.sample.toml"));
+        Assert.That(JsonSerializer.Serialize(toml), Is.EqualTo(JsonSerializer.Serialize(ini)));
+        string input = Write("operator.ini", """
+            ; Operator's meaningful comment
+            [Startup]
+            ServerMode=on
+            MaxParallelism=-1
+            [AssetsRead]
+            DatabaseFolderPath="C:\cache path\assets"
+            Servers="first, second & third.example, & "
+            [Database]
+            MasterDatabaseConnectionString="Server=localhost;Password=a&b,c;Database=map;"
+            [first]
+            Type=WHIP
+            Host="a host"
+            Port=32701
+            Password="two words & a comma,"
+            [second]
+            Type=WHIP
+            [third.example]
+            Type=WHIP
+            """);
+        string output = Path.Combine(_folder.FullName, "converted.toml");
+        ConfigurationLoader.ConvertIni(input, output);
+        Assert.That(JsonSerializer.Serialize(ConfigurationLoader.ReadFile(output)), Is.EqualTo(JsonSerializer.Serialize(ConfigurationLoader.ReadFile(input))));
+        Assert.That(File.ReadAllText(output), Does.Contain("# Operator's meaningful comment"));
+        Assert.That(ConfigurationLoader.ReadFile(output).AssetsRead.GetServerGroups().Select(g => string.Join("&", g)), Is.EqualTo(new[] { "first", "second&third.example" }));
+        Assert.Throws<IOException>(() => ConfigurationLoader.ConvertIni(input, output));
+        Assert.Throws<IOException>(() => ConfigurationLoader.ConvertIni(input, input));
+    }
+
+    [Test]
+    public void DefaultsFileEnvironmentAndCliHaveExplicitPrecedenceAndPathsRemainRelativeToCwd() {
+        string file = Write("config.toml", "[Startup]\nMaxParallelism=2\nServerMode=true\n[Folders]\nMapTilePath='relative/maps'\n");
+        var env = new Hashtable { ["ANAX__Startup__MaxParallelism"] = "3", ["ANAX__Startup__ServerMode"] = "off" };
+        var config = ConfigurationLoader.Load(new[] { "--config", file }, env);
+        Assert.That(config.Startup.MaxParallelism, Is.EqualTo(3)); Assert.That(config.Startup.ServerMode, Is.False);
+        config = ConfigurationLoader.Load(new[] { "--inifile=" + file, "-p=4", "--ServerMode=yes", "--logconfig=custom.xml" }, env);
+        Assert.That(config.Startup.MaxParallelism, Is.EqualTo(4)); Assert.That(config.Startup.ServerMode, Is.True);
+        Assert.That(config.Startup.LogConfig, Is.EqualTo("custom.xml"));
+        Assert.That(config.Folders.MapTilePath, Is.EqualTo("relative/maps"));
+        Assert.That(config.MapTileInfo.PixelScale, Is.EqualTo(256));
+        config = ConfigurationLoader.Load(new[] { "--config", file, "--parallelism", "-1", "--server-mode=false", "--MapTileInfo.PixelScale=512" }, env);
+        Assert.That(config.Startup.MaxParallelism, Is.EqualTo(-1)); Assert.That(config.Startup.ServerMode, Is.False); Assert.That(config.MapTileInfo.PixelScale, Is.EqualTo(512));
+    }
+
+    [TestCase("bad.ini", "[Database]\nMasterDatabaseConnectionString=\"never-log-this-secret", ":2")]
+    [TestCase("bad.toml", "[Server]\nCertificatePassword=\"never-log-this-secret", "line 2")]
+    [TestCase("bad.ini", "[Startup]\nServerMode=never-log-this-secret", ":2")]
+    [TestCase("bad.toml", "[Startup]\nMaxParallelism='never-log-this-secret'", ":2:")]
+    public void ErrorsHaveLocationsOrSettingNamesAndNeverEchoSecrets(string name, string contents, string diagnostic) {
+        var error = Assert.Throws<ConfigurationException>(() => ConfigurationLoader.ReadFile(Write(name, contents)));
+        Assert.That(error.ToString(), Does.Contain(diagnostic).And.Not.Contain("never-log-this-secret"));
+    }
+
+    [TestCase("on", true)] [TestCase("yes", true)] [TestCase("TRUE", true)] [TestCase("1", true)]
+    [TestCase("off", false)] [TestCase("no", false)] [TestCase("False", false)] [TestCase("0", false)]
+    public void LegacyBooleanAliasesAreExplicit(string value, bool expected) {
+        var config = ConfigurationLoader.ReadFile(Write("alias.ini", "[Startup]\nServerMode=" + value));
+        Assert.That(config.Startup.ServerMode, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void ValidationRejectsDangerousSettingsBeforeCreatingOutputAndBlankStorageIsAllowed() {
+        var c = new AppConfiguration(); c.Database.MasterDatabaseConnectionString = "Server=localhost;";
+        c.Folders.MapTilePath = Path.Combine(_folder.FullName, "maps");
+        foreach (int parallelism in new[] { 0, -2 }) { c.Startup.MaxParallelism = parallelism; Assert.Throws<ConfigurationException>(() => ConfigurationValidation.Validate(c)); }
+        c.Startup.MaxParallelism = -1; c.TileZooming.HighestZoomLevel = 32;
+        Assert.Throws<ConfigurationException>(() => ConfigurationValidation.Validate(c)); c.TileZooming.HighestZoomLevel = 8;
+        c.MapTileInfo.ImageFormat = "TIFF"; Assert.Throws<ConfigurationException>(() => ConfigurationValidation.Validate(c)); c.MapTileInfo.ImageFormat = "PNG";
+        c.MapTileInfo.TileNameFormat = "../{X}-{Y}-{Z}"; Assert.Throws<ConfigurationException>(() => ConfigurationValidation.Validate(c)); c.MapTileInfo.TileNameFormat = "map.{Z}+{X}({Y})";
+        c.AssetsRead.DatabaseFolderPath = Path.Combine(_folder.FullName, "missing-cache");
+        Assert.Throws<ConfigurationException>(() => ConfigurationValidation.Validate(c));
+        Assert.That(Directory.Exists(c.Folders.MapTilePath), Is.False);
+        c.AssetsRead.DatabaseFolderPath = ""; ConfigurationValidation.Validate(c);
+        Assert.That(Directory.Exists(c.Folders.MapTilePath), Is.True);
+        Directory.CreateDirectory(Path.Combine(_folder.FullName, "cache")); c.AssetsRead.DatabaseFolderPath = Path.Combine(_folder.FullName, "cache");
+        ConfigurationValidation.Validate(c);
+    }
+}

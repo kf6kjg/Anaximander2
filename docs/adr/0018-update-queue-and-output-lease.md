@@ -65,3 +65,12 @@ exercises actual HTTPS without changing global certificate validation.
 [Program](../../Source/Anaximander/Program.cs) binds keys correctly and owns the
 lease until final disposal. [Migration notes](../modernization/http-api.md)
 describe wire differences and remaining integration work.
+
+### Brief 07 integration evidence recorded 2026-11-14
+
+The owner/lease policy is retained. [0019](0019-typed-configuration-and-incremental-refresh.md)
+adds committed-coordinate retries and current-child ancestor composition; actual
+changed-row notifications and cancellation during a locked terrain DB read are
+now exercised in child processes. Listener StopAsync has an explicit 30-second
+deadline after worker drain; no timeout abandons accepted writes or releases the
+output lease early. Independent output-directory leases remain concurrent.

@@ -92,9 +92,22 @@ namespace UnitTests.Database {
 			await host.Signal("-TERM");
 			Assert.That(await host.Exit(), Is.EqualTo(130), host.Output);
 			await using (var restarted = new ChildApplication(app, ini, log, _output.FullName)) {
-				Assert.That(await restarted.Listening(), Is.Not.Null);
-				await restarted.Signal("-INT");
-				Assert.That(await restarted.Exit(), Is.EqualTo(130), restarted.Output);
+				var restartedUri = await restarted.Listening();
+                // Cancellation must interrupt an actual DB read, not merely an idle host.
+                await using var blocker = new MySqlConnector.MySqlConnection(_local);
+                await blocker.OpenAsync();
+                await using (var command = new MySqlConnector.MySqlCommand("LOCK TABLES terrain WRITE", blocker)) await command.ExecuteNonQueryAsync();
+                using var pendingClient = new HttpClient { BaseAddress = restartedUri };
+                pendingClient.DefaultRequestHeaders.Add("Authorization", "fixture-process-key");
+                var pending = pendingClient.PostAsync("updateregion/" + _localId, Body());
+                await Task.Delay(200);
+                Assert.That(pending.IsCompleted, Is.False, "Notification is blocked reading the locked terrain table.");
+                var stopping = Stopwatch.StartNew();
+                await restarted.Signal("-INT");
+                Assert.That(await restarted.Exit(), Is.EqualTo(130), restarted.Output);
+                Assert.That(stopping.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
+                try { using var response = await pending; } catch (HttpRequestException) { }
+                Assert.That(restarted.Output, Does.Not.Contain("fixture-process-key").And.Not.Contain("anax-fixture-only"));
 			}
 			Assert.That(File.Exists(Path.Combine(maps, ".anaximander.server.lock")), Is.True);
 			TestContext.Out.WriteLine("Process smoke passed: " + app);

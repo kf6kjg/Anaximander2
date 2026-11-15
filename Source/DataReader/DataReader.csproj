@@ -9,7 +9,7 @@
   <ItemGroup>
     <PackageReference Include="LibreMetaverse.Types" />
     <PackageReference Include="log4net" />
-    <PackageReference Include="nini-core" />
     <PackageReference Include="MySqlConnector" />
   </ItemGroup>
+  <ItemGroup><ProjectReference Include="../Configuration/Configuration.csproj" /></ItemGroup>
 </Project>

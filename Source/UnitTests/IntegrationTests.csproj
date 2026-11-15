@@ -23,4 +23,5 @@
   </ItemGroup>
   <Import Project="../../eng/HalcyonLibraries.props" />
   <Import Project="../../eng/HalcyonLibraries.targets" />
+  <ItemGroup><None Include="../Anaximander/Anaximander.sample.*" Link="config-fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
 </Project>

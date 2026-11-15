@@ -105,6 +105,30 @@ namespace UnitTests.Rendering {
 			finally { directory.Delete(true); }
 		}
 
+        [TestCase("JPEG")]
+        [TestCase("PNG")]
+        public void RebuiltAncestorsPreserveLosslessSiblingQuadrants(string format) {
+            var directory = Directory.CreateTempSubdirectory("anax-sibling-");
+            try {
+                var config = Fixtures.Config(directory.FullName, 8, maxZoom: 3, format: format);
+                var writer = new TileImageWriter(config);
+                var first = Guid.NewGuid(); var sibling = Guid.NewGuid();
+                var map = Fixtures.Map((0, 0, first), (2, 2, sibling));
+                using var image = new SKBitmap(8, 8);
+                image.Erase(SKColors.Red); writer.WriteTile(0, 0, 1, first, image);
+                for (int x = 0; x < 8; x++) for (int y = 0; y < 8; y++) image.SetPixel(x, y, (x + y) % 2 == 0 ? SKColors.Yellow : SKColors.Magenta);
+                writer.WriteTile(2, 2, 1, sibling, image);
+                using (var full = new SuperTileGenerator(config, map)) { full.PreloadTileTrees(map.GetRegionUUIDs(), true); full.GeneratePreloadedTree(); }
+                using var before = writer.LoadRawTile(0, 0, 3);
+                image.Erase(SKColors.Lime); writer.WriteTile(0, 0, 1, first, image);
+                using (var update = new SuperTileGenerator(config, map)) update.RegenerateAncestors(new[] { new LibreMetaverse.Vector2(0, 0) }, default);
+                using var after = writer.LoadRawTile(0, 0, 3);
+                for (int x = 8; x < 16; x++) for (int y = 0; y < 8; y++)
+                    Assert.That(after.GetPixel(x, y), Is.EqualTo(before.GetPixel(x, y)), $"Unchanged sibling at {x},{y} must not undergo JPEG re-encoding.");
+                Assert.That(after.GetPixel(1, 14), Is.Not.EqualTo(before.GetPixel(1, 14)));
+            } finally { directory.Delete(true); }
+        }
+
 		[Test]
 		public void ZoomQuadrantsPartialUpdatesAndOldCacheRegenerationPreserveOtherRegions() {
 			var directory = Directory.CreateTempSubdirectory("anax-zoom-");

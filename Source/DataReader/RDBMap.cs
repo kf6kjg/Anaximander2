@@ -32,7 +32,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using LibreMetaverse;
 using MySqlConnector;
-using Nini.Config;
+using Anaximander.Configuration;
 
 namespace DataReader {
     public sealed class RDBMap {
@@ -54,15 +54,15 @@ namespace DataReader {
             LEFT JOIN regions r ON r.uuid = e.RegionID
             ORDER BY e.RegionID";
 
-        public RDBMap(IConfigSource config, CancellationToken cancellationToken = default) {
-            var database = config.Configs["Database"] ?? throw new DatabaseException("Missing Database configuration.");
-            string configuredCore = database.GetString("MasterDatabaseConnectionString", "");
+        public RDBMap(AppConfiguration config, CancellationToken cancellationToken = default) {
+            var database = config.Database;
+            string configuredCore = database.MasterDatabaseConnectionString;
             if (string.IsNullOrWhiteSpace(configuredCore)) throw new DatabaseException("Missing master database connection string.");
             _core = DBHelpers.Normalize(configuredCore);
-            _partial = database.GetString("RDBConnectionStringPartial", "");
-            _timeout = database.GetInt("CommandTimeoutSeconds", 30);
+            _partial = database.RDBConnectionStringPartial;
+            _timeout = database.CommandTimeoutSeconds;
             if (_timeout < 1 || _timeout > 3600) throw new DatabaseException("CommandTimeoutSeconds must be 1..3600.");
-            _lookupFolder = Path.Combine(config.Configs["Folders"]?.GetString("MapTilePath", "./maptiles") ?? "./maptiles", "by_uuid");
+            _lookupFolder = Path.Combine(config.Folders.MapTilePath, "by_uuid");
             UpdateMapAsync(cancellationToken).GetAwaiter().GetResult();
         }
 
@@ -89,6 +89,7 @@ namespace DataReader {
                             throw new DatabaseException("Region has an unresolved RDB host mapping.");
                         string host = DBHelpers.Text(reader, "host_name");
                         var x = DBHelpers.Optional<int>(reader, "locX"); var y = DBHelpers.Optional<int>(reader, "locY");
+                        if (x.HasValue && (x.Value < 0 || x.Value > 16777215 || y < 0 || y > 16777215)) throw new DatabaseException("Region coordinates must be exact nonnegative grid integers, 0..16777215.");
                         if (x.HasValue != y.HasValue) throw new DatabaseException("Incomplete region coordinates.");
                         if (!x.HasValue && DBHelpers.Text(reader,"regionName") != null) throw new DatabaseException("Online registration has no coordinates.");
                         Vector2? location = x.HasValue ? new Vector2(x.Value, y.Value) : null;
@@ -126,7 +127,7 @@ namespace DataReader {
             try {
                 var values = File.ReadAllText(path).Split(',');
                 if (values.Length == 2 && int.TryParse(values[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int x)
-                    && int.TryParse(values[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int y)) return new Vector2(x, y);
+                    && int.TryParse(values[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int y) && x is >= 0 and <= 16777215 && y is >= 0 and <= 16777215) return new Vector2(x, y);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

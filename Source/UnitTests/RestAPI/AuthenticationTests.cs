@@ -34,7 +34,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Nini.Config;
+using Anaximander.Configuration;
 using NUnit.Framework;
 using RestApi;
 
@@ -315,8 +315,8 @@ namespace UnitTests {
 				Assert.That(first.AdvertisedUri.AbsoluteUri,Is.EqualTo("https://maps.example.invalid/notifications/"));
 				await first.DisposeAsync(); using var response=await other.GetAsync("test"); Assert.That(response.StatusCode,Is.EqualTo(HttpStatusCode.OK));
 			}
-			var config=new IniConfigSource(); var server=config.AddConfig("Server");
-			server.Set("Domain","127.0.0.1");server.Set("Port",12345);server.Set("UseSSL",false);server.Set("APIKeys",Key);
+			var config=new AppConfiguration(); var server=config.Server;
+			server.Domain="127.0.0.1";server.Port=12345;server.UseSSL=false;server.APIKeys=Key;
 			var options=Anaximander.Application.ReadServerOptions(config);
 			Assert.That(options.Domain,Is.EqualTo("127.0.0.1"));Assert.That(options.Port,Is.EqualTo(12345));Assert.That(options.UseSsl,Is.False);
 		}
@@ -328,6 +328,7 @@ namespace UnitTests {
 				var config=Rendering.Fixtures.Config(folder.FullName);
 				using(var first=Anaximander.Application.AcquireOutputLease(config)) {
 					Assert.Throws<IOException>(()=>Anaximander.Application.AcquireOutputLease(config));
+                    using var independent = Anaximander.Application.AcquireOutputLease(Rendering.Fixtures.Config(Path.Combine(folder.FullName, "independent")));
 				}
 				using var second=Anaximander.Application.AcquireOutputLease(config);
 				Assert.That(File.Exists(Path.Combine(folder.FullName,".anaximander.server.lock")),Is.True);

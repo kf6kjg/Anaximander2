@@ -199,7 +199,9 @@ namespace RestApi {
 			_stopping = true; _queue.Writer.TryComplete();
 			try { _shutdown.Cancel(); } catch (AggregateException) { Log.Error("Update cancellation callback failed."); }
 			await _worker.ConfigureAwait(false); // Never release renderer ownership while an accepted callback still runs.
-			try { await _application.StopAsync().ConfigureAwait(false); }
+			using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try { await _application.StopAsync(deadline.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested) { Log.Warn("Listener shutdown exceeded 30 seconds after updates drained."); }
 			finally { await _application.DisposeAsync().ConfigureAwait(false); _shutdown.Dispose(); }
 		}
 	}

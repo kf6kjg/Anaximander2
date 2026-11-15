@@ -1,8 +1,10 @@
-> Modernization: work on `modernize/dotnet11`. The six-project .NET 11 SDK
+> Modernization: work on `modernize/dotnet11`. The five-project .NET 11 SDK
 > solution is `Anaximander.slnx`; Debug/Release, tests and Linux published startup
-> pass through briefs 03–06. TOML/full refresh integration and releases remain.
+> pass through brief 07, including TOML and incremental refresh. Real WHIP
+> integration and release packaging remain.
 > See [build commands and remaining work](docs/modernization/sdk-projects.md)
 > and the [verified library prerequisite](docs/modernization/halcyon-libraries.md).
+> See [configuration, migration and lifecycle](docs/modernization/configuration-and-lifecycle.md).
 > Historical build/release instructions below describe the legacy application.
 
 <div style="float:right">

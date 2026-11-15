@@ -24,7 +24,7 @@
 // THE SOFTWARE.
 
 using DataReader;
-using Nini.Config;
+using Anaximander.Configuration;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -53,32 +53,84 @@ namespace Anaximander {
 		private readonly bool _serverMode;
 		private bool _rebuildAll;
 
-		public SuperTileGenerator(IConfigSource config, RDBMap rdbmap) {
-			var tileInfo = config.Configs["MapTileInfo"];
-			_tilePixelSize = tileInfo?.GetInt("PixelScale", Constants.PixelScale) ?? Constants.PixelScale;
+		public SuperTileGenerator(AppConfiguration config, RDBMap rdbmap) {
+			var tileInfo = config.MapTileInfo;
+			_tilePixelSize = tileInfo.PixelScale;
 
-			var zoomInfo = config.Configs["TileZooming"];
-			_maxZoomLevel = zoomInfo?.GetInt("HighestZoomLevel", Constants.HighestZoomLevel) ?? Constants.HighestZoomLevel;
+			var zoomInfo = config.TileZooming;
+			_maxZoomLevel = zoomInfo.HighestZoomLevel;
 
 			_imageWriter = new TileImageWriter(config);
 
 			_rdbMap = rdbmap;
 
-			var _tileInfo = config.Configs["MapTileInfo"];
+			var _tileInfo = config.MapTileInfo;
 
 			_oceanColor = Color.FromArgb(
-				_tileInfo?.GetInt("OceanColorRed", Constants.OceanColor.R) ?? Constants.OceanColor.R,
-				_tileInfo?.GetInt("OceanColorGreen", Constants.OceanColor.G) ?? Constants.OceanColor.G,
-				_tileInfo?.GetInt("OceanColorBlue", Constants.OceanColor.B) ?? Constants.OceanColor.B
+				_tileInfo.OceanColorRed,
+				_tileInfo.OceanColorGreen,
+				_tileInfo.OceanColorBlue
 			);
 
-			_serverMode = config.Configs["Startup"].GetBoolean("ServerMode", Constants.KeepRunningDefault);
+			_serverMode = config.Startup.ServerMode;
 		}
 
-		public void PreloadTileTrees(IEnumerable<Guid> region_ids) {
-			_rebuildAll = false;
+        // Build from current membership, never a stale raw quadrant. Each affected
+        // ancestor is generated once, bottom-up, with all of its live siblings.
+        public IEnumerable<string> LiveNodeIds() {
+            var live = new HashSet<string>();
+            foreach (var id in _rdbMap.GetRegionUUIDs()) {
+                var location = _rdbMap.GetRegionByUUID(id).Location;
+                if (!location.HasValue) continue;
+                for (int z = 1; z <= _maxZoomLevel; z++)
+                    live.Add(TileTreeNode.MakeId(((int)location.Value.X >> (z - 1)) << (z - 1), ((int)location.Value.Y >> (z - 1)) << (z - 1), z));
+            }
+            return live;
+        }
+
+        public void RegenerateAncestors(IEnumerable<LibreMetaverse.Vector2> changed, CancellationToken ct) {
+            var live = new HashSet<string>(LiveNodeIds());
+            var coordinates = changed.ToArray();
+            for (int z = 2; z <= _maxZoomLevel; z++) {
+                var parents = coordinates.Select(p => (X: ((int)p.X >> (z - 1)) << (z - 1), Y: ((int)p.Y >> (z - 1)) << (z - 1))).Distinct();
+                foreach (var parent in parents) {
+                    ct.ThrowIfCancellationRequested();
+                    if (!live.Contains(TileTreeNode.MakeId(parent.X, parent.Y, z))) continue; // Removed by authoritative cleanup after all renders succeed.
+                    using var image = new SKBitmap(_tilePixelSize * 2, _tilePixelSize * 2);
+                    image.Erase(_oceanColor.ToSkia());
+                    int step = 1 << (z - 2);
+                    for (int dx = 0; dx < 2; dx++)
+                    for (int dy = 0; dy < 2; dy++) {
+                        int x = parent.X + dx * step, y = parent.Y + dy * step;
+                        if (!live.Contains(TileTreeNode.MakeId(x, y, z - 1))) continue;
+                        using var child = LoadCurrentChild(x, y, z - 1);
+                        Imaging.Composite(image, child, new SKRect(dx * _tilePixelSize, (1 - dy) * _tilePixelSize, (dx + 1) * _tilePixelSize, (2 - dy) * _tilePixelSize));
+                    }
+                    if (_serverMode) _imageWriter.WriteRawTile(parent.X, parent.Y, z, image, ct);
+                    using var reduced = Imaging.Resize(image, _tilePixelSize, _tilePixelSize);
+                    _imageWriter.WriteTile(parent.X, parent.Y, z, Guid.Empty, reduced, ct);
+                }
+            }
+        }
+
+        private SKBitmap LoadCurrentChild(int x, int y, int zoom) {
+            // Current child caches avoid introducing another JPEG generation into
+            // unchanged sibling quadrants. Never reuse the parent being recomposed.
+            if (_serverMode && zoom > 1) {
+                try {
+                    using var raw = _imageWriter.LoadRawTile(x, y, zoom);
+                    if (raw != null) return Imaging.Resize(raw, _tilePixelSize, _tilePixelSize);
+                } catch (Exception error) when (error is IOException or InvalidDataException) {
+                    LOG.Warn($"Child cache {TileTreeNode.MakeId(x, y, zoom)} unavailable; using its public tile.");
+                }
+            }
+            return _imageWriter.LoadTile(x, y, zoom);
+        }
+
+		public void PreloadTileTrees(IEnumerable<Guid> region_ids, bool rebuildAll = false) {
+			_rebuildAll = rebuildAll;
 			BuildTrees(region_ids);
-			if (!_serverMode) return;
+			if (!_serverMode || rebuildAll) return;
 			foreach (var node in _allNodesById.Values.Where(n => n.Zoom > 1)) {
 				bool valid;
 				try { using var cached = _imageWriter.LoadRawTile(node.X, node.Y, node.Zoom); valid = cached != null; }

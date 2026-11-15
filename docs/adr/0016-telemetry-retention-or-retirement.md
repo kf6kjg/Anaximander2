@@ -1,12 +1,12 @@
 # 0016. Evaluate retention or retirement of legacy telemetry
 
-- Status: Proposed
+- Status: Superseded by 0020
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Evaluation pending; both SDK projects compile/publish, reporting retained provisionally
+- Implementation: Evaluation complete in brief 07; custom reporting retired by 0020
 - Supersedes: None
-- Superseded by: None
+- Superseded by: [0020](0020-retire-legacy-telemetry.md)
 
 ## Context
 
@@ -56,3 +56,10 @@ configuration: UTF-8 reporting passed and incomplete input failed explicitly.
 No production telemetry was contacted. The old TLS callback/WebRequest transport,
 .exe invocation, delivery bounds, redaction and shutdown still need the evaluation
 above; compilation does not accept a retention decision or retire any behavior.
+
+### Evaluation outcome recorded 2026-11-14 (brief 07)
+
+[0020](0020-retire-legacy-telemetry.md) selects retirement after reviewing the
+embedded-token configuration, obsolete transport and missing Linux crash path.
+The historical evaluation above is retained; no transport test was substituted
+for this explicit removal decision. Local console/file diagnostics are tested.

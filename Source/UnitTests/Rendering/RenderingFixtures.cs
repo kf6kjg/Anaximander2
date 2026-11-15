@@ -9,7 +9,7 @@ using Anaximander;
 using DataReader;
 using InWorldz.Data.Assets.Stratus;
 using LibreMetaverse;
-using Nini.Config;
+using Anaximander.Configuration;
 using SkiaSharp;
 
 namespace UnitTests.Rendering {
@@ -24,14 +24,14 @@ namespace UnitTests.Rendering {
 			Data = File.ReadAllBytes(Input(name)),
 			CreateTime = new DateTime(2026, 11, 13)
 		};
-		public static IConfigSource Config(string folder, int pixels = 256, int maxZoom = 3, bool server = true, string format = "PNG") {
-			var config = new IniConfigSource();
-			config.AddConfig("Startup").Set("ServerMode", server);
-			config.Configs["Startup"].Set("MaxParallelism", 1);
-			config.AddConfig("Folders").Set("MapTilePath", folder);
-			config.AddConfig("MapTileInfo").Set("PixelScale", pixels);
-			config.Configs["MapTileInfo"].Set("ImageFormat", format);
-			config.AddConfig("TileZooming").Set("HighestZoomLevel", maxZoom);
+		public static AppConfiguration Config(string folder, int pixels = 256, int maxZoom = 3, bool server = true, string format = "PNG") {
+			var config = new AppConfiguration();
+			config.Startup.ServerMode = server;
+			config.Startup.MaxParallelism = 1;
+			config.Folders.MapTilePath = folder;
+			config.MapTileInfo.PixelScale = pixels;
+			config.MapTileInfo.ImageFormat = format;
+			config.TileZooming.HighestZoomLevel = maxZoom;
 			return config;
 		}
 		public static Terrain Terrain(Func<int, int, double> height = null, double water = 0) {

@@ -8,7 +8,7 @@ using Anaximander;
 using DataReader;
 using LibreMetaverse;
 using MySqlConnector;
-using Nini.Config;
+using Anaximander.Configuration;
 using NUnit.Framework;
 using Testcontainers.MySql;
 
@@ -19,7 +19,7 @@ namespace UnitTests.Database {
         private MySqlContainer _coreContainer, _remoteContainer;
         private string _core, _local, _remote;
         private DirectoryInfo _output;
-        private IConfigSource _config;
+        private AppConfiguration _config;
         private readonly Guid _localId = Guid.Parse("11111111-1111-1111-1111-111111111111");
         private readonly Guid _remoteId = Guid.Parse("22222222-2222-2222-2222-222222222222");
         private readonly Guid _offlineId = Guid.Parse("33333333-3333-3333-3333-333333333333");
@@ -56,10 +56,10 @@ namespace UnitTests.Database {
             foreach (string table in new[] { "prims", "primshapes", "terrain", "regionsettings" }) await Execute(route, "DELETE FROM " + table);
             _output = Directory.CreateTempSubdirectory("anax-db-test-");
             _config = UnitTests.Rendering.Fixtures.Config(_output.FullName);
-            var database = _config.AddConfig("Database");
-            database.Set("MasterDatabaseConnectionString", _core);
-            database.Set("RDBConnectionStringPartial", "Database=region_data;User ID=root;Password=anax-fixture-only;Pooling=false;");
-            database.Set("CommandTimeoutSeconds", 5);
+            var database = _config.Database;
+            database.MasterDatabaseConnectionString = _core;
+            database.RDBConnectionStringPartial = "Database=region_data;User ID=root;Password=anax-fixture-only;Pooling=false;";
+            database.CommandTimeoutSeconds = 5;
             await AddMembership(_localId, 1000, 1000);
             await AddMembership(_remoteId, 1001, 1000);
             await Execute(_core, "INSERT INTO RdbHosts(id,host_name) VALUES(1,@host); INSERT INTO RegionRdbMapping VALUES(@id,1)",
@@ -108,6 +108,8 @@ namespace UnitTests.Database {
             await Execute(_core, "DELETE FROM estate_map"); await map.UpdateMapAsync();
             Assert.That(map.GetRegionCount(), Is.Zero); Assert.That(map.CanAuthorizeCleanup, Is.True);
             string tile = Path.Combine(_output.FullName, "map-1-1000-1000-objects.png"); File.WriteAllText(tile,"old synthetic tile");
+            Assert.Throws<OperationCanceledException>(() => new TileImageWriter(_config).RemoveDeadTiles(map, Array.Empty<string>(), new CancellationToken(true)));
+            Assert.That(File.ReadAllText(tile), Is.EqualTo("old synthetic tile"));
             new TileImageWriter(_config).RemoveDeadTiles(map, Array.Empty<string>());
             Assert.That(File.Exists(tile), Is.False); // Explicit successful empty membership authorizes removal.
         }

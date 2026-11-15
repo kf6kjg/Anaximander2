@@ -1,0 +1,160 @@
+# Configuration and lifecycle (brief 07)
+
+Use the tracked [TOML sample](../../Source/Anaximander/Anaximander.sample.toml).
+The application, database reader and renderers consume typed options from the
+small Configuration project. No Nini dependency, runtime provider discovery,
+simulator reference or implicit exe.config loading remains.
+
+## Loading, precedence and conversion
+
+```sh
+dotnet Anaximander.dll --config /etc/anaximander/Anaximander.toml \
+  --log-config /etc/anaximander/log4net.config --parallelism 4 --server-mode
+
+dotnet Anaximander.dll --convert-ini old.ini --output migrated.toml
+```
+
+Conversion does not connect to services, validate operational paths, or render.
+It creates a new file exclusively (0600 on Unix), never overwrites even the input,
+and retains effective defaults, values and comments. Comments are collected at
+the top; their original placement and inactive-setting formatting are not kept.
+Inactive legacy Cloud Files sections survive conversion but cannot be activated.
+Compare/review the generated file before use. Credentials remain in the converted
+file; configuration values and the command line are not logged.
+
+For one transition release, `.ini` inputs use an isolated reader and print one
+migration notice. Double-quoted INI strings preserve literal backslashes and
+commas/ampersands. Semicolons outside double quotes start comments, matching the
+previous reader: **quote connection strings**. Single quotes are literal INI
+characters, unlike TOML literal-string syntax. Broken quoted values, duplicate
+keys and unknown settings fail clearly instead of silently truncating or
+ignoring them. TOML syntax/type errors and INI syntax/value errors identify file
+locations without printing the offending value or parser exception. INI boolean
+aliases are on/off, yes/no, true/false and 1/0, case-insensitive. TOML booleans are
+native `true`/`false` values.
+
+Effective precedence is **defaults → file → environment → CLI**:
+
+- `ANAX__Startup__MaxParallelism=4`, `ANAX__Server__APIKeys=...`, and
+  `ANAX__Upstreams__primary__Password=...` override typed settings. Names are
+  case-insensitive. `--Section.Key=value` and `--Upstreams.Name.Key=value`
+  override the same settings. CLI/environment boolean values accept the INI aliases.
+- `--config` (`--inifile`) selects the file; otherwise `ANAX_CONFIG` selects it.
+  With neither, search CWD for Anaximander.toml then Anaximander.ini, then the
+  installation directory for the same names. An explicit missing/broken file
+  fails; it never silently falls back to another file.
+- `--parallelism`, `--MaxParallelism` and `-p` are equivalent. `--server-mode`
+  and `--ServerMode` accept an explicit value or imply true. `--log-config`
+  and `--logconfig` override Startup.LogConfig. Both `--name=value` and
+  `--name value` are accepted.
+- **All relative paths resolve from the working directory**, including paths
+  inside the configuration file, image overlays, PFX files, storage and output.
+  Moving/converting a config does not change its path base. Explicit config/log
+  paths themselves also resolve from CWD. The default logging file is the
+  installation's `AppContext.BaseDirectory/log4net.config`. Its file appender uses
+  `%property{AnaximanderWorkingDirectory}/Anaximander.log` so the destination is
+  CWD. Custom log4net XML follows log4net's own path rules (bare relative file
+  appender paths resolve from the installation); use that explicit property or an
+  absolute path. Choose the service working directory deliberately.
+
+Blank AssetsRead.DatabaseFolderPath disables persistent asset storage. A nonblank
+path must already exist; create it explicitly. MapTilePath is created intentionally
+and tested with an exclusive disposable write probe before rendering. Missing
+images, invalid DB options, dimensions, zoom, enums, parallelism, ports, key/TLS
+policy, provider names and timeouts fail before database reads/rendering. PixelScale
+is even, 2..4096; zoom is 1..24; parallelism is -1 or positive; RGB is 0..255;
+cache/decode capacities are positive. Region grid coordinates must be exact
+nonnegative integers 0..16777215 (the map uses single-precision Vector2).
+
+`AssetsRead.Servers = "primary, secondary & third"` preserves serial fallback and
+parallel first-success groups. Definitions live in `[Upstreams.primary]`, etc.
+Only WHIP is supported. Activating Type=CF reports the Cloud Files-to-WHIP migration
+diagnostic. Samples use placeholder credentials and are not deployable server configs.
+
+## Lifetime, diagnostics and exit codes
+
+Batch renders then returns 0. Server mode acquires an exclusive local filesystem
+lease on MapTilePath/.anaximander.server.lock before discovery/rendering and keeps
+it through shutdown. Independent output directories can run concurrently. The
+empty lock file remains deliberately; its existence does not mean a process is
+running. File ownership, rather than file deletion, provides exclusion. Batch
+concurrency against a server or another batch remains an operator responsibility;
+this is not a distributed network-filesystem lock.
+
+SIGINT/SIGTERM and console cancellation are installed before startup/database work.
+Shutdown immediately cancels rendering and closes update admission, cancels queued
+and active work, and awaits the owning worker before releasing resources and the
+lease. The listener has an explicit **30-second stop deadline after worker drain**.
+DB reads, texture waits and render scopes receive cancellation immediately; their
+ordinary defaults are respectively 30, 60 and 120 seconds. Region probes share
+four slots and a five-second timeout, and include queue-wait cancellation.
+The process tests prove active locked-DB cancellation and exit in under 20 seconds.
+Synchronous native codecs, filesystem calls and WHIP transport disposal cannot be
+forcibly interrupted safely: if they stall, ownership is retained until they return,
+as required by ADR 0018. There is no hard-kill deadline that permits late writes.
+This distinction matters when setting an external service manager's stop timeout.
+
+Exit 0 means successful batch/conversion; 1 means operational/render/service failure;
+2 means configuration validation or competing server lease; 130 means cancellation.
+No Environment.Exit, named EventWaitHandle or thread-priority manipulation remains.
+Decoded images/cache, host and WHIP connectors are disposed, then local logging is
+flushed. Late shared asset reads use SkipWrite and cannot publish cache writes.
+
+The custom Rollbar client/appender/reporter is retired with its projects, token,
+configuration and crash subprocess path. No automatic remote crash reporting is
+provided. Console/stderr and an explicit rolling log4net file remain; capture stderr
+with the service manager for runtime-fatal failures. Operators can configure their
+own external log forwarding independently. Do not reuse the legacy Rollbar appender
+configuration. [ADR 0020](../adr/0020-retire-legacy-telemetry.md) records the decision.
+
+## Notification refresh and safe cleanup
+
+Each accepted notification refreshes authoritative estate membership, registration,
+coordinates and RDB routing. Terrain and prim reads occur against that new snapshot
+before image publication. RegionStart, RegionStop, TerrainElevation, TerrainTexture
+and Prim all use this path. Registration, not the category name alone, determines
+online status; RegionStop does not delete estate membership.
+
+The coordinator retains last successfully rendered locations separately from the
+latest DB snapshot. New/moved/removed members and notified regions affect both old
+and new neighborhoods because adjacent prim bounds can cross region borders. It
+regenerates the union of affected ancestors bottom-up exactly once per coordinate,
+composing all live children onto ocean. Current child lossless caches avoid another
+JPEG generation in unchanged sibling quadrants; missing/corrupt child caches fall
+back to their public tiles. It never retains a vacated parent raw-cache quadrant.
+Unrelated ancestors are not rewritten. Failed updates retain pending old/intermediate
+coordinates for retry. Startup rebuilds all zooms from current children, even if
+old raw caches exist.
+
+Offline members use previous or persisted by_uuid coordinates. `ignore` preserves a
+previous tile; a new known-coordinate offline member gets ocean if no tile exists.
+`image` and `color` use the configured placeholder. Unknown member coordinates
+withhold rendering/cleanup and return an actionable error until lookup information
+is restored. A genuinely empty authoritative grid is a successful batch.
+
+Cleanup happens only after all intended renders/zoom writes succeed and while a
+successful authoritative membership lease is held. DB/read/render failures and
+unknown notifications cannot authorize deletion. Output writes are atomic per file,
+not a transaction spanning the map; earlier successful replacements may remain when
+a later render fails. Retry converges from retained coordinates. Cleanup recognizes
+only the configured public filename/extension, UUID lookup files and the selected
+raw/png-v1/PixelScale numeric PNG names. Filename literals are regex-escaped;
+matching uses Path.GetFileName on all platforms. Other formats, legacy TIFF caches,
+other scales and operator files remain untouched. These reserved filename patterns
+must not be used for unrelated operator data.
+
+## Verification and follow-ups
+
+ConfigurationTests prove sample equivalence, conversion/no overwrite, aliases,
+precedence, path policy, validation and secret-safe diagnostics. MySQL-backed
+NotificationProcessTests and UpdateFailureTests prove every category with changed
+rows/images, old/new ancestor pixels, neighbor preservation, new/offline/removed
+members, failed discovery and failed-move retry. ProcessSmokeTests cover batch,
+server, exclusive/released lease, SIGTERM/SIGINT and active DB cancellation; ProbeTests
+cover bounded requests and cancellation. All use disposable data and outputs.
+
+Remove the INI reader and transition CLI aliases after the transition release,
+with operator migration evidence; no calendar date is assigned. Brief 08 still owns
+actual WHIP transport/full-grid integration. Brief 09 owns hosted CI, deployment
+layout, notices/release packaging and service-manager examples. No remote publication
+or Halcyon working-tree change is part of this brief.

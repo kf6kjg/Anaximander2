@@ -7,8 +7,7 @@
     <Project Path="Source/Anaximander/Anaximander.csproj" />
     <Project Path="Source/DataReader/DataReader.csproj" />
     <Project Path="Source/RestApi/RestApi.csproj" />
-    <Project Path="Source/log4net.RollbarNET/log4net.RollbarNET.csproj" />
-    <Project Path="Source/RollbarCrashReporter/RollbarCrashReporter.csproj" />
     <Project Path="Source/UnitTests/IntegrationTests.csproj" />
+    <Project Path="Source/Configuration/Configuration.csproj" />
   </Folder>
 </Solution>

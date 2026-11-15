@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Partial — render and Kestrel cancellation/draining plus output lease wired; TOML, complete refresh transitions and reporter lifecycle remain
+- Implementation: Brief 07 complete — typed TOML/conversion, real notification matrix, process cancellation and telemetry retirement tested
 - Supersedes: None; batch/server boundary in 0001 is retained
 - Superseded by: None
 
@@ -102,3 +102,17 @@ real terrain DB change and completed notification; they do not prove the full
 move/removal/offline transition matrix above. The portable nini-core package
 replaces Framework-only Trove.Nini without changing INI configuration semantics;
 TOML conversion/precedence and final exit-code policy still belong to 07.
+
+### Configuration and refresh evidence recorded 2026-11-14 (brief 07)
+
+[0019](0019-typed-configuration-and-incremental-refresh.md) specifies the formerly
+open parser, precedence, path, storage and refresh details without changing the
+accepted direction. Typed options replace Nini throughout production/tests. All
+five notification categories now have changed-row and image/ancestor evidence,
+including moved/new/offline/removed regions, failed discovery and retry after a
+failed move. Process checks include active locked-DB cancellation, default/explicit
+logging, exclusive/released leases and empty batch output. Bounded network probes
+replace synchronous worker probes. [0020](0020-retire-legacy-telemetry.md) retires
+the optional custom reporter rather than claiming its old invocation works.
+See [operator notes](../modernization/configuration-and-lifecycle.md) for exact
+shutdown deadlines and the noninterruptible native/transport ownership limit.

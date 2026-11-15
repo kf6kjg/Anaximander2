@@ -55,8 +55,8 @@ namespace UnitTests.Rendering {
 				using (var image = SKImage.FromBitmap(overlay))
 				using (var encoded = image.Encode(SKEncodedImageFormat.Png, 100))
 				using (var output = File.Create(path)) encoded.SaveTo(output);
-				config.Configs["MapTileInfo"].Set("WaterOverlay", path);
-				config.Configs["MapTileInfo"].Set("OceanOverlay", path);
+				config.MapTileInfo.WaterOverlay = path;
+				config.MapTileInfo.OceanOverlay = path;
 				await using var cache = new TextureCache((_, _) => Task.FromResult<InWorldz.Data.Assets.Stratus.StratusAsset>(null));
 				var renderer = new OBBRenderer(config, cache);
 				using var terrain = new DirectBitmap(256, 256);
@@ -125,14 +125,12 @@ namespace UnitTests.Rendering {
 
 		[Test]
 		public void RemovedCloudFilesConfigurationFailsBeforeConnectorCreation() {
-			var config = new Nini.Config.IniConfigSource();
-			var assets = config.AddConfig("AssetsRead"); assets.Set("Servers", "old-cloud");
-			config.AddConfig("old-cloud").Set("Type", "cf");
-			var method = typeof(Anaximander.Application).GetMethod("GetServers", BindingFlags.Static | BindingFlags.NonPublic);
-			var error = Assert.Throws<TargetInvocationException>(() => method.Invoke(null,
-				new object[] { config, assets, new System.Collections.Generic.Dictionary<string, Chattel.IAssetServer>() }));
-			Assert.That(error.InnerException, Is.TypeOf<NotSupportedException>());
-			Assert.That(error.InnerException.Message, Does.Contain("Type=whip"));
+            var config = new Anaximander.Configuration.AppConfiguration();
+            config.Database.MasterDatabaseConnectionString = "Server=localhost;";
+            config.AssetsRead.Servers = "old-cloud";
+            config.Upstreams["old-cloud"] = new Anaximander.Configuration.UpstreamOptions { Type = "cf" };
+            var error = Assert.Throws<NotSupportedException>(() => ConfigurationValidation.Validate(config));
+            Assert.That(error.Message, Does.Contain("Type=whip"));
 		}
 
 		[Test]

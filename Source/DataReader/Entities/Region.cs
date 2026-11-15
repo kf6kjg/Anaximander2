@@ -44,7 +44,8 @@ namespace DataReader {
         internal string ConnectionString => _rdbConnectionString;
         internal Action ReadFailed;
         private readonly int _timeout;
-        private static readonly HttpClient StatusClient = new() { Timeout = TimeSpan.FromSeconds(10) };
+        private static readonly HttpClient StatusClient = new() { Timeout = TimeSpan.FromSeconds(5) };
+        private static readonly SemaphoreSlim ProbeLimit = new(4);
         internal Region(string route) : this(route, 30) { }
         internal Region(string route, int timeout) { _rdbConnectionString = route; _timeout = timeout; }
         internal Region Copy() => (Region)MemberwiseClone();
@@ -77,9 +78,11 @@ namespace DataReader {
         public bool IsCurrentlyAccessable() => IsCurrentlyAccessibleAsync().GetAwaiter().GetResult();
         public async Task<bool> IsCurrentlyAccessibleAsync(CancellationToken cancellationToken = default) {
             if (ServerIP == null || ServerPort == null) return false;
+            await ProbeLimit.WaitAsync(cancellationToken).ConfigureAwait(false);
             try { return (await StatusClient.GetStringAsync(new UriBuilder("http", ServerIP, ServerPort.Value, "simstatus/").Uri, cancellationToken).ConfigureAwait(false)).Trim() == "OK"; }
             catch (HttpRequestException) { return false; }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return false; }
+            finally { ProbeLimit.Release(); }
         }
     }
 }

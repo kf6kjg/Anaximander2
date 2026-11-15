@@ -28,7 +28,7 @@ using System.Drawing;
 using SkiaSharp;
 using System.Threading;
 using System.Threading.Tasks;
-using Nini.Config;
+using Anaximander.Configuration;
 
 namespace Anaximander {
 	public class TileGenerator : IDisposable {
@@ -43,13 +43,13 @@ namespace Anaximander {
 		private SKBitmap _oceanOverlay;
 		private readonly TimeSpan _renderTimeout;
 
-		public TileGenerator(IConfigSource config, TextureCache textures) {
-			var tileInfo = config.Configs["MapTileInfo"];
-			_renderTimeout = TimeSpan.FromSeconds(tileInfo?.GetInt("RenderTimeoutSeconds", 120) ?? 120);
+		public TileGenerator(AppConfiguration config, TextureCache textures) {
+			var tileInfo = config.MapTileInfo;
+			_renderTimeout = TimeSpan.FromSeconds(tileInfo.RenderTimeoutSeconds);
 			if (_renderTimeout <= TimeSpan.Zero || _renderTimeout.TotalMilliseconds > uint.MaxValue - 1)
 				throw new ArgumentOutOfRangeException("RenderTimeoutSeconds");
-			_pixelSize = tileInfo?.GetInt("PixelScale", Constants.PixelScale) ?? Constants.PixelScale;
-			var rendererName = tileInfo?.GetString("RenderTechnique", Constants.RenderTechnique) ?? Constants.RenderTechnique;
+			_pixelSize = tileInfo.PixelScale;
+			var rendererName = tileInfo.RenderTechnique;
 
 			switch (rendererName.ToLowerInvariant()) {
 				case "obbrenderer":
@@ -63,9 +63,9 @@ namespace Anaximander {
 
 			_flatRenderer = new FlatTileRenderer(config);
 
-			var oceanOverlayPath = tileInfo?.GetString("OceanOverlay", Constants.OceanOverlay) ?? Constants.OceanOverlay;
+			var oceanOverlayPath = tileInfo.OceanOverlay;
 
-			var pixelScale = tileInfo?.GetInt("PixelScale", Constants.PixelScale) ?? Constants.PixelScale;
+			var pixelScale = tileInfo.PixelScale;
 
 			if (!string.IsNullOrWhiteSpace(oceanOverlayPath)) {
 				try {

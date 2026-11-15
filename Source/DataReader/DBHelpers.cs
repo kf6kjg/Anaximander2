@@ -31,7 +31,7 @@ using MySqlConnector;
 
 namespace DataReader {
     public static class DBHelpers {
-        internal static string Normalize(string connectionString) {
+        public static string Normalize(string connectionString) {
             try {
                 var builder = new MySqlConnectionStringBuilder(connectionString);
                 if (!builder.ContainsKey("GuidFormat") && !builder.ContainsKey("OldGuids")) builder.GuidFormat = MySqlGuidFormat.Char36;

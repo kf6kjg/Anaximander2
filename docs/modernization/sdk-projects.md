@@ -1,9 +1,10 @@
 # .NET 11 projects and final checkpoint (brief 03)
 
-The six original projects are SDK-style net11.0 projects in root
-Anaximander.slnx, with central public package versions and isolated artifact
-output. Briefs 04–06 complete the rendering, database and HTTP leaf ports. The
-old Source/Anaximander.sln is historical; use the root solution.
+The active five-project solution is SDK-style net11.0 in root Anaximander.slnx,
+with central public package versions and isolated artifact output. Briefs 04–06
+complete rendering, database and HTTP; brief 07 adds the typed Configuration
+project and retires both Rollbar projects. Use the root solution and
+[configuration/lifecycle notes](configuration-and-lifecycle.md).
 
 ## Commands and prerequisites
 
@@ -23,15 +24,15 @@ mise run test -- -c Release
 Outputs default to ignored artifacts/, separated by project/configuration.
 For disposable verification append -p:ArtifactsPath=/tmp/your-workspace to a task.
 Never clean or build into legacy bin/: it contains operator data. SDK globs
-exclude bin/obj/packages/artifacts and nested project sources. All six projects,
-including tests and both Rollbar projects, participate in Debug and Release.
+exclude bin/obj/packages/artifacts and nested project sources. All five projects,
+including tests and typed configuration, participate in Debug and Release.
 No source or test was excluded to conceal a port failure.
 
 The complete test task includes real ephemeral Kestrel and disposable MySQL
 Testcontainers checks. Docker must already be available; tests never install it
 or operate on existing containers. Linux process checks use the kill utility
 only against children they start. Focused tasks are test-foundation (geometry),
-test-rendering, test-database and test-http. The legacy IntegrationTests assembly
+test-rendering, test-database, test-http and test-configuration. The legacy IntegrationTests assembly
 name is retained; it contains both unit and integration checks.
 
 ## Dependencies and metadata
@@ -43,20 +44,21 @@ There are no simulator references or sibling ProjectReferences.
 
 | Consumer | Dependencies / final state |
 | --- | --- |
-| Anaximander | LibreMetaverse 3.3.0, log4net 3.6.0, nini-core 0.9.2.16, verified copied-library bridge |
-| DataReader | MySqlConnector 2.6.2, LibreMetaverse.Types 3.3.0, log4net and nini-core |
+| Anaximander | LibreMetaverse 3.3.0, log4net 3.6.0, retained ConfigurationManager 11.0.0 pin for log4net, verified copied-library bridge |
+| DataReader | MySqlConnector 2.6.2, LibreMetaverse.Types 3.3.0, log4net and typed Configuration |
 | RestApi | Microsoft.AspNetCore.App framework reference, log4net; Nancy removed |
-| log4net.RollbarNET | log4net, Newtonsoft.Json 13.0.4, ConfigurationManager 11.0.0; behavior retained provisionally |
-| RollbarCrashReporter | log4net and appender ProjectReference; separate executable retained |
+| Configuration | Tomlyn 2.11.1; application-owned typed options and isolated INI transition reader |
 | IntegrationTests | NUnit 5.0.0, adapter 6.3.1, Test SDK 18.12.0, Testcontainers.MySql 4.16.0; HttpClient replaces RestSharp |
 
-Trove.Nini was the last Framework-only compatibility package. The final
-checkpoint replaces it with the API-compatible nini-core 0.9.2.16 portable
-package (also Halcyon's inspected pin), selecting lib/net7.0/nini-core.dll.
-[Official metadata](https://api.nuget.org/v3-flatcontainer/nini-core/0.9.2.16/nini-core.nuspec)
-declares net6.0/net7.0/netstandard2.1 targets. Real CLI/INI startup is exercised
-by the process smoke. This preserves the temporary INI configuration interface;
-typed TOML, conversion and precedence remain brief 07.
+Brief 03 replaced the last Framework-only configuration dependency with portable
+nini-core 0.9.2.16 to prove the initial runtime checkpoint. Brief 07 then removed
+Nini entirely: consumers use typed options, TOML is parsed with Tomlyn 2.11.1 and
+an isolated INI reader supplies one transition release. The explicit conversion
+command, aliases, defaults/file/environment/CLI precedence, path semantics and
+validation are documented in [configuration notes](configuration-and-lifecycle.md).
+Official package metadata/provenance is linked in ADR 0019. Legacy telemetry,
+its token-bearing configuration, custom crash process and unused direct package
+pins are removed by ADR 0020; console/file logging remains explicit and tested.
 
 All six packages.config files, old HintPaths and framework compatibility
 references are removed. Old Chattel, AssetTools, InWorldz.Whip.Client,
@@ -68,10 +70,10 @@ Generated SDK metadata preserves assembly identities/titles, company/copyright
 and informational versions without source patching. Default Version is 1.0.0,
 AssemblyVersion 1.0.0.0; build automation may pass Version and InformationalVersion.
 Nullable/implicit-usings changes remain narrow. No blanket warning suppression
-was introduced. Sample configuration and app.config content retain useful output
-behavior; local configuration is never overwritten.
+was introduced. The INI/TOML samples and explicit log4net.config are copied to build/publish
+output; local configuration is never overwritten.
 
-## Final verification
+## Brief 03 final verification (historical checkpoint)
 
 The final checkpoint uses SDK 11.0.100 on Linux x64 and explicit snapshot
 14ace1aadbe68a937e4791a79bfe471e1ca9afa36def8d6f8af7893e4ad667a9.
@@ -114,26 +116,28 @@ Local commands/logs and publish inventory are summarized in the out-of-tree
 STATUS.md and ignored artifacts/brief03-final/publish-review.json. Published
 verification output is disposable, not a release bundle.
 
-## Remaining runtime and integration work
+## Brief 07 runtime checkpoint and remaining integration work
+
+Brief 07 implements typed TOML/conversion, precedence and validation; changes
+production constructors and tests to typed options; implements old/new ancestor
+refresh, safe cleanup and retry after failed moves; disposes WHIP connectors;
+and removes legacy telemetry. Debug/Release build with zero warnings. The full
+Release suite (93 tests) and fresh Linux publish are exercised against disposable MySQL and
+output state; see the out-of-tree brief 07 STATUS entry for exact executed counts,
+commands and artifact paths. [Configuration/lifecycle documentation](configuration-and-lifecycle.md)
+records shutdown deadlines and the synchronous native/transport ownership limit.
 
 | Concern | Owner / limit |
 | --- | --- |
-| Typed TOML, non-overwriting INI conversion, environment/CLI precedence, path/validation policy | 07 / ADR 0013 |
-| Moved regions' old/new ancestors, estate removal, stopped/offline notification orchestration and batch/server coordination | 07–08; one ordinary DB-backed terrain notification is not the complete transition matrix |
-| Actual WHIP server, persisted asset transport/failure interactions and full-grid notification integration | 08; synthetic/local Chattel and MySQL checks do not replace it |
-| Optional telemetry transport, portable reporter invocation, delivery bounds and redaction | 07 / proposed ADR 0016 |
-| Hosted CI execution, source release packaging, all dependency notices and installation layout | 09 / ADR 0014 |
+| Real WHIP server/transport failures and full-grid integration | 08; local persisted asset and MySQL/process tests do not replace this |
+| Hosted CI, source release archives, full dependency notices and service installation layout | 09 / ADR 0014 |
+| Removal of INI reader and transition CLI aliases | After the transition release with operator migration evidence; no invented date |
 
-Both Rollbar projects still compile in both configurations, with generated build
-metadata. SHA1 fingerprint formatting is preserved via SHA1.Create; the reporter
-uses ReadExactly for stdin. Foundation reporter publication exercised UTF-8 and
-explicit truncated-input failure with console-only logging. The application
-publish retains log4net.RollbarNET.dll; the separate reporter executable is not
-included automatically, and its legacy .exe invocation is not a verified Linux
-crash path. No retirement or successful production reporting is claimed.
-
-The initial 03 foundation had 18 rendering signature errors, two texture API
+The original SDK foundation had 18 rendering signature errors, two texture API
 errors and five Nancy startup failures. They were recorded rather than hidden;
-04 and 06 resolved them. The AppVeyor file now invokes modern build/test tasks
-with an explicitly provisioned snapshot and no source/config rewriting, old-bin
-cleanup, deployment or publication. Hosted provisioning remains unexecuted.
+04 and 06 resolved them. Brief 03 retained and compiled the two custom telemetry
+projects provisionally; brief 07 deliberately retired them together with their
+configuration, rather than excluding an unresolved port from the build. The
+AppVeyor file invokes modern tasks with an explicitly provisioned snapshot and
+no old-bin cleanup, source/config rewriting, deployment or publication. Hosted
+provisioning remains unexecuted.

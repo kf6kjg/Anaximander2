@@ -1,0 +1,100 @@
+# Defaults < file < ANAX__Section__Key < CLI. All relative paths use the working directory.
+# Use --config PATH; --inifile and --ServerMode remain transition aliases.
+[Startup]
+ServerMode = false
+MaxParallelism = -1
+LogConfig = ""
+
+# Placeholder connection strings only: replace host/user/password for your grid.
+[Database]
+MasterDatabaseConnectionString = "Data Source=hostos;Database=halcyon;User ID=root;Password=x;Pooling=True;Min Pool Size=0;"
+RDBConnectionStringPartial = "Database=halcyon;User ID=root;Password=x;Pooling=True;Min Pool Size=0;"
+CommandTimeoutSeconds = 30
+
+# ServerMode requires nonblank comma-separated APIKeys. Port=0 selects an ephemeral port.
+# UseSSL requires an explicit PFX certificate; reverse proxies can advertise HTTPS separately.
+[Server]
+Domain = "localhost"
+ListenAddress = ""
+Port = 6473
+UseSSL = false
+CertificatePath = ""
+CertificatePassword = ""
+AdvertisedBaseUri = ""
+APIKeys = ""
+UpdateQueueCapacity = 32
+MaxRequestBodyBytes = 16384
+
+# Output directories are created intentionally. Do not share output with another running batch.
+[Folders]
+MapTilePath = "./maptiles"
+
+# OBBRenderer only. PixelScale must be even, 2..4096; ImageFormat is JPEG or PNG.
+# Filename literals are supported; include exactly one each of {Z}, {X}, {Y}.
+[MapTileInfo]
+PixelScale = 256
+ImageFormat = "JPEG"
+RenderTechnique = "obbrenderer"
+TileNameFormat = "map-{Z}-{X}-{Y}-objects"
+OceanTileName = "ocean"
+OceanColorRed = 0
+OceanColorGreen = 0
+OceanColorBlue = 255
+BeachColorRed = 0
+BeachColorGreen = 255
+BeachColorBlue = 255
+OceanOverlay = ""
+WaterOverlay = ""
+RenderTimeoutSeconds = 120
+
+# Zoom 1 is the region tile; supported maximum is 24.
+[TileZooming]
+HighestZoomLevel = 8
+
+# ignore retains a previous tile; without one, offline members get an ocean placeholder.
+# Other modes: image (existing file required), color (RGB 0..255).
+[DefaultTiles]
+OfflineRegion = "ignore"
+OfflineRegionImage = "./images/offline.jpg"
+OfflineRegionRed = 0
+OfflineRegionGreen = 0
+OfflineRegionBlue = 0
+CrashedRegion = "ignore"
+CrashedRegionImage = "./images/crashed.jpg"
+CrashedRegionRed = 0
+CrashedRegionGreen = 0
+CrashedRegionBlue = 0
+
+# Blank DatabaseFolderPath disables storage. A nonblank folder must already exist.
+# Servers uses serial commas and parallel ampersands: "WHIPExample, second & third".
+[AssetsRead]
+DatabaseFolderPath = ""
+Servers = ""
+DecodedColorCacheEntries = 4096
+ReadTimeoutSeconds = 60
+ReadGroupTimeoutSeconds = 30
+MaxConcurrentTextureDecodes = 4
+
+# Inactive until named in AssetsRead.Servers. Replace host and password before use.
+[Upstreams.WHIPExample]
+Type = "WHIP"
+Host = ""
+Port = 32700
+Password = "changeme"
+Username = ""
+APIKey = ""
+UseInternalURL = true
+DefaultRegion = ""
+ContainerPrefix = ""
+
+# Legacy conversion example only. Type=CF is rejected if activated; migrate to WHIP.
+[Upstreams.LunacyExample]
+Type = "CF"
+Host = ""
+Port = 32700
+Password = "changeme"
+Username = ""
+APIKey = ""
+UseInternalURL = true
+DefaultRegion = ""
+ContainerPrefix = ""

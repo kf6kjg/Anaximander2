@@ -10,7 +10,8 @@ tests. The Implementation field reports that separately. Proposed means an optio
 still needs evaluation. Retrospective records document
 observed historical choices; they do not claim that an ADR was approved then.
 
-All records were recorded on 2026-11-13. Historical dates below are evidence dates,
+Records 0000–0018 were recorded on 2026-11-13; 0019–0020 on 2026-11-14.
+Historical dates below are evidence dates,
 not backdated recording dates. Source inspection uses `cb1b24541fe9557a32b47adc12b7855b0b630e11`,
 fast-forwarded from the initial `13d6dd0` inspection baseline. Only six package manifests
 changed between them (including RestSharp 106.12.0); application source did not.
@@ -31,12 +32,14 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0010 | [Task-based assets and Skia rendering](0010-task-based-assets-and-skia-rendering.md) | Accepted | Modernization; Linux rendering, asset deadlines, atomic output and native workload tested |
 | 0011 | [Database compatibility and authoritative snapshots](0011-database-compatibility-and-authoritative-snapshots.md) | Accepted | MySqlConnector, staged snapshots/cleanup leases and two-server MySQL checks implemented |
 | 0012 | [Kestrel contract and bounded updates](0012-kestrel-http-contract-and-bounded-updates.md) | Accepted | Kestrel protocol/auth/TLS and bounded single-worker HTTP tests implemented |
-| 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Partial — render/host draining and output lease wired; configuration/full refresh transitions pending |
+| 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Brief 07 complete — typed TOML, conversion, lifecycle and changed-row notification matrix |
 | 0014 | [Reproducible source builds and distribution](0014-reproducible-source-builds-and-distribution.md) | Accepted | Modernization; unimplemented |
 | 0015 | [Evaluate lossless raw-cache migration](0015-lossless-raw-cache-migration.md) | Superseded by 0017 | Evaluation concluded; versioned PNG selected |
-| 0016 | [Evaluate telemetry retention or retirement](0016-telemetry-retention-or-retirement.md) | Proposed | SDK projects compile/publish; diagnostics/lifecycle evaluation pending |
+| 0016 | [Evaluate telemetry retention or retirement](0016-telemetry-retention-or-retirement.md) | Superseded by 0020 | Custom client/reporter retired; explicit local logging tested |
 | 0017 | [Bound decoded colors and version PNG zoom caches](0017-skia-ownership-and-png-zoom-caches.md) | Accepted | Brief 04; scoped TIFF supersession, ownership and lossless partial-update checks |
 | 0018 | [Serialize completed updates and hold output leases](0018-update-queue-and-output-lease.md) | Accepted | Brief 06; FIFO capacity/overload, cancellation/draining and portable lease mechanisms |
+| 0019 | [Typed configuration and incremental refresh](0019-typed-configuration-and-incremental-refresh.md) | Accepted | Brief 07; parser/precedence, old/new ancestors, safe cleanup and failure recovery tested |
+| 0020 | [Retire legacy telemetry](0020-retire-legacy-telemetry.md) | Accepted | Brief 07; retired client/reporter/config, published local logging verified |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

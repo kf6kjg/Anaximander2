@@ -9,10 +9,10 @@
   <ItemGroup>
     <PackageReference Include="LibreMetaverse" />
     <PackageReference Include="log4net" />
-    <PackageReference Include="nini-core" />
+    <!-- Keep log4net's runtime dependency on the existing .NET 11 pin after telemetry retirement. -->
+    <PackageReference Include="System.Configuration.ConfigurationManager" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../log4net.RollbarNET/log4net.RollbarNET.csproj" />
     <ProjectReference Include="../DataReader/DataReader.csproj" />
     <ProjectReference Include="../RestApi/RestApi.csproj" />
   </ItemGroup>
@@ -21,4 +21,6 @@
   <ItemGroup>
     <None Update="Anaximander.sample.ini" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup><ProjectReference Include="../Configuration/Configuration.csproj" /></ItemGroup>
+  <ItemGroup><None Update="Anaximander.sample.toml;log4net.config" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
 </Project>

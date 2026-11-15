@@ -1,0 +1,101 @@
+namespace Anaximander.Configuration;
+
+public sealed class AppConfiguration {
+    public StartupOptions Startup { get; set; } = new();
+    public DatabaseOptions Database { get; set; } = new();
+    public ServerOptions Server { get; set; } = new();
+    public FoldersOptions Folders { get; set; } = new();
+    public MapTileInfoOptions MapTileInfo { get; set; } = new();
+    public TileZoomingOptions TileZooming { get; set; } = new();
+    public DefaultTilesOptions DefaultTiles { get; set; } = new();
+    public AssetsReadOptions AssetsRead { get; set; } = new();
+    public Dictionary<string, UpstreamOptions> Upstreams { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class StartupOptions {
+    public bool ServerMode { get; set; } = false;
+    public int MaxParallelism { get; set; } = -1;
+    public string LogConfig { get; set; } = "";
+}
+
+public sealed class DatabaseOptions {
+    public string MasterDatabaseConnectionString { get; set; } = "";
+    public string RDBConnectionStringPartial { get; set; } = "";
+    public int CommandTimeoutSeconds { get; set; } = 30;
+}
+
+public sealed class ServerOptions {
+    public string Domain { get; set; } = "localhost";
+    public string ListenAddress { get; set; } = "";
+    public int Port { get; set; } = 6473;
+    public bool UseSSL { get; set; } = false;
+    public string CertificatePath { get; set; } = "";
+    public string CertificatePassword { get; set; } = "";
+    public string AdvertisedBaseUri { get; set; } = "";
+    public string APIKeys { get; set; } = "";
+    public int UpdateQueueCapacity { get; set; } = 32;
+    public int MaxRequestBodyBytes { get; set; } = 16384;
+}
+
+public sealed class FoldersOptions {
+    public string MapTilePath { get; set; } = "./maptiles";
+}
+
+public sealed class MapTileInfoOptions {
+    public int PixelScale { get; set; } = 256;
+    public string ImageFormat { get; set; } = "JPEG";
+    public string RenderTechnique { get; set; } = "obbrenderer";
+    public string TileNameFormat { get; set; } = "map-{Z}-{X}-{Y}-objects";
+    public string OceanTileName { get; set; } = "ocean";
+    public int OceanColorRed { get; set; } = 0;
+    public int OceanColorGreen { get; set; } = 0;
+    public int OceanColorBlue { get; set; } = 255;
+    public int BeachColorRed { get; set; } = 0;
+    public int BeachColorGreen { get; set; } = 255;
+    public int BeachColorBlue { get; set; } = 255;
+    public string OceanOverlay { get; set; } = "";
+    public string WaterOverlay { get; set; } = "";
+    public int RenderTimeoutSeconds { get; set; } = 120;
+}
+
+public sealed class TileZoomingOptions {
+    public int HighestZoomLevel { get; set; } = 8;
+}
+
+public sealed class DefaultTilesOptions {
+    public string OfflineRegion { get; set; } = "ignore";
+    public string OfflineRegionImage { get; set; } = "./images/offline.jpg";
+    public int OfflineRegionRed { get; set; } = 0;
+    public int OfflineRegionGreen { get; set; } = 0;
+    public int OfflineRegionBlue { get; set; } = 0;
+    public string CrashedRegion { get; set; } = "ignore";
+    public string CrashedRegionImage { get; set; } = "./images/crashed.jpg";
+    public int CrashedRegionRed { get; set; } = 0;
+    public int CrashedRegionGreen { get; set; } = 0;
+    public int CrashedRegionBlue { get; set; } = 0;
+}
+
+public sealed class AssetsReadOptions {
+    public IEnumerable<string[]> GetServerGroups() => Servers
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(group => group.Split('&', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        .Where(group => group.Length > 0);
+    public string DatabaseFolderPath { get; set; } = "";
+    public string Servers { get; set; } = "";
+    public int DecodedColorCacheEntries { get; set; } = 4096;
+    public int ReadTimeoutSeconds { get; set; } = 60;
+    public int ReadGroupTimeoutSeconds { get; set; } = 30;
+    public int MaxConcurrentTextureDecodes { get; set; } = 4;
+}
+
+public sealed class UpstreamOptions {
+    public string Type { get; set; } = "WHIP";
+    public string Host { get; set; } = "";
+    public int Port { get; set; } = 32700;
+    public string Password { get; set; } = "changeme";
+    public string Username { get; set; } = "";
+    public string APIKey { get; set; } = "";
+    public bool UseInternalURL { get; set; } = true;
+    public string DefaultRegion { get; set; } = "";
+    public string ContainerPrefix { get; set; } = "";
+}
