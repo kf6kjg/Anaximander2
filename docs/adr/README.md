@@ -33,7 +33,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0011 | [Database compatibility and authoritative snapshots](0011-database-compatibility-and-authoritative-snapshots.md) | Accepted | MySqlConnector, staged snapshots/cleanup leases and two-server MySQL checks implemented |
 | 0012 | [Kestrel contract and bounded updates](0012-kestrel-http-contract-and-bounded-updates.md) | Accepted | Kestrel protocol/auth/TLS and bounded single-worker HTTP tests implemented |
 | 0013 | [TOML transition and cooperative lifecycle](0013-toml-transition-and-cooperative-lifecycle.md) | Accepted | Brief 07 complete — typed TOML, conversion, lifecycle and changed-row notification matrix |
-| 0014 | [Reproducible source builds and distribution](0014-reproducible-source-builds-and-distribution.md) | Accepted | Modernization; unimplemented |
+| 0014 | [Reproducible source builds and distribution](0014-reproducible-source-builds-and-distribution.md) | Accepted | Brief 09; clean source packaging, extracted runtime verification and GitHub Actions; hosting pending |
 | 0015 | [Evaluate lossless raw-cache migration](0015-lossless-raw-cache-migration.md) | Superseded by 0017 | Evaluation concluded; versioned PNG selected |
 | 0016 | [Evaluate telemetry retention or retirement](0016-telemetry-retention-or-retirement.md) | Superseded by 0020 | Custom client/reporter retired; explicit local logging tested |
 | 0017 | [Bound decoded colors and version PNG zoom caches](0017-skia-ownership-and-png-zoom-caches.md) | Accepted | Brief 04; scoped TIFF supersession, ownership and lossless partial-update checks |

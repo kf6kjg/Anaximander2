@@ -1,33 +1,39 @@
-> Modernization: work on `modernize/dotnet11`. The five-project .NET 11 SDK
-> solution is `Anaximander.slnx`; Debug/Release, tests and Linux published startup
-> pass through brief 08, including TOML, incremental refresh and real WHIP/MySQL
-> integration with source-isolated published processes. Release packaging remains.
-> See [build commands and remaining work](docs/modernization/sdk-projects.md)
-> and the [verified library prerequisite](docs/modernization/halcyon-libraries.md).
-> See [configuration, migration and lifecycle](docs/modernization/configuration-and-lifecycle.md)
-> and [integration commands and evidence](docs/modernization/integration-tests.md).
-> Historical build/release instructions below describe the legacy application.
+# Anaximander2
 
-<div style="float:right">
-<a href="https://ci.appveyor.com/project/kf6kjg/anaximander2">Appveyor <img alt="Appveyor Build Status" src="https://ci.appveyor.com/api/projects/status/github/kf6kjg/anaximander2?svg=true&branch=master" style="display:block;"/></a>
-</div>
+An independent Halcyon grid cartographer: reads core/region MySQL data and WHIP
+textures, renders terrain and oriented prim bounds, and writes coordinate tiles
+and zoom ancestors. It runs once in batch mode or accepts authenticated change
+notifications after an initial render. Serve public tile files with your web server.
 
-Anaximander the Grid Cartographer is a map tile generator for [Halcyon][]-based servers using C# utilizing parallel processing and advanced tree data structures to generate only what is needed in as short a time as possible.
+The supported, tested platform is **Linux x64 with .NET 11** (both the .NET and
+ASP.NET Core 11 runtimes). Install the pinned SDK with `mise install` for builds.
+Windows/macOS and older Ubuntu/Mono configurations are not certified by this port.
 
-For installation and building instructions, please see the [Anaximander2 wiki][wiki].
+Import a verified library snapshot first; ordinary builds do not build Halcyon:
 
-For the history buffs: [Anaximander][] was an early Greek scholar and philosopher who is credited as being one of, if not the, first to draw a map of the world.
+```sh
+export HalcyonLibraryRoot=/absolute/path/to/imported-snapshot
+export HalcyonSnapshotId=INDEPENDENTLY_TRUSTED_MANIFEST_ID
+mise run build
+mise run build-release
+mise run test -- -c Release
+mise run test:integration
+```
 
-[Halcyon]: https://github.com/HalcyonGrid/halcyon
-[wiki]: https://github.com/kf6kjg/Anaximander2/wiki
-[Anaximander]: http://en.wikipedia.org/wiki/Anaximander
+See [snapshot import](docs/modernization/halcyon-libraries.md),
+[build requirements](docs/modernization/sdk-projects.md) and
+[integration tests](docs/modernization/integration-tests.md). Docker is required
+for integration; default unit tests are container-free.
 
-# Supported operating systems
+Copy Anaximander.sample.toml to a private operator directory, edit database and
+asset endpoints, and use a separate output directory. Never overwrite old bin/:
 
-At this time, only the following operating systems are being supported and tested, as I am only one guy on one computer:
+```sh
+dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.toml
+dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.toml --server-mode true
+```
 
-* Ubuntu Linux 16.04 and newer
-
-Open source contributions are very welcome - especially as regards testing and correcting for other operating systems.
-
-Architecture and modernization decisions are recorded in [docs/adr](docs/adr/README.md).
+Server mode requires configured API keys. See [configuration and lifecycle](docs/modernization/configuration-and-lifecycle.md),
+[configuration defaults](docs/configuration-reference.md), [architecture](docs/architecture.md),
+[upgrade/rollback](docs/upgrade.md), [delivery](docs/delivery.md),
+[history](docs/history.md) and [architecture decisions](docs/adr/README.md).

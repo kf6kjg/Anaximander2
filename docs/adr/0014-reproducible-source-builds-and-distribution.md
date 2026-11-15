@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Not started; existing AppVeyor workflow remains
+- Implementation: Brief 09; source export, archive verification and GitHub workflow; hosted provisioning remains an owner action
 - Supersedes: None; legacy packaging has not yet been replaced
 - Superseded by: None
 
@@ -54,3 +54,14 @@ artifact-hosting arrangement is certified by this decision.
   [image/native dependencies](0010-task-based-assets-and-skia-rendering.md).
 - Pending evidence: actual CI/input selection, source/snapshot manifest, clean
   build/test logs, real WHIP/MySQL fixtures, extracted Linux render and license inventory.
+
+### Implementation decision (2026-11-14)
+
+Owner direction selects GitHub Actions and retires AppVeyor, superseding only
+this record's previously open host choice. Linux x64 framework-dependent archives
+are selected based on brief 08 runtime evidence. `eng/release.py` exports committed
+source, includes resolved package notices and source/snapshot identities, then
+runs the Integration suite against extraction. The dispatch workflow requires an
+explicit checksummed owner-hosted snapshot; no hosting URL is presumed. See
+[delivery](../delivery.md). The accepted explicit-input/no-publication reasoning
+is retained. Hosted execution and owner publication remain unperformed.

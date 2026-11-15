@@ -1,0 +1,55 @@
+name: Build and verify Linux archive
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot_url:
+        description: Owner-provisioned HTTPS snapshot archive URL
+        required: true
+      snapshot_sha256:
+        description: Independently trusted archive SHA-256
+        required: true
+      snapshot_id:
+        description: Independently trusted manifest identity
+        required: true
+      version:
+        description: Three-part release candidate version
+        default: 1.0.0-ci
+        required: true
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HalcyonLibraryRoot: ${{ github.workspace }}/artifacts/vendor/ci
+      HalcyonSnapshotId: ${{ inputs.snapshot_id }}
+      SNAPSHOT_URL: ${{ inputs.snapshot_url }}
+      SNAPSHOT_SHA256: ${{ inputs.snapshot_sha256 }}
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      - name: Import verified owner input
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          curl --proto '=https' --tlsv1.2 -fsSL "$SNAPSHOT_URL" -o artifacts/snapshot.tar.gz
+          python3 - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          assert hashlib.sha256(Path('artifacts/snapshot.tar.gz').read_bytes()).hexdigest() == os.environ['SNAPSHOT_SHA256'], 'Snapshot archive checksum mismatch'
+          PY
+          eng/import-halcyon-libs import --archive artifacts/snapshot.tar.gz --expected-id "$HalcyonSnapshotId" --destination "$HalcyonLibraryRoot"
+      - run: mise run build
+      - run: mise run build-release
+      - run: mise run test -- -c Release --no-build
+      - run: mise run test:integration
+      - name: Package and render extracted archive
+        run: mise exec -- python3 eng/release.py --version "$RELEASE_VERSION" --verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-x64-candidate
+          path: artifacts/releases/*
+          if-no-files-found: error
