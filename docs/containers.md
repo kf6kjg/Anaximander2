@@ -84,3 +84,46 @@ Image filesystem checks verify UID 1654, writable mounted data, read-only instal
 and retained provenance; incorrect archive checksums fail before build.
 Workflow and Kubernetes YAML parse and workflow shell blocks pass `bash -n`.
 No image was pushed and no Kubernetes cluster was changed.
+
+## Docker Compose health
+
+The Dockerfile includes an exec-form HEALTHCHECK. It runs
+`dotnet /app/Anaximander.dll --health-check`, which exits 0 only for HTTP 200
+from http://127.0.0.1:8080/health/ready. The probe uses the existing .NET runtime;
+curl/wget and a shell are unnecessary. It loads no operator configuration,
+opens no DB connection and writes no files. Requests time out after three seconds,
+ignore proxy environment settings, reject redirects and retain normal HTTPS
+certificate validation. Only exit status is emitted, without credentials/errors.
+
+Docker defaults are interval 30s, timeout 5s, retries 3 and startup grace 30m.
+A successful check can mark the container healthy during that grace period.
+Set ANAX_HEALTHCHECK_URL when changing the bind port or enabling TLS, or supply
+an explicit URL to --health-check. Do not use 0.0.0.0 as the probe destination.
+For batch runs disable the healthcheck (`docker run --no-healthcheck`, or Compose
+`healthcheck: { disable: true }`) because batch mode has no listener.
+
+[Compose example](../deploy/compose.yaml) inherits the image's check command:
+
+```sh
+ANAX_IMAGE=anaximander:compose-verified \
+ANAX_CONFIG_DIR=/absolute/private/config ANAX_DATA_DIR=/absolute/data \
+  docker compose -f deploy/compose.yaml up -d
+```
+
+The data directory must be writable by UID/GID 1654. Add other dependent services
+with `depends_on: { anax: { condition: service_healthy } }` when they should wait
+for the initial render. Compose health marks status; it does not automatically
+restart an otherwise-running unhealthy process. Tune startup/shutdown budgets
+for actual grid size. See the [Docker HEALTHCHECK reference](https://docs.docker.com/reference/dockerfile/#healthcheck)
+and [Compose health/dependency semantics](https://docs.docker.com/reference/compose-file/services/).
+
+To verify the inherited probe and Compose dependency gate locally after building:
+
+```sh
+python3 eng/test-compose-health.py --image anaximander:compose-verified
+```
+
+This disposable test uses a controlled HTTP endpoint to drive starting, healthy,
+unhealthy and recovered states and checks a `service_healthy` dependent starts.
+It tests the image's actual .NET probe command; application startup/render/drain
+behavior is covered by the separate real HTTP and MySQL process suites.

@@ -15,6 +15,8 @@ ENV ANAX__Startup__ServerMode=true \
     ANAX__Server__Port=8080 \
     ANAX__Folders__MapTilePath=/data/maps
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30m --retries=3 \
+    CMD ["dotnet", "/app/Anaximander.dll", "--health-check"]
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["dotnet", "/app/Anaximander.dll"]
 CMD ["--config", "/config/Anaximander.toml", "--log-config", "/app/container-log4net.config"]

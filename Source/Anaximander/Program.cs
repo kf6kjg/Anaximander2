@@ -55,6 +55,10 @@ namespace Anaximander {
         private static MapUpdateCoordinator _updates;
 
         public static async Task<int> Main(string[] args) {
+            // Standalone probe: no config, DB, rendering, output lease or logging initialization.
+            if (args.Length is 1 or 2 && args[0] == "--health-check")
+                return await ContainerHealthCheck.RunAsync(args.Length == 2 ? args[1] :
+                    Environment.GetEnvironmentVariable("ANAX_HEALTHCHECK_URL") ?? "http://127.0.0.1:8080/health/ready").ConfigureAwait(false);
             ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; _renderStop.Cancel(); };
             Console.CancelKeyPress += cancel;
             using var sigterm = OperatingSystem.IsWindows() ? null : PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; _renderStop.Cancel(); });

@@ -1,0 +1,18 @@
+services:
+  anax:
+    image: ${ANAX_IMAGE:?Set ANAX_IMAGE to a published version or local verified image}
+    ports:
+      - "8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${ANAX_CONFIG_DIR:?Set absolute config directory}:/config:ro
+      - ${ANAX_DATA_DIR:?Set writable data directory owned by UID 1654}:/data
+    stop_grace_period: 120s
+    # Inherits the image HEALTHCHECK. Override these timings for your grid.
+    healthcheck:
+      interval: 30s
+      timeout: 5s
+      start_period: 30m
+      retries: 3

@@ -35,3 +35,13 @@ option runs the actual installed image app without a host publish mount. See
 [container contract and deployment example](../containers.md), Dockerfile,
 eng/container-image.py and AuthenticationTests. No registry push or Kubernetes
 cluster deployment is implied by local verification.
+
+### Compose refinement (2026-11-14)
+
+The image also declares an exec-form HEALTHCHECK using the application's
+standalone --health-check command. It checks local readiness with a three-second
+HTTP deadline, no proxy/redirects, normal TLS validation and no configuration/data
+side effects. Docker/Compose can inherit it without curl/wget installation.
+ANAX_HEALTHCHECK_URL supports alternate ports/TLS. Docker timing defaults provide
+30 minutes of initial-render grace; batch operators disable health checks.
+This refines the existing image/probe decision without changing endpoint semantics.

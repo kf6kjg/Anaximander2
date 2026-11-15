@@ -71,6 +71,21 @@ namespace UnitTests {
 		}
 
         [Test]
+        public async Task ContainerProbeReturnsExitCodesForReadinessAndConnectionFailure() {
+            await using var host = new RestApi.RestAPI(Options(), DefaultHandlers());
+            await host.StartAsync(ready: false);
+            string target = new Uri(host.BoundUri, "health/ready").ToString();
+            Assert.That(await Anaximander.ContainerHealthCheck.RunAsync(target), Is.EqualTo(1));
+            host.MarkReady();
+            Assert.That(await Anaximander.ContainerHealthCheck.RunAsync(target), Is.Zero);
+            Assert.That(await Anaximander.ContainerHealthCheck.RunAsync(new Uri(host.BoundUri, "missing").ToString()), Is.EqualTo(1));
+            Assert.That(await Anaximander.ContainerHealthCheck.RunAsync("file:///tmp/ignored"), Is.EqualTo(1));
+            Assert.That(await Anaximander.ContainerHealthCheck.RunAsync("http://secret@localhost/"), Is.EqualTo(1));
+            await host.DisposeAsync();
+            Assert.That(await Anaximander.ContainerHealthCheck.RunAsync(target), Is.EqualTo(1));
+        }
+
+        [Test]
         public async Task HealthDistinguishesInitializationAndDrainWithoutBlockingOnUpdates() {
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

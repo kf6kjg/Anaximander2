@@ -41,7 +41,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0019 | [Typed configuration and incremental refresh](0019-typed-configuration-and-incremental-refresh.md) | Accepted | Brief 07; parser/precedence, old/new ancestors, safe cleanup and failure recovery tested |
 | 0020 | [Retire legacy telemetry](0020-retire-legacy-telemetry.md) | Accepted | Brief 07; retired client/reporter/config, published local logging verified |
 | 0021 | [Isolated service integration](0021-isolated-service-integration.md) | Accepted | Brief 08; real WHIP, MySQL and source-isolated published processes |
-| 0022 | [Container image and health probes](0022-container-image-and-health-probes.md) | Accepted | Standard GHCR build/publish contract and lifecycle probes |
+| 0022 | [Container image and health probes](0022-container-image-and-health-probes.md) | Accepted | Standard GHCR image, lifecycle probes and inherited Compose HEALTHCHECK |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading
