@@ -21,7 +21,7 @@ public partial class DatabaseTests {
         await using var blocker = new MySqlConnection(_local);
         await blocker.OpenAsync();
         await using (var command = new MySqlCommand("LOCK TABLES terrain WRITE", blocker)) await command.ExecuteNonQueryAsync();
-        await using var host = new ChildApplication(PublishedApp, config.Config, config.Log, _output.FullName);
+        await using var host = new ChildApplication(PublishedApp, config.Config, config.Log, _output.FullName, isolated: true);
         using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{_config.Server.Port}/"), Timeout = TimeSpan.FromSeconds(2) };
         var deadline = DateTime.UtcNow.AddSeconds(15);
         while (true) {

@@ -158,7 +158,7 @@ namespace UnitTests.Database {
                 if (isolated && Environment.GetEnvironmentVariable("ANAX_PROCESS_CONTAINER_IMAGE") != null) {
                     var config = Anaximander.Configuration.ConfigurationLoader.ReadFile(ini);
                     foreach (string argument in new[] { "--Startup.ServerMode=" + config.Startup.ServerMode,
-                        "--Server.ListenAddress=127.0.0.1", "--Server.Port=0", "--Folders.MapTilePath=" + config.Folders.MapTilePath }) start.ArgumentList.Add(argument);
+                        "--Server.ListenAddress=127.0.0.1", "--Server.Port=" + config.Server.Port, "--Folders.MapTilePath=" + config.Folders.MapTilePath }) start.ArgumentList.Add(argument);
                 }
 				_process = Process.Start(start);
 				_stdout = Read(_process.StandardOutput); _stderr = Read(_process.StandardError);
