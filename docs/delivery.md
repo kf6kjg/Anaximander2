@@ -51,3 +51,9 @@ Owner publication checklist (brief 99):
 4. Update external wiki/service instructions and issue/PR dispositions from the
    out-of-tree issue-triage report after the branch is integrated. Keep rollback
    binaries/config/maps until operator acceptance. Do not archive this repository.
+
+The [standard OCI image](containers.md) is built from the verified archive.
+The GitHub workflow defaults to build/test only; its explicit publish_image flag
+controls a separate GHCR job with packages:write permissions. Version and source
+SHA tags are published only through that owner-selected path. Build/test jobs
+retain read-only repository permissions.

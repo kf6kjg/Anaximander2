@@ -48,7 +48,7 @@ Server mode exposes unauthenticated, sanitized JSON `{ "status": "Healthy" }`
 | --- | --- |
 | /health/live | Listener responds and update worker has not terminated. |
 | /health/startup | Initial authoritative render/zoom/cleanup completed; latched success. |
-| /health/ready | Initialized, update worker available, and not shutting down. |
+| /health/ready | Initialized, update worker running, and not shutting down. |
 
 Kestrel starts after configuration validation and output lease acquisition,
 before initial DB/render work. Mutations and rules return 503 until ready.
@@ -69,3 +69,18 @@ already exist; static tile serving remains separate.
 
 References: [Kubernetes probe semantics](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
 and [GitHub GHCR publishing](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).
+
+## Local verification (2026-11-14)
+
+All 80 Release unit tests pass (57 seconds), including 34 focused HTTP tests and
+initializing/ready/draining probe states. The extracted archive passes 18 real
+MySQL/WHIP integration tests (66 seconds). With
+`ANAX_PROCESS_CONTAINER_IMAGE=anaximander:container-verified mise run test:integration`,
+all 18 tests pass again (66 seconds; command including build 94.6 seconds), using
+the installed image application for isolated cases. A locked-terrain startup test
+observes live=200 and startup/ready=503 before initialization, then all three 200
+after actual rendering. It runs against the installed image when selected.
+Image filesystem checks verify UID 1654, writable mounted data, read-only install
+and retained provenance; incorrect archive checksums fail before build.
+Workflow and Kubernetes YAML parse and workflow shell blocks pass `bash -n`.
+No image was pushed and no Kubernetes cluster was changed.
