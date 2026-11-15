@@ -143,10 +143,10 @@ namespace UnitTests.Database {
 					foreach (string argument in new[] { "run", "--rm", "--name", _containerName, "--network", "host", "--read-only", "--tmpfs", "/tmp", "--env", "HOME=/tmp",
 						"--user", user, "--entrypoint", "dotnet",
 						"--mount", "type=bind,src=" + workingDirectory + ",dst=" + workingDirectory, "--workdir", workingDirectory,
-						Environment.GetEnvironmentVariable("ANAX_PROCESS_CONTAINER_IMAGE") ?? RuntimeImage, "dotnet" }) start.ArgumentList.Add(argument);
+						Environment.GetEnvironmentVariable("ANAX_PROCESS_CONTAINER_IMAGE") ?? RuntimeImage }) start.ArgumentList.Add(argument);
 					if (Environment.GetEnvironmentVariable("ANAX_PROCESS_CONTAINER_IMAGE") == null) {
                         // Insert the bind before the image argument.
-                        int index = start.ArgumentList.Count - 2;
+                        int index = start.ArgumentList.Count - 1;
                         start.ArgumentList.Insert(index, "--mount");
                         start.ArgumentList.Insert(index + 1, "type=bind,src=" + Path.GetDirectoryName(app) + ",dst=/app,readonly");
                     }
