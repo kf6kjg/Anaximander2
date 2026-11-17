@@ -1,13 +1,13 @@
 # 0003. Render terrain and oriented prim bounds
 
-- Status: Accepted
+- Status: Superseded by 0026 (prim geometry and renderer selection)
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Retrospective
 - Historical evidence: `6da8c14`, 2017-01-01; `eba8bdb`, 2017-05-21 (author dates)
 - Implementation: Source observed at `cb1b245`; no rendered baseline captured
 - Supersedes: None
-- Superseded by: None
+- Superseded by: [0026](0026-coarse-prim-meshes-and-depth.md), oriented-bounds prim geometry and renderer selection; historical reasoning and terrain/coordinate contracts remain recorded here
 
 ## Context
 

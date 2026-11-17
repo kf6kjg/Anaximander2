@@ -49,17 +49,7 @@ namespace Anaximander {
 			if (_renderTimeout <= TimeSpan.Zero || _renderTimeout.TotalMilliseconds > uint.MaxValue - 1)
 				throw new ArgumentOutOfRangeException("RenderTimeoutSeconds");
 			_pixelSize = tileInfo.PixelScale;
-			var rendererName = tileInfo.RenderTechnique;
-
-			switch (rendererName.ToLowerInvariant()) {
-				case "obbrenderer":
-					_regionRenderer = new OBBRenderer(config, textures);
-					break;
-				default:
-					LOG.Error($"Unknown renderer '{rendererName}', defaulting to 'OBBRenderer'.");
-					_regionRenderer = new OBBRenderer(config, textures);
-					break;
-			}
+			_regionRenderer = new OBBRenderer(config, textures);
 
 			_flatRenderer = new FlatTileRenderer(config);
 

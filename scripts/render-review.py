@@ -12,6 +12,7 @@ from PIL import Image, ImageChops, ImageDraw
 
 parser = argparse.ArgumentParser()
 parser.add_argument('directory', type=Path, help='ANAX_RENDER_REVIEW_DIR used by the tests')
+parser.add_argument('--before', type=Path, help='Disposable prior-commit renders for side-by-side comparison')
 args = parser.parse_args()
 folder = args.directory.resolve()
 fixtures = Path(__file__).resolve().parents[1] / 'tests/fixtures/baseline'
@@ -59,6 +60,15 @@ figures = [
     ('quadrants-reference.png', 'Brief-01 independent quadrant reference'),
     ('zoom-partial-raw.png', 'Partial update with preserved distant magenta region'),
 ]
+for pattern in ('visibility-*.png', 'parametric-*.png', 'texture-detail-*.png', 'sculpt-*.png', 'mesh-*.png'):
+    for path in sorted(folder.glob(pattern)):
+        figures.append((path.name, path.stem.replace('-', ' ')))
+if args.before:
+    prior = args.before.resolve() / 'parametric-shapes-before.png'
+    if prior.is_file():
+        shutil.copyfile(prior, folder / prior.name)
+        if not any(name == prior.name for name, _ in figures):
+            figures.append((prior.name, 'Oriented bounds from the starting commit, in a disposable workspace'))
 body = ''.join(f'<figure><img src="{name}" alt="{html.escape(label)}"><figcaption>{html.escape(label)}</figcaption></figure>'
                for name, label in figures)
 (folder / 'index.html').write_text('''<!doctype html><meta charset="utf-8"><title>Anaximander Linux rendering fixtures</title>

@@ -19,6 +19,11 @@ namespace UnitTests.Database;
 
 public partial class DatabaseTests {
     private static readonly Guid TextureId = Guid.Parse("88888888-8888-8888-8888-888888888888");
+    private static InWorldz.Data.Assets.Stratus.StratusAsset WhipAsset(Guid id) {
+        var asset = Rendering.Fixtures.Asset(id);
+        asset.Data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "textures", "solid-gray84.jp2"));
+        return asset;
+    }
     private string PublishedApp => Environment.GetEnvironmentVariable("ANAX_PROCESS_APP_DLL")
         ?? throw new InvalidOperationException("Run mise run test:integration; these tests require a fresh published application.");
     private string Tile(int x = 1000, int y = 1000, int zoom = 1) => Path.Combine(_output.FullName, $"map-{zoom}-{x}-{y}-objects.png");
@@ -67,7 +72,7 @@ public partial class DatabaseTests {
     [Test]
     public async Task IsolatedPublishedBatchUsesWhipPixelsLinkedGeometryAndNorthUpAncestors() {
         await using var whip = await WhipService.Start(); ConfigureWhip(whip);
-        await SeedProcessTerrain(); await whip.Put(Rendering.Fixtures.Asset(TextureId));
+        await SeedProcessTerrain(); await whip.Put(WhipAsset(TextureId));
         await TerrainTexture(TextureId);
         await Execute(_local, "UPDATE regionsettings SET water_height=40");
         await Execute(_remote, "UPDATE regionsettings SET water_height=1000");
@@ -110,7 +115,7 @@ public partial class DatabaseTests {
         await using (var fallback = new ChildApplication(PublishedApp, config.Config, config.Log, _output.FullName, isolated: true))
             Assert.That(await fallback.Exit(), Is.Zero, fallback.Output);
         using var withoutWhip = SKBitmap.Decode(Tile());
-        Assert.That(withoutWhip.GetPixel(98,128), Is.EqualTo(SKColors.Red));
+        Assert.That(withoutWhip.GetPixel(98,128), Is.Not.EqualTo(SKColors.Red), "An unknown prim texture is omitted rather than painted as opaque white.");
         Assert.That(withoutWhip.GetPixel(10,10), Is.Not.EqualTo(local.GetPixel(10,10)));
     }
 
@@ -128,12 +133,12 @@ public partial class DatabaseTests {
         // Miss is a successful fallback, and must be retried under the same ID once it exists.
         await TerrainTexture(TextureId); await Notify(client, _localId, "TerrainTexture");
         byte[] missing = File.ReadAllBytes(Tile());
-        await whip.Put(Rendering.Fixtures.Asset(TextureId)); await Notify(client, _localId, "TerrainTexture");
+        await whip.Put(WhipAsset(TextureId)); await Notify(client, _localId, "TerrainTexture");
         Assert.That(File.ReadAllBytes(Tile()), Is.Not.EqualTo(missing));
         using (var image = SKBitmap.Decode(Tile())) Assert.That(image.GetPixel(10,10), Is.EqualTo(new SKColor(84,84,84)));
 
         Guid corruptId = Guid.Parse("99999999-0000-0000-0000-000000000001");
-        var corrupt = Rendering.Fixtures.Asset(corruptId); corrupt.Data = new byte[] { 1,2,3 };
+        var corrupt = WhipAsset(corruptId); corrupt.Data = new byte[] { 1,2,3 };
         await whip.Put(corrupt); await TerrainTexture(corruptId); await Notify(client, _localId, "TerrainTexture");
         Assert.That(File.ReadAllBytes(Tile()), Is.EqualTo(missing), "Corrupt asset uses the documented noncached fallback.");
         await TerrainTexture(TextureId); await Notify(client, _localId, "TerrainTexture");
@@ -144,13 +149,13 @@ public partial class DatabaseTests {
         await whip.Stop();
         try { await Notify(client, _localId, "TerrainTexture", HttpStatusCode.InternalServerError); Unchanged(good); }
         finally { await whip.Restart(); }
-        await whip.Put(Rendering.Fixtures.Asset(lateId));
+        await whip.Put(WhipAsset(lateId));
         await EventuallyNotify(client, _localId);
         Unchanged(good); // Same decoded color through a reconnected transport.
 
         // Pausing the real process preserves the TCP connection and delays an actual WHIP reply.
         Guid delayedId = Guid.Parse("99999999-0000-0000-0000-000000000003");
-        await whip.Put(Rendering.Fixtures.Asset(delayedId)); await TerrainTexture(delayedId);
+        await whip.Put(WhipAsset(delayedId)); await TerrainTexture(delayedId);
         await whip.Pause();
         try {
             var watch = Stopwatch.StartNew();
@@ -200,7 +205,7 @@ public partial class DatabaseTests {
     public async Task ConcurrentNotificationsPublishReadableImagesAndShutdownCancelsAnInFlightWhipRead() {
         await using var whip = await WhipService.Start(); ConfigureWhip(whip);
         _config.MapTileInfo.PixelScale = 64;
-        await SeedProcessTerrain(); await whip.Put(Rendering.Fixtures.Asset(TextureId)); await TerrainTexture(TextureId);
+        await SeedProcessTerrain(); await whip.Put(WhipAsset(TextureId)); await TerrainTexture(TextureId);
         var config = ProcessConfig(true);
         await using var host = new ChildApplication(PublishedApp, config.Config, config.Log, _output.FullName, isolated: true);
         using var client = new HttpClient { BaseAddress = await host.Listening(), Timeout = TimeSpan.FromSeconds(30) };
@@ -233,7 +238,7 @@ public partial class DatabaseTests {
         Assert.That(File.ReadAllBytes(Tile(1001,1000)), Is.EqualTo(good[Tile(1001,1000)]));
 
         Guid blockedId = Guid.Parse("99999999-0000-0000-0000-000000000004");
-        await whip.Put(Rendering.Fixtures.Asset(blockedId)); await TerrainTexture(blockedId);
+        await whip.Put(WhipAsset(blockedId)); await TerrainTexture(blockedId);
         var beforeStop = Images();
         await whip.Pause();
         try {

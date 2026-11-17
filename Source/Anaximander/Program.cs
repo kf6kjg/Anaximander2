@@ -47,6 +47,7 @@ namespace Anaximander {
 
         private static TileGenerator _tileGenerator;
         private static TextureCache _textures;
+        private static ProcessedRegionStore _processedStore;
         private static readonly CancellationTokenSource _renderStop = new();
         private static RestApi.RestAPI _api;
         private static FileStream _instanceLease;
@@ -77,7 +78,10 @@ namespace Anaximander {
                             _tileGenerator?.Dispose();
                             foreach (var server in _assetServersByName.Values) server.Dispose();
                             _assetServersByName.Clear();
-                        } finally { _instanceLease?.Dispose(); log4net.LogManager.Shutdown(); }
+                        } finally {
+                            _processedStore?.Dispose();
+                            _instanceLease?.Dispose(); log4net.LogManager.Shutdown();
+                        }
                         Console.CancelKeyPress -= cancel;
                     }
                 }
@@ -117,6 +121,8 @@ namespace Anaximander {
             }
 
             LOG.Info($"Configured for max degree of parallelism of {startupConfig.MaxParallelism}");
+
+            _processedStore = ProcessedRegionStore.TryOpen(configSource.Folders.ProcessedDataPath, message => LOG.Warn(message));
 
             var serversRead = GetServers(configSource);
             var chattelConfigRead = new ChattelConfiguration(string.IsNullOrWhiteSpace(configRead.DatabaseFolderPath) ? null : Path.GetFullPath(configRead.DatabaseFolderPath), serversRead) { ReadGroupTimeout = TimeSpan.FromSeconds(configRead.ReadGroupTimeoutSeconds) };
@@ -183,7 +189,7 @@ namespace Anaximander {
                 var liveNodes = superGen.AllNodesById.ToArray();
                 superGen.GeneratePreloadedTree(_renderStop.Token);
                 CleanupTiles(liveNodes);
-                _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync);
+                _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData);
 
                 watch.Stop();
                 LOG.Info($"Created all super tiles and cleaned owned stale output in {watch.ElapsedMilliseconds} ms.");
@@ -240,6 +246,13 @@ namespace Anaximander {
                 return;
             }
             _tileWriter.RemoveDeadTiles(_rdbMap, nodes, _renderStop.Token);
+            CleanupProcessedData(_renderStop.Token);
+        }
+
+        private static void CleanupProcessedData(CancellationToken ct) {
+            if (_processedStore == null) return;
+            using var authoritative = _rdbMap.AcquireCleanupLease();
+            _processedStore.RemoveExcept(_rdbMap.GetRegionUUIDs().ToHashSet(), ct);
         }
 
         private static async Task UpdateRegionTileAsync(Guid regionId, CancellationToken ct) {
@@ -250,8 +263,10 @@ namespace Anaximander {
             bool online = region.IsListedAsOnline();
             string mode = online ? defaults.CrashedRegion : defaults.OfflineRegion;
             if (online && (mode.Equals("ignore", StringComparison.OrdinalIgnoreCase) || await region.IsCurrentlyAccessibleAsync(ct))) {
+                using var processed = _textures.BeginRegion(_processedStore, regionId, ct);
                 using var tile = await _tileGenerator.RenderRegionTileAsync(region, ct).ConfigureAwait(false);
                 _tileWriter.WriteTile((int)region.Location.Value.X, (int)region.Location.Value.Y, 1, regionId, tile.Bitmap, ct);
+                processed.Commit(ct);
                 return;
             }
             int x = (int)region.Location.Value.X, y = (int)region.Location.Value.Y;

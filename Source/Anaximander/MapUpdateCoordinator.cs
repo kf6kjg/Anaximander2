@@ -12,7 +12,7 @@ namespace Anaximander;
 // The bounded HTTP scheduler owns this coordinator. Commit discovery only after
 // rendering, zoom and cleanup complete, so retries retain the original coordinates.
 internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer,
-    Func<Guid, CancellationToken, Task> render) {
+    Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null) {
     private Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
     private readonly HashSet<Vector2> _pending = new();
 
@@ -41,6 +41,7 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         zoom.RegenerateAncestors(coordinates, ct);
         ct.ThrowIfCancellationRequested();
         writer.RemoveDeadTiles(map, zoom.LiveNodeIds(), ct);
+        cleanupProcessed?.Invoke(ct);
         _committed = current;
         _pending.Clear();
     }

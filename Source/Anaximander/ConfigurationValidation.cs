@@ -18,7 +18,6 @@ internal static class ConfigurationValidation {
             DataReader.DBHelpers.Normalize(c.Database.MasterDatabaseConnectionString);
             if (!string.IsNullOrWhiteSpace(c.Database.RDBConnectionStringPartial)) DataReader.DBHelpers.Normalize(c.Database.RDBConnectionStringPartial);
         } catch (DataReader.DatabaseException error) { throw new ConfigurationException(error.Message); }
-        Require(c.MapTileInfo.RenderTechnique.Equals("OBBRenderer", StringComparison.OrdinalIgnoreCase), "Only RenderTechnique=OBBRenderer is supported.");
         Require(Enum.TryParse<ImageFormats>(c.MapTileInfo.ImageFormat, true, out var format) && Enum.IsDefined(format), "ImageFormat must be JPEG or PNG.");
         foreach (string mode in new[] { c.DefaultTiles.OfflineRegion, c.DefaultTiles.CrashedRegion })
             Require(new[] { "ignore", "image", "color" }.Contains(mode.ToLowerInvariant()), "DefaultTiles mode must be ignore, image or color.");
@@ -60,8 +59,42 @@ internal static class ConfigurationValidation {
             c.DefaultTiles.CrashedRegion.Equals("image", StringComparison.OrdinalIgnoreCase) ? c.DefaultTiles.CrashedRegionImage : "" })
             Require(string.IsNullOrWhiteSpace(image) || File.Exists(image), "A configured overlay or default image does not exist.");
         Require(!string.IsNullOrWhiteSpace(c.Folders.MapTilePath), "Folders.MapTilePath cannot be blank.");
+        if (!string.IsNullOrWhiteSpace(c.Folders.ProcessedDataPath)) {
+            Require(!PathsOverlap(c.Folders.ProcessedDataPath, c.Folders.MapTilePath),
+                "Folders.ProcessedDataPath and Folders.MapTilePath must be separate directories, neither containing the other.");
+            Require(string.IsNullOrWhiteSpace(c.AssetsRead.DatabaseFolderPath) || !PathsOverlap(c.Folders.ProcessedDataPath, c.AssetsRead.DatabaseFolderPath),
+                "Folders.ProcessedDataPath must be separate from the raw asset storage directory.");
+        }
         Directory.CreateDirectory(c.Folders.MapTilePath);
         string probe = Path.Combine(c.Folders.MapTilePath, ".anax-write-probe-" + Guid.NewGuid().ToString("N"));
         using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+    }
+
+    // Resolve existing symlink components before checking containment, including aliases
+    // of a parent whose final directory has not been created yet.
+    internal static bool PathsOverlap(string first, string second) {
+        int links = 0;
+        string Resolve(string input) {
+            string full = Path.GetFullPath(input);
+            string current = Path.GetPathRoot(full);
+            foreach (string component in full[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries)) {
+                current = Path.Combine(current, component);
+                var info = new DirectoryInfo(current);
+                if (info.LinkTarget != null) {
+                    if (++links > 40) throw new ConfigurationException("Configured directory links are cyclic or too deep.");
+                    var target = info.ResolveLinkTarget(returnFinalTarget: false)
+                        ?? throw new ConfigurationException("Cannot resolve a configured directory link.");
+                    current = Resolve(target.FullName);
+                }
+            }
+            return Path.TrimEndingDirectorySeparator(current);
+        }
+        string a = Resolve(first);
+        links = 0;
+        string b = Resolve(second);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        bool Contains(string parent, string child) => child.Equals(parent, comparison) ||
+            child.StartsWith(Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar, comparison);
+        return Contains(a, b) || Contains(b, a);
     }
 }

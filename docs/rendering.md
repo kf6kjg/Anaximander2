@@ -1,9 +1,10 @@
 # Assets, rendering and tile output
 
-The terrain, oriented bounding-box (OBB) and zoom pipeline uses SkiaSharp/CoreJ2K
-and the verified Chattel library snapshot. The OBB renderer approximates prims
-with oriented bounds; full mesh geometry, depth intersection and face alpha are
-outside its scope. System.Drawing Color/Point value types remain, without a
+The terrain, coarse prim surface and zoom pipeline uses SkiaSharp/CoreJ2K
+and the verified Chattel library snapshot. Parametric surfaces use viewer shape
+inputs, face ordinals and a top-down height buffer, including hollow/cut shapes,
+combined alpha, terrain occlusion and default water fog. Unsupported or uncertain
+geometry is omitted. System.Drawing Color/Point value types remain, without a
 System.Drawing.Common runtime dependency.
 
 ## Ownership, failures and deadlines
@@ -20,10 +21,16 @@ parallel upstream groups. Reads use SkipWrite: late shared transport results
 cannot write after application cancellation. Only tracked, successfully decoded
 results may be persisted to the unchanged .pbasset folder-tree layout. Existing
 immutable files are not rewritten. Cache shutdown cancels and drains tracked work.
+Raw persistence requires a surviving caller at its authorization boundary; a late
+read whose only caller cancelled may seed process memory but cannot write storage.
+Optional [private processed region files](configuration-and-lifecycle.md#private-processed-data)
+carry successful summaries across restarts. They remain separate from raw Chattel
+assets, public tiles and png-v1 zoom caches.
 
-A true miss uses the existing terrain fallback or white prim texture. Corrupt or
-unsupported image data logs a decode warning and uses the same fallback without
-caching it. Upstream errors/timeouts abort the tile and retain its prior complete
+A true miss uses the existing terrain fallback and omits an uncertain prim face.
+Corrupt or unsupported image data logs a decode warning with the same respective
+behavior, without caching it. Known invisible textures are rejected before any
+asset read; the verified white built-in needs no lookup. Upstream errors/timeouts abort the tile and retain its prior complete
 output. Cancellation propagates through asset waits, terrain columns, prims,
 zoom traversal and pre-publication checks. Caller cancellation does not poison a
 shared read needed by another caller. JPEG 2000 codestream/JP2 and JPEG signatures
@@ -95,7 +102,7 @@ python3 scripts/render-review.py "$ANAX_RENDER_REVIEW_DIR"
 Tests cover actual AssetTools JPEG/JP2 decoding and average channels, shared reads,
 cancelled waiters, misses/corruption/retry, deadlines/late responses, cache bounds,
 real Chattel local storage and serial/parallel first-success behavior. Pixel/output
-checks exercise the production terrain/OBB path, independently calculated linked
+checks exercise the production terrain/surface path, independently calculated linked
 prim corners, north-up water/zoom orientation, source-over alpha, HSV interpolation,
 linear sampling, complete old/new concurrent reads, failure/cancellation retention,
 PNG round trips and cache reconstruction/untouched siblings.

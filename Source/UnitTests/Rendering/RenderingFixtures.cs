@@ -50,6 +50,7 @@ namespace UnitTests.Rendering {
 		}
 		public static Prim LinkedPrim(Guid texture) {
 			var prim = (Prim)Activator.CreateInstance(typeof(Prim), nonPublic: true);
+			Set(prim, "Shape", PrimShape.Box);
 			Set(prim, "GroupPosition", new Vector3(100, 120, 30));
 			Set(prim, "Position", new Vector3(8, 2, 4));
 			Set(prim, "RootRotation", new Quaternion(0, 0, (float)Math.Sin(Math.PI / 4), (float)Math.Cos(Math.PI / 4)));

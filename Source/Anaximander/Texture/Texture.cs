@@ -31,8 +31,10 @@ using InWorldz.Data.Assets.Stratus;
 using SkiaSharp;
 
 namespace Anaximander {
-	/// <summary>The decoded information used by the OBB renderer; owns no native image.</summary>
+	/// <summary>Immutable color and visibility summary of a decoded texture.</summary>
 	public sealed class Texture {
+		private const byte OpaqueAlpha = 250; // The first 8-bit alpha at or above 0.98.
+
 		public static readonly string BLANK_TEXTURE_ID = "5748decc-f629-461c-9a36-a35a221fe21f";
 		public static readonly Color BLANK_TEXTURE_COLOR = Color.White;
 
@@ -50,7 +52,14 @@ namespace Anaximander {
 		public static readonly Texture DEFAULT = new Texture();
 
 		public Color AverageColor { get; }
-		public Texture(Color? color = null) { AverageColor = color ?? BLANK_TEXTURE_COLOR; }
+		public double OpaqueShare { get; }
+
+		public Texture(Color? color = null, double? opaqueShare = null) {
+			AverageColor = color ?? BLANK_TEXTURE_COLOR;
+			OpaqueShare = opaqueShare ?? (AverageColor.A >= OpaqueAlpha ? 1d : 0d);
+			if (!double.IsFinite(OpaqueShare) || OpaqueShare < 0 || OpaqueShare > 1)
+				throw new ArgumentOutOfRangeException(nameof(opaqueShare));
+		}
 
 		public static Texture FromAsset(StratusAsset asset) {
 			try {
@@ -63,23 +72,35 @@ namespace Anaximander {
 					throw new InvalidDataException("Unsupported or corrupt texture encoding/type.");
 				using var bitmap = asset.ToImage(); // AssetTools transfers ownership.
 				if (bitmap == null) throw new InvalidDataException("Empty or unsupported image asset.");
-				return new Texture(ComputeAverageColor(bitmap));
+				return FromBitmap(bitmap);
 			}
 			catch (Exception error) when (error is not OutOfMemoryException && error is not OperationCanceledException) {
 				throw new TextureDecodeException(asset.Id, error);
 			}
 		}
 
-		public static Color ComputeAverageColor(SKBitmap bitmap) {
-			long r = 0, g = 0, b = 0;
+		public static Color ComputeAverageColor(SKBitmap bitmap) => FromBitmap(bitmap).AverageColor;
+
+		internal static Texture FromBitmap(SKBitmap bitmap) {
+			long count = (long)bitmap.Width * bitmap.Height;
+			if (count == 0) throw new InvalidDataException("Empty decoded image.");
+
+			long r = 0, g = 0, b = 0, alpha = 0, opaque = 0;
 			for (int y = 0; y < bitmap.Height; ++y)
 				for (int x = 0; x < bitmap.Width; ++x) {
 					var pixel = bitmap.GetPixel(x, y); // Skia returns unpremultiplied RGBA channels.
-					r += pixel.Red; g += pixel.Green; b += pixel.Blue;
+					int a = pixel.Alpha;
+					r += pixel.Red * a;
+					g += pixel.Green * a;
+					b += pixel.Blue * a;
+					alpha += a;
+					if (a >= OpaqueAlpha) ++opaque;
 				}
-			long count = (long)bitmap.Width * bitmap.Height;
-			if (count == 0) throw new InvalidDataException("Empty decoded image.");
-			return Color.FromArgb((int)(r / count), (int)(g / count), (int)(b / count));
+
+			// Average premultiplied channels over the whole image, then restore straight RGB.
+			var color = alpha == 0 ? Color.FromArgb(0, 0, 0, 0)
+				: Color.FromArgb((int)(alpha / count), (int)(r / alpha), (int)(g / alpha), (int)(b / alpha));
+			return new Texture(color, (double)opaque / count);
 		}
 	}
 

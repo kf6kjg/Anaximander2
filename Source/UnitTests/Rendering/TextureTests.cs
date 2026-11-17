@@ -43,15 +43,16 @@ namespace UnitTests.Rendering {
 			bitmap.SetPixel(0, 0, new SKColor(255, 0, 0, 128));
 			bitmap.SetPixel(1, 0, new SKColor(0, 100, 200, 255));
 			var color = Texture.ComputeAverageColor(bitmap);
-			Assert.That(color.ToArgb(), Is.EqualTo(Color.FromArgb(127, 50, 100).ToArgb()));
+			Assert.That(color.ToArgb(), Is.EqualTo(Color.FromArgb(191, 85, 66, 133).ToArgb()));
 		}
 
 		[Test]
 		public async Task OverlappingCallersShareReadAndDecodeDespiteOneCancellation() {
 			var asset = Fixtures.Asset(); var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 			var completion = new TaskCompletionSource<StratusAsset>(TaskCreationOptions.RunContinuationsAsynchronously);
-			int requests = 0;
-			await using var cache = new TextureCache((_, _) => { Interlocked.Increment(ref requests); started.SetResult(); return completion.Task; });
+			int requests = 0, writes = 0;
+			await using var cache = new TextureCache((_, _) => { Interlocked.Increment(ref requests); started.SetResult(); return completion.Task; },
+				persist: _ => Interlocked.Increment(ref writes));
 			using var cancelled = new CancellationTokenSource();
 			var first = cache.GetAsync(asset.Id, cancellationToken: cancelled.Token);
 			await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -62,6 +63,7 @@ namespace UnitTests.Rendering {
 			var textures = await Task.WhenAll(others);
 			Assert.That(textures.All(t => ReferenceEquals(t, textures[0])), Is.True);
 			Assert.That(requests, Is.EqualTo(1));
+			Assert.That(writes, Is.EqualTo(1), "A surviving caller authorizes one shared raw persistence operation.");
 			Assert.That(cache.PendingCount, Is.Zero);
 			Assert.That(cache.CachedCount, Is.EqualTo(1));
 		}

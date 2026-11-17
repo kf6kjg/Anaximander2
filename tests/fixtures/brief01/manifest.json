@@ -1,0 +1,245 @@
+{
+  "files": {
+    "README.md": {
+      "bytes": 8734,
+      "sha256": "bd6b23ce6d05b9ad544d5b7bf10954792c97f9154552d6c7cda0fc6207931e7b"
+    },
+    "expected.json": {
+      "bytes": 82503,
+      "sha256": "299ff20d1d232a89fc20803150e231873066716bb18b03323b26328b3024f9f5"
+    },
+    "extra-params/cylinder.bin": {
+      "bytes": 24,
+      "sha256": "38eae8009718726c9baa6cf8c492300c78d359848431b0c360b76c558db47ab7"
+    },
+    "extra-params/mesh.bin": {
+      "bytes": 24,
+      "sha256": "1420217ff0a5fba0c5fac5a839df8bc26dd826f3e7e1c121ec231e9eb64d8ddd"
+    },
+    "extra-params/oversized-length.bin": {
+      "bytes": 24,
+      "sha256": "0c373569183e27e881ffaae87e1aa78ae697dc2b83effee88be75a611134ac8f"
+    },
+    "extra-params/plane-invert.bin": {
+      "bytes": 24,
+      "sha256": "0c496903bf608f37be1f942d756985ac4e6d1d2db5366c0179eff1ca269eaa0d"
+    },
+    "extra-params/plane-mirror-invert.bin": {
+      "bytes": 24,
+      "sha256": "ead9aa9f6502dfe13cf571969394292e9dc27708c4f2d03c14f81d72eaaf8b99"
+    },
+    "extra-params/plane-mirror.bin": {
+      "bytes": 24,
+      "sha256": "3d9b49057a3f0cecbdce2edc109cc46bc55cf6f93a51464888025c198fafa6ef"
+    },
+    "extra-params/plane.bin": {
+      "bytes": 24,
+      "sha256": "2226a991503f3be6b1fb6c0c5f932d31ccea5be1a759806c5bc7ed17e66ac139"
+    },
+    "extra-params/skipped-record-before-sculpt.bin": {
+      "bytes": 33,
+      "sha256": "895b6a1d017fba2c15183e7d96fb51e173dd38383e1c044c7deaa800adb682f7"
+    },
+    "extra-params/sphere.bin": {
+      "bytes": 24,
+      "sha256": "b419f84f019b11479d14f4b8c8643f547c34f74f63357e4b1c35c70cda875f6d"
+    },
+    "extra-params/torus.bin": {
+      "bytes": 24,
+      "sha256": "d0328c6689fc98bb86a5678acbafe039839b6fa8dfba82461c89ff40f94e9515"
+    },
+    "extra-params/truncated.bin": {
+      "bytes": 23,
+      "sha256": "39ab7df99edebae5bc653efab5ff049c318103342e00b7c927171fe842f07f1c"
+    },
+    "generate.py": {
+      "bytes": 16473,
+      "sha256": "86b8328cdc438fc72a46ef0bd475738faa1de5ac4bb2c4ca9061292db56cf218"
+    },
+    "materials/blend.pb": {
+      "bytes": 27,
+      "sha256": "33dd0bbc943818df9e746b4f5247397edfb16410cd96af0c5bb40ffa04543658"
+    },
+    "materials/mask128.pb": {
+      "bytes": 31,
+      "sha256": "909d0b47cef5c3464105e1f021dc9161d984f41d3f18c93f323385a819218f19"
+    },
+    "materials/omitted-scalars.pb": {
+      "bytes": 24,
+      "sha256": "cdd47170f95843ba96e1a7699eb0c55da5f0f4a018cc8f35e29469c323bd0c37"
+    },
+    "materials/truncated.pb": {
+      "bytes": 30,
+      "sha256": "02ee90d62068002805187b86f2fca1a867760078a864a22fa244baa1700cbfdc"
+    },
+    "meshes/decompression-bomb.llmesh": {
+      "bytes": 2192,
+      "sha256": "504c2f7340f9b67c51c081194647c1de370ab0b3412da40c4833e9cf16b9bcce"
+    },
+    "meshes/high-only.llmesh": {
+      "bytes": 358,
+      "sha256": "c2f10849a058b321c4e56916e5cd2d7a1d4992ee4595c6fadccabac585993921"
+    },
+    "meshes/high-ring-low-solid.llmesh": {
+      "bytes": 587,
+      "sha256": "0bf6cb2e89102e066398f3323b282bd229b195fc209490dc99ceea000822008b"
+    },
+    "meshes/huge-bounds-truncated-position.llmesh": {
+      "bytes": 307,
+      "sha256": "0e88c0c6366cca4f980cb6190c1e531bf0f6969220bcacaa9fa4aab9ad98ccdf"
+    },
+    "meshes/invalid-index.llmesh": {
+      "bytes": 274,
+      "sha256": "61f061c0bd778ece8cf2f218477ddfeb3a6633722cdad8a20587b1f0fea1470a"
+    },
+    "meshes/low-only.llmesh": {
+      "bytes": 251,
+      "sha256": "4079c33705e9cd6c691c8a8e066299397c6efb247d1c03fbd3262a4c52aa0be2"
+    },
+    "meshes/nan-domain.llmesh": {
+      "bytes": 304,
+      "sha256": "a279ded4f037ea9a13913075baccbb1cecdec6fbfce89a4f788b9a8b65675473"
+    },
+    "meshes/negative-offset.llmesh": {
+      "bytes": 358,
+      "sha256": "b006c0ec986d755244021ab0bc08678fb726f9d3fdd750796dd9d9c06368a020"
+    },
+    "meshes/oversized-descriptor.llmesh": {
+      "bytes": 358,
+      "sha256": "93b1729cfdd7566a4a9c7f3af1c90417ac4b8acb30953c67d774448f4d3de61d"
+    },
+    "meshes/truncated-zlib.llmesh": {
+      "bytes": 351,
+      "sha256": "0cb06714cbe2965034f46488b1dcefb93c1cd0aa36526352437ebfdb1d3aa9e2"
+    },
+    "meshes/unrecognized-encoding.llmesh": {
+      "bytes": 26,
+      "sha256": "bdd946743427053ffb809374720500536559ff675d647b3e84a38de8090719d6"
+    },
+    "sculpts/cylinder-16.jp2": {
+      "bytes": 561,
+      "sha256": "933f9897d0bcd4555efb53607b1829288012a41f939f62bf2ae0304041481e9d"
+    },
+    "sculpts/cylinder-16.png": {
+      "bytes": 239,
+      "sha256": "62516917808be1ff55c42f0a274920b1bd124adf93cac5b33fb58083a6465b01"
+    },
+    "sculpts/cylinder-32.jp2": {
+      "bytes": 862,
+      "sha256": "653501451e09050fa7dfc9c15096227bf1857c38f8fe2b6a38c0363987e1ab72"
+    },
+    "sculpts/cylinder-32.png": {
+      "bytes": 584,
+      "sha256": "d9de3bd47a7529bf30a71e5eb8d6482f17ff0e30e393a2fa8278b9591e474bfa"
+    },
+    "sculpts/plane-16.jp2": {
+      "bytes": 396,
+      "sha256": "075d7f2614376ff10b72b1b9230e925e758795e1f27ea1934f2f0de8e91b7ed1"
+    },
+    "sculpts/plane-16.png": {
+      "bytes": 95,
+      "sha256": "8905a2ea11d8c657bd71bf934e25d5ca3651f1cf8fed396d11f0822191b786a8"
+    },
+    "sculpts/plane-32.jp2": {
+      "bytes": 636,
+      "sha256": "29c6c6388db0c77f836cd885b307bc4214a9429172135a5a1f74398db88fed33"
+    },
+    "sculpts/plane-32.png": {
+      "bytes": 266,
+      "sha256": "76648c7ef26502118e99d9c92f6354484597a0cba327b5c748dc0e8e35c1696f"
+    },
+    "sculpts/plane-alpha-zero-16.jp2": {
+      "bytes": 396,
+      "sha256": "f7ff7adc7a3b5175c347d3834f079759ea2f1691627c0dc40739d16614e3904c"
+    },
+    "sculpts/plane-alpha-zero-16.png": {
+      "bytes": 94,
+      "sha256": "a9083f2c91facb481a92e5fc81fd34517e60b0b20c24209cef7d79a4c2768aa0"
+    },
+    "sculpts/sphere-16.jp2": {
+      "bytes": 641,
+      "sha256": "c9bece020cf8858654870b935ee282efe4ed1f8c9c5d36f05ccb940d92c9c205"
+    },
+    "sculpts/sphere-16.png": {
+      "bytes": 459,
+      "sha256": "b458d54fa75d04b0eb3b35713e565d1e61f8199f8cdb4676584f8144ee4c18f4"
+    },
+    "sculpts/sphere-32.jp2": {
+      "bytes": 942,
+      "sha256": "509eb2fda5a66b94c72ea84bbea1ec9470275720d03e0b5007435cb50ed983f0"
+    },
+    "sculpts/sphere-32.png": {
+      "bytes": 1187,
+      "sha256": "d3e497bdf81f1c7efbb63213ffc5910ab4157b5f0f0f06d4cfadb870dd5870cb"
+    },
+    "sculpts/torus-16.jp2": {
+      "bytes": 640,
+      "sha256": "f54f8ad9e6bd2a1dc849228b9947fe68522eb7fd751146c62b772e04c591e81b"
+    },
+    "sculpts/torus-16.png": {
+      "bytes": 491,
+      "sha256": "4163aefb4064dbfadeba3fa1fc9bfa856ac94c4b4af3fa7e4a5788d516139284"
+    },
+    "sculpts/torus-32.jp2": {
+      "bytes": 968,
+      "sha256": "ebc69f910cc184787d4850ee311d84a593ecd0bd29d91d27ce189f530d1b26be"
+    },
+    "sculpts/torus-32.png": {
+      "bytes": 1168,
+      "sha256": "e93cb51ef6d779f7a9cc17fc6a368d792edc486e7f74ca8054d117708c209e32"
+    },
+    "textures/alpha-mask.jp2": {
+      "bytes": 291,
+      "sha256": "a9a84763a373ba84017fd72738fe632d1d2954577108050b4501d8e716aa547a"
+    },
+    "textures/alpha-mask.png": {
+      "bytes": 82,
+      "sha256": "3a23e1b0ea9ceaaf4e8667e5698904ec9ff321b458d520c7bb896cabb89d0bfc"
+    },
+    "textures/alpha-zero-rgb.jp2": {
+      "bytes": 382,
+      "sha256": "1f785a5ad3d9df52f686689587dc4ba65dee5b6dff093f707092ae51de20e05d"
+    },
+    "textures/alpha-zero-rgb.png": {
+      "bytes": 90,
+      "sha256": "20f3cd9dfbffb97708eca7b78d9f7071419458fa14b8b19faa6b9551999a30d9"
+    },
+    "textures/asymmetric-repeat.jp2": {
+      "bytes": 916,
+      "sha256": "3a6f97269462244c21697085cdb38c1f12d348b8e17368644091e763ce86ecb3"
+    },
+    "textures/asymmetric-repeat.png": {
+      "bytes": 238,
+      "sha256": "1288b37c9dbf24c824b66536d01a569048058efc93f1eeda2ed7d301b1687c5f"
+    },
+    "textures/fence-cutout.jp2": {
+      "bytes": 6412,
+      "sha256": "676c4acfe675755096d347a26f97493940fd174c1219b713e128648a417f427e"
+    },
+    "textures/fence-cutout.png": {
+      "bytes": 209,
+      "sha256": "b3435ca3cda58f72e49112e3aa86a514f50a24aa40cdcb478747280eb7d971f0"
+    },
+    "textures/hidden-picture.jp2": {
+      "bytes": 6964,
+      "sha256": "af40f54087fab4851c0f110e7c5084f622d9ef1fc46e0bf19418f368a0860687"
+    },
+    "textures/hidden-picture.png": {
+      "bytes": 268,
+      "sha256": "499fdfab6c901057e480ae2f6432a2b603adc923a747463cc3a3f7f799626ec7"
+    },
+    "textures/solid-gray84.jp2": {
+      "bytes": 295,
+      "sha256": "982e5378b66b9eb855c848d0407e88f4a604dd9c5b28abed70ad8c8ec7a077dd"
+    },
+    "textures/solid-gray84.png": {
+      "bytes": 86,
+      "sha256": "b84a2aba3690d485a080a027952499e4fe60ace38d47c9e6dfd069fb2909a941"
+    }
+  },
+  "generator": "generate.py",
+  "license": "CC0-1.0",
+  "openjpeg": "2.5.4",
+  "pillow": "12.1.1",
+  "zlib": "1.3.1"
+}

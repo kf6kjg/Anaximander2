@@ -36,7 +36,10 @@ namespace DataReader {
         internal const string Query = @"SELECT pr.UUID, pr.SceneGroupID, pr.LinkNumber, pr.Name, pr.ObjectFlags, ps.State,
             pr.PositionX,pr.PositionY,pr.PositionZ,pr.GroupPositionX,pr.GroupPositionY,pr.GroupPositionZ,
             pr.RotationX,pr.RotationY,pr.RotationZ,pr.RotationW,ps.ScaleX,ps.ScaleY,ps.ScaleZ,ps.Texture,
-            root.RotationX AS RootX,root.RotationY AS RootY,root.RotationZ AS RootZ,root.RotationW AS RootW
+            root.RotationX AS RootX,root.RotationY AS RootY,root.RotationZ AS RootZ,root.RotationW AS RootW,
+            ps.PCode,ps.PathCurve,ps.PathBegin,ps.PathEnd,ps.PathScaleX,ps.PathScaleY,ps.PathShearX,ps.PathShearY,
+            ps.PathSkew,ps.PathRadiusOffset,ps.PathRevolutions,ps.PathTaperX,ps.PathTaperY,ps.PathTwist,ps.PathTwistBegin,
+            ps.ProfileCurve,ps.ProfileBegin,ps.ProfileEnd,ps.ProfileHollow,ps.ExtraParams,ps.Materials
             FROM prims pr INNER JOIN primshapes ps USING(UUID)
             LEFT JOIN prims root ON root.UUID=pr.SceneGroupID AND root.RegionUUID=pr.RegionUUID
             WHERE pr.GroupPositionZ < 766 AND LENGTH(ps.Texture) > 0
@@ -71,7 +74,9 @@ namespace DataReader {
                 Position = new Vector3(DBHelpers.Single(reader,"PositionX"),DBHelpers.Single(reader,"PositionY"),DBHelpers.Single(reader,"PositionZ")),
                 Rotation = new Quaternion(DBHelpers.Single(reader,"RotationX"),DBHelpers.Single(reader,"RotationY"),DBHelpers.Single(reader,"RotationZ"),DBHelpers.Single(reader,"RotationW")),
                 Scale = new Vector3(DBHelpers.Single(reader,"ScaleX"),DBHelpers.Single(reader,"ScaleY"),DBHelpers.Single(reader,"ScaleZ")),
-                Texture = reader["Texture"] is byte[] bytes && bytes.Length > 0 ? bytes : throw new InvalidDataException("Missing prim texture entry.")
+                Texture = reader["Texture"] is byte[] bytes && bytes.Length > 0 ? bytes : throw new InvalidDataException("Missing prim texture entry."),
+                Shape = PrimShape.FromRecord(reader),
+                ExtraParams = ReadBlob(reader, "ExtraParams"), Materials = ReadBlob(reader, "Materials")
             };
             if (DBHelpers.Required<int>(reader, "LinkNumber") > 1) {
                 // Root transforms are fetched independently of render filters (e.g. a tiny root).
@@ -80,6 +85,10 @@ namespace DataReader {
             }
             return prim;
         }
+
+        private static byte[] ReadBlob(IDataRecord reader, string name) => reader[name] switch {
+            DBNull => null, byte[] bytes => bytes, _ => throw new InvalidDataException($"Invalid prim {name} blob.")
+        };
 		#region Public Properties and Accessors
 
 		public Guid Id { get; private set; }
@@ -104,6 +113,12 @@ namespace DataReader {
 		public Quaternion? RootRotation { get; private set; } = null;
 
 		public byte[] Texture { get; private set; }
+
+        public PrimShape Shape { get; private set; }
+
+        public byte[] ExtraParams { get; private set; }
+
+        public byte[] Materials { get; private set; }
 
 		#endregion
 

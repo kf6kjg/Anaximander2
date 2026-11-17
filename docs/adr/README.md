@@ -27,7 +27,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0000 | [Record architecture decisions](0000-record-architecture-decisions.md) | Accepted | Process |
 | 0001 | [Separate batch and server cartographer](0001-separate-batch-and-server-cartographer.md) | Accepted | Retrospective; observed by 2017-01-01 |
 | 0002 | [Read core and region databases directly](0002-read-core-and-region-databases-directly.md) | Accepted | Retrospective; 2016-08-18 onward |
-| 0003 | [Render terrain and oriented prim bounds](0003-render-terrain-and-oriented-prim-bounds.md) | Accepted | Retrospective; 2017-01-01 onward |
+| 0003 | [Render terrain and oriented prim bounds](0003-render-terrain-and-oriented-prim-bounds.md) | Superseded in scope by 0026 | Retrospective; 2017-01-01 onward; geometry/selection replaced |
 | 0004 | [Use Chattel for texture access](0004-chattel-texture-access.md) | Accepted | Retrospective; 2017-03-11 |
 | 0005 | [Coordinate tiles and zoom hierarchy](0005-coordinate-tiles-and-zoom-hierarchy.md) | Accepted | Retrospective; 2017-01-07 onward |
 | 0006 | [HTTP rules and change notifications](0006-http-rules-and-change-notifications.md) | Accepted | Retrospective; 2016-08-22 onward |
@@ -48,6 +48,9 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0021 | [Isolated service integration](0021-isolated-service-integration.md) | Accepted | Real WHIP, MySQL and source-isolated published processes tested |
 | 0022 | [Container image and health probes](0022-container-image-and-health-probes.md) | Accepted | Standard GHCR image, lifecycle probes and inherited Compose HEALTHCHECK |
 | 0023 | [Local development and watched containers](0023-local-development-and-watched-containers.md) | Accepted | Host hot reload/restart and watched runtime container/health verified against disposable MySQL |
+| 0024 | [Top-down visibility](0024-top-down-visibility.md) | Accepted | Brief 01; alpha, terrain depth, water and omit-if-uncertain contract; see execution record for verification |
+| 0025 | [Private processed region files](0025-private-processed-region-store.md) | Accepted | Brief 01; bounded sorted files, checksum, private configuration and lifetime lease; see execution record |
+| 0026 | [Coarse parametric surfaces and depth](0026-coarse-prim-meshes-and-depth.md) | Accepted | Brief 01; shape reads, managed profile/path adapter and single renderer; see execution record |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

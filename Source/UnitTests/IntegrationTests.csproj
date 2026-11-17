@@ -21,6 +21,7 @@
     <None Include="../../tests/fixtures/whip/**/*" Link="whip-fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../tests/fixtures/database/**/*" Link="database-fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../tests/fixtures/baseline/**/*" Link="fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../tests/fixtures/brief01/**/*" Link="brief01-fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Import Project="../../eng/HalcyonLibraries.props" />
   <Import Project="../../eng/HalcyonLibraries.targets" />

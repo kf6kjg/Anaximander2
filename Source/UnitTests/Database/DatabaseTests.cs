@@ -217,7 +217,10 @@ namespace UnitTests.Database {
             await Execute(_local,@"INSERT INTO prims(UUID,SceneGroupID,RegionUUID,Name,LinkNumber,ObjectFlags,PositionX,PositionY,PositionZ,
                 GroupPositionX,GroupPositionY,GroupPositionZ,RotationX,RotationY,RotationZ,RotationW)
                 VALUES(@id,@group,@region,'synthetic',@link,@flags,@x,@y,@z,100,120,@altitude,0,0,@rz,@rw);
-                INSERT INTO primshapes(UUID,ScaleX,ScaleY,ScaleZ,PCode,State,Texture) VALUES(@id,@scale,@scale,@scale,@pcode,0,@texture)",
+                INSERT INTO primshapes(UUID,ScaleX,ScaleY,ScaleZ,PCode,State,Texture,
+                PathCurve,PathBegin,PathEnd,PathScaleX,PathScaleY,PathShearX,PathShearY,PathSkew,PathRadiusOffset,
+                PathRevolutions,PathTaperX,PathTaperY,PathTwist,PathTwistBegin,ProfileCurve,ProfileBegin,ProfileEnd,ProfileHollow)
+                VALUES(@id,@scale,@scale,@scale,@pcode,0,@texture,16,0,0,100,100,0,0,0,0,0,0,0,0,0,1,0,0,0)",
                 ("id",id.ToString()),("group",group.ToString()),("region",_localId.ToString()),("link",link),("flags",flags),
                 ("x",child?8:0),("y",child?2:0),("z",child?4:0),("altitude",altitude),("scale",scale),("pcode",pcode),
                 ("rz",Math.Sin(child?Math.PI/8:Math.PI/4)),("rw",Math.Cos(child?Math.PI/8:Math.PI/4)),
@@ -257,7 +260,9 @@ namespace UnitTests.Database {
             var renderer=new OBBRenderer(_config,cache);
             using var bitmap=new DirectBitmap(256,256);
             await renderer.RenderTileFromAsync(region,bitmap);
-            Assert.That(bitmap.Bitmap.GetPixel(98,128),Is.EqualTo(new SkiaSharp.SKColor(63,127,191)));
+            using var terrainOnly=new DirectBitmap(256,256);
+            await renderer.RenderAsync(await region.GetTerrainAsync(),region.Location.Value,Array.Empty<Prim>(),terrainOnly);
+            Assert.That(bitmap.Bitmap.GetPixel(98,128),Is.EqualTo(terrainOnly.Bitmap.GetPixel(98,128)), "Unknown texture visibility cannot authorize an opaque prim.");
             var writer=new TileImageWriter(_config); writer.WriteTile(1000,1000,1,_localId,bitmap.Bitmap);
             string output=Path.Combine(_output.FullName,"map-1-1000-1000-objects.png"); byte[] previous=File.ReadAllBytes(output);
             await Execute(_local,"UPDATE terrain SET Heightfield=@bad",("bad",new byte[] {1,2,3}));

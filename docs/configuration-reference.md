@@ -24,7 +24,6 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Folders | MapTilePath | string | `"./maptiles"` |
 | MapTileInfo | PixelScale | int | `256` |
 | MapTileInfo | ImageFormat | string | `"JPEG"` |
-| MapTileInfo | RenderTechnique | string | `"obbrenderer"` |
 | MapTileInfo | TileNameFormat | string | `"map-{Z}-{X}-{Y}-objects"` |
 | MapTileInfo | OceanTileName | string | `"ocean"` |
 | MapTileInfo | OceanColorRed | int | `0` |

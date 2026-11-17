@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Threading;
+using DataReader;
+using LibreMetaverse;
+using Anaximander.Geometry.PrimMesher;
+using Profile = Anaximander.Geometry.PrimMesher.Profile;
+using Path = Anaximander.Geometry.PrimMesher.Path;
+
+namespace Anaximander.Geometry {
+    /// <summary>Bounded coarse extrusion using the pinned BSD PrimMesher profile/path generators.</summary>
+    public sealed class ParametricMesher {
+        public const int MaximumVertices = 24576;
+        public const int MaximumTriangles = MaximumVertices / 3;
+        public const int MaximumCachedShapes = 256;
+        private const int MaximumNodes = 128;
+        private const int MaximumProfileVertices = 64;
+        private const int CircularSteps = 12;
+        private static readonly object CacheLock = new();
+        private static readonly Dictionary<PrimShape, LinkedListNode<(PrimShape Shape, GeometryMesh Mesh)>> Cache = new();
+        private static readonly LinkedList<(PrimShape Shape, GeometryMesh Mesh)> Lru = new();
+
+        public GeometryMesh GetMesh(PrimShape shape, CancellationToken cancellationToken) {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (shape == null || !Supported(shape)) return null;
+            // Serialize bounded synchronous generation as well as cache access. A process
+            // therefore cannot fan out an unbounded number of duplicate shape generators.
+            lock (CacheLock) {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Cache.TryGetValue(shape, out var hit)) {
+                    Lru.Remove(hit); Lru.AddFirst(hit);
+                    return hit.Value.Mesh;
+                }
+                GeometryMesh mesh = Generate(shape, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (mesh == null) return null;
+                var node = Lru.AddFirst((shape, mesh));
+                Cache.Add(shape, node);
+                if (Cache.Count > MaximumCachedShapes) {
+                    Cache.Remove(Lru.Last.Value.Shape); Lru.RemoveLast();
+                }
+                return mesh;
+            }
+        }
+
+        private static bool Supported(PrimShape s) {
+            int profile = s.ProfileCurve & 15, hole = s.ProfileCurve & 240;
+            if (s.PCode != 9 || s.PathCurve is not (16 or 32)) return false;
+            if (profile is not (0 or 1 or 2 or 5) || hole is not (0 or 16 or 32 or 48)) return false;
+            if (profile == 5 && s.PathCurve != 32) return false;
+            // Reject values outside viewer construction domains before library clamping,
+            // and keep a positive cut span so no synchronous path loop can stall.
+            if (s.PathBegin + s.PathEnd > 49000 || s.ProfileBegin + s.ProfileEnd > 49000 || s.ProfileHollow > 47500) return false;
+            if (s.PathScaleX > 200 || s.PathScaleY > 200 || s.PathRevolutions > 200) return false;
+            if (Math.Abs((int)s.PathTaperX) > 100 || Math.Abs((int)s.PathTaperY) > 100 ||
+                Math.Abs((int)s.PathTwist) > 100 || Math.Abs((int)s.PathTwistBegin) > 100 ||
+                Math.Abs((int)s.PathSkew) > 95 || Math.Abs((int)s.PathRadiusOffset) > 100) return false;
+            if (Math.Abs((int)unchecked((sbyte)s.PathShearX)) > 50 || Math.Abs((int)unchecked((sbyte)s.PathShearY)) > 50) return false;
+            return true;
+        }
+
+        private static GeometryMesh Generate(PrimShape s, CancellationToken token) {
+            int kind = s.ProfileCurve & 15;
+            int sides = kind switch { 0 or 5 => CircularSteps, 1 => 4, 2 => 3, _ => throw new InvalidOperationException() };
+            int hollowSides = (s.ProfileCurve & 240) switch { 0 => sides, 16 => CircularSteps, 32 => 4, 48 => 3, _ => throw new InvalidOperationException() };
+            bool circular = s.PathCurve == 32, sphere = kind == 5;
+            float begin = s.ProfileBegin * 0.00002f, end = 1 - s.ProfileEnd * 0.00002f;
+            if (sphere) { begin = 0.5f + 0.5f * begin; end = 0.5f + 0.5f * end; }
+            float hollow = s.ProfileHollow * 0.00002f;
+            // Viewer genNGon uses radius .707107 for squares and .5 for circles
+            // and triangles. Holes are scaled against their own contour radius;
+            // triangular outer profiles additionally halve the requested hollow.
+            if (hollowSides == 4 && sides != 4) hollow = Math.Min(hollow, 0.7f);
+            float outerRadius = sides == 4 ? 0.707107f : 0.5f;
+            float innerRadius = hollowSides == 4 ? 0.707107f : 0.5f;
+            hollow *= innerRadius / outerRadius * (sides == 3 ? 0.5f : 1);
+            var profile = new Profile(sides, begin, end, hollow, hollowSides, true, true);
+            if (!string.IsNullOrEmpty(profile.errorMessage) || profile.coords.Count is < 3 or > MaximumProfileVertices ||
+                profile.us.Count != profile.coords.Count || profile.faceUVs.Count != profile.coords.Count || profile.faces.Count > 128) return null;
+            float rotation = circular ? sides switch { 3 => MathF.PI, 4 => MathF.PI / 4, _ => MathF.PI } : sides == 4 ? 1.25f * MathF.PI : 0;
+            if (rotation != 0) { profile.AddRot(new Quat(new Coord(0, 0, 1), rotation)); profile.MakeFaceUVs(); }
+            if (!ValidCaps(profile)) return null;
+            token.ThrowIfCancellationRequested();
+            float twistFactor = circular ? MathF.Tau : MathF.PI;
+            var path = new Path {
+                pathCutBegin = s.PathBegin * 0.00002f, pathCutEnd = 1 - s.PathEnd * 0.00002f,
+                holeSizeX = (200 - s.PathScaleX) * 0.01f, holeSizeY = (200 - s.PathScaleY) * 0.01f,
+                topShearX = unchecked((sbyte)s.PathShearX) * 0.01f, topShearY = unchecked((sbyte)s.PathShearY) * 0.01f,
+                taperX = circular ? s.PathTaperX * 0.01f : (s.PathScaleX - 100) * 0.01f,
+                taperY = circular ? s.PathTaperY * 0.01f : (s.PathScaleY - 100) * 0.01f,
+                twistBegin = s.PathTwistBegin * 0.01f * twistFactor, twistEnd = s.PathTwist * 0.01f * twistFactor,
+                skew = s.PathSkew * 0.01f, radius = s.PathRadiusOffset * 0.01f,
+                revolutions = 1 + s.PathRevolutions * 0.015f, stepsPerRevolution = CircularSteps
+            };
+            // Path consumes radians. PrimMesh's facade passes degree integers to it;
+            // using Path directly also permits a small explicit, bounded subdivision.
+            int steps = Math.Max(1, (int)MathF.Ceiling(Math.Abs(path.twistEnd - path.twistBegin) * 4));
+            path.Create(circular ? PathType.Circular : PathType.Linear, steps);
+            token.ThrowIfCancellationRequested();
+            if (path.pathNodes.Count is < 2 or > MaximumNodes) return null;
+            // Viewer path openness controls TE numbering. Revolutions and a constant
+            // twist alone do not add cap slots; zero-radius spheres also ignore radius offset.
+            bool caps = !circular || s.PathBegin != 0 || s.PathEnd != 0 || s.PathTaperX != 0 || s.PathTaperY != 0 ||
+                s.PathSkew != 0 || s.PathTwist != s.PathTwistBegin || Math.Abs(0.5f*(1-path.holeSizeY)*path.radius) > 0.001f;
+            var vertices = ImmutableArray.CreateBuilder<MeshVertex>();
+            var triangles = ImmutableArray.CreateBuilder<MeshTriangle>();
+            var layers = new Vector3[path.pathNodes.Count][];
+            for (int layer = 0; layer < layers.Length; layer++) {
+                token.ThrowIfCancellationRequested();
+                var node = path.pathNodes[layer];
+                layers[layer] = new Vector3[profile.coords.Count];
+                for (int i = 0; i < profile.coords.Count; i++) {
+                    var p = profile.coords[i]; p.X *= node.xScale; p.Y *= node.yScale; p *= node.rotation;
+                    layers[layer][i] = new Vector3(p.X + node.position.X, p.Y + node.position.Y, p.Z + node.position.Z);
+                }
+            }
+            bool hasHollow = hollow > 0;
+            // A full solid half-circle becomes a closed sphere profile in the
+            // viewer. Its remapped .5..1 profile range does not add cut faces.
+            bool cut = s.ProfileBegin != 0 || s.ProfileEnd != 0 || sphere && hasHollow;
+            int outerFaces = sides < 5 ? (int)MathF.Ceiling(end*sides-0.00001f) - (int)MathF.Floor(begin*sides+0.00001f) : 1;
+            int outerFirst = caps ? 1 : 0;
+            int hollowFace = outerFirst + outerFaces;
+            int bottomFace = hollowFace + (hasHollow ? 1 : 0);
+            int cutFirst = bottomFace + (caps ? 1 : 0);
+            if (caps) {
+                foreach (var face in profile.faces) {
+                    token.ThrowIfCancellationRequested();
+                    if (!AddCap(0, face.v1, face.v3, face.v2, bottomFace, false) ||
+                        !AddCap(layers.Length-1, face.v1, face.v2, face.v3, 0, !circular)) return null;
+                }
+            }
+            int first = !hasHollow && sides > 4 && !cut ? 1 : 0;
+            for (int layer = 1; layer < layers.Length; layer++) {
+                token.ThrowIfCancellationRequested();
+                for (int i = first; i < profile.coords.Count; i++) {
+                    int next = i == profile.coords.Count-1 ? first : i+1;
+                    // Full hollow profiles contain two separate closed boundary loops.
+                    // Their seam must never be stitched into a wall across the hole.
+                    if (hasHollow && !cut && (i == profile.numOuterVerts-1 || next == first)) continue;
+                    bool cutEdge = cut && (hasHollow ? i == profile.coords.Count-1 || i == profile.numOuterVerts-1 : i == 0 || next == 0);
+                    int outerIndex = i - (!hasHollow && (cut || sides>4) ? 1 : 0);
+                    int face = cutEdge ? cutFirst + (hasHollow ? (next == first ? 0 : 1) : (i == 0 ? 0 : 1)) :
+                        hasHollow && i >= profile.numOuterVerts ? hollowFace :
+                        outerFirst + (sides < 5 ? outerIndex : 0);
+                    float u1 = profile.us[i], u2 = profile.us[next];
+                    if (cutEdge) { u1=0; u2=1; }
+                    else if (sides < 5 && i < profile.numOuterVerts) {
+                        u1 *= sides; u2 *= sides; float whole = MathF.Floor(u1); u1-=whole; u2-=whole;
+                    }
+                    if (sphere && !cutEdge) { u1 = u1*2-1; u2 = u2*2-1; if (i >= profile.numOuterVerts) { u1-=hollow;u2-=hollow; } }
+                    float v1 = path.pathNodes[layer].percentOfPath, v0 = path.pathNodes[layer-1].percentOfPath;
+                    if (!Add(layers[layer][i], layers[layer-1][i], layers[layer][next], new Vector2(u1,v1), new Vector2(u1,v0), new Vector2(u2,v1), face) ||
+                        !Add(layers[layer][next], layers[layer-1][i], layers[layer-1][next], new Vector2(u2,v1), new Vector2(u1,v0), new Vector2(u2,v0), face)) return null;
+                }
+            }
+            return triangles.Count == 0 ? null : new GeometryMesh(vertices.ToImmutable(), triangles.ToImmutable());
+
+            bool AddCap(int layer, int a, int b, int c, int face, bool flip) {
+                if ((uint)a >= profile.coords.Count || (uint)b >= profile.coords.Count || (uint)c >= profile.coords.Count) return false;
+                Vector2 Uv(int i) {
+                    var uv = profile.faceUVs[i];
+                    if (flip) uv.Flip();
+                    return new Vector2(uv.U, 1-uv.V);
+                }
+                return Add(layers[layer][a], layers[layer][b], layers[layer][c], Uv(a), Uv(b), Uv(c), face);
+            }
+            bool Add(Vector3 a, Vector3 b, Vector3 c, Vector2 ua, Vector2 ub, Vector2 uc, int face) {
+                if (!Finite(a) || !Finite(b) || !Finite(c) || !Finite(ua) || !Finite(ub) || !Finite(uc) || face is < 0 or > 31) return false;
+                Vector3 normal = Vector3.Cross(b-a,c-a);
+                float length = normal.Length();
+                if (!float.IsFinite(length)) return false;
+                float edgeScale = Math.Max(Vector3.Dot(b-a,b-a),Math.Max(Vector3.Dot(c-a,c-a),Vector3.Dot(c-b,c-b)));
+                // Trig/quaternion roundoff leaves tiny slivers at coincident poles
+                // and seams. Omit triangles whose aspect ratio is below float
+                // coordinate precision instead of assigning them visible TE faces.
+                if (length <= Math.Max(0.00000001f,0.000001f*edgeScale)) return true;
+                if (triangles.Count >= MaximumTriangles || vertices.Count > MaximumVertices-3) return false;
+                normal /= length;
+                int offset = vertices.Count;
+                vertices.Add(new MeshVertex(a,normal,ua)); vertices.Add(new MeshVertex(b,normal,ub)); vertices.Add(new MeshVertex(c,normal,uc));
+                triangles.Add(new MeshTriangle(offset,offset+1,offset+2,face));
+                return true;
+            }
+        }
+        private static bool Finite(Vector3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z) && Math.Abs(p.X)<=4 && Math.Abs(p.Y)<=4 && Math.Abs(p.Z)<=4;
+        private static bool Finite(Vector2 p) => float.IsFinite(p.X) && float.IsFinite(p.Y);
+
+        private static bool ValidCaps(Profile profile) {
+            // The profile polygon follows the outside CCW and the hollow CW,
+            // with radial joins at the endpoints. Its shoelace area independently
+            // bounds the cap triangulation. Signed area alone hides overlaps.
+            double expected=0, signed=0, absolute=0;
+            for (int i=0;i<profile.coords.Count;i++) {
+                var a=profile.coords[i];var b=profile.coords[(i+1)%profile.coords.Count];
+                expected+=(double)a.X*b.Y-(double)a.Y*b.X;
+            }
+            if (!double.IsFinite(expected) || expected<=0) return false;
+            foreach (var f in profile.faces) {
+                if ((uint)f.v1>=profile.coords.Count || (uint)f.v2>=profile.coords.Count || (uint)f.v3>=profile.coords.Count) return false;
+                var a=profile.coords[f.v1];var b=profile.coords[f.v2];var c=profile.coords[f.v3];
+                double area=((double)b.X-a.X)*((double)c.Y-a.Y)-((double)b.Y-a.Y)*((double)c.X-a.X);
+                if (!double.IsFinite(area) || area<0) return false;
+                signed+=area;absolute+=Math.Abs(area);
+            }
+            double tolerance=expected*0.000001+0.0000000001;
+            return Math.Abs(signed-expected)<=tolerance && Math.Abs(absolute-expected)<=tolerance;
+        }
+    }
+}

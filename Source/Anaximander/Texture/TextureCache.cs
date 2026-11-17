@@ -9,11 +9,12 @@ using InWorldz.Data.Assets.Stratus;
 
 namespace Anaximander {
 	/// <summary>Bounded LRU of immutable decoded colors, with one read/decode per in-flight ID.</summary>
-	public sealed class TextureCache : IAsyncDisposable {
+	public sealed partial class TextureCache : IAsyncDisposable {
 		private readonly object _gate = new object();
 		private readonly Dictionary<Guid, (Texture Texture, LinkedListNode<Guid> Node)> _colors = new();
 		private readonly LinkedList<Guid> _lru = new();
 		private readonly Dictionary<Guid, Task<Texture>> _pending = new();
+		private readonly Dictionary<Guid, List<CancellationToken>> _waiters = new();
 		private readonly CancellationTokenSource _stop = new();
 		private readonly SemaphoreSlim _decoders;
 		private readonly Func<Guid, CancellationToken, Task<StratusAsset>> _read;
@@ -48,28 +49,48 @@ namespace Anaximander {
 
 		public async Task<Texture> GetAsync(Guid id, Color? fallback = null, CancellationToken cancellationToken = default) {
 			cancellationToken.ThrowIfCancellationRequested();
+			var scope = _regionScope.Value;
+			if (scope != null && scope.TryGet(id, out var processed)) {
+				lock (_gate) {
+					ObjectDisposedException.ThrowIf(_disposal != null, this);
+					Remember(id, processed);
+				}
+				return processed;
+			}
 			Task<Texture> operation;
+			List<CancellationToken> waiters;
 			lock (_gate) {
 				ObjectDisposedException.ThrowIf(_disposal != null, this);
 				if (id == Guid.Empty) return new Texture(fallback);
 				if (_colors.TryGetValue(id, out var cached)) {
 					_lru.Remove(cached.Node); _lru.AddFirst(cached.Node);
+					scope?.Use(id, cached.Texture);
 					return cached.Texture;
 				}
 				if (!_pending.TryGetValue(id, out operation)) {
 					// Start outside the caller's thread, including connector entry/local I/O.
-					operation = Task.Run(() => LoadAsync(id));
+					waiters = new List<CancellationToken>();
+					using (ExecutionContext.SuppressFlow()) operation = Task.Run(() => LoadAsync(id, waiters));
 					_pending.Add(id, operation);
+					_waiters.Add(id, waiters);
 					_ = operation.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
 						TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
 						TaskScheduler.Default);
 				}
+				else waiters = _waiters[id];
+				waiters.Add(cancellationToken);
 			}
 			// Caller cancellation never cancels another waiter's shared read.
-			return await operation.WaitAsync(cancellationToken).ConfigureAwait(false) ?? new Texture(fallback);
+			try {
+				var result = await operation.WaitAsync(cancellationToken).ConfigureAwait(false);
+				cancellationToken.ThrowIfCancellationRequested();
+				if (result != null) scope?.Use(id, result);
+				return result ?? new Texture(fallback);
+			}
+			finally { lock (_gate) waiters.Remove(cancellationToken); }
 		}
 
-		private async Task<Texture> LoadAsync(Guid id) {
+		private async Task<Texture> LoadAsync(Guid id, List<CancellationToken> waiters) {
 			using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
 			deadline.CancelAfter(_readTimeout);
 			var ct = deadline.Token;
@@ -86,23 +107,32 @@ namespace Anaximander {
 					ct.ThrowIfCancellationRequested();
 					texture = Texture.FromAsset(asset);
 					ct.ThrowIfCancellationRequested();
-					_persist?.Invoke(asset);
+					// Only a live caller may authorize raw persistence. A late read with
+					// every waiter cancelled may still seed memory, never local storage.
+					lock (_gate) {
+						ct.ThrowIfCancellationRequested();
+						if (waiters.Any(waiter => !waiter.IsCancellationRequested)) _persist?.Invoke(asset);
+					}
 				}
 				finally { _decoders.Release(); }
 				lock (_gate) {
 					ct.ThrowIfCancellationRequested();
-					var node = _lru.AddFirst(id);
-					_colors.Add(id, (texture, node));
-					if (_colors.Count > _capacity) {
-						_colors.Remove(_lru.Last.Value); _lru.RemoveLast();
-					}
+					Remember(id, texture);
 				}
 				return texture;
 			}
 			catch (OperationCanceledException error) when (!_stop.IsCancellationRequested) {
 				throw new TimeoutException($"Texture {id} exceeded its {_readTimeout} read/decode deadline.", error);
 			}
-			finally { lock (_gate) _pending.Remove(id); }
+			finally { lock (_gate) { _pending.Remove(id); _waiters.Remove(id); } }
+		}
+
+		// Called under _gate, also when a region file supplies an existing result.
+		private void Remember(Guid id, Texture texture) {
+			if (_colors.TryGetValue(id, out var existing)) { _lru.Remove(existing.Node); _colors.Remove(id); }
+			var node = _lru.AddFirst(id);
+			_colors.Add(id, (texture, node));
+			if (_colors.Count > _capacity) { _colors.Remove(_lru.Last.Value); _lru.RemoveLast(); }
 		}
 
 		public ValueTask DisposeAsync() {

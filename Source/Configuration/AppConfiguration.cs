@@ -39,12 +39,12 @@ public sealed class ServerOptions {
 
 public sealed class FoldersOptions {
     public string MapTilePath { get; set; } = "./maptiles";
+    public string ProcessedDataPath { get; set; } = "";
 }
 
 public sealed class MapTileInfoOptions {
     public int PixelScale { get; set; } = 256;
     public string ImageFormat { get; set; } = "JPEG";
-    public string RenderTechnique { get; set; } = "obbrenderer";
     public string TileNameFormat { get; set; } = "map-{Z}-{X}-{Y}-objects";
     public string OceanTileName { get; set; } = "ocean";
     public int OceanColorRed { get; set; } = 0;

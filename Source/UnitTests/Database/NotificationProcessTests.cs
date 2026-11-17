@@ -24,7 +24,7 @@ public partial class DatabaseTests {
         _config.MapTileInfo.PixelScale = 32; _config.TileZooming.HighestZoomLevel = 3;
         _config.DefaultTiles.OfflineRegion = "color";
         _config.Server.ListenAddress = "127.0.0.1"; _config.Server.Port = 0; _config.Server.APIKeys = "never-print-fixture-key";
-        var asset = Rendering.Fixtures.Asset(Guid.Parse("88888888-8888-8888-8888-888888888888"));
+        var asset = WhipAsset(Guid.Parse("88888888-8888-8888-8888-888888888888"));
         await whip.Put(asset);
         string toml = Path.Combine(_output.FullName, "server.toml");
         File.WriteAllText(toml, TomlSerializer.Serialize(_config));

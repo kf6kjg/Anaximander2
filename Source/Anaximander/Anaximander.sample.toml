@@ -28,13 +28,14 @@ MaxRequestBodyBytes = 16384
 # Output directories are created intentionally. Do not share output with another running batch.
 [Folders]
 MapTilePath = "./maptiles"
+# Optional private derived-data cache. Keep separate from tiles and raw asset storage.
+ProcessedDataPath = ""
 
-# OBBRenderer only. PixelScale must be even, 2..4096; ImageFormat is JPEG or PNG.
+# PixelScale must be even, 2..4096; ImageFormat is JPEG or PNG.
 # Filename literals are supported; include exactly one each of {Z}, {X}, {Y}.
 [MapTileInfo]
 PixelScale = 256
 ImageFormat = "JPEG"
-RenderTechnique = "obbrenderer"
 TileNameFormat = "map-{Z}-{X}-{Y}-objects"
 OceanTileName = "ocean"
 OceanColorRed = 0

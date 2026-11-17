@@ -23,4 +23,7 @@
   </ItemGroup>
   <ItemGroup><ProjectReference Include="../Configuration/Configuration.csproj" /></ItemGroup>
   <ItemGroup><None Update="Anaximander.sample.toml;log4net.config" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup>
+    <None Include="../../third-party/PrimMesher/*" Link="third-party-notices/PrimMesher/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

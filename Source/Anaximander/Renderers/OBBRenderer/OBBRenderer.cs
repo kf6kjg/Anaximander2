@@ -33,6 +33,7 @@ using System.Linq;
 using DataReader;
 using Anaximander.Configuration;
 using LibreMetaverse;
+using Anaximander.Geometry;
 
 namespace Anaximander {
 	public class OBBRenderer : IRegionRenderer {
@@ -42,13 +43,16 @@ namespace Anaximander {
 		private readonly Color _beachColor;
 		private readonly Color[,] _waterOverlay;
 
-		public struct DrawStruct {
-			public float SortOrder;
-			public Color Color;
-			public Point[] Vertices;
-		}
+		private static readonly Guid BlankTextureId = new(Texture.BLANK_TEXTURE_ID);
+		private static readonly HashSet<Guid> InvisibleTextureIds = new() {
+			new("e97cf410-8e61-7005-ec06-629eba4cd1fb"), // Legacy viewer invisiprim.
+			new("38b86f85-2575-52a9-a531-23108d8da837"), // Legacy viewer invisiprim.
+			new("3a367d1c-bef1-6d43-7595-e88c1e3aadb3"), // Viewer invisible / Halcyon default alpha layer.
+			new("8dcd4a48-2d37-4909-9f78-f7a9eb4ef903"), // Halcyon default transparent texture.
+		};
 
 		private readonly TextureCache _textures;
+		private readonly ParametricMesher _mesher = new();
 
 		public OBBRenderer(AppConfiguration config, TextureCache textures) {
 			_textures = textures;
@@ -257,236 +261,118 @@ namespace Anaximander {
 
 		}
 
-		private async Task<DirectBitmap> DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken) {
-			var scale_factor = mapbmp.Height / 256f;
+		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken) {
+			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
 
-			var drawdata_for_sorting = new List<DrawStruct>();
-
-			// Skip prim Z at or above 256m above the minimum terrain height in the region.
-			// Will still cause discrepencies when the terrain changes height drastically between regions and the prim is in the high "iffy" area. See Issue #23 on GitHub.
-			var maxPrimHeight = terrain.TerrainHeightMin + 256.0;
-
-			// Get all the faces for valid prims and prep them for drawing.
+			// Issue #23: keep the existing altitude filter for locally owned prim centers.
+			double maxPrimHeight = terrain.TerrainHeightMin + 256.0;
 			foreach (var prim in prims) {
 				cancellationToken.ThrowIfCancellationRequested();
-				DrawStruct drawdata;
-
-				var vertices = new Vector3[8];
-
-				var pos_nullable = prim.ComputeWorldPosition();
-				var rot_nullable = prim.ComputeWorldRotation();
-				if (pos_nullable == null || rot_nullable == null) {
-					return null;
+				if (prim.Rotation is not Quaternion localRotation || !IsUsable(localRotation)
+					|| prim.RootRotation is Quaternion rootRotation && !IsUsable(rootRotation)) continue;
+				if (prim.GroupPosition is not Vector3 pos || !IsFinite(pos)
+					|| !IsFinite(prim.Scale) || prim.Scale.X <= 0 || prim.Scale.Y <= 0 || prim.Scale.Z <= 0)
+					continue;
+				var rot = Normalize(localRotation);
+				if (prim.RootRotation is Quaternion root) {
+					if (prim.Position is not Vector3 offset || !IsFinite(offset)) continue;
+					root = Normalize(root);
+					pos += offset * root;
+					rot = Normalize(root * rot);
 				}
+				if (!IsFinite(pos)) continue;
+				if (pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight)
+					continue;
 
-				var pos = (Vector3)pos_nullable;
-				var rot = (Quaternion)rot_nullable;
+				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape) || assetShape.HasValue) continue;
+				var mesh = _mesher.GetMesh(prim.Shape, cancellationToken);
+				if (mesh == null) continue;
+				var vertices = mesh.Vertices.Select(vertex => {
+					var p = vertex.Position;
+					return new Vector3(p.X * prim.Scale.X, p.Y * prim.Scale.Y, p.Z * prim.Scale.Z) * rot + pos;
+				}).ToArray();
+				if (Array.Exists(vertices, vertex => !IsFinite(vertex))) continue;
+				float minX = vertices.Min(v => v.X), maxX = vertices.Max(v => v.X);
+				float minY = vertices.Min(v => v.Y), maxY = vertices.Max(v => v.Y);
+				if (minX >= 256 || maxX <= 0 || minY >= 256 || maxY <= 0) continue;
+				if (!HasValidTextureEntry(prim.Texture)) continue;
 
-				if (
-					// skip prim in non-finite position
-					float.IsNaN(pos.X) || float.IsNaN(pos.Y) ||
-					float.IsInfinity(pos.X) || float.IsInfinity(pos.Y) ||
-					// Ship prims that are out-of-bounds.
-					(pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight)
-				) {
-					return null;
-				}
-
-				vertices = ComputeVertices(pos, rot, prim.Scale);
-
-				/* * * * * * * * * * * * * * * * * * */
-				// ISSUE #22 Megaprim blockage solver
-				/* * * * * * * * * * * * * * * * * * */ {
-					var minVec = new Vector2(vertices[0].X, vertices[0].Y);
-					var maxVec = new Vector2(vertices[0].X, vertices[0].Y);
-					for (var index = 1; index < 8; ++index) {
-						var curVec = vertices[index];
-						if (curVec.X < minVec.X) {
-							minVec = new Vector2(curVec.X, minVec.Y);
-						}
-						if (curVec.Y < minVec.Y) {
-							minVec = new Vector2(minVec.X, curVec.Y);
-						}
-						if (curVec.X > maxVec.X) {
-							maxVec = new Vector2(curVec.X, maxVec.Y);
-						}
-						if (curVec.Y > maxVec.Y) {
-							maxVec = new Vector2(maxVec.X, curVec.Y);
-						}
-					}
-
-					if (
-						maxVec.X - minVec.X >= 200 /* Number chosen from hipshot based on map observations. */
-						&& maxVec.Y - minVec.Y >= 200
-					) {
-						// Skip oversized area covers.
-						continue;
-					}
-				}
-
-				/* * * * * * * * * * * * * * * * * * */
-				// SORT HEIGHT CALC
-				/* * * * * * * * * * * * * * * * * * */
-				drawdata.SortOrder =
-					Math.Max(vertices[0].Z,
-						Math.Max(vertices[1].Z,
-							Math.Max(vertices[2].Z,
-								Math.Max(vertices[3].Z,
-									Math.Max(vertices[4].Z,
-										Math.Max(vertices[5].Z,
-											Math.Max(vertices[6].Z,
-												vertices[7].Z
-											)
-										)
-									)
-								)
-							)
-						)
-					)
-				;
-
-				/* * * * * * * * * * * * * * * * * * */
-				// OBB DRAWING PREPARATION PASS
-				/* * * * * * * * * * * * * * * * * * */
-
-				// Compute face 0 of OBB and add if facing up.
-				if (MathUtilities.ZOfCrossDiff(ref vertices[0], ref vertices[1], ref vertices[3]) > 0) {
-					drawdata.Color = await GetFaceColorAsync(prim, 0, cancellationToken).ConfigureAwait(false);
-
-					drawdata.Vertices = new Point[4];
-					drawdata.Vertices[0].X = (int)(vertices[0].X * scale_factor);
-					drawdata.Vertices[0].Y = mapbmp.Height - (int)(vertices[0].Y * scale_factor);
-
-					drawdata.Vertices[1].X = (int)(vertices[1].X * scale_factor);
-					drawdata.Vertices[1].Y = mapbmp.Height - (int)(vertices[1].Y * scale_factor);
-
-					drawdata.Vertices[2].X = (int)(vertices[2].X * scale_factor);
-					drawdata.Vertices[2].Y = mapbmp.Height - (int)(vertices[2].Y * scale_factor);
-
-					drawdata.Vertices[3].X = (int)(vertices[3].X * scale_factor);
-					drawdata.Vertices[3].Y = mapbmp.Height - (int)(vertices[3].Y * scale_factor);
-
-					drawdata_for_sorting.Add(drawdata);
-				}
-
-				// Compute face 1 of OBB and add if facing up.
-				if (MathUtilities.ZOfCrossDiff(ref vertices[4], ref vertices[5], ref vertices[0]) > 0) {
-
-					drawdata.Color = await GetFaceColorAsync(prim, 1, cancellationToken).ConfigureAwait(false);
-
-					drawdata.Vertices = new Point[4];
-					drawdata.Vertices[0].X = (int)(vertices[4].X * scale_factor);
-					drawdata.Vertices[0].Y = mapbmp.Height - (int)(vertices[4].Y * scale_factor);
-
-					drawdata.Vertices[1].X = (int)(vertices[5].X * scale_factor);
-					drawdata.Vertices[1].Y = mapbmp.Height - (int)(vertices[5].Y * scale_factor);
-
-					drawdata.Vertices[2].X = (int)(vertices[1].X * scale_factor);
-					drawdata.Vertices[2].Y = mapbmp.Height - (int)(vertices[1].Y * scale_factor);
-
-					drawdata.Vertices[3].X = (int)(vertices[0].X * scale_factor);
-					drawdata.Vertices[3].Y = mapbmp.Height - (int)(vertices[0].Y * scale_factor);
-
-					drawdata_for_sorting.Add(drawdata);
-				}
-
-				// Compute face 2 of OBB and add if facing up.
-				if (MathUtilities.ZOfCrossDiff(ref vertices[5], ref vertices[6], ref vertices[1]) > 0) {
-					drawdata.Color = await GetFaceColorAsync(prim, 2, cancellationToken).ConfigureAwait(false);
-
-					drawdata.Vertices = new Point[4];
-					drawdata.Vertices[0].X = (int)(vertices[5].X * scale_factor);
-					drawdata.Vertices[0].Y = mapbmp.Height - (int)(vertices[5].Y * scale_factor);
-
-					drawdata.Vertices[1].X = (int)(vertices[6].X * scale_factor);
-					drawdata.Vertices[1].Y = mapbmp.Height - (int)(vertices[6].Y * scale_factor);
-
-					drawdata.Vertices[2].X = (int)(vertices[2].X * scale_factor);
-					drawdata.Vertices[2].Y = mapbmp.Height - (int)(vertices[2].Y * scale_factor);
-
-					drawdata.Vertices[3].X = (int)(vertices[1].X * scale_factor);
-					drawdata.Vertices[3].Y = mapbmp.Height - (int)(vertices[1].Y * scale_factor);
-
-					drawdata_for_sorting.Add(drawdata);
-				}
-
-				// Compute face 3 of OBB and add if facing up.
-				if (MathUtilities.ZOfCrossDiff(ref vertices[6], ref vertices[7], ref vertices[2]) > 0) {
-					drawdata.Color = await GetFaceColorAsync(prim, 3, cancellationToken).ConfigureAwait(false);
-
-					drawdata.Vertices = new Point[4];
-					drawdata.Vertices[0].X = (int)(vertices[6].X * scale_factor);
-					drawdata.Vertices[0].Y = mapbmp.Height - (int)(vertices[6].Y * scale_factor);
-
-					drawdata.Vertices[1].X = (int)(vertices[7].X * scale_factor);
-					drawdata.Vertices[1].Y = mapbmp.Height - (int)(vertices[7].Y * scale_factor);
-
-					drawdata.Vertices[2].X = (int)(vertices[3].X * scale_factor);
-					drawdata.Vertices[2].Y = mapbmp.Height - (int)(vertices[3].Y * scale_factor);
-
-					drawdata.Vertices[3].X = (int)(vertices[2].X * scale_factor);
-					drawdata.Vertices[3].Y = mapbmp.Height - (int)(vertices[2].Y * scale_factor);
-
-					drawdata_for_sorting.Add(drawdata);
-				}
-
-				// Compute face 4 of OBB and add if facing up.
-				if (MathUtilities.ZOfCrossDiff(ref vertices[7], ref vertices[4], ref vertices[3]) > 0) {
-					drawdata.Color = await GetFaceColorAsync(prim, 4, cancellationToken).ConfigureAwait(false);
-
-					drawdata.Vertices = new Point[4];
-					drawdata.Vertices[0].X = (int)(vertices[7].X * scale_factor);
-					drawdata.Vertices[0].Y = mapbmp.Height - (int)(vertices[7].Y * scale_factor);
-
-					drawdata.Vertices[1].X = (int)(vertices[4].X * scale_factor);
-					drawdata.Vertices[1].Y = mapbmp.Height - (int)(vertices[4].Y * scale_factor);
-
-					drawdata.Vertices[2].X = (int)(vertices[0].X * scale_factor);
-					drawdata.Vertices[2].Y = mapbmp.Height - (int)(vertices[0].Y * scale_factor);
-
-					drawdata.Vertices[3].X = (int)(vertices[3].X * scale_factor);
-					drawdata.Vertices[3].Y = mapbmp.Height - (int)(vertices[3].Y * scale_factor);
-
-					drawdata_for_sorting.Add(drawdata);
-				}
-
-				// Compute face 5 of OBB and add if facing up.
-				if (MathUtilities.ZOfCrossDiff(ref vertices[7], ref vertices[6], ref vertices[4]) > 0) {
-					drawdata.Color = await GetFaceColorAsync(prim, 5, cancellationToken).ConfigureAwait(false);
-
-					drawdata.Vertices = new Point[4];
-					drawdata.Vertices[0].X = (int)(vertices[7].X * scale_factor);
-					drawdata.Vertices[0].Y = mapbmp.Height - (int)(vertices[7].Y * scale_factor);
-
-					drawdata.Vertices[1].X = (int)(vertices[6].X * scale_factor);
-					drawdata.Vertices[1].Y = mapbmp.Height - (int)(vertices[6].Y * scale_factor);
-
-					drawdata.Vertices[2].X = (int)(vertices[5].X * scale_factor);
-					drawdata.Vertices[2].Y = mapbmp.Height - (int)(vertices[5].Y * scale_factor);
-
-					drawdata.Vertices[3].X = (int)(vertices[4].X * scale_factor);
-					drawdata.Vertices[3].Y = mapbmp.Height - (int)(vertices[4].Y * scale_factor);
-
-					drawdata_for_sorting.Add(drawdata);
-				}
-			}
-
-			// Sort faces by Z position
-			drawdata_for_sorting.Sort((h1, h2) => h1.SortOrder.CompareTo(h2.SortOrder));
-
-			// Draw the faces
-			using (var canvas = new SKCanvas(mapbmp.Bitmap))
-			using (var paint = new SKPaint { BlendMode = SKBlendMode.Src, IsAntialias = false, Style = SKPaintStyle.Fill }) {
-				foreach (var face in drawdata_for_sorting) {
+				var entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
+				var faceColors = new Dictionary<int, SKColor>();
+				foreach (var triangle in mesh.Triangles) {
 					cancellationToken.ThrowIfCancellationRequested();
-					using var path = new SKPath { FillType = SKPathFillType.EvenOdd };
-					path.AddPoly(face.Vertices.Select(p => new SKPoint(p.X, p.Y)).ToArray(), close: true);
-					paint.Color = face.Color.ToSkia();
-					canvas.DrawPath(path, paint);
+					var (a, b, c, face) = triangle;
+					if (MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0)
+						continue;
+					if (!faceColors.TryGetValue(face, out var color)) {
+						color = await GetFaceColorAsync(prim, (uint)face, entry.GetFace((uint)face), cancellationToken).ConfigureAwait(false);
+						faceColors.Add(face, color);
+					}
+					cancellationToken.ThrowIfCancellationRequested();
+					rasterizer.AddTriangle(vertices[a], vertices[b], vertices[c], color);
 				}
 			}
 
-			return mapbmp;
+			rasterizer.Draw(terrain, mapbmp, cancellationToken);
+			cancellationToken.ThrowIfCancellationRequested();
+		}
+
+		private static bool IsFinite(Vector3 value) =>
+			float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+		private static bool IsUsable(Quaternion value) {
+			double normSquared = (double)value.X * value.X + (double)value.Y * value.Y
+				+ (double)value.Z * value.Z + (double)value.W * value.W;
+			// Vector rotation assumes unit quaternions. Persisted float rounding is
+			// tolerated, but arbitrary scale must never lift buried geometry.
+			return double.IsFinite(normSquared) && Math.Abs(normSquared - 1d) <= 0.001d;
+		}
+
+		private static Quaternion Normalize(Quaternion value) {
+			double inverse = 1d / Math.Sqrt((double)value.X * value.X + (double)value.Y * value.Y
+				+ (double)value.Z * value.Z + (double)value.W * value.W);
+			return new Quaternion((float)(value.X * inverse), (float)(value.Y * inverse),
+				(float)(value.Z * inverse), (float)(value.W * inverse));
+		}
+
+		// LibreMetaverse's reader tolerates truncated optional fields. Validate framing before handing it the original bytes.
+		private static bool HasValidTextureEntry(ReadOnlySpan<byte> bytes) {
+			ReadOnlySpan<byte> fieldWidths = [16, 4, 4, 4, 2, 2, 2, 1, 1];
+			foreach (int width in fieldWidths)
+				if (!ReadTextureField(ref bytes, width, mayEnd: false)) return false;
+
+			// Glow is the last required field. Legacy material and render material UUID groups may follow.
+			if (!ReadTextureField(ref bytes, 1, mayEnd: true)) return false;
+			for (int i = 0; i < 2 && !bytes.IsEmpty; ++i)
+				if (!ReadTextureField(ref bytes, 16, mayEnd: true)) return false;
+			return bytes.IsEmpty;
+		}
+
+		private static bool ReadTextureField(ref ReadOnlySpan<byte> bytes, int width, bool mayEnd) {
+			if (bytes.Length < width) return false;
+			bytes = bytes[width..];
+			ulong seenFaces = 0;
+			while (!bytes.IsEmpty) {
+				if (bytes[0] == 0) {
+					bytes = bytes[1..];
+					return true;
+				}
+				if (bytes[0] == 0x80) return false; // Noncanonical leading zero in a continuing mask.
+
+				ulong mask = 0;
+				byte value;
+				do {
+					if (bytes.IsEmpty || mask >= 1UL << (Primitive.TextureEntry.MAX_FACES - 7)) return false;
+					value = bytes[0];
+					bytes = bytes[1..];
+					mask = (mask << 7) | (uint)(value & 0x7f);
+				} while ((value & 0x80) != 0);
+
+				if ((seenFaces & mask) != 0 || bytes.Length < width) return false;
+				seenFaces |= mask;
+				bytes = bytes[width..];
+			}
+			return mayEnd;
 		}
 
 		#region Utility Helpers
@@ -547,39 +433,37 @@ namespace Anaximander {
 			return vertices;
 		}
 
-		private async Task<Color> GetFaceColorAsync(Prim prim, uint face, CancellationToken cancellationToken) {
-			// Block sillyness that would cause an exception.
-			if (face >= Primitive.TextureEntry.MAX_FACES) {
-				return Color.Black;
-			}
+		private async Task<SKColor> GetFaceColorAsync(Prim prim, uint face, Primitive.TextureEntryFace faceTexture,
+				CancellationToken cancellationToken) {
+			var tint = faceTexture.RGBA;
+			var id = faceTexture.TextureID.Guid;
+			if (id == Guid.Empty || InvisibleTextureIds.Contains(id)
+				|| !UnitChannel(tint.R) || !UnitChannel(tint.G) || !UnitChannel(tint.B) || !UnitChannel(tint.A)
+				|| tint.A <= SurfaceRasterizer.InvisibleAlpha / 255f
+				|| !float.IsFinite(faceTexture.RepeatU) || !float.IsFinite(faceTexture.RepeatV)
+				|| !float.IsFinite(faceTexture.OffsetU) || !float.IsFinite(faceTexture.OffsetV)
+				|| !float.IsFinite(faceTexture.Rotation))
+				return default;
 
-			var textures = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
-
-			var facetexture = textures.GetFace(face);
-			// GetFace throws a generic exception if the parameter is greater than MAX_FACES.
-
-			// Compute a color from the texture data AND the color applied.  The operation is "Multiplication" aka per-pixel (A*B)/255 or if float in domain 0-1: (A*B)
-			Texture texture = null;
-
+			Texture texture;
 			try {
-				texture = await _textures.GetAsync(facetexture.TextureID.Guid, cancellationToken: cancellationToken).ConfigureAwait(false);
+				texture = id == BlankTextureId ? Texture.DEFAULT
+					: await _textures.GetAsync(id, Color.Transparent, cancellationToken).ConfigureAwait(false);
 			}
-			catch (TextureDecodeException e) {
-				var location = prim.ComputeWorldPosition();
-				LOG.Warn($"Error decoding image asset {facetexture.TextureID} on face {face} of prim {prim.Id} named '{prim.Name}' at {location} in region {prim.RegionId}, continuing using default texture.", e);
-			}
-
-			if (texture == null) {
-				texture = Texture.DEFAULT;
+			catch (TextureDecodeException error) {
+				LOG.Warn($"Cannot decode texture {id} on face {face} of prim {prim.Id} in region {prim.RegionId}; omitting the face.", error);
+				return default;
 			}
 
-			return Color.FromArgb(
-				Math.Max(0, Math.Min(255, (int)(facetexture.RGBA.R * 255f) * texture.AverageColor.R / 255)),
-				Math.Max(0, Math.Min(255, (int)(facetexture.RGBA.G * 255f) * texture.AverageColor.G / 255)),
-				Math.Max(0, Math.Min(255, (int)(facetexture.RGBA.B * 255f) * texture.AverageColor.B / 255))
-			);
-			// FromARGB can throw an exception if a parameter is outside 0-255, but that is prevented.
+			var average = texture.AverageColor;
+			return new SKColor(
+				(byte)((int)(tint.R * 255f) * average.R / 255),
+				(byte)((int)(tint.G * 255f) * average.G / 255),
+				(byte)((int)(tint.B * 255f) * average.B / 255),
+				(byte)(tint.A * average.A));
 		}
+
+		private static bool UnitChannel(float value) => value >= 0 && value <= 1;
 
 		#endregion
 	}

@@ -76,7 +76,7 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task CorruptTextureFallsBackButReadFailureAndCancellationAbortRendering() {
+		public async Task CorruptPrimTextureIsOmittedButReadFailureAndCancellationAbortRendering() {
 			var directory = Directory.CreateTempSubdirectory("anax-failure-");
 			try {
 				var prim = Fixtures.LinkedPrim(Guid.NewGuid());
@@ -88,7 +88,7 @@ namespace UnitTests.Rendering {
 				using var bitmap = new DirectBitmap(512, 512);
 				var renderer = new OBBRenderer(Fixtures.Config(directory.FullName, 512), corrupt);
 				await renderer.RenderAsync(Fixtures.Terrain(), Vector2.Zero, new[] { prim }, bitmap);
-				Assert.That(bitmap.Bitmap.GetPixel(196, 256), Is.EqualTo(SKColors.Red));
+				Assert.That(bitmap.Bitmap.GetPixel(196, 256), Is.EqualTo(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia()));
 				Assert.That(corrupt.CachedCount, Is.Zero);
 				await using var failing = new TextureCache((_, _) => Task.FromException<InWorldz.Data.Assets.Stratus.StratusAsset>(new IOException("upstream unavailable")));
 				var failed = new OBBRenderer(Fixtures.Config(directory.FullName, 512), failing);

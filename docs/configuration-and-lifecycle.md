@@ -157,3 +157,24 @@ The INI reader and transition CLI aliases remain available for the transition
 release. Removing them requires operator migration evidence. Real WHIP/MySQL and
 published-process coverage is described in [integration tests](integration-tests.md);
 release packaging and CI are described in [delivery](delivery.md).
+
+## Private processed data
+
+`Folders.ProcessedDataPath` optionally retains derived asset summaries between
+restarts; blank disables it. Select a private directory separate from both
+`MapTilePath` and `AssetsRead.DatabaseFolderPath`, with neither containing the
+other. Existing symlink parents are resolved during validation. In containers,
+mount a separate writable volume and set the path to that mount; never mount it
+into a tile webserver. Keep this mount separate from the public map volume.
+
+The process holds an exclusive directory lease until rendering and asset work
+drain. Contention or inaccessible/corrupt data logs a warning and rendering
+continues through asset reads. Region files are disposable performance caches;
+failed/cancelled renders retain the previous file. Membership cleanup removes
+only application-owned region files after an authoritative database snapshot;
+offline members retain their files. See [ADR 0025](adr/0025-private-processed-region-store.md).
+
+The renderer now uses one geometry path. Remove the obsolete
+`MapTileInfo.RenderTechnique` setting from existing configuration; there is no
+renderer selector. Unknown settings continue to fail validation rather than
+silently selecting a different renderer.

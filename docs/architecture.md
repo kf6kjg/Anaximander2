@@ -13,8 +13,10 @@ failed/partial reads cannot authorize cleanup. Offline membership survives stops
 Chattel reads serial groups of parallel WHIP upstreams, optionally using an
 explicit local asset folder. TextureCache bounds immutable decoded colors and
 shares pending reads. Misses/corruption can retry; failures/timeouts abort output.
-Skia/CoreJ2K decode and render caller-owned images. OBB rendering draws terrain
-and oriented bounds, not full mesh geometry, depth intersection or face alpha.
+Skia/CoreJ2K decode and render caller-owned images. Coarse parametric surfaces
+carry viewer face ordinals and UVs; a top-down height buffer enforces terrain
+occlusion and depth-ordered alpha. Unknown visibility and undecodable geometry
+are omitted. See [ADR 0026](adr/0026-coarse-prim-meshes-and-depth.md).
 
 TileImageWriter atomically replaces each public JPEG/PNG and UUID lookup.
 SuperTileGenerator composes north-up ancestors; server raw caches are versioned

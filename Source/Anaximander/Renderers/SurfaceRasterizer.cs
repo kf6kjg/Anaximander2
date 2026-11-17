@@ -1,0 +1,199 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using DataReader;
+using LibreMetaverse;
+using SkiaSharp;
+
+namespace Anaximander {
+	/// <summary>Projects region-local triangles from above and composites visible fragments onto opaque terrain.</summary>
+	internal sealed class SurfaceRasterizer {
+		internal const byte InvisibleAlpha = 1;
+		private const int MaxTriangles = 262_144;
+		private const long MaxPixelTests = 268_435_456;
+		private const int MaxTranslucentLayers = 16;
+		private const double DefaultWaterFogDensity = 16;
+
+		private readonly int _width;
+		private readonly int _height;
+		private readonly List<Triangle> _triangles = new();
+		private long _pixelTests;
+
+		internal SurfaceRasterizer(int width, int height) {
+			_width = width;
+			_height = height;
+		}
+
+		private readonly record struct Point(double X, double Y);
+
+		private readonly struct Edge(Point from, Point to) {
+			private readonly double _x = from.Y - to.Y;
+			private readonly double _y = to.X - from.X;
+			private readonly double _constant = from.X * to.Y - from.Y * to.X;
+			private readonly bool _inclusive = to.Y < from.Y || (to.Y == from.Y && to.X > from.X);
+
+			internal double Evaluate(double x, double y) => _x * x + _y * y + _constant;
+			internal bool Contains(double value) => value > 0 || (value == 0 && _inclusive);
+		}
+
+		private readonly record struct Triangle(
+			Edge Edge0, Edge Edge1, Edge Edge2, double InverseArea,
+			double Z0, double Z1, double Z2, int Left, int Top, int Right, int Bottom, int Order, SKColor Color);
+
+		private readonly record struct Fragment(double Depth, int Order, SKColor Color) {
+			internal bool IsAbove(Fragment other) => Depth > other.Depth || (Depth == other.Depth && Order > other.Order);
+		}
+
+		// World vertices are counterclockwise when viewed from above.
+		internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, SKColor color) {
+			if (color.Alpha <= InvisibleAlpha || !float.IsFinite(a.Z) || !float.IsFinite(b.Z) || !float.IsFinite(c.Z))
+				return;
+
+			// Flip Y for north-up image coordinates and reorder the vertices to keep positive edge weights.
+			var pa = Project(a);
+			var pb = Project(c);
+			var pc = Project(b);
+			double area = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
+			if (!double.IsFinite(area) || area <= 0) return;
+
+			double left = Math.Max(0, Math.Ceiling(Math.Min(pa.X, Math.Min(pb.X, pc.X)) - 0.5));
+			double top = Math.Max(0, Math.Ceiling(Math.Min(pa.Y, Math.Min(pb.Y, pc.Y)) - 0.5));
+			double right = Math.Min(_width - 1, Math.Floor(Math.Max(pa.X, Math.Max(pb.X, pc.X)) - 0.5));
+			double bottom = Math.Min(_height - 1, Math.Floor(Math.Max(pa.Y, Math.Max(pb.Y, pc.Y)) - 0.5));
+			if (left > right || top > bottom) return;
+
+			_pixelTests += ((long)right - (long)left + 1) * ((long)bottom - (long)top + 1);
+			if (_triangles.Count == MaxTriangles || _pixelTests > MaxPixelTests)
+				throw new InvalidOperationException("The region exceeds the triangle rasterization budget.");
+
+			_triangles.Add(new Triangle(new Edge(pb, pc), new Edge(pc, pa), new Edge(pa, pb), 1 / area,
+				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color));
+		}
+
+		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken) {
+			cancellationToken.ThrowIfCancellationRequested();
+			if (_triangles.Count == 0) return;
+
+			_triangles.Sort((first, second) => first.Top.CompareTo(second.Top));
+			var active = new List<int>();
+			var baseDepth = new Fragment[_width];
+			var layerCounts = new int[_width];
+			var layers = new Fragment[checked(_width * MaxTranslucentLayers)];
+			int nextStart = 0;
+			for (int y = _triangles[0].Top; y < _height; ++y) {
+				cancellationToken.ThrowIfCancellationRequested();
+				for (int i = active.Count - 1; i >= 0; --i) {
+					if (_triangles[active[i]].Bottom >= y) continue;
+					active[i] = active[^1];
+					active.RemoveAt(active.Count - 1);
+				}
+				while (nextStart < _triangles.Count && _triangles[nextStart].Top == y)
+					active.Add(nextStart++);
+				if (active.Count == 0) {
+					if (nextStart == _triangles.Count) break;
+					continue;
+				}
+
+				SeedTerrainDepth(terrain, y, baseDepth);
+				Array.Clear(layerCounts);
+				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: true, cancellationToken);
+				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: false, cancellationToken);
+				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers);
+			}
+		}
+
+		private Point Project(Vector3 point) => new(point.X * (_width / 256d), _height - point.Y * (_height / 256d));
+
+		private void SeedTerrainDepth(Terrain terrain, int y, Span<Fragment> depth) {
+			double worldY = Math.Min(255, (_height - y - 0.5) * (256d / _height));
+			for (int x = 0; x < _width; ++x) {
+				double worldX = Math.Min(255, (x + 0.5) * (256d / _width));
+				double height = terrain.GetBlendedHeight(worldX, worldY);
+				depth[x] = new Fragment(double.IsFinite(height) ? height : double.PositiveInfinity, int.MaxValue, default);
+			}
+		}
+
+		private void DrawRow(List<int> active, int y, Span<Fragment> baseDepth, Span<int> layerCounts,
+				Span<Fragment> layers, bool opaque, CancellationToken cancellationToken) {
+			foreach (int index in active) {
+				cancellationToken.ThrowIfCancellationRequested();
+				var triangle = _triangles[index];
+				if ((triangle.Color.Alpha == 255) != opaque) continue;
+				for (int x = triangle.Left; x <= triangle.Right; ++x) {
+					double edge0 = triangle.Edge0.Evaluate(x + 0.5, y + 0.5);
+					double edge1 = triangle.Edge1.Evaluate(x + 0.5, y + 0.5);
+					double edge2 = triangle.Edge2.Evaluate(x + 0.5, y + 0.5);
+					if (!triangle.Edge0.Contains(edge0) || !triangle.Edge1.Contains(edge1) || !triangle.Edge2.Contains(edge2))
+						continue;
+
+					double depth = triangle.Z2 + triangle.InverseArea
+						* (edge0 * (triangle.Z0 - triangle.Z2) + edge1 * (triangle.Z1 - triangle.Z2));
+					if (!double.IsFinite(depth)) continue;
+					var fragment = new Fragment(depth, triangle.Order, triangle.Color);
+					if (!fragment.IsAbove(baseDepth[x])) continue;
+					if (opaque) baseDepth[x] = fragment;
+					else AddLayer(fragment, x, layerCounts, layers);
+				}
+			}
+		}
+
+		private static void AddLayer(Fragment fragment, int x, Span<int> counts, Span<Fragment> layers) {
+			int count = counts[x];
+			if (count > MaxTranslucentLayers) return;
+			counts[x] = count + 1;
+			if (count == MaxTranslucentLayers) return;
+
+			int offset = x * MaxTranslucentLayers;
+			int index = offset + count;
+			while (index > offset && layers[index - 1].IsAbove(fragment)) {
+				layers[index] = layers[index - 1];
+				--index;
+			}
+			layers[index] = fragment;
+		}
+
+		private void CompositeRow(SKBitmap bitmap, double waterHeight, int y, ReadOnlySpan<Fragment> baseDepth,
+				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers) {
+			for (int x = 0; x < _width; ++x) {
+				var opaque = baseDepth[x];
+				int count = counts[x];
+				// Over the layer budget the composite is uncertain, so keep the original terrain/water pixel.
+				if (count > MaxTranslucentLayers || (count == 0 && opaque.Color.Alpha == 0)) continue;
+
+				if (count == 0 && opaque.Depth >= waterHeight) {
+					bitmap.SetPixel(x, y, opaque.Color);
+					continue;
+				}
+
+				var background = bitmap.GetPixel(x, y);
+				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight);
+				int offset = x * MaxTranslucentLayers;
+				for (int i = 0; i < count; ++i)
+					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight), color);
+				bitmap.SetPixel(x, y, color);
+			}
+		}
+
+		private static SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight) {
+			var color = fragment.Color;
+			if (fragment.Depth >= waterHeight) return color;
+
+			// Top-down water path length and viewer default fog density, using the painted water as the fog color.
+			double transmission = Math.Pow(0.98, Math.Max(waterHeight - fragment.Depth, 0.1) * DefaultWaterFogDensity);
+			return new SKColor(
+				(byte)Math.Round(water.Red + (color.Red - water.Red) * transmission),
+				(byte)Math.Round(water.Green + (color.Green - water.Green) * transmission),
+				(byte)Math.Round(water.Blue + (color.Blue - water.Blue) * transmission),
+				color.Alpha);
+		}
+
+		private static SKColor SourceOver(SKColor source, SKColor destination) {
+			int a = source.Alpha;
+			int inverse = 255 - a;
+			return new SKColor(
+				(byte)((source.Red * a + destination.Red * inverse + 127) / 255),
+				(byte)((source.Green * a + destination.Green * inverse + 127) / 255),
+				(byte)((source.Blue * a + destination.Blue * inverse + 127) / 255));
+		}
+	}
+}
