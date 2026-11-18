@@ -11,11 +11,11 @@
 | --- | --- | --- | --- | --- |
 | Source investigation / baseline | none | verified | source_investigation read-only; coordinator environment | Invisiprim IDs, realrender, mesher/license, schema, mesh/material/sculpt encodings; baseline build/test |
 | Step 1 visibility | verified IDs/visibility contract | verified | visibility (GPT-6.2 Sol high); fresh reviewer retry inherited model | Combined alpha, opaque share, terrain/water depth, abuse/partial alpha pixels and fresh adversarial review |
-| Durable store | summary/cancellation contract; step 1 before closure | review | store (GPT-6.2 Astra high); coordinator lifecycle; fresh reviewer retry | Managed sorted format/checksum/version/region; private config, lock, render authority, cleanup, restart/corruption/cancellation tests |
-| Step 2a reads | step 1, verified schema | review | shape_reads_mesher_retry, Prim.cs/PrimShape.cs and shape fixtures; provisional | Shape columns, unchanged terrain doubles/TE bytes/coordinates, schema-backed tests |
-| Step 2b mesher | 2a contract, license/API | review | shape_reads_mesher_retry, Geometry and geometry fixtures; provisional | Coarse face/UV meshes; cylinder/hollow/torus/cut-sphere fixtures |
-| Step 2c rasterizer | 2a + 2b | review | coordinator; fresh review_shapes | One renderer, depth/alpha, megaprim/sky fixtures, ADR 0003 supersession, before/after review |
-| Step 3 textures | 2c + store | pending | to assign | Area-average mip chain, TE transform, processor bump, repeat/cut-out/hidden-picture fixtures and adversarial review |
+| Durable store | summary/cancellation contract; step 1 before closure | verified | store (GPT-6.2 Astra high); coordinator lifecycle; fresh reviewer retry | Managed sorted format/checksum/version/region; private config, lock, render authority, cleanup, restart/corruption/cancellation tests |
+| Step 2a reads | step 1, verified schema | verified | shape_reads_mesher_retry, Prim.cs/PrimShape.cs and shape fixtures; provisional | Shape columns, unchanged terrain doubles/TE bytes/coordinates, schema-backed tests |
+| Step 2b mesher | 2a contract, license/API | verified | shape_reads_mesher_retry, Geometry and geometry fixtures; provisional | Coarse face/UV meshes; cylinder/hollow/torus/cut-sphere fixtures |
+| Step 2c rasterizer | 2a + 2b | verified | coordinator; fresh review_shapes | One renderer, depth/alpha, megaprim/sky fixtures, ADR 0003 supersession, before/after review |
+| Step 3 textures | 2c + store contracts/native+DB checks; final service provisional | running | textures_sculpts, Texture/** + renderer sampling + new fixtures | Area-average mip chain, TE transform, processor bump, repeat/cut-out/hidden-picture fixtures and adversarial review |
 | Step 4 sculpts | step 3 | pending | to assign | Bounded sculpt sampling/wrapping, invalid omission/no success cache/box fallback, renders and review |
 | Step 5 meshes/materials | step 4, verified upstream encodings | pending | to assign | Bounded high-LOD-only parser/simplification, material cutoff, abuse/cancellation/persistence/review |
 | Integrated verification | assembled stages | pending | coordinator | Debug/Release, container-free suite, fresh-publish integration, render report/visual inspection |
@@ -38,7 +38,7 @@ Step 1/store fresh review packet: [review-01](brief-01-review-01.md). First revi
 
 ## Handoff
 
-Startup complete; source researcher running. Next: establish shared visibility/summary contract, baseline checks, delegate visibility and bounded store codec. Continue automatically through ready stages. Packaging verification requires a chosen version; none supplied, so release packaging is outside completion claims. No pushes/publication.
+Current checkpoint commit `bc87159` contains visibility, private store and parametric geometry with ADR0024–26 and reciprocal index/supersession updates. Working follow-up is step3 safe full-resolution decoder/mips, owned by textures_sculpts (Texture/**, renderer/sampler and new texture tests; future SculptMesher/AssetGeometryCache/GeometryCodec reserved to same worker for step4). Root owns docs, shared project/config, existing fixtures/tests, integration and commits. No other worker is editing implementation. Existing `.vscode/` remains untouched/untracked. Native94/94 + DB9/9 + geometry15/15 + fresh-publish service28/28 pass for the checkpoint plus two fixture fixes, as described below. Step3 is running; steps4/5 remain pending on it. Continue through ready stages; no owner decision is pending. Packaging verification requires a chosen version; none supplied, so release packaging is outside completion claims. No pushes/publication.
 
 ### Startup checkpoint
 
@@ -75,3 +75,22 @@ Coordinator rerun of the complete relevant rendering/geometry/private-path selec
 The synthetic transport/geometry asset is now uniformly RGB84 at every texel/mip (`solid-gray84.jp2`), preserving exact service geometry assertions when later texture detail arrives. Gradient/source-area tests retain separate nonuniform assets. Updated fixture corpus has15JP2 images; generator output and manifest are deterministic with recorded codec versions. No live data or operator directories are used.
 
 Next: finish service verification and create a checkpoint commit containing ADR0024/25/26 with implementation/index/supersession. Then release step3/4 streak under the written texture contract and decoder evidence. No pushes/publication.
+
+### Checkpoint commit and host-visible integration retry
+
+Created `bc87159` on `brief/01-shape-approximation`: visibility/store/parametric implementation, ADR0024–26/index/0003 supersession, source/review records and deterministic later-stage fixture corpus. No push/publication. `.vscode/` remains untracked and untouched.
+
+First full fresh-publish integration attempt ran28 tests:22passed/6failed (`step2-integration.log`). Docker Desktop29.9.3 cannot bind-mount the host's `/tmp` namespace (five failures explicitly report missing `/tmp/anax-db-test-*`; health test cannot reach its child process). This is an environment failure before isolated published applications can run; not a passing runtime check. An owned bind probe under repository `artifacts/brief-01/tmp` successfully read a token through the pinned runtime image, proving that path is shared.
+
+Retry exports committed `bc87159` to ignored `artifacts/brief-01/checkpoint-source` to prevent in-flight texture edits changing candidate identity, then runs:
+`TMPDIR="$PWD/artifacts/brief-01/tmp" HalcyonLibraryRoot="$PWD/artifacts/vendor/halcyon/captured-02" HalcyonSnapshotId=14ace1aadbe68a937e4791a79bfe471e1ca9afa36def8d6f8af7893e4ad667a9 ANAX_RENDER_REVIEW_DIR="$PWD/artifacts/brief-01/step2" mise exec -- python3 artifacts/brief-01/checkpoint-source/eng/test-integration.py --logger 'trx;LogFileName=step2-integration-hostvisible.trx' --results-directory "$PWD/artifacts/brief-01/step2-results"`. Log `step2-integration-hostvisible.log`. This is the repository integration runner against the committed export, with owned disposable publish/services and explicit trusted snapshot. Result pending.
+
+Step3 worker released after geometry/native/DB contracts and reviews passed; final service acceptance remains provisional. It starts with independent owned decoder fixes. [Decode evidence](brief-01-decode-evidence.md) reproduces CoreJ2K Skia pooled backing alias, Halcyon Copy loss of RGB under alpha0, and reduced-wavelet hidden-picture130.5 versus exactarea128. Direct bounded full-res component extraction with deterministic disposal is selected, with actual per-call decoder limits/cancellation. No Halcyon/viewer files are modified.
+
+### Service verification completed for visibility/store/parametric checkpoint
+
+Host-visible retry reached every process:26/28passed, with two fixture assumptions exposed. NotificationPrim used an unresolvable legacy texture and therefore correctly painted nothing under omit-if-uncertain; changed it to the real WHIP asset with red tint. New restart test stopped WHIP but left its eagerly connecting legacy connector configured; changed the second-process config to no upstreams before stopping the owned server. No raw storage or upstream can now satisfy reads, so identical output verifies processed reuse without claiming the connector can start offline. These are fixture fixes, not production changes.
+
+Rerunning the same exported `bc87159` source with exactly those two test-file updates through `eng/test-integration.py`, explicit trusted snapshot and host-visibleTMPDIR passed28/28 in1m47s (runner141.3s). Evidence `artifacts/brief-01/step2-integration-fixed.log`, `step2-results/step2-integration-fixed.trx`. This verifies fresh Linuxx64 published processes, real MySQL/WHIP, all notification/movement/removal/concurrency/atomic-output cases, corrupt/miss/outage recovery, and new restart/no-upstream/private-store/authoritative-cleanup/offline-retention case. All earlier visibility/store/parametric stages are now verified for this checkpoint. Later renderer stages must rerun affected checks and final integrated verification.
+
+Docker Desktop binds are fixed operationally by selecting an owned sharedTMPDIR, documented in integration-tests.md; no daemon/global setting was changed and no unrelated containers/data were removed. The first environment failure and second fixture failures remain recorded separately from the successful final run.

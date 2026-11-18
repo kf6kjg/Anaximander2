@@ -31,7 +31,11 @@ public partial class DatabaseTests {
         Assert.That(File.Exists(offlineFile), Is.True);
         Assert.That(Directory.GetFiles(maps, "*.region", SearchOption.AllDirectories), Is.Empty);
         byte[] goodImage = File.ReadAllBytes(Path.Combine(maps, "map-1-1000-1000-objects.png"));
-        // No local raw store exists, and the configured real WHIP transport is stopped.
+        // No local raw store or upstream can satisfy asset reads after restart.
+        // The legacy WHIP constructor eagerly connects even when every asset is
+        // cached, so remove the upstream before stopping our owned server.
+        _config.AssetsRead.Servers = ""; _config.Upstreams.Clear();
+        config = ProcessConfig(false);
         await whip.Stop();
         try {
             await Batch();

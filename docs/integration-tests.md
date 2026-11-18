@@ -24,6 +24,19 @@ ANAX_RENDER_REVIEW_DIR=/tmp/anax-review mise run test:integration -- \
   --logger 'trx;LogFileName=integration.trx' --results-directory /tmp/anax-results
 ```
 
+If the Docker daemon runs in a VM and cannot bind-mount the host's `/tmp`
+(for example Docker Desktop), select an owned temporary directory on a shared
+filesystem before running the command. Python and .NET honor `TMPDIR`:
+
+```sh
+mkdir -p artifacts/integration-tmp
+TMPDIR="$PWD/artifacts/integration-tmp" mise run test:integration
+```
+
+The daemon must also support the documented host-networking connections.
+Only operation-owned subdirectories are removed; do not select operator data or
+legacy `bin/` as temporary storage.
+
 The runner deletes only its own temporary publish/build workspace. Test fixtures
 own two MySQL containers, disposable core/region schemas and temporary map/config
 folders. The WHIP tests own additional ephemeral server/process containers. Reuse
@@ -74,9 +87,9 @@ satisfy reads. The accepted test architecture is [ADR 0021](adr/0021-isolated-se
 
 The batch case checks PNG signatures/dimensions, ocean, UUID lookup, online and
 offline regions, routed schemas, asymmetric north-up terrain, rotated linked-prim
-bounds and tint, and both zoom ancestors. Known JP2 averages produce exact gray
+bounds and tint, and both zoom ancestors. Known uniform JP2 texels produce exact gray
 (84,84,84) and red-tinted (84,0,0) pixels. A second process with identical DB state
-and WHIP disabled produces different terrain and a white-texture red prim,
+and WHIP disabled produces different terrain and omits the unknown prim texture,
 proving the configured transport affects actual pixels.
 
 The real HTTP matrix edits terrain elevation/textures and prim rows, starts new
