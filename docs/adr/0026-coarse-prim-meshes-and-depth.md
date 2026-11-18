@@ -6,7 +6,7 @@
 - Kind: Change
 - Implementation: Brief 01 steps 2a–2c; verification tracked in execution record
 - Supersedes: [0003](0003-render-terrain-and-oriented-prim-bounds.md), its oriented-bounds prim geometry and renderer selection
-- Superseded by: [0029](0029-viewer-faithful-sculpt-geometry.md), only the omission of sculpt types 1-4; mesh references stay omitted
+- Superseded by: [0029](0029-viewer-faithful-sculpt-geometry.md), only the omission of sculpt types 1-4; and [0030](0030-meshes-materials-and-processed-geometry.md), only the omission of mesh references (type 5)
 
 ## Context
 

@@ -51,13 +51,26 @@ namespace Anaximander {
 			new("8dcd4a48-2d37-4909-9f78-f7a9eb4ef903"), // Halcyon default transparent texture.
 		};
 
+		// The rasterizer aborts the whole tile when more than its triangle budget is submitted. Triangles of asset-derived prims
+		// (sculpts and meshes) are the only ones whose count depends on untrusted content, so together they may use at most half
+		// of that budget per render; a prim that would pass the share is omitted, in prim order, instead of aborting the tile.
+		// The rasterizer's own constant is used, not copied, so the two can never drift apart.
+		private const int RasterTriangleBudget = SurfaceRasterizer.MaxTriangles;
+		/// <summary>Per-render triangle share of all asset-derived (sculpt and mesh) prims: half of the raster triangle budget.</summary>
+		internal static readonly int DefaultAssetTriangleShare = RasterTriangleBudget / 2;
+		/// <summary>Test seam: the share applied by this renderer.</summary>
+		internal int AssetTriangleShare { get; set; } = DefaultAssetTriangleShare;
+		/// <summary>Test/diagnostic: asset-derived triangles counted by the most recent render and prims omitted for the share.</summary>
+		internal (long Triangles, int Omitted) LastAssetShare { get; private set; }
+
 		private readonly TextureCache _textures;
 		private readonly ParametricMesher _mesher = new();
 		private readonly AssetGeometryCache _assetGeometry;
 
 		public OBBRenderer(AppConfiguration config, TextureCache textures) {
 			_textures = textures;
-			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct));
+			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct),
+				(id, detail, ct) => _textures.GetMeshAsync(id, detail, ct), scope: () => _textures.CurrentScope);
 			var tileInfo = config.MapTileInfo;
 
 			_waterColor = Color.FromArgb(
@@ -265,6 +278,10 @@ namespace Anaximander {
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
+			long assetTriangles = 0; int shareOmitted = 0;
+			// Render-local only: (asset, detail) pairs already judged unusable in THIS render. Never persisted, never carried to the
+			// next render, never a success cache: it only stops N identical omitted meshes costing N reads, parses and warnings.
+			var omittedMeshes = new HashSet<(Guid, int)>();
 
 			// Issue #23: keep the existing altitude filter for locally owned prim centers.
 			double maxPrimHeight = terrain.TerrainHeightMin + 256.0;
@@ -287,13 +304,38 @@ namespace Anaximander {
 					continue;
 
 				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape)) continue;
+				// Once the share is spent no further asset prim can fit: do not even read its asset.
+				if (assetShape != null && assetTriangles >= AssetTriangleShare) { ++shareOmitted; continue; }
 				GeometryMesh mesh;
 				Primitive.TextureEntry entry = null;
+				// Legacy materials apply to every prim kind through the one per-face sampler function below.
+				// The blob is parsed at most once, and only if some face of this prim references a material.
+				var materials = new PrimMaterials(prim.Materials, ct: cancellationToken);
 				var faceTextures = new Dictionary<int, FaceTextureSampler>();
-				if (assetShape is SculptReference sculpt) {
-					// Types 1-4 are coarse sculpt maps. Type 5 meshes are a later stage and, like every
-					// invalid, missing or failed sculpt, are omitted: never a box or parametric fallback.
-					if (sculpt.Type == 5 || prim.Shape == null || prim.Shape.PCode != 9) continue;
+				var meshPlanarFilter = false;
+				if (assetShape is SculptReference meshReference && meshReference.Type == AssetGeometryCache.MeshType) {
+					// Type 5: an uploaded mesh. Its simplified HIGH LOD becomes ordinary coarse geometry with the asset's
+					// face ordinals as TE faces. Anything invalid, unsupported, missing, oversized or undecodable is
+					// omitted: never a box or parametric fallback, never cached as success. Faces whose legacy material
+					// cannot be drawn with certainty (PBR, malformed blob, unknown id, default mode) are omitted too.
+					if (prim.Shape == null || prim.Shape.PCode != 9) continue;
+					float meshReach = prim.Scale.Length() * 0.5f;
+					if (pos.X + meshReach <= 0 || pos.X - meshReach >= 256 || pos.Y + meshReach <= 0 || pos.Y - meshReach >= 256) continue;
+					if (!HasValidTextureEntry(prim.Texture)) continue;
+					entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
+					// Face 0 may legitimately be an empty slot, so only a mesh whose every possible face is invisible skips the read.
+					if (AllMeshFacesInvisible(entry, materials)) continue;
+					var meshKey = (meshReference.Asset, MeshSimplifier.DetailForFootprint(FootprintPixels(prim.Scale, rot, mapbmp)));
+					if (omittedMeshes.Contains(meshKey)) continue;
+					mesh = await _assetGeometry.GetMeshAsync(meshKey.Asset, meshKey.Item2, cancellationToken).ConfigureAwait(false);
+					if (mesh == null) { omittedMeshes.Add(meshKey); continue; }
+					mesh = MeshGeometryBuilder.ApplyModifiers(mesh, meshReference.Mirror, meshReference.Invert);
+					meshPlanarFilter = true;
+				}
+				else if (assetShape is SculptReference sculpt) {
+					// Types 1-4 are coarse sculpt maps. Like every invalid, missing or failed sculpt they are
+					// omitted rather than replaced by a box or parametric fallback.
+					if (prim.Shape == null || prim.Shape.PCode != 9) continue;
 					// A sculpt's local extent is at most half its scale diagonal from the center; skip the
 					// asset read when even that sphere lies wholly outside the region (the exact mesh bounds
 					// below are tighter, so this never changes a rendered result).
@@ -303,7 +345,7 @@ namespace Anaximander {
 					// sculpt face that is invisible (alpha, invisiprim, unusable texture), never loads its map.
 					if (!HasValidTextureEntry(prim.Texture)) continue;
 					entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
-					var face0 = await GetFaceTextureAsync(prim, 0, entry.GetFace(0), cancellationToken).ConfigureAwait(false);
+					var face0 = await GetFaceTextureAsync(prim, 0, entry.GetFace(0), materials, cancellationToken).ConfigureAwait(false);
 					if (face0 == null) continue;
 					faceTextures.Add(0, face0);
 					// Grid detail follows the projected top-down footprint at this render resolution, so
@@ -324,13 +366,19 @@ namespace Anaximander {
 				if (!HasValidTextureEntry(prim.Texture)) continue;
 
 				entry ??= new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
-				foreach (var triangle in mesh.Triangles) {
+				IReadOnlyList<MeshTriangle> drawn = meshPlanarFilter ? WithoutUnmappableTriangles(mesh, entry).ToArray() : mesh.Triangles;
+				if (assetShape != null) {
+					int counted = CountRasterized(drawn, vertices, mapbmp.Width, mapbmp.Height);
+					if (assetTriangles + counted > AssetTriangleShare) { ++shareOmitted; LastAssetShare = (assetTriangles, shareOmitted); continue; }
+					assetTriangles += counted; LastAssetShare = (assetTriangles, shareOmitted);
+				}
+				foreach (var triangle in drawn) {
 					cancellationToken.ThrowIfCancellationRequested();
 					var (a, b, c, face) = triangle;
 					if (MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0)
 						continue;
 					if (!faceTextures.TryGetValue(face, out var sampler)) {
-						sampler = await GetFaceTextureAsync(prim, (uint)face, entry.GetFace((uint)face), cancellationToken).ConfigureAwait(false);
+						sampler = await GetFaceTextureAsync(prim, (uint)face, entry.GetFace((uint)face), materials, cancellationToken).ConfigureAwait(false);
 						faceTextures.Add(face, sampler);
 					}
 					cancellationToken.ThrowIfCancellationRequested();
@@ -340,8 +388,65 @@ namespace Anaximander {
 				}
 			}
 
+			LastAssetShare = (assetTriangles, shareOmitted);
+			if (shareOmitted > 0)
+				LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) were omitted because the asset-derived triangles of this render reached their share of {AssetTriangleShare} triangles.");
 			rasterizer.Draw(terrain, mapbmp, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
+		}
+
+		/// <summary>
+		/// Triangles of a prim that the rasterizer would count against its budget: front-facing (as the draw loop tests), positive
+		/// projected area and a bounding box holding at least one pixel centre inside the tile. A conservative stand-in: faces whose
+		/// texture later turns out invisible are counted too.
+		/// </summary>
+		private static int CountRasterized(IReadOnlyList<MeshTriangle> triangles, Vector3[] vertices, int width, int height) {
+			double sx = width / 256d, sy = height / 256d;
+			int count = 0;
+			foreach (var (a, b, c, _) in triangles) {
+				if (MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0) continue;
+				// Same projection and vertex order as SurfaceRasterizer.AddTriangle.
+				double ax = vertices[a].X * sx, ay = height - vertices[a].Y * sy, bx = vertices[c].X * sx, by = height - vertices[c].Y * sy,
+					cx = vertices[b].X * sx, cy = height - vertices[b].Y * sy;
+				double area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+				if (!double.IsFinite(area) || area <= 0) continue;
+				double left = Math.Max(0, Math.Ceiling(Math.Min(ax, Math.Min(bx, cx)) - 0.5)), top = Math.Max(0, Math.Ceiling(Math.Min(ay, Math.Min(by, cy)) - 0.5));
+				double right = Math.Min(width - 1, Math.Floor(Math.Max(ax, Math.Max(bx, cx)) - 0.5)), bottom = Math.Min(height - 1, Math.Floor(Math.Max(ay, Math.Max(by, cy)) - 0.5));
+				if (left <= right && top <= bottom) ++count;
+			}
+			return count;
+		}
+
+		// A mesh vertex normal of exactly zero means the asset has no reliable source normal. Planar texture mapping needs a
+		// viewer-equivalent normal; none is proven, so such triangles are omitted instead of mapped differently.
+		private static IEnumerable<MeshTriangle> WithoutUnmappableTriangles(GeometryMesh mesh, Primitive.TextureEntry entry) {
+			var planar = new Dictionary<int, bool>();
+			foreach (var triangle in mesh.Triangles) {
+				if (!planar.TryGetValue(triangle.Face, out bool isPlanar))
+					planar[triangle.Face] = isPlanar = entry.GetFace((uint)triangle.Face).TexMapType == MappingType.Planar;
+				if (isPlanar && mesh.Vertices[triangle.A].Normal == Vector3.Zero) continue;
+				yield return triangle;
+			}
+		}
+
+		// Static omission conditions of GetFaceTextureAsync, evaluated for every face a mesh can have (ordinals 0-7),
+		// before any texture is loaded. Face 0 alone is not enough: it can be an empty NoGeometry slot.
+		private static bool AllMeshFacesInvisible(Primitive.TextureEntry entry, PrimMaterials materials) {
+			for (uint face = 0; face < 8; ++face) {
+				var texture = entry.GetFace(face);
+				var tint = texture.RGBA;
+				var id = texture.TextureID.Guid;
+				bool omitted = id == Guid.Empty || InvisibleTextureIds.Contains(id)
+					|| !UnitChannel(tint.R) || !UnitChannel(tint.G) || !UnitChannel(tint.B) || !UnitChannel(tint.A)
+					|| tint.A <= SurfaceRasterizer.InvisibleAlpha / 255f
+					|| !float.IsFinite(texture.RepeatU) || !float.IsFinite(texture.RepeatV)
+					|| !float.IsFinite(texture.OffsetU) || !float.IsFinite(texture.OffsetV)
+					|| !float.IsFinite(texture.Rotation)
+					|| texture.TexMapType is not (MappingType.Default or MappingType.Planar)
+					|| materials.Resolve(texture).Kind == FaceMaterialKind.Omit;
+				if (!omitted) return false;
+			}
+			return true;
 		}
 
 		/// <summary>Larger horizontal extent of the rotated scale box, in pixels of the render bitmap.</summary>
@@ -468,8 +573,10 @@ namespace Anaximander {
 			return vertices;
 		}
 
+		// The one per-face sampler builder for every prim kind (parametric, sculpt, mesh). Every omission that can be decided
+		// from the texture entry or the Materials blob happens here before any texture is read.
 		private async Task<FaceTextureSampler> GetFaceTextureAsync(Prim prim, uint face, Primitive.TextureEntryFace faceTexture,
-				CancellationToken cancellationToken) {
+				PrimMaterials materials, CancellationToken cancellationToken) {
 			var tint = faceTexture.RGBA;
 			var id = faceTexture.TextureID.Guid;
 			if (id == Guid.Empty || InvisibleTextureIds.Contains(id)
@@ -478,13 +585,31 @@ namespace Anaximander {
 				|| !float.IsFinite(faceTexture.RepeatU) || !float.IsFinite(faceTexture.RepeatV)
 				|| !float.IsFinite(faceTexture.OffsetU) || !float.IsFinite(faceTexture.OffsetV)
 				|| !float.IsFinite(faceTexture.Rotation)
-                || faceTexture.TexMapType is not (MappingType.Default or MappingType.Planar))
+				|| faceTexture.TexMapType is not (MappingType.Default or MappingType.Planar))
 				return default;
+
+			var material = materials.Resolve(faceTexture);
+			if (material.Kind == FaceMaterialKind.Omit) {
+				// Attributed by the face's own reason: only a parse failure is a data fault worth a warning, and only once per prim.
+				if (material.Reason == MaterialOmission.MalformedBlob && materials.TryTakeMalformedNotice())
+					LOG.Warn($"Malformed Materials blob on prim {prim.Id} in region {prim.RegionId} ({materials.MalformedReason}); omitting faces that reference a material.");
+				else LOG.Debug($"Omitting face {face} of prim {prim.Id}: material {material.Reason}.");
+				return default;
+			}
 
 			Texture texture;
 			try {
-				texture = id == BlankTextureId ? Texture.DEFAULT
-					: await _textures.GetAsync(id, Color.Transparent, cancellationToken).ConfigureAwait(false);
+				if (id == BlankTextureId) texture = Texture.DEFAULT; // Built-in blank: opaque everywhere, so any mask passes it whole.
+				else if (material.Kind == FaceMaterialKind.Mask) {
+					// Alpha-mask material: coverage is the fraction of ORIGINAL source texels with alpha at or above the cutoff
+					// (equality passes; alpha 0 never passes), reduced from a full-resolution decode, never from averaged alpha.
+					// The face is opaque here: a mask material on a face below 0.999 alpha resolves to ordinary blending.
+					byte threshold = PrimMaterials.EffectiveThreshold(material.Cutoff);
+					var variant = await _textures.GetMaskAsync(id, threshold, cancellationToken).ConfigureAwait(false);
+					if (variant == null) return default; // Missing asset: never memoized, nothing to show.
+					texture = variant.ToTexture();
+				}
+				else texture = await _textures.GetAsync(id, Color.Transparent, cancellationToken).ConfigureAwait(false);
 			}
 			catch (TextureDecodeException error) {
 				LOG.Warn($"Cannot decode texture {id} on face {face} of prim {prim.Id} in region {prim.RegionId}; omitting the face.", error);

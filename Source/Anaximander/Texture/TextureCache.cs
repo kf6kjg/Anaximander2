@@ -150,6 +150,10 @@ namespace Anaximander {
 			catch { /* Failures are observed here and by each caller. Shutdown still releases ownership. */ }
 			try { await DrainSculptsAsync().ConfigureAwait(false); }
 			catch { /* Sculpt loads are observed by their callers. */ }
+			try { await DrainMeshesAsync().ConfigureAwait(false); }
+			catch { /* Mesh loads are observed by their callers. */ }
+			try { await DrainMasksAsync().ConfigureAwait(false); }
+			catch { /* Mask loads are observed by their callers. */ }
 			lock (_gate) { _colors.Clear(); _lru.Clear(); }
 			_decoders.Dispose(); _stop.Dispose();
 		}

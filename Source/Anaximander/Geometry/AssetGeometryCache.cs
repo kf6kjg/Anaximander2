@@ -6,15 +6,33 @@ using System.Threading.Tasks;
 namespace Anaximander.Geometry;
 
 /// <summary>
-/// Bounded LRU of immutable sculpt meshes keyed by asset id plus type/mirror/invert plus grid detail
-/// (<see cref="SculptMesher.DetailSides"/>), with one load and
-/// mesh build per key in flight. Only successful meshes are retained: missing, malformed, unsupported,
+/// The calling render's view of the private processed store for geometry. A stored variant is served (and registered as used)
+/// before the cache misses to an upstream read; a variant produced by a flight is registered only for a caller that is still
+/// waiting. Only the memory-hit <c>Use</c> is called under the cache's lock; <c>TryGet</c> and the post-flight <c>Use</c> run outside
+/// it. The lock order is always the cache's lock, then the scope's, so an implementation must not call back into the cache.
+/// </summary>
+internal interface IGeometryScope {
+    /// <summary>A stored variant for the key, registering its use; false is a miss (an absent variant is never an omission).</summary>
+    bool TryGet(AssetGeometryCache.Key key, out GeometryMesh mesh);
+    /// <summary>Registers a variant a completed render used.</summary>
+    void Use(AssetGeometryCache.Key key, GeometryMesh mesh);
+}
+
+/// <summary>
+/// Bounded LRU of immutable sculpt and mesh geometry. Sculpt keys are asset id plus type/mirror/invert plus grid detail
+/// (<see cref="SculptMesher.DetailSides"/>); mesh keys (sculpt type 5) are the asset id plus the quantized simplification
+/// detail (<see cref="MeshSimplifier.DetailTriangles"/>), with mirror/invert normalized away because those modifiers are
+/// applied per prim instance (<see cref="MeshGeometryBuilder.ApplyModifiers"/>) and never mutate a cached mesh. One load
+/// and mesh build per key is in flight. Only successful meshes are retained: missing, malformed, unsupported,
 /// cancelled and failed loads are never memoized, so the next caller retries from scratch.
 /// </summary>
 internal sealed class AssetGeometryCache {
     internal const int DefaultCapacity = 256;
 
-    /// <summary>Cache identity: the sculpt reference and the quantized grid detail (sides per axis).</summary>
+    /// <summary>
+    /// Cache identity: the sculpt reference and the quantized detail. For types 1-4 the detail is the grid sides per axis; for a
+    /// mesh (type 5, flags always false) it is the index into <see cref="MeshSimplifier.DetailTriangles"/>.
+    /// </summary>
     internal readonly record struct Key(SculptReference Reference, int Sides);
 
     // Live and Abandoned change only under _gate. A flight is abandoned, and unpublished from _flights, in the
@@ -32,16 +50,27 @@ internal sealed class AssetGeometryCache {
     private readonly LinkedList<Key> _lru = new();
     private readonly Dictionary<Key, Flight> _flights = new();
     private readonly Func<Guid, CancellationToken, Task<DecodedTexture>> _loadMap;
+    private readonly Func<Guid, int, CancellationToken, Task<GeometryMesh>> _loadMesh;
     private readonly int _capacity;
+    private readonly Func<IGeometryScope> _scope;
 
     /// <param name="loadMap">
     /// Returns the decoded sculpt map, null when the asset is missing or not a usable map, and throws for
     /// transport, deadline or deployment failures. Its token is cancelled when every waiter has left.
     /// </param>
-    internal AssetGeometryCache(Func<Guid, CancellationToken, Task<DecodedTexture>> loadMap, int capacity = DefaultCapacity) {
+    internal AssetGeometryCache(Func<Guid, CancellationToken, Task<DecodedTexture>> loadMap, int capacity = DefaultCapacity)
+        : this(loadMap, null, capacity) { }
+
+    /// <param name="loadMesh">
+    /// Returns the simplified mesh for an asset at a mesh detail index, null when the asset is missing or unusable, and throws
+    /// for transport and deadline failures. Its token is cancelled when every waiter has left. Null disables mesh requests.
+    /// </param>
+    internal AssetGeometryCache(Func<Guid, CancellationToken, Task<DecodedTexture>> loadMap,
+            Func<Guid, int, CancellationToken, Task<GeometryMesh>> loadMesh, int capacity = DefaultCapacity,
+            Func<IGeometryScope> scope = null) {
         ArgumentNullException.ThrowIfNull(loadMap);
         if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
-        _loadMap = loadMap; _capacity = capacity;
+        _loadMap = loadMap; _loadMesh = loadMesh; _capacity = capacity; _scope = scope;
     }
 
     internal int CachedCount { get { lock (_gate) return _meshes.Count; } }
@@ -58,14 +87,37 @@ internal sealed class AssetGeometryCache {
     internal async Task<GeometryMesh> GetSculptAsync(SculptReference reference, int sides, CancellationToken cancellationToken) {
         cancellationToken.ThrowIfCancellationRequested();
         if (Array.IndexOf(SculptMesher.DetailSides, sides) < 0) throw new ArgumentOutOfRangeException(nameof(sides));
-        // Mesh assets (type 5) belong to a later stage; unknown types are never guessed to be planes.
+        // Mesh references (type 5) have their own entry point (GetMeshAsync); unknown types are never guessed to be planes.
         if (reference.Type is < SculptMesher.Sphere or > SculptMesher.Cylinder || reference.Asset == Guid.Empty) return null;
 
-        var key = new Key(reference, sides);
+        return await GetAsync(new Key(reference, sides), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The simplified high-LOD mesh of a type 5 sculpt reference at a quantized detail (<see cref="MeshSimplifier.DetailForFootprint"/>),
+    /// or null when the prim must be omitted. The same immutable instance is returned for every flag combination.
+    /// </summary>
+    internal async Task<GeometryMesh> GetMeshAsync(Guid asset, int detail, CancellationToken cancellationToken = default) {
+        cancellationToken.ThrowIfCancellationRequested();
+        if ((uint)detail >= (uint)MeshSimplifier.DetailTriangles.Length) throw new ArgumentOutOfRangeException(nameof(detail));
+        if (asset == Guid.Empty || _loadMesh == null) return null;
+        return await GetAsync(new Key(new SculptReference(asset, MeshType, false, false), detail), cancellationToken).ConfigureAwait(false);
+    }
+
+    internal const byte MeshType = 5;
+
+    private async Task<GeometryMesh> GetAsync(Key key, CancellationToken cancellationToken) {
+        // Read on the caller's context: shared flights below run without any ambient render scope.
+        var scope = _scope?.Invoke();
+        if (scope != null && scope.TryGet(key, out var stored)) {
+            lock (_gate) Remember(key, stored);
+            return stored;
+        }
         Flight flight;
         lock (_gate) {
             if (_meshes.TryGetValue(key, out var cached)) {
                 _lru.Remove(cached.Node); _lru.AddFirst(cached.Node);
+                scope?.Use(key, cached.Mesh);
                 return cached.Mesh;
             }
             if (!_flights.TryGetValue(key, out flight)) {
@@ -87,6 +139,8 @@ internal sealed class AssetGeometryCache {
         try {
             var mesh = await flight.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            // Only a caller still waiting registers the value as used by its render; a late read never does.
+            if (mesh != null) scope?.Use(key, mesh);
             return mesh;
         }
         finally { Leave(waiter, cancelIfLast: !flight.Task.IsCompleted); }
@@ -115,20 +169,27 @@ internal sealed class AssetGeometryCache {
 
     private async Task<GeometryMesh> LoadAsync(Key key, Flight flight) {
         try {
-            var map = await _loadMap(key.Reference.Asset, flight.Cancellation.Token).ConfigureAwait(false);
-            if (map == null) return null;
-            var mesh = SculptMesher.Build(key.Reference, map, key.Sides, flight.Cancellation.Token);
+            GeometryMesh mesh;
+            if (key.Reference.Type == MeshType) mesh = await _loadMesh(key.Reference.Asset, key.Sides, flight.Cancellation.Token).ConfigureAwait(false);
+            else {
+                var map = await _loadMap(key.Reference.Asset, flight.Cancellation.Token).ConfigureAwait(false);
+                if (map == null) return null;
+                mesh = SculptMesher.Build(key.Reference, map, key.Sides, flight.Cancellation.Token);
+            }
             if (mesh == null) return null;
             flight.Cancellation.Token.ThrowIfCancellationRequested();
-            lock (_gate) {
-                if (_meshes.Remove(key, out var existing)) _lru.Remove(existing.Node);
-                _meshes.Add(key, (mesh, _lru.AddFirst(key)));
-                if (_meshes.Count > _capacity) { _meshes.Remove(_lru.Last.Value); _lru.RemoveLast(); }
-            }
+            lock (_gate) Remember(key, mesh);
             return mesh;
         }
         finally {
             lock (_gate) if (_flights.TryGetValue(key, out var current) && current == flight) _flights.Remove(key);
         }
+    }
+
+    // Called under _gate.
+    private void Remember(Key key, GeometryMesh mesh) {
+        if (_meshes.Remove(key, out var existing)) _lru.Remove(existing.Node);
+        _meshes.Add(key, (mesh, _lru.AddFirst(key)));
+        if (_meshes.Count > _capacity) { _meshes.Remove(_lru.Last.Value); _lru.RemoveLast(); }
     }
 }

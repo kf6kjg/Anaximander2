@@ -1,13 +1,32 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
+using Anaximander.Geometry;
 
 namespace Anaximander;
 
+/// <summary>Processed-store entry kinds. One kind per immutable-asset family; every group value holds the used variants of one asset.</summary>
+internal static class ProcessedKinds {
+    /// <summary>Color texture summary (mip chain), keyed by texture id. Unchanged since processor version 2.</summary>
+    internal const byte Color = 1;
+    /// <summary>Sculpt geometry group (<see cref="SculptGeometryGroupCodec"/>), keyed by sculpt asset id.</summary>
+    internal const byte SculptGroup = 2;
+    /// <summary>Mesh geometry group (<see cref="MeshGeometryGroupCodec"/>), keyed by mesh asset id.</summary>
+    internal const byte MeshGroup = 3;
+    /// <summary>Alpha-mask variant group (<see cref="MaskVariantCodec"/>), keyed by texture id.</summary>
+    internal const byte MaskGroup = 4;
+}
+
 public sealed partial class TextureCache {
-    internal const int ProcessorVersion = 3;
+    // Version 4: sculpt, mesh and mask-variant groups (kinds 2-4) joined the color summaries (kind 1). Older files are
+    // ignored and recomputed, as for every version change.
+    internal const int ProcessorVersion = 4;
     private readonly AsyncLocal<RegionScope> _regionScope = new();
+
+    /// <summary>The calling render's region scope, or null. Read on the caller's context, never from shared background work.</summary>
+    internal RegionScope CurrentScope => _regionScope.Value;
 
     // The calling render owns this scope. Shared background operations never add
     // entries; only a successfully completed caller wait can register a used value.
@@ -18,27 +37,71 @@ public sealed partial class TextureCache {
         return scope;
     }
 
-    internal sealed class RegionScope : IDisposable {
+    /// <summary>
+    /// Per-render view of the private processed store. It seeds from the region file (every entry validated; any invalid
+    /// entry discards the whole file, so a render recomputes and never throws), serves requests before the in-memory cache
+    /// reads upstream, and retains EVERY value the render used (immutable objects, so cache eviction cannot lose one).
+    /// Commit writes exactly those used values: colors, plus one group per sculpt, mesh and mask-variant asset.
+    /// <para>
+    /// Memory bound (review 05c F4). Loaded: the constructor decodes every entry of the region file, at most
+    /// <see cref="RegionTable.MaxFileBytes"/> (32 MiB) of payload, to about 1.1x that in objects, held for the render. Retained: every
+    /// DISTINCT value the render used, each bounded by its codec (sculpt variant at most about 20 KB, simplified mesh at most
+    /// 630,800 bytes, mask variant at most 5,472 bytes), with the number of distinct assets bounded by the region's prims. Because
+    /// sub-pixel sculpts and meshes cost no triangle share, that is not bounded by the share, so the estimated retained bytes are
+    /// capped at <see cref="RetainedByteLimit"/> (128 MiB, four times the file limit): beyond it a value is simply not registered,
+    /// so it is not stored this time and is recomputed next time. The cap is above what any committed file can hold, so it never
+    /// changes a stored result that would otherwise have fit.
+    /// </para>
+    /// </summary>
+    internal sealed class RegionScope : IDisposable, IGeometryScope {
+        // Mirrors of RegionTable's private layout constants, verified against a real write by a unit test.
+        internal const int FileOverheadBytes = 36 + 32, IndexRowBytes = 25, MaxEntries = 65_536;
+
         private readonly TextureCache _owner;
         private readonly ProcessedRegionStore _store;
         private readonly Guid _region;
         private readonly RegionScope _previous;
         private readonly Dictionary<Guid, Texture> _loaded = new();
+        private readonly Dictionary<AssetGeometryCache.Key, GeometryMesh> _loadedGeometry = new();
+        private readonly Dictionary<(Guid Id, byte Threshold), MaskVariant> _loadedMasks = new();
         private readonly Dictionary<ProcessedAssetKey, byte[]> _used = new();
+        private readonly Dictionary<AssetGeometryCache.Key, GeometryMesh> _usedGeometry = new();
+        private readonly Dictionary<(Guid Id, byte Threshold), MaskVariant> _usedMasks = new();
         private bool _disposed;
+        private long _retainedBytes;
+        private bool _retainedLimitReported;
+
+        /// <summary>Most estimated bytes of geometry and mask values this scope retains for commit. Tests may lower it.</summary>
+        internal long RetainedByteLimit { get; set; } = 128L * 1024 * 1024;
 
         internal RegionScope(TextureCache owner, ProcessedRegionStore store, Guid region, RegionScope previous, CancellationToken ct) {
             _owner = owner; _store = store; _region = region; _previous = previous;
             if (store == null) return;
             try {
                 foreach (var pair in store.Load(region, ProcessorVersion, ct)) {
-                    if (pair.Key.Kind != 1) throw new InvalidDataException("Unknown processed asset kind.");
-                    _loaded.Add(pair.Key.Id, TextureSummaryCodec.Decode(pair.Value));
+                    switch (pair.Key.Kind) {
+                        case ProcessedKinds.Color:
+                            _loaded.Add(pair.Key.Id, TextureSummaryCodec.Decode(pair.Value));
+                            break;
+                        case ProcessedKinds.SculptGroup:
+                            foreach (var (key, mesh) in SculptGeometryGroupCodec.Decode(pair.Value))
+                                _loadedGeometry.Add(new AssetGeometryCache.Key(new SculptReference(pair.Key.Id, key.Type, key.Mirror, key.Invert), key.Sides), mesh);
+                            break;
+                        case ProcessedKinds.MeshGroup:
+                            foreach (var (detail, mesh) in MeshGeometryGroupCodec.Decode(pair.Value))
+                                _loadedGeometry.Add(new AssetGeometryCache.Key(new SculptReference(pair.Key.Id, AssetGeometryCache.MeshType, false, false), detail), mesh);
+                            break;
+                        case ProcessedKinds.MaskGroup:
+                            foreach (var variant in MaskVariantCodec.Decode(pair.Value)) _loadedMasks.Add((pair.Key.Id, variant.Threshold), variant);
+                            break;
+                        default: throw new InvalidDataException("Unknown processed asset kind.");
+                    }
                 }
             }
             catch (InvalidDataException) {
-                _loaded.Clear();
-                log4net.LogManager.GetLogger(typeof(TextureCache)).Warn($"Ignoring invalid processed texture summaries for {region}.");
+                // One bad entry makes the whole file untrustworthy: recompute everything, exactly as for colors.
+                _loaded.Clear(); _loadedGeometry.Clear(); _loadedMasks.Clear();
+                log4net.LogManager.GetLogger(typeof(TextureCache)).Warn($"Ignoring invalid processed texture and geometry data for {region}.");
             }
         }
 
@@ -51,9 +114,58 @@ public sealed partial class TextureCache {
 
         internal void Use(Guid id, Texture texture) {
             if (_disposed || _store == null || id == Guid.Empty) return;
-            var key = new ProcessedAssetKey(1, id);
+            var key = new ProcessedAssetKey(ProcessedKinds.Color, id);
             lock (_used) {
-                if (!_disposed && !_used.ContainsKey(key)) _used.Add(key, TextureSummaryCodec.Encode(texture));
+                if (_disposed || _used.ContainsKey(key)) return;
+                // A value that cannot be encoded is not stored; it never fails the render that produced it.
+                try { _used.Add(key, TextureSummaryCodec.Encode(texture)); }
+                catch (InvalidDataException error) { log4net.LogManager.GetLogger(typeof(TextureCache)).Warn($"Not storing color summary {id} for region {_region}: {error.Message}"); }
+            }
+        }
+
+        // ---- Geometry (sculpt and mesh variants), used through AssetGeometryCache ----------------------------------------------
+
+        /// <summary>A stored variant for the key (and registers its use), or false: an absent variant is a miss, not an omission.</summary>
+        public bool TryGet(AssetGeometryCache.Key key, out GeometryMesh mesh) {
+            mesh = null;
+            if (_disposed || key.Reference.Asset == Guid.Empty || !_loadedGeometry.TryGetValue(key, out mesh)) return false;
+            Use(key, mesh);
+            return true;
+        }
+
+        public void Use(AssetGeometryCache.Key key, GeometryMesh mesh) {
+            if (_disposed || _store == null || mesh == null || key.Reference.Asset == Guid.Empty) return;
+            lock (_used) {
+                if (_disposed || _usedGeometry.ContainsKey(key) || !Reserve(32L * mesh.Vertices.Length + 13L * mesh.Triangles.Length + 16)) return;
+                _usedGeometry.Add(key, mesh);
+            }
+        }
+
+        // Called under _used. False (once reported) when retaining one more value would pass RetainedByteLimit.
+        private bool Reserve(long bytes) {
+            if (_retainedBytes + bytes <= RetainedByteLimit) { _retainedBytes += bytes; return true; }
+            if (!_retainedLimitReported) {
+                _retainedLimitReported = true;
+                log4net.LogManager.GetLogger(typeof(TextureCache)).Warn($"Region {_region} retains more processed values than the {RetainedByteLimit} byte limit; the rest are used but not stored.");
+            }
+            return false;
+        }
+
+        // ---- Mask variants ------------------------------------------------------------------------------------------------------
+
+        internal bool TryGetMask(Guid id, byte threshold, out MaskVariant variant) {
+            variant = null;
+            if (_disposed || id == Guid.Empty || !_loadedMasks.TryGetValue((id, threshold), out variant)) return false;
+            UseMask(id, variant);
+            return true;
+        }
+
+        internal void UseMask(Guid id, MaskVariant variant) {
+            if (_disposed || _store == null || variant == null || id == Guid.Empty) return;
+            lock (_used) {
+                if (_disposed || _usedMasks.ContainsKey((id, variant.Threshold))) return;
+                long bytes = 16; foreach (var level in variant.Levels) bytes += level.Pixels.Length + 2;
+                if (Reserve(bytes)) _usedMasks.Add((id, variant.Threshold), variant);
             }
         }
 
@@ -62,12 +174,67 @@ public sealed partial class TextureCache {
         internal void Commit(CancellationToken ct = default) {
             ObjectDisposedException.ThrowIf(_disposed, this);
             ct.ThrowIfCancellationRequested();
-            lock (_used) _store?.Commit(_region, ProcessorVersion, _used, ct);
+            lock (_used) {
+                if (_store == null) return;
+                _store.Commit(_region, ProcessorVersion, BuildEntries(ct), ct);
+            }
+        }
+
+        // Everything used, in deterministic order. Colors are never dropped here. A group that cannot be encoded within its own
+        // bounds (more variants than the group maximum, a payload over the store's per-value cap, a mesh outside its invariants)
+        // is omitted whole and recomputed next time: a partial or invalid group is never written. If the finished entry set
+        // would exceed the store's file or entry limits, whole geometry/mask groups are dropped, largest first (ties by kind
+        // and id), until it fits; the whole commit is never lost to a limit that groups alone can resolve.
+        internal IReadOnlyDictionary<ProcessedAssetKey, byte[]> BuildEntries(CancellationToken ct) {
+            var log = log4net.LogManager.GetLogger(typeof(TextureCache));
+            var entries = new Dictionary<ProcessedAssetKey, byte[]>(_used);
+            void Add(byte kind, Guid id, Func<byte[]> encode, string what) {
+                ct.ThrowIfCancellationRequested();
+                try { entries[new ProcessedAssetKey(kind, id)] = encode(); }
+                // Every encoder rejects with ArgumentException (bounds) or InvalidDataException (structure). Either drops THAT group whole;
+                // Commit can never fail because of a group. Cancellation and out-of-memory still propagate.
+                catch (Exception error) when (error is ArgumentException or InvalidDataException) { log.Warn($"Not storing {what} {id} for region {_region}: {error.Message}"); }
+            }
+            foreach (var group in _usedGeometry.GroupBy(pair => pair.Key.Reference.Asset).OrderBy(group => group.Key)) {
+                bool mesh = group.First().Key.Reference.Type == AssetGeometryCache.MeshType;
+                if (mesh) {
+                    var variants = group.Select(pair => (Detail: pair.Key.Sides, Mesh: pair.Value)).OrderBy(v => v.Detail).ToArray();
+                    Add(ProcessedKinds.MeshGroup, group.Key, () => MeshGeometryGroupCodec.Encode(variants), "mesh geometry");
+                }
+                else {
+                    var variants = group.Select(pair => (Key: new SculptVariantKey(pair.Key.Reference.Type, pair.Key.Reference.Mirror, pair.Key.Reference.Invert, pair.Key.Sides), Mesh: pair.Value))
+                        .OrderBy(v => v.Key).ToArray();
+                    Add(ProcessedKinds.SculptGroup, group.Key, () => SculptGeometryGroupCodec.Encode(variants), "sculpt geometry");
+                }
+            }
+            foreach (var group in _usedMasks.GroupBy(pair => pair.Key.Id).OrderBy(group => group.Key)) {
+                var variants = group.Select(pair => pair.Value).OrderBy(v => v.Threshold).ToArray();
+                Add(ProcessedKinds.MaskGroup, group.Key, () => MaskVariantCodec.Encode(variants), "mask variants");
+            }
+            FitToStoreLimits(entries, log);
+            return entries;
+        }
+
+        // One sort in the documented order, then a single pass with running totals: O(n log n) however many entries exceed the limit.
+        private void FitToStoreLimits(Dictionary<ProcessedAssetKey, byte[]> entries, log4net.ILog log) {
+            long total = FileOverheadBytes + (long)entries.Count * IndexRowBytes; int count = entries.Count;
+            foreach (var value in entries.Values) total += value.Length;
+            if (total <= RegionTable.MaxFileBytes && count <= MaxEntries) return;
+            var order = entries.Where(pair => pair.Key.Kind != ProcessedKinds.Color)
+                .OrderByDescending(pair => pair.Value.Length).ThenBy(pair => pair.Key.Kind).ThenBy(pair => pair.Key.Id)
+                .Select(pair => (pair.Key, pair.Value.Length)).ToArray();
+            int dropped = 0;
+            foreach (var (key, length) in order) {
+                if (total <= RegionTable.MaxFileBytes && count <= MaxEntries) break;
+                entries.Remove(key); total -= length + IndexRowBytes; --count; ++dropped;
+                if (dropped <= 20) log.Warn($"Dropping stored {(key.Kind == ProcessedKinds.SculptGroup ? "sculpt" : key.Kind == ProcessedKinds.MeshGroup ? "mesh" : "mask")} group {key.Id} for region {_region}: the region file limits would be exceeded.");
+            }
+            if (dropped > 20) log.Warn($"Dropped {dropped} stored groups in total for region {_region}: the region file limits would be exceeded.");
         }
 
         public void Dispose() {
             if (_disposed) return;
-            lock (_used) { _disposed = true; _loaded.Clear(); _used.Clear(); }
+            lock (_used) { _disposed = true; _loaded.Clear(); _loadedGeometry.Clear(); _loadedMasks.Clear(); _used.Clear(); _usedGeometry.Clear(); _usedMasks.Clear(); }
             _owner._regionScope.Value = _previous;
         }
     }

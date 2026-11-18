@@ -5,7 +5,7 @@
 - Recorded: 2026-11-18
 - Kind: Change
 - Implementation: Brief 01 step 4; checks and reviews 04a/04b in the execution record
-- Supersedes: [0026](0026-coarse-prim-meshes-and-depth.md), only its sentence that sculpt and mesh references are omitted until their asset processors exist, for sculpt types 1-4. Mesh references (type 5) remain omitted until their own record.
+- Supersedes: [0026](0026-coarse-prim-meshes-and-depth.md), only its sentence that sculpt and mesh references are omitted until their asset processors exist, for sculpt types 1-4. Mesh references (type 5) are handled by [0030](0030-meshes-materials-and-processed-geometry.md).
 - Superseded by: None
 
 ## Context

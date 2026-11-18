@@ -490,7 +490,7 @@ public class SculptRenderTests {
         Assert.That(bitmap.Bitmap.GetPixel(128, 128), Is.EqualTo(Terrain));
     }
 
-    [TestCase((byte)5, 0, Description = "mesh sculpts are a later stage")]
+    // Type 5 (mesh) reads the asset to learn its type; its omissions are asserted in MeshRenderTests.
     [TestCase((byte)0, 0, Description = "type zero is malformed")]
     [TestCase((byte)6, 0)]
     [TestCase((byte)7, 0)]
@@ -643,13 +643,17 @@ public class SculptCacheTests {
         int reads = 0, persisted = 0;
         await using var textures = new TextureCache(async (_, ct) => { Interlocked.Increment(ref reads); await gate.Task.WaitAsync(ct); return asset; },
             persist: _ => Interlocked.Increment(ref persisted));
-        var cache = new AssetGeometryCache(textures.GetSculptMapAsync);
+        // Geometry flights call the map loader from the thread pool. The gate may open only after every
+        // flight has registered with the shared read, or a flight that starts late would read again.
+        int requested = 0;
+        var cache = new AssetGeometryCache((id, ct) => { var read = textures.GetSculptMapAsync(id, ct); Interlocked.Increment(ref requested); return read; });
         using var first = new CancellationTokenSource();
         var abandoned = cache.GetSculptAsync(Reference(asset.Id), first.Token);
-        await Eventually(() => reads == 1);
+        await Eventually(() => reads == 1 && Volatile.Read(ref requested) == 1);
         first.Cancel();
         await Assert.CatchAsync<OperationCanceledException>(() => abandoned);
         var late = cache.GetSculptAsync(Reference(asset.Id));
+        await Eventually(() => Volatile.Read(ref requested) == 2);
         gate.SetResult();
         Assert.That(await late, Is.Not.Null);
         Assert.That(reads, Is.EqualTo(1), "The late caller joins the read that is already in flight.");
@@ -661,10 +665,11 @@ public class SculptCacheTests {
         var asset = TextureDecodeTests.Asset("sculpts/plane-16.jp2");
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); int reads = 0;
         await using var textures = new TextureCache(async (_, ct) => { Interlocked.Increment(ref reads); await gate.Task.WaitAsync(ct); return asset; });
-        var cache = new AssetGeometryCache(textures.GetSculptMapAsync);
+        int requested = 0;
+        var cache = new AssetGeometryCache((id, ct) => { var read = textures.GetSculptMapAsync(id, ct); Interlocked.Increment(ref requested); return read; });
         var calls = new[] { Reference(asset.Id), Reference(asset.Id, mirror: true), Reference(asset.Id, invert: true), Reference(asset.Id, type: 1) }
             .Select(r => cache.GetSculptAsync(r)).ToArray();
-        await Eventually(() => reads == 1 && textures.PendingSculptCount == 1);
+        await Eventually(() => reads == 1 && textures.PendingSculptCount == 1 && Volatile.Read(ref requested) == 4);
         gate.SetResult();
         var meshes = await Task.WhenAll(calls);
         Assert.That(reads, Is.EqualTo(1)); Assert.That(meshes.Distinct().Count(), Is.EqualTo(4)); Assert.That(cache.CachedCount, Is.EqualTo(4));
@@ -819,9 +824,11 @@ public class SculptCacheTests {
         var asset = TextureDecodeTests.Asset("sculpts/sphere-32.jp2");
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); int reads = 0;
         await using var textures = new TextureCache(async (_, ct) => { Interlocked.Increment(ref reads); await gate.Task.WaitAsync(ct); return asset; });
-        var cache = new AssetGeometryCache(textures.GetSculptMapAsync);
+        int requested = 0;
+        var cache = new AssetGeometryCache((id, ct) => { var read = textures.GetSculptMapAsync(id, ct); Interlocked.Increment(ref requested); return read; });
         var reference = Reference(asset.Id, 1);
         var calls = SculptMesher.DetailSides.Select(sides => cache.GetSculptAsync(reference, sides, default)).ToArray();
+        await Eventually(() => Volatile.Read(ref requested) == SculptMesher.DetailSides.Length);
         gate.SetResult();
         var meshes = await Task.WhenAll(calls);
         Assert.That(meshes.Select(m => m.Vertices.Length), Is.EqualTo(new[] { 25, 81, 289 }));
