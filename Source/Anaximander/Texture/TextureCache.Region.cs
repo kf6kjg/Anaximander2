@@ -6,7 +6,7 @@ using System.Threading;
 namespace Anaximander;
 
 public sealed partial class TextureCache {
-    internal const int ProcessorVersion = 1;
+    internal const int ProcessorVersion = 3;
     private readonly AsyncLocal<RegionScope> _regionScope = new();
 
     // The calling render owns this scope. Shared background operations never add

@@ -52,8 +52,8 @@ namespace UnitTests.Geometry {
                         var v = mesh.Vertices[index];
                         Assert.That(v.Position.Z, Is.EqualTo(isTop ? 0.5f : -0.5f).Within(0.00001));
                         Assert.That(v.Normal.Z, Is.EqualTo(isTop ? 1 : -1).Within(0.00001));
-                        Assert.That(v.UV.X, Is.EqualTo(isTop ? 0.5f + v.Position.X : 0.5f - v.Position.X).Within(0.00001));
-                        Assert.That(v.UV.Y, Is.EqualTo(isTop ? 0.5f + v.Position.Y : 0.5f - v.Position.Y).Within(0.00001));
+                        Assert.That(v.UV.X, Is.EqualTo(0.5f + v.Position.X).Within(0.00001));
+                        Assert.That(v.UV.Y, Is.EqualTo(isTop ? 0.5f - v.Position.Y : 0.5f + v.Position.Y).Within(0.00001));
                     }
                 }
                 Assert.That(Covers(mesh, new Vector3(0.03f,0.04f,0), false), Is.True, "Rotating 180 degrees exposes the bottom cap.");
@@ -266,6 +266,98 @@ namespace UnitTests.Geometry {
             }
             Assert.That(signed,Is.EqualTo(expected).Within(0.000001));
             Assert.That(absolute,Is.EqualTo(expected).Within(0.000001),"Overlapping triangles can cancel in signed area alone.");
+        }
+
+        // Review 03c F2. The oracle below is derived only from the pinned viewer
+        // (f0d759899192a4e33269a879aae299b4f1a7c76b, indra/llmath/llvolume.cpp) and never calls
+        // ParametricMesher internals or vendored Profile UVs:
+        //  * LLVolumeFace::createCap: a cap vertex copies the viewer PROFILE point (px,py), not
+        //    its transformed position. Top cap native UV=(px+.5,py+.5); bottom=(px+.5,.5-py).
+        //    GeometryMesh uses image rows (V=1-native), so top=(.5+px,.5-py), bottom=(.5+px,.5+py).
+        //  * LLPath::generate line path (:1590-1611): node at z=t-.5, identity rotation at zero
+        //    twist, unit scale, so (px,py)=(X,Y).
+        //  * LLPath::genNGon (:1324-1478): node t, ang=2*pi*t (one revolution), node position
+        //    (0,r cos ang,r sin ang) with r=.5*(1-holeY), rotation twist*qang where twist is
+        //    -pi about Z (zero twist) and qang is ang about X. A profile point therefore lands at
+        //    node + Rx(ang)*(-px*holeX,-py*holeY,0) (the cap plane is spanned by X and
+        //    (0,cos ang,sin ang); its tangent component must be zero).
+        // Hole sizes are (200-packed)/100 (protocol unpack). Cap triangles are identified by the
+        // viewer face order: top=0, outer sides, hollow, bottom.
+        private static (double Px, double Py) ViewerProfilePoint(PrimShape s, Vector3 p, bool top) {
+            double t = top ? 1 - s.PathEnd * 0.00002 : s.PathBegin * 0.00002;
+            if (s.PathCurve == 16) {
+                Assert.That(p.Z, Is.EqualTo(t - 0.5).Within(0.0001), "cap lies on the viewer line-path node");
+                return (p.X, p.Y);
+            }
+            double holeX = (200 - s.PathScaleX) * 0.01, holeY = (200 - s.PathScaleY) * 0.01;
+            double radius = 0.5 * (1 - holeY), ang = 2 * Math.PI * t, c = Math.Cos(ang), n = Math.Sin(ang);
+            double dx = p.X, dy = p.Y - radius * c, dz = p.Z - radius * n;
+            Assert.That(-dy * n + dz * c, Is.EqualTo(0).Within(0.0001), "cap lies in the viewer circular-path node plane");
+            return (-dx / holeX, -(dy * c + dz * n) / holeY);
+        }
+
+        // Guards the oracle itself: recovered viewer profile points must be viewer profile points
+        // (LLProfile::genNGon :564-700 and addHole), which also pins the sign of the inverse above.
+        private static void AssertViewerProfilePoint(PrimShape s, double px, double py, string what) {
+            int kind = s.ProfileCurve & 15; double hollow = s.ProfileHollow * 0.00002;
+            double radius = Math.Sqrt(px * px + py * py);
+            if (radius < 1e-4) return; // open-profile centre (0,0)
+            if (kind == 2) { // uncut triangle: exactly the three genNGon(3) corners, or the scaled hollow ones
+                double f = hollow > 0 && Math.Abs(radius - 0.5) > 0.01 ? hollow * 0.5 : 1;
+                Assert.That(new[] { (0.5, 0.0), (-0.25, 0.4330127), (-0.25, -0.4330127) }.Any(q =>
+                    Math.Abs(px - q.Item1 * f) < 0.001 && Math.Abs(py - q.Item2 * f) < 0.001), Is.True, what + " triangle corner");
+                return;
+            }
+            if (kind == 1) { // square: corners (+-.5,+-.5), boundary |max|=.5 (cut or hollow shrink it)
+                double extent = Math.Max(Math.Abs(px), Math.Abs(py));
+                Assert.That(Math.Abs(extent - 0.5) < 0.001 || hollow > 0 && Math.Abs(extent - 0.5 * hollow) < 0.02, Is.True, what + " square boundary");
+                return;
+            }
+            Assert.That(Math.Abs(radius - 0.5) < 0.02 || hollow > 0 && Math.Abs(radius - 0.5 * hollow) < 0.02, Is.True,
+                what + $" circle radius {radius}");
+            double begin = s.ProfileBegin * 0.00002, end = 1 - s.ProfileEnd * 0.00002;
+            if (kind == 5) { begin = 0.5 + 0.5 * begin; end = 0.5 + 0.5 * end; } // genNGon(ang_scale .5, offset .5)
+            double turn = Math.Atan2(py, px) / (2 * Math.PI); if (turn < 0) turn += 1;
+            bool inside = turn >= begin - 0.02 && turn <= end + 0.02 || turn + 1 <= end + 0.02;
+            Assert.That(inside, Is.True, what + $" lies at {turn} turns outside the profile cut [{begin},{end}]");
+        }
+
+        public static System.Collections.Generic.IEnumerable<TestCaseData> CapShapes() {
+            var cutTorus = Torus with { PathBegin = 5000, PathEnd = 10000, ProfileBegin = 5000, ProfileEnd = 20000 };
+            yield return new TestCaseData(cutTorus, 2).SetName("cut torus, cut circle profile");
+            yield return new TestCaseData(cutTorus with { ProfileHollow = 30000 }, 3).SetName("cut torus, hollow cut circle profile");
+            yield return new TestCaseData(Torus with { PathEnd = 20000, ProfileHollow = 30000 }, 3).SetName("tube: hollow torus cut by path only");
+            yield return new TestCaseData(Torus with { PathBegin = 15000 }, 2).SetName("torus cut at the start only");
+            yield return new TestCaseData(CutSphere with { ProfileEnd = 20000 }, 2).SetName("partial sphere, cut profile");
+            yield return new TestCaseData(CutSphere with { ProfileHollow = 20000, ProfileBegin = 0 }, 3).SetName("partial sphere, hollow");
+            yield return new TestCaseData(Torus with { ProfileCurve = 1, PathEnd = 20000 }, 5).SetName("square-profile cut torus");
+            yield return new TestCaseData(Torus with { ProfileCurve = 2, PathEnd = 20000 }, 4).SetName("triangle-profile cut torus");
+            yield return new TestCaseData(Torus with { ProfileCurve = 1, PathEnd = 20000, PathScaleX = 125 }, 5).SetName("square torus, unequal hole X");
+            // Linear path, same oracle (regression for the lower-cap mirror).
+            yield return new TestCaseData(Cylinder with { ProfileBegin = 5000, ProfileEnd = 20000, ProfileHollow = 30000, PathBegin = 5000, PathEnd = 8000 }, 3)
+                .SetName("cut hollow cylinder");
+            yield return new TestCaseData(HollowBox with { PathBegin = 10000, PathEnd = 5000 }, 6).SetName("path-cut hollow box");
+        }
+
+        [TestCaseSource(nameof(CapShapes))]
+        public void CapUvsEqualViewerProfileCoordinatesForUpperAndLowerCaps(PrimShape shape, int bottomFace) {
+            var mesh = _mesher.GetMesh(shape, default);
+            Assert.That(mesh, Is.Not.Null);
+            int[] counts = new int[2]; bool wide = false, tall = false;
+            foreach (var triangle in mesh.Triangles.Where(t => t.Face == 0 || t.Face == bottomFace)) {
+                bool top = triangle.Face == 0;
+                foreach (int index in new[] { triangle.A, triangle.B, triangle.C }) {
+                    var v = mesh.Vertices[index];
+                    string what = (top ? "upper" : "lower") + $" cap vertex {v.Position}";
+                    var (px, py) = ViewerProfilePoint(shape, v.Position, top);
+                    AssertViewerProfilePoint(shape, px, py, what);
+                    Assert.That(v.UV.X, Is.EqualTo(0.5 + px).Within(0.0002), what + " U");
+                    Assert.That(v.UV.Y, Is.EqualTo(top ? 0.5 - py : 0.5 + py).Within(0.0002), what + " V");
+                    wide |= Math.Abs(px) > 0.1; tall |= Math.Abs(py) > 0.1; counts[top ? 0 : 1]++;
+                }
+            }
+            Assert.That(counts[0], Is.GreaterThan(0), "upper cap exists"); Assert.That(counts[1], Is.GreaterThan(0), "lower cap exists");
+            Assert.That(wide && tall, Is.True, "U and V mirror errors are each detectable");
         }
 
         private static bool Covers(GeometryMesh mesh, Vector3 point, bool upwards=true) {

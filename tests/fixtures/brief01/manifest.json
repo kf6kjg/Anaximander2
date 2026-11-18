@@ -1,12 +1,12 @@
 {
   "files": {
     "README.md": {
-      "bytes": 8734,
-      "sha256": "bd6b23ce6d05b9ad544d5b7bf10954792c97f9154552d6c7cda0fc6207931e7b"
+      "bytes": 10767,
+      "sha256": "47aa132f35e7e28f9e14d61a1581cdf20881d6c38e4e785363c74c5e5c8b7373"
     },
     "expected.json": {
-      "bytes": 82503,
-      "sha256": "299ff20d1d232a89fc20803150e231873066716bb18b03323b26328b3024f9f5"
+      "bytes": 102038,
+      "sha256": "3d0f92d708369383bb5ff37689d038f2ae74ec3e3475dcc5b0f30d0d5f890d40"
     },
     "extra-params/cylinder.bin": {
       "bytes": 24,
@@ -53,8 +53,8 @@
       "sha256": "39ab7df99edebae5bc653efab5ff049c318103342e00b7c927171fe842f07f1c"
     },
     "generate.py": {
-      "bytes": 16473,
-      "sha256": "86b8328cdc438fc72a46ef0bd475738faa1de5ac4bb2c4ca9061292db56cf218"
+      "bytes": 19423,
+      "sha256": "d2a0ae3e173dc65765ba8e232c09ed8d1fb760e453457ea23ddaac28e24689cc"
     },
     "materials/blend.pb": {
       "bytes": 27,
@@ -155,6 +155,30 @@
     "sculpts/plane-alpha-zero-16.png": {
       "bytes": 94,
       "sha256": "a9083f2c91facb481a92e5fc81fd34517e60b0b20c24209cef7d79a4c2768aa0"
+    },
+    "sculpts/plane-bare-16.j2k": {
+      "bytes": 266,
+      "sha256": "3a161957a7707dc76d5528c5445467615f6c51aa72f541a22a2ec4b98be1995b"
+    },
+    "sculpts/plane-bare-16.png": {
+      "bytes": 89,
+      "sha256": "501120e600479932d990c66d6f77916b3a153638e20cf0407fad689bd5e2b47f"
+    },
+    "sculpts/plane-lossy-16.jp2": {
+      "bytes": 420,
+      "sha256": "5c705e1e30fe7fa88a236a7b8b7817ed32b9962b3c24305be5f8f7b2f566c157"
+    },
+    "sculpts/plane-lossy-16.png": {
+      "bytes": 89,
+      "sha256": "501120e600479932d990c66d6f77916b3a153638e20cf0407fad689bd5e2b47f"
+    },
+    "sculpts/plane-rgb-16.jp2": {
+      "bytes": 351,
+      "sha256": "337957554fe232696b1edd07f67c6a4faf92f0d4fd43a78035ff861084068561"
+    },
+    "sculpts/plane-rgb-16.png": {
+      "bytes": 89,
+      "sha256": "501120e600479932d990c66d6f77916b3a153638e20cf0407fad689bd5e2b47f"
     },
     "sculpts/sphere-16.jp2": {
       "bytes": 641,

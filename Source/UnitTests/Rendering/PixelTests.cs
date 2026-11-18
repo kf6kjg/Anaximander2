@@ -36,7 +36,7 @@ namespace UnitTests.Rendering {
 				using var image = new DirectBitmap(512, 512);
 				var renderer = new OBBRenderer(Fixtures.Config(directory.FullName, 512), cache);
 				await renderer.RenderAsync(Fixtures.Terrain(), Vector2.Zero, new[] { prim }, image);
-				Assert.That(image.Bitmap.GetPixel(196, 256), Is.EqualTo(new SKColor(84, 0, 0)));
+				Assert.That(image.Bitmap.GetPixel(196, 256), Is.EqualTo(new SKColor(76, 0, 0)));
 				Assert.That(image.Bitmap.GetPixel(220, 256), Is.EqualTo(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia()));
 				Assert.That(image.Bitmap.GetPixel(196, 200), Is.EqualTo(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia()));
 				Fixtures.Review("terrain-linked-prim.png", image.Bitmap);

@@ -26,7 +26,8 @@
 using System;
 using System.Drawing;
 using System.IO;
-using ChattelAssetTools;
+using System.Collections.Immutable;
+using System.Threading;
 using InWorldz.Data.Assets.Stratus;
 using SkiaSharp;
 
@@ -53,26 +54,33 @@ namespace Anaximander {
 
 		public Color AverageColor { get; }
 		public double OpaqueShare { get; }
+		internal ImmutableArray<TextureMip> Levels { get; }
 
 		public Texture(Color? color = null, double? opaqueShare = null) {
 			AverageColor = color ?? BLANK_TEXTURE_COLOR;
 			OpaqueShare = opaqueShare ?? (AverageColor.A >= OpaqueAlpha ? 1d : 0d);
-			if (!double.IsFinite(OpaqueShare) || OpaqueShare < 0 || OpaqueShare > 1)
-				throw new ArgumentOutOfRangeException(nameof(opaqueShare));
+			ValidateCoverage(OpaqueShare);
+			Levels = ImmutableArray.Create(new TextureMip(1, 1, ImmutableArray.Create(
+				AverageColor.R, AverageColor.G, AverageColor.B, AverageColor.A)));
 		}
 
-		public static Texture FromAsset(StratusAsset asset) {
+		internal Texture(ImmutableArray<TextureMip> levels, double opaqueShare) {
+			TextureMipBuilder.ValidateLevels(levels);
+			ValidateCoverage(opaqueShare);
+			Levels = levels; OpaqueShare = opaqueShare;
+			var pixel = levels[0].Pixels;
+			AverageColor = Color.FromArgb(pixel[3], pixel[0], pixel[1], pixel[2]);
+		}
+
+		private static void ValidateCoverage(double coverage) {
+			if (!double.IsFinite(coverage) || coverage < 0 || coverage > 1)
+				throw new InvalidDataException("Invalid texture coverage.");
+		}
+
+		public static Texture FromAsset(StratusAsset asset, CancellationToken cancellationToken = default) {
 			try {
-				// Reject corrupt/unsupported signatures before the permissive codec entry point.
-				var bytes = asset.Data ?? Array.Empty<byte>();
-				bool jpeg2000 = bytes.Length >= 4 && bytes[0] == 0xff && bytes[1] == 0x4f && bytes[2] == 0xff && bytes[3] == 0x51;
-				bool jp2 = bytes.AsSpan().StartsWith(new byte[] { 0, 0, 0, 12, 106, 80, 32, 32, 13, 10, 135, 10 });
-				bool jpeg = bytes.Length >= 4 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff;
-				if (!((asset.Type == 0 && (jpeg2000 || jp2)) || (asset.Type == 19 && jpeg)))
-					throw new InvalidDataException("Unsupported or corrupt texture encoding/type.");
-				using var bitmap = asset.ToImage(); // AssetTools transfers ownership.
-				if (bitmap == null) throw new InvalidDataException("Empty or unsupported image asset.");
-				return FromBitmap(bitmap);
+				var decoded = BoundedTextureDecoder.Decode(asset, cancellationToken);
+				return FromRgba(decoded.Width, decoded.Height, decoded.Rgba, cancellationToken);
 			}
 			catch (Exception error) when (error is not OutOfMemoryException && error is not OperationCanceledException) {
 				throw new TextureDecodeException(asset.Id, error);
@@ -81,27 +89,29 @@ namespace Anaximander {
 
 		public static Color ComputeAverageColor(SKBitmap bitmap) => FromBitmap(bitmap).AverageColor;
 
-		internal static Texture FromBitmap(SKBitmap bitmap) {
-			long count = (long)bitmap.Width * bitmap.Height;
-			if (count == 0) throw new InvalidDataException("Empty decoded image.");
-
-			long r = 0, g = 0, b = 0, alpha = 0, opaque = 0;
-			for (int y = 0; y < bitmap.Height; ++y)
+		internal static Texture FromBitmap(SKBitmap bitmap, CancellationToken cancellationToken = default) {
+			long pixels = (long)bitmap.Width * bitmap.Height;
+			if (pixels < 1 || pixels > TextureMipBuilder.MaximumSourcePixels
+				|| bitmap.Width > TextureMipBuilder.MaximumSourceAxis || bitmap.Height > TextureMipBuilder.MaximumSourceAxis)
+				throw new InvalidDataException("Decoded texture exceeds processing bounds.");
+			var rgba = new byte[checked((int)pixels * 4)];
+			for (int y = 0; y < bitmap.Height; ++y) {
+				cancellationToken.ThrowIfCancellationRequested();
 				for (int x = 0; x < bitmap.Width; ++x) {
-					var pixel = bitmap.GetPixel(x, y); // Skia returns unpremultiplied RGBA channels.
-					int a = pixel.Alpha;
-					r += pixel.Red * a;
-					g += pixel.Green * a;
-					b += pixel.Blue * a;
-					alpha += a;
-					if (a >= OpaqueAlpha) ++opaque;
+					var pixel = bitmap.GetPixel(x, y); // Unpremultiplied value, regardless of storage type.
+					int offset = (y * bitmap.Width + x) * 4;
+					rgba[offset] = pixel.Red; rgba[offset + 1] = pixel.Green;
+					rgba[offset + 2] = pixel.Blue; rgba[offset + 3] = pixel.Alpha;
 				}
-
-			// Average premultiplied channels over the whole image, then restore straight RGB.
-			var color = alpha == 0 ? Color.FromArgb(0, 0, 0, 0)
-				: Color.FromArgb((int)(alpha / count), (int)(r / alpha), (int)(g / alpha), (int)(b / alpha));
-			return new Texture(color, (double)opaque / count);
+			}
+			return FromRgba(bitmap.Width, bitmap.Height, rgba, cancellationToken);
 		}
+
+		internal static Texture FromRgba(int width, int height, ReadOnlySpan<byte> rgba, CancellationToken cancellationToken = default) {
+			var result = TextureMipBuilder.Build(width, height, rgba, cancellationToken);
+			return new Texture(result.Levels, result.OpaqueShare);
+		}
+
 	}
 
 	public sealed class TextureDecodeException : IOException {

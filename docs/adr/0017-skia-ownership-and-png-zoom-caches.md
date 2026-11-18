@@ -6,7 +6,7 @@
 - Kind: Modernization
 - Implementation: Brief 04; see execution evidence in the rendering documentation
 - Supersedes: [0005](0005-coordinate-tiles-and-zoom-hierarchy.md), **only its internal TIFF cache choice**; [0015](0015-lossless-raw-cache-migration.md), evaluation concluded
-- Superseded by: None
+- Superseded by: [0027](0027-area-averaged-texture-mips.md), only the single-color decoded summary; PNG zoom caches and ownership rules remain in force
 
 ## Context
 

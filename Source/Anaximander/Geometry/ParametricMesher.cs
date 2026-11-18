@@ -127,7 +127,7 @@ namespace Anaximander.Geometry {
             if (caps) {
                 foreach (var face in profile.faces) {
                     token.ThrowIfCancellationRequested();
-                    if (!AddCap(0, face.v1, face.v3, face.v2, bottomFace, false) ||
+                    if (!AddCap(0, face.v1, face.v3, face.v2, bottomFace, false, true, circular) ||
                         !AddCap(layers.Length-1, face.v1, face.v2, face.v3, 0, !circular)) return null;
                 }
             }
@@ -150,19 +150,28 @@ namespace Anaximander.Geometry {
                         u1 *= sides; u2 *= sides; float whole = MathF.Floor(u1); u1-=whole; u2-=whole;
                     }
                     if (sphere && !cutEdge) { u1 = u1*2-1; u2 = u2*2-1; if (i >= profile.numOuterVerts) { u1-=hollow;u2-=hollow; } }
-                    float v1 = path.pathNodes[layer].percentOfPath, v0 = path.pathNodes[layer-1].percentOfPath;
+                    // Viewer path TexT is bottom-origin; GeometryMesh uses image rows.
+                    float v1 = 1-path.pathNodes[layer].percentOfPath, v0 = 1-path.pathNodes[layer-1].percentOfPath;
                     if (!Add(layers[layer][i], layers[layer-1][i], layers[layer][next], new Vector2(u1,v1), new Vector2(u1,v0), new Vector2(u2,v1), face) ||
                         !Add(layers[layer][next], layers[layer-1][i], layers[layer-1][next], new Vector2(u2,v1), new Vector2(u1,v0), new Vector2(u2,v0), face)) return null;
                 }
             }
             return triangles.Count == 0 ? null : new GeometryMesh(vertices.ToImmutable(), triangles.ToImmutable());
 
-            bool AddCap(int layer, int a, int b, int c, int face, bool flip) {
+            bool AddCap(int layer, int a, int b, int c, int face, bool flip, bool lowerCap = false, bool circularPath = false) {
                 if ((uint)a >= profile.coords.Count || (uint)b >= profile.coords.Count || (uint)c >= profile.coords.Count) return false;
                 Vector2 Uv(int i) {
                     var uv = profile.faceUVs[i];
                     if (flip) uv.Flip();
-                    return new Vector2(uv.U, 1-uv.V);
+                    // Profile UVs plus the cap flip already match image-row V.
+                    // Viewer createCap uses native top T=profileY+.5. Its lower
+                    // cap is native (x+.5, .5-y), image rows (.5+x, .5+y), so only
+                    // the vendored profile U (.5-x) needs mirroring there. Circular
+                    // paths build their profile rotated by pi (viewer genNGon base
+                    // twist), so their profile coordinates are negated and the lower
+                    // cap needs the V mirror instead (review03c F2).
+                    if (lowerCap) return circularPath ? new Vector2(uv.U, 1 - uv.V) : new Vector2(1 - uv.U, uv.V);
+                    return new Vector2(uv.U, uv.V);
                 }
                 return Add(layers[layer][a], layers[layer][b], layers[layer][c], Uv(a), Uv(b), Uv(c), face);
             }

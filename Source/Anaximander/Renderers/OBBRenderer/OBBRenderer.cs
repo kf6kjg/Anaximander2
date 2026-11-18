@@ -53,9 +53,11 @@ namespace Anaximander {
 
 		private readonly TextureCache _textures;
 		private readonly ParametricMesher _mesher = new();
+		private readonly AssetGeometryCache _assetGeometry;
 
 		public OBBRenderer(AppConfiguration config, TextureCache textures) {
 			_textures = textures;
+			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct));
 			var tileInfo = config.MapTileInfo;
 
 			_waterColor = Color.FromArgb(
@@ -284,8 +286,32 @@ namespace Anaximander {
 				if (pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight)
 					continue;
 
-				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape) || assetShape.HasValue) continue;
-				var mesh = _mesher.GetMesh(prim.Shape, cancellationToken);
+				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape)) continue;
+				GeometryMesh mesh;
+				Primitive.TextureEntry entry = null;
+				var faceTextures = new Dictionary<int, FaceTextureSampler>();
+				if (assetShape is SculptReference sculpt) {
+					// Types 1-4 are coarse sculpt maps. Type 5 meshes are a later stage and, like every
+					// invalid, missing or failed sculpt, are omitted: never a box or parametric fallback.
+					if (sculpt.Type == 5 || prim.Shape == null || prim.Shape.PCode != 9) continue;
+					// A sculpt's local extent is at most half its scale diagonal from the center; skip the
+					// asset read when even that sphere lies wholly outside the region (the exact mesh bounds
+					// below are tighter, so this never changes a rendered result).
+					float reach = prim.Scale.Length() * 0.5f;
+					if (pos.X + reach <= 0 || pos.X - reach >= 256 || pos.Y + reach <= 0 || pos.Y - reach >= 256) continue;
+					// Cheap omissions come before the expensive asset read: a malformed texture entry, or a
+					// sculpt face that is invisible (alpha, invisiprim, unusable texture), never loads its map.
+					if (!HasValidTextureEntry(prim.Texture)) continue;
+					entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
+					var face0 = await GetFaceTextureAsync(prim, 0, entry.GetFace(0), cancellationToken).ConfigureAwait(false);
+					if (face0 == null) continue;
+					faceTextures.Add(0, face0);
+					// Grid detail follows the projected top-down footprint at this render resolution, so
+					// small sculpts cost few triangles (the rasterizer aborts a tile over its triangle budget).
+					mesh = await _assetGeometry.GetSculptAsync(sculpt, SculptMesher.SidesForFootprint(FootprintPixels(prim.Scale, rot, mapbmp)),
+						cancellationToken).ConfigureAwait(false);
+				}
+				else mesh = _mesher.GetMesh(prim.Shape, cancellationToken);
 				if (mesh == null) continue;
 				var vertices = mesh.Vertices.Select(vertex => {
 					var p = vertex.Position;
@@ -297,24 +323,33 @@ namespace Anaximander {
 				if (minX >= 256 || maxX <= 0 || minY >= 256 || maxY <= 0) continue;
 				if (!HasValidTextureEntry(prim.Texture)) continue;
 
-				var entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
-				var faceColors = new Dictionary<int, SKColor>();
+				entry ??= new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
 				foreach (var triangle in mesh.Triangles) {
 					cancellationToken.ThrowIfCancellationRequested();
 					var (a, b, c, face) = triangle;
 					if (MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0)
 						continue;
-					if (!faceColors.TryGetValue(face, out var color)) {
-						color = await GetFaceColorAsync(prim, (uint)face, entry.GetFace((uint)face), cancellationToken).ConfigureAwait(false);
-						faceColors.Add(face, color);
+					if (!faceTextures.TryGetValue(face, out var sampler)) {
+						sampler = await GetFaceTextureAsync(prim, (uint)face, entry.GetFace((uint)face), cancellationToken).ConfigureAwait(false);
+						faceTextures.Add(face, sampler);
 					}
 					cancellationToken.ThrowIfCancellationRequested();
-					rasterizer.AddTriangle(vertices[a], vertices[b], vertices[c], color);
+					if (sampler != null) rasterizer.AddTriangle(vertices[a], vertices[b], vertices[c],
+                        sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale),
+                        sampler.Transform(mesh.Vertices[c], prim.Scale), sampler);
 				}
 			}
 
 			rasterizer.Draw(terrain, mapbmp, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
+		}
+
+		/// <summary>Larger horizontal extent of the rotated scale box, in pixels of the render bitmap.</summary>
+		private static double FootprintPixels(Vector3 scale, Quaternion rotation, DirectBitmap bitmap) {
+			var x = Vector3.UnitX * rotation; var y = Vector3.UnitY * rotation; var z = Vector3.UnitZ * rotation;
+			double halfX = 0.5 * (Math.Abs((double)x.X) * scale.X + Math.Abs((double)y.X) * scale.Y + Math.Abs((double)z.X) * scale.Z);
+			double halfY = 0.5 * (Math.Abs((double)x.Y) * scale.X + Math.Abs((double)y.Y) * scale.Y + Math.Abs((double)z.Y) * scale.Z);
+			return Math.Max(2 * halfX * bitmap.Width / 256d, 2 * halfY * bitmap.Height / 256d);
 		}
 
 		private static bool IsFinite(Vector3 value) =>
@@ -433,7 +468,7 @@ namespace Anaximander {
 			return vertices;
 		}
 
-		private async Task<SKColor> GetFaceColorAsync(Prim prim, uint face, Primitive.TextureEntryFace faceTexture,
+		private async Task<FaceTextureSampler> GetFaceTextureAsync(Prim prim, uint face, Primitive.TextureEntryFace faceTexture,
 				CancellationToken cancellationToken) {
 			var tint = faceTexture.RGBA;
 			var id = faceTexture.TextureID.Guid;
@@ -442,7 +477,8 @@ namespace Anaximander {
 				|| tint.A <= SurfaceRasterizer.InvisibleAlpha / 255f
 				|| !float.IsFinite(faceTexture.RepeatU) || !float.IsFinite(faceTexture.RepeatV)
 				|| !float.IsFinite(faceTexture.OffsetU) || !float.IsFinite(faceTexture.OffsetV)
-				|| !float.IsFinite(faceTexture.Rotation))
+				|| !float.IsFinite(faceTexture.Rotation)
+                || faceTexture.TexMapType is not (MappingType.Default or MappingType.Planar))
 				return default;
 
 			Texture texture;
@@ -455,12 +491,8 @@ namespace Anaximander {
 				return default;
 			}
 
-			var average = texture.AverageColor;
-			return new SKColor(
-				(byte)((int)(tint.R * 255f) * average.R / 255),
-				(byte)((int)(tint.G * 255f) * average.G / 255),
-				(byte)((int)(tint.B * 255f) * average.B / 255),
-				(byte)(tint.A * average.A));
+			var sampler = new FaceTextureSampler(texture, faceTexture);
+			return sampler.IsInvisible ? null : sampler;
 		}
 
 		private static bool UnitChannel(float value) => value >= 0 && value <= 1;

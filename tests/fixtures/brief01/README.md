@@ -14,7 +14,7 @@ every decoded byte against its source. PNGs retain the same pixels for visual
 inspection. `manifest.json` hashes every artifact, this README, and the
 generator; `expected.json` records analytical values and byte contracts.
 Byte reproducibility requires the recorded Pillow/OpenJPEG/zlib versions.
-No renderer build, native CoreJ2K decode, service test, or simulator access is
+No renderer build, CoreJ2K decode, service test, or simulator access is
 performed by the generator.
 
 ## Texture contracts
@@ -41,15 +41,42 @@ each component decodes as `byte/255 - 0.5`. The plane is deliberately asymmetric
 in all three components. Sphere/cylinder/torus maps provide recognizable
 coordinate geometry with unequal axes/radii. Periodic dimensions do not include
 a duplicate endpoint. Endpoint source sampling wraps X for sphere/cylinder/
-torus and Y only for torus; other endpoints clamp to the last source sample.
+torus and Y only for torus; other endpoints clamp to the last source sample
+(raw viewer rows, see Row origin below).
 Sphere poles sample central X. `plane-alpha-zero-16.jp2` preserves identical
 plane coordinates with alpha zero, detecting accidental color premultiplication.
+Production-shaped storage variants of the same plane coordinates: `plane-rgb-16.jp2`
+(three components, reversible JP2), `plane-bare-16.j2k` (bare codestream, no JP2
+wrapper, three components, reversible) and `plane-lossy-16.jp2` (three components,
+irreversible 9/7 with MCT, 50 dB target). The lossless files decode byte-exact;
+`expected.json` records the lossy file's maximum absolute byte error as decoded by
+Pillow/OpenJPEG (`lossy_max_abs_error_bytes`), which another decoder may exceed by a
+small margin.
+
+**Row origin.** Image pixels, `pixels`, `probe_local_xyz` and the PNGs use source
+row zero at the top. The viewer samples differently: its decoded raw image is stored
+bottom row first (Firestorm `indra/llimagej2coj/llimagej2coj.cpp` 281-296 copies rows
+from `height - 1` down to 0; KDU does the same through
+`indra/llkdu/llimagej2ckdu.cpp` 449 `change_appearance(false, true, false)`), and
+`LLVolume::sculptGenerateMapVertices` (`indra/llmath/llvolume.cpp` 3031-3115) indexes
+that raw image. **Viewer grid row 0 therefore samples the bottom image row**; a sample
+at viewer row `y` is image row `n - 1 - y`. The y endpoint rules (`y == height`: wrap to
+raw row 0 for torus, else clamp to raw row `height - 1`) apply to raw viewer rows. The
+sphere pole pinch applies at raw `y == 0` and `y == height`. With this orientation
+the fixture sphere (north pole in the top image row, X increasing counterclockwise to
+the right) faces outward under the viewer's fixed quad winding; the fixture plane
+(G increasing down the image), cylinder and torus face inward/down and show their
+front face from above only when inverted or turned over. The fixtures make no claim of
+authoring convention beyond these local byte contracts.
 
 Use the asymmetric **plane** map under all four topology types for diagnostic
-seam and pole tests. `topology_grid9_probes` gives exact source XY and decoded
-XYZ for a 9×9 output grid, all four types, and independent invert/mirror/both
-flags. Horizontal sampling reverses on mirror XOR invert; mirror additionally
-negates local X. The smooth sphere's already coincident pole positions alone
+seam and pole tests. `topology_grid9_probes` gives, for the 16x16 plane, the exact
+sample for a 9x9 output grid, all four types, and independent invert/mirror/both
+flags: `viewer_raw_xy` is the viewer's raw `(x, y)` (y from the bottom image row),
+`source_xy` is the same pixel in top-origin image coordinates, and `local_xyz` is its
+decoded coordinate. Rows `s` run `0..8` and columns `t` `0..8`; row `s=8` exercises
+the y wrap or clamp. Horizontal sampling reverses on mirror XOR invert; mirror
+additionally negates local X. The smooth sphere's already coincident pole positions alone
 cannot detect a missed pole pinch. These geometry maps must not be replaced by
 area-averaged diffuse-color mips.
 

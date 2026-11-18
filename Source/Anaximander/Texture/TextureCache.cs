@@ -105,7 +105,7 @@ namespace Anaximander {
 				Texture texture;
 				try {
 					ct.ThrowIfCancellationRequested();
-					texture = Texture.FromAsset(asset);
+					texture = Texture.FromAsset(asset, ct);
 					ct.ThrowIfCancellationRequested();
 					// Only a live caller may authorize raw persistence. A late read with
 					// every waiter cancelled may still seed memory, never local storage.
@@ -148,6 +148,8 @@ namespace Anaximander {
 		private async Task FinishDisposalAsync(Task<Texture>[] pending) {
 			try { await Task.WhenAll(pending).ConfigureAwait(false); }
 			catch { /* Failures are observed here and by each caller. Shutdown still releases ownership. */ }
+			try { await DrainSculptsAsync().ConfigureAwait(false); }
+			catch { /* Sculpt loads are observed by their callers. */ }
 			lock (_gate) { _colors.Clear(); _lru.Clear(); }
 			_decoders.Dispose(); _stop.Dispose();
 		}

@@ -4,7 +4,7 @@ The verified distribution is Linux x64 and framework-dependent. Operators need
 Microsoft.NETCore.App and Microsoft.AspNetCore.App 11.0; self-contained output
 and other runtime identifiers require separate verification. Source builds use
 the SDK pinned in [mise.toml](../mise.toml), Python 3.12+ and an explicitly
-selected [trusted Halcyon snapshot](halcyon-libraries.md).
+selected [trusted Halcyon snapshot](halcyon-libraries.md). JPEG2000 textures are decoded by managed CoreJ2K ([ADR 0028](adr/0028-decode-textures-as-stored.md)); the archive has no native decoder and needs no compiler.
 
 ## Package an archive
 

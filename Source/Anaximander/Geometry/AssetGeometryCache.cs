@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Anaximander.Geometry;
+
+/// <summary>
+/// Bounded LRU of immutable sculpt meshes keyed by asset id plus type/mirror/invert plus grid detail
+/// (<see cref="SculptMesher.DetailSides"/>), with one load and
+/// mesh build per key in flight. Only successful meshes are retained: missing, malformed, unsupported,
+/// cancelled and failed loads are never memoized, so the next caller retries from scratch.
+/// </summary>
+internal sealed class AssetGeometryCache {
+    internal const int DefaultCapacity = 256;
+
+    /// <summary>Cache identity: the sculpt reference and the quantized grid detail (sides per axis).</summary>
+    internal readonly record struct Key(SculptReference Reference, int Sides);
+
+    // Live and Abandoned change only under _gate. A flight is abandoned, and unpublished from _flights, in the
+    // same critical section that drops its last waiter, so a joiner either finds a flight that still has a
+    // waiter or starts a fresh one; it can never inherit a cancellation that is about to be issued.
+    private sealed class Flight {
+        internal readonly CancellationTokenSource Cancellation = new();
+        internal Task<GeometryMesh> Task;
+        internal int Live;
+        internal bool Abandoned;
+    }
+
+    private readonly object _gate = new();
+    private readonly Dictionary<Key, (GeometryMesh Mesh, LinkedListNode<Key> Node)> _meshes = new();
+    private readonly LinkedList<Key> _lru = new();
+    private readonly Dictionary<Key, Flight> _flights = new();
+    private readonly Func<Guid, CancellationToken, Task<DecodedTexture>> _loadMap;
+    private readonly int _capacity;
+
+    /// <param name="loadMap">
+    /// Returns the decoded sculpt map, null when the asset is missing or not a usable map, and throws for
+    /// transport, deadline or deployment failures. Its token is cancelled when every waiter has left.
+    /// </param>
+    internal AssetGeometryCache(Func<Guid, CancellationToken, Task<DecodedTexture>> loadMap, int capacity = DefaultCapacity) {
+        ArgumentNullException.ThrowIfNull(loadMap);
+        if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
+        _loadMap = loadMap; _capacity = capacity;
+    }
+
+    internal int CachedCount { get { lock (_gate) return _meshes.Count; } }
+    internal int PendingCount { get { lock (_gate) return _flights.Count; } }
+
+    /// <summary>Test seam: runs after the last waiter left (flight already abandoned) and before it is cancelled.</summary>
+    internal Action<SculptReference> AfterLastWaiterLeft;
+
+    /// <summary>The mesh for a sculpt reference at a quantized grid detail, or null when the sculpt must be omitted.</summary>
+    internal Task<GeometryMesh> GetSculptAsync(SculptReference reference, CancellationToken cancellationToken = default) =>
+        GetSculptAsync(reference, SculptMesher.MaximumSides, cancellationToken);
+
+    /// <inheritdoc cref="GetSculptAsync(SculptReference, CancellationToken)"/>
+    internal async Task<GeometryMesh> GetSculptAsync(SculptReference reference, int sides, CancellationToken cancellationToken) {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Array.IndexOf(SculptMesher.DetailSides, sides) < 0) throw new ArgumentOutOfRangeException(nameof(sides));
+        // Mesh assets (type 5) belong to a later stage; unknown types are never guessed to be planes.
+        if (reference.Type is < SculptMesher.Sphere or > SculptMesher.Cylinder || reference.Asset == Guid.Empty) return null;
+
+        var key = new Key(reference, sides);
+        Flight flight;
+        lock (_gate) {
+            if (_meshes.TryGetValue(key, out var cached)) {
+                _lru.Remove(cached.Node); _lru.AddFirst(cached.Node);
+                return cached.Mesh;
+            }
+            if (!_flights.TryGetValue(key, out flight)) {
+                flight = new Flight();
+                var started = flight;
+                // Start outside the caller's execution context so no ambient scope leaks into shared work.
+                using (ExecutionContext.SuppressFlow()) started.Task = Task.Run(() => LoadAsync(key, started));
+                _flights[key] = started;
+                _ = started.Task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            ++flight.Live;
+        }
+
+        // The last waiter to leave abandons and cancels shared work nobody can use any more. A concurrent
+        // caller keeps it alive; a caller arriving after the abandonment starts a fresh flight.
+        var waiter = new Waiter(key, flight);
+        using var registration = cancellationToken.Register(() => Leave(waiter, cancelIfLast: true));
+        try {
+            var mesh = await flight.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return mesh;
+        }
+        finally { Leave(waiter, cancelIfLast: !flight.Task.IsCompleted); }
+    }
+
+    private sealed class Waiter(Key key, Flight flight) {
+        internal readonly Key Key = key;
+        internal readonly Flight Flight = flight;
+        internal int Left;
+    }
+
+    private void Leave(Waiter waiter, bool cancelIfLast) {
+        if (Interlocked.Exchange(ref waiter.Left, 1) != 0) return;
+        bool abandon;
+        lock (_gate) {
+            abandon = --waiter.Flight.Live == 0 && cancelIfLast;
+            if (abandon) {
+                waiter.Flight.Abandoned = true;
+                if (_flights.TryGetValue(waiter.Key, out var current) && current == waiter.Flight) _flights.Remove(waiter.Key);
+            }
+        }
+        if (!abandon) return;
+        AfterLastWaiterLeft?.Invoke(waiter.Key.Reference);
+        waiter.Flight.Cancellation.Cancel();
+    }
+
+    private async Task<GeometryMesh> LoadAsync(Key key, Flight flight) {
+        try {
+            var map = await _loadMap(key.Reference.Asset, flight.Cancellation.Token).ConfigureAwait(false);
+            if (map == null) return null;
+            var mesh = SculptMesher.Build(key.Reference, map, key.Sides, flight.Cancellation.Token);
+            if (mesh == null) return null;
+            flight.Cancellation.Token.ThrowIfCancellationRequested();
+            lock (_gate) {
+                if (_meshes.Remove(key, out var existing)) _lru.Remove(existing.Node);
+                _meshes.Add(key, (mesh, _lru.AddFirst(key)));
+                if (_meshes.Count > _capacity) { _meshes.Remove(_lru.Last.Value); _lru.RemoveLast(); }
+            }
+            return mesh;
+        }
+        finally {
+            lock (_gate) if (_flights.TryGetValue(key, out var current) && current == flight) _flights.Remove(key);
+        }
+    }
+}

@@ -44,7 +44,7 @@ The following settings are available in [TOML configuration](configuration-and-l
 | AssetsRead / ReadTimeoutSeconds | 60 | Shared texture read/decode budget |
 | AssetsRead / ReadGroupTimeoutSeconds | 30 | Chattel deadline for each parallel upstream group |
 | AssetsRead / DecodedColorCacheEntries | 4096 | Maximum retained decoded colors |
-| AssetsRead / MaxConcurrentTextureDecodes | 4 | Maximum concurrent native decode operations |
+| AssetsRead / MaxConcurrentTextureDecodes | 4 | Maximum concurrent texture and sculpt-map decodes. Each can use about 200-250 MB at the 4096x1024 bound (pooled buffers stay until trimmed), so plan memory for roughly this value times 250 MB |
 | MapTileInfo / RenderTimeoutSeconds | 120 | Cancellation budget propagated through a render |
 
 Values must be positive. Existing synchronous codec/local disk calls cannot be
@@ -137,3 +137,14 @@ code with tests. It needs no NUnit test host or external DB/WHIP service. It che
 real Chattel persistence/task reads, JP2 pixels, terrain and rotated
 linked prims, PNG output and raw quadrant pixels. Published output includes the
 Linux native Skia library and snapshot notices/provenance.
+
+Prim faces whose texture-entry mapping is spherical or cylindrical are omitted
+(uncertain visibility, ADR 0024); only default and planar mapping are sampled.
+Earlier versions painted such faces with the texture's average color.
+
+The historical altitude filter still uses locally owned prim centers and the
+region minimum plus256m. An adjacent unequal-terrain fixture characterizes its
+boundary behavior: a crossing object's owner can omit it while a neighboring
+region draws its translated portion. This known limitation is retained, not a
+claim that issues19/23 are fixed by replacing bounds geometry. See
+`AdjacentTerrainTests` and the execution record before changing this policy.

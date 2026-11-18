@@ -38,14 +38,25 @@ namespace Anaximander {
 
 		private readonly record struct Triangle(
 			Edge Edge0, Edge Edge1, Edge Edge2, double InverseArea,
-			double Z0, double Z1, double Z2, int Left, int Top, int Right, int Bottom, int Order, SKColor Color);
+			double Z0, double Z1, double Z2, int Left, int Top, int Right, int Bottom, int Order, SKColor Color,
+			TextureCoordinate UV0, TextureCoordinate UV1, TextureCoordinate UV2, FaceTextureSampler Sampler, TextureMip Mip);
 
 		private readonly record struct Fragment(double Depth, int Order, SKColor Color) {
 			internal bool IsAbove(Fragment other) => Depth > other.Depth || (Depth == other.Depth && Order > other.Order);
 		}
 
 		// World vertices are counterclockwise when viewed from above.
-		internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, SKColor color) {
+		internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, SKColor color) =>
+            AddTriangle(a, b, c, color, default, default, default, null);
+
+        internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, TextureCoordinate uvA, TextureCoordinate uvB,
+                TextureCoordinate uvC, FaceTextureSampler sampler) {
+            if (sampler == null || sampler.IsInvisible || !uvA.IsFinite || !uvB.IsFinite || !uvC.IsFinite) return;
+            AddTriangle(a, b, c, SKColors.White, uvA, uvB, uvC, sampler);
+        }
+
+        private void AddTriangle(Vector3 a, Vector3 b, Vector3 c, SKColor color,
+                TextureCoordinate uvA, TextureCoordinate uvB, TextureCoordinate uvC, FaceTextureSampler sampler) {
 			if (color.Alpha <= InvisibleAlpha || !float.IsFinite(a.Z) || !float.IsFinite(b.Z) || !float.IsFinite(c.Z))
 				return;
 
@@ -66,8 +77,17 @@ namespace Anaximander {
 			if (_triangles.Count == MaxTriangles || _pixelTests > MaxPixelTests)
 				throw new InvalidOperationException("The region exceeds the triangle rasterization budget.");
 
+            TextureMip mip = null;
+            if (sampler != null) {
+                double du1 = uvC.U-uvA.U, du2 = uvB.U-uvA.U;
+                double dv1 = uvC.V-uvA.V, dv2 = uvB.V-uvA.V;
+                double x1 = pb.X-pa.X, x2 = pc.X-pa.X, y1 = pb.Y-pa.Y, y2 = pc.Y-pa.Y;
+                mip = sampler.SelectLevel((du1*y2-du2*y1)/area, (du2*x1-du1*x2)/area,
+                    (dv1*y2-dv2*y1)/area, (dv2*x1-dv1*x2)/area);
+            }
+
 			_triangles.Add(new Triangle(new Edge(pb, pc), new Edge(pc, pa), new Edge(pa, pb), 1 / area,
-				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color));
+				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color, uvA, uvC, uvB, sampler, mip));
 		}
 
 		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken) {
@@ -118,7 +138,7 @@ namespace Anaximander {
 			foreach (int index in active) {
 				cancellationToken.ThrowIfCancellationRequested();
 				var triangle = _triangles[index];
-				if ((triangle.Color.Alpha == 255) != opaque) continue;
+				if (triangle.Sampler == null && (triangle.Color.Alpha == 255) != opaque) continue;
 				for (int x = triangle.Left; x <= triangle.Right; ++x) {
 					double edge0 = triangle.Edge0.Evaluate(x + 0.5, y + 0.5);
 					double edge1 = triangle.Edge1.Evaluate(x + 0.5, y + 0.5);
@@ -129,7 +149,16 @@ namespace Anaximander {
 					double depth = triangle.Z2 + triangle.InverseArea
 						* (edge0 * (triangle.Z0 - triangle.Z2) + edge1 * (triangle.Z1 - triangle.Z2));
 					if (!double.IsFinite(depth)) continue;
-					var fragment = new Fragment(depth, triangle.Order, triangle.Color);
+                    var color = triangle.Color;
+                    if (triangle.Sampler != null) {
+                        double u = triangle.UV2.U + triangle.InverseArea
+                            * (edge0*(triangle.UV0.U-triangle.UV2.U) + edge1*(triangle.UV1.U-triangle.UV2.U));
+                        double v = triangle.UV2.V + triangle.InverseArea
+                            * (edge0*(triangle.UV0.V-triangle.UV2.V) + edge1*(triangle.UV1.V-triangle.UV2.V));
+                        color = triangle.Sampler.Sample(triangle.Mip, u, v);
+                        if (color.Alpha <= InvisibleAlpha || (color.Alpha == 255) != opaque) continue;
+                    }
+					var fragment = new Fragment(depth, triangle.Order, color);
 					if (!fragment.IsAbove(baseDepth[x])) continue;
 					if (opaque) baseDepth[x] = fragment;
 					else AddLayer(fragment, x, layerCounts, layers);

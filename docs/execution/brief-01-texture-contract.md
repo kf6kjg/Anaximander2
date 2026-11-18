@@ -55,6 +55,9 @@ execution record; assign each implementation path one writer at a time.
 
 ## Decode investigation follow-up
 
+> Superseded in part: review03a showed CoreJ2K conceals truncation and does not bound coding metadata,
+> so the production decoder is native OpenJPEG 2.5.4 (ADR 0027). The CoreJ2K notes below are history.
+
 Before implementation, read `brief-01-decode-evidence.md` when available. The
 pinned CoreJ2K source exposes DecoderLimits/cancellation/per-decode thread bounds.
 Its Skia facade's pooled-buffer lifetime is suspect: InterleavedImage.As<SKBitmap>

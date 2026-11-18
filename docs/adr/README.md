@@ -51,6 +51,9 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0024 | [Top-down visibility](0024-top-down-visibility.md) | Accepted | Brief 01; alpha, terrain depth, water and omit-if-uncertain contract; see execution record for verification |
 | 0025 | [Private processed region files](0025-private-processed-region-store.md) | Accepted | Brief 01; bounded sorted files, checksum, private configuration and lifetime lease; see execution record |
 | 0026 | [Coarse parametric surfaces and depth](0026-coarse-prim-meshes-and-depth.md) | Accepted | Brief 01; shape reads, managed profile/path adapter and single renderer; see execution record |
+| 0027 | [Area-averaged texture mips](0027-area-averaged-texture-mips.md) | Accepted | Brief 01 step 3 in progress; scoped supersession of single-color retention in 0017; see execution record |
+| 0028 | [Decode textures as stored](0028-decode-textures-as-stored.md) | Accepted | Owner decision; managed CoreJ2K, partial decodes are ordinary successes; supersedes the decoder part of 0027; see execution record |
+| 0029 | [Viewer-faithful sculpt geometry](0029-viewer-faithful-sculpt-geometry.md) | Accepted | Brief 01 step 4; viewer sampling rules, footprint-based detail, omit instead of fallback; refines 0026 for sculpts; see execution record |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

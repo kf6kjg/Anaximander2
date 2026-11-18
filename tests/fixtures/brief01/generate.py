@@ -30,16 +30,23 @@ def json_write(name, data):
     write(name, (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode())
 
 
-def image(name, size, pixels, contract):
-    img = Image.new("RGBA", size)
-    img.putdata(pixels)
+def image(name, size, pixels, contract, rgb=False, options=None, lossless=True, bare=False):
+    """Write PNG plus JPEG2000. rgb stores three components (pixels still carry alpha 255)."""
+    img = Image.new("RGB" if rgb else "RGBA", size)
+    img.putdata([p[:3] for p in pixels] if rgb else pixels)
     path = ROOT / name
     path.parent.mkdir(parents=True, exist_ok=True)
     img.save(path.with_suffix(".png"), compress_level=9)
-    img.save(path, format="JPEG2000", irreversible=False, mct=0)
+    img.save(path, format="JPEG2000", **(options or dict(irreversible=False, mct=0)))
     with Image.open(path) as decoded:
         decoded.load()
-        assert decoded.convert("RGBA").tobytes() == img.tobytes(), name
+        back = decoded.convert("RGBA")
+    if lossless:
+        assert back.tobytes() == (img.convert("RGBA") if rgb else img).tobytes(), name
+    else:
+        errors = [abs(a - b) for a, b in zip(back.tobytes(), img.convert("RGBA").tobytes())]
+        contract["lossy_max_abs_error_bytes"] = max(errors)
+        contract["lossy_decoder"] = "Pillow/OpenJPEG decode of this file versus the source pixels"
     count = len(pixels)
     sum_alpha = sum(p[3] for p in pixels)
     contract.update({
@@ -52,6 +59,9 @@ def image(name, size, pixels, contract):
         "alpha_weighted_visible_rgb_bytes": ([sum(p[c] * p[3] for p in pixels) / sum_alpha for c in range(3)] if sum_alpha else None),
         "pixels": {f"{x},{y}": list(pixels[y * size[0] + x]) for x, y in [(0, 0), (size[0]-1, 0), (0, size[1]-1), (size[0]-1, size[1]-1), (size[0]//2, size[1]//2)]},
     })
+    if not lossless:
+        # Exact-pixel probes would be false for a lossy file; keep the source values under another name.
+        contract["source_pixels"] = contract.pop("pixels")
     EXPECTED[name] = contract
 
 
@@ -168,29 +178,46 @@ def sculpts():
                     pixels.append((*rgb, 255))
             contract = {"purpose": "Coordinate data, never color mips or premultiplied RGB.", "coordinate_decode": "byte / 255 - 0.5", "sculpt_type": {"sphere": 1, "torus": 2, "plane": 3, "cylinder": 4}[kind], "wrap_x": kind != "plane", "wrap_y": kind == "torus", "sphere_pole_rule": "sample x=floor(width/2) at y endpoints" if kind == "sphere" else None, "mirror_rule": "negate local X; mirror XOR invert reverses horizontal sampling", "source_endpoint_rule": "wrap periodic axis; clamp unwrapped endpoint to last sample"}
             contract["probe_local_xyz"] = {f"{x},{y}": [c/255-.5 for c in pixels[y*n+x][:3]] for x, y in ((0, 0), (n-1, 0), (0, n-1), (n-1, n-1), (n//2, n//2))}
+            contract["row_origin"] = "viewer grid row 0 samples the BOTTOM image row (raw viewer row y = n-1-image_row); pixels/rows above stay top-to-bottom image coordinates"
             if kind == "plane":
                 # Use this asymmetric map under all four topology flags to expose
                 # a missed pole pinch or endpoint wrap which a smooth sphere hides.
+                # Pinned Firestorm llvolume.cpp sculptGenerateMapVertices (3031-3115) samples
+                # raw viewer rows y; llimagej2coj.cpp 281-296 (and llimagej2ckdu.cpp 449) store the
+                # decoded raw image bottom row first, so image_row = n - 1 - y.
                 probes = []
                 for topology in (1, 2, 3, 4):
                     for flags in (0, 0x40, 0x80, 0xc0):
                         for s, t in ((0, 0), (0, 8), (4, 0), (4, 4), (4, 8), (8, 0), (8, 8)):
                             reverse = bool(flags & 0x40) != bool(flags & 0x80)
                             x = ((8-t) if reverse else t)*n//8
-                            y = s*n//8
+                            y = s*n//8  # raw viewer row, counted from the bottom image row
                             if topology == 1 and y in (0, n):
                                 x = n//2
                             if y == n:
                                 y = 0 if topology == 2 else n-1
+                                if topology == 1:
+                                    x = n//2
                             if x == n:
                                 x = n-1 if topology == 3 else 0
-                            xyz = [c/255-.5 for c in pixels[y*n+x][:3]]
+                            row = n-1-y  # top-origin image row of the sampled pixel
+                            xyz = [c/255-.5 for c in pixels[row*n+x][:3]]
                             if flags & 0x80:
                                 xyz[0] = -xyz[0]
-                            probes.append({"type_flags": topology | flags, "s": s, "t": t, "source_xy": [x, y], "local_xyz": xyz})
+                            probes.append({"type_flags": topology | flags, "s": s, "t": t, "viewer_raw_xy": [x, y], "source_xy": [x, row], "local_xyz": xyz})
                 contract["topology_grid9_probes"] = probes
+                contract["topology_grid9_rule"] = "s is the grid row and t the grid column of a 9x9 grid over the 16x16 map; viewer_raw_xy=(x,y) with y counted from the bottom image row; source_xy=(x,image_row) with image_row=n-1-y, row 0 on top; local_xyz is decoded from that pixel (X negated for mirror)"
             image(f"sculpts/{kind}-{n}.jp2", (n, n), pixels, contract)
     image("sculpts/plane-alpha-zero-16.jp2", (16, 16), [(x*17, y*17, 32+3*x+5*y, 0) for y in range(16) for x in range(16)], {"purpose": "Sculpt alpha must not erase RGB coordinate bytes.", "coordinate_decode": "byte / 255 - 0.5", "sculpt_type": 3})
+    # Production-shaped plane maps for the decoder paths real sculpt assets use: three components (RGB,
+    # no alpha), a bare codestream with no JP2 wrapper, and irreversible 9/7 lossy coding. Same plane
+    # coordinates as plane-16; lossless files decode byte-exact, the lossy one within the recorded error.
+    plane = [(x*17, y*17, 32+3*x+5*y, 255) for y in range(16) for x in range(16)]
+    shared = {"purpose": "Plane sculpt coordinates identical to plane-16.jp2, stored as noted.", "coordinate_decode": "byte / 255 - 0.5", "sculpt_type": 3, "components": 3}
+    image("sculpts/plane-rgb-16.jp2", (16, 16), plane, dict(shared, storage="JP2, 3 components, reversible"), rgb=True, options=dict(irreversible=False, mct=0))
+    image("sculpts/plane-bare-16.j2k", (16, 16), plane, dict(shared, storage="bare codestream (no JP2 wrapper), 3 components, reversible"), rgb=True, options=dict(irreversible=False, mct=0, no_jp2=True))
+    image("sculpts/plane-lossy-16.jp2", (16, 16), plane, dict(shared, storage="JP2, 3 components, irreversible 9/7 with MCT, 50 dB target"), rgb=True,
+          options=dict(irreversible=True, mct=1, quality_mode="dB", quality_layers=[50]), lossless=False)
 
 
 def meshes():
