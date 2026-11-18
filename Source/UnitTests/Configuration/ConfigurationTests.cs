@@ -75,6 +75,44 @@ public class ConfigurationTests {
         Assert.That(error.ToString(), Does.Contain(diagnostic).And.Not.Contain("never-log-this-secret"));
     }
 
+    [TestCase("old.ini", "[MapTileInfo]\n\tRenderTechnique = \"OBBRenderer\"", ":2")]
+    [TestCase("old.toml", "[MapTileInfo]\nRenderTechnique = \"Software3dRenderer\"", ":2")]
+    public void RemovedSettingsFailWithTheirReplacementAdvice(string name, string contents, string location) {
+        var error = Assert.Throws<ConfigurationException>(() => ConfigurationLoader.ReadFile(Write(name, contents)));
+        Assert.That(error.Message, Does.Contain("MapTileInfo.RenderTechnique was removed").And.Contain("delete this setting"));
+        Assert.That(error.Message, Does.Not.Contain("unknown configuration setting"));
+    }
+
+    [Test]
+    public void ConvertingAnIniDropsRemovedSettingsNotesThemAndKeepsEverythingElse() {
+        string input = Write("convert-old.ini", "[Startup]\n;ServerMode = false\n[MapTileInfo]\n\tPixelScale = 512\n\tRenderTechnique = \"OBBRenderer\"");
+        string output = Path.Combine(Path.GetDirectoryName(input)!, "convert-old.toml");
+        var notes = new System.Collections.Generic.List<string>();
+        ConfigurationLoader.ConvertIni(input, output, notes.Add);
+        Assert.That(notes, Has.Count.EqualTo(1));
+        Assert.That(notes[0], Does.Contain(":5").And.Contain("dropped MapTileInfo.RenderTechnique").And.Contain("delete this setting"));
+        string toml = File.ReadAllText(output);
+        Assert.That(toml, Does.Contain("# " + notes[0]), "the note is recorded in the TOML header");
+        Assert.That(toml, Does.Contain("PixelScale = 512").And.Not.Contain("RenderTechnique ="));
+        var converted = ConfigurationLoader.ReadFile(output);
+        Assert.That(converted.MapTileInfo.PixelScale, Is.EqualTo(512));
+    }
+
+    [Test]
+    public void ConvertingStillFailsForUnknownSettingsThatWereNeverKnown() {
+        string input = Write("convert-bad.ini", "[MapTileInfo]\n\tNeverExisted = 1");
+        string output = Path.Combine(Path.GetDirectoryName(input)!, "convert-bad.toml");
+        var error = Assert.Throws<ConfigurationException>(() => ConfigurationLoader.ConvertIni(input, output, _ => { }));
+        Assert.That(error.Message, Does.Contain(":2").And.Contain("unknown configuration setting"));
+        Assert.That(File.Exists(output), Is.False, "nothing is written for a rejected input");
+    }
+
+    [Test]
+    public void LoadingAnIniWithARemovedSettingStillFailsWithAdvice() {
+        var error = Assert.Throws<ConfigurationException>(() => ConfigurationLoader.ReadFile(Write("load-old.ini", "[MapTileInfo]\n\tRenderTechnique = \"OBBRenderer\"")));
+        Assert.That(error.Message, Does.Contain("was removed").And.Contain("delete this setting"));
+    }
+
     [TestCase("on", true)] [TestCase("yes", true)] [TestCase("TRUE", true)] [TestCase("1", true)]
     [TestCase("off", false)] [TestCase("no", false)] [TestCase("False", false)] [TestCase("0", false)]
     public void LegacyBooleanAliasesAreExplicit(string value, bool expected) {

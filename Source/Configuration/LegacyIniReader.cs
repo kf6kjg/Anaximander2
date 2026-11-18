@@ -3,7 +3,9 @@ namespace Anaximander.Configuration;
 // One-release compatibility boundary. No INI types escape this reader.
 internal static class LegacyIniReader {
     internal sealed record Result(AppConfiguration Config, List<string> Comments);
-    public static Result Read(string path) {
+    /// <param name="onRemoved">When supplied (the converter), a setting that was removed on purpose is dropped and reported
+    /// instead of failing; when null (loading), it fails with its replacement advice.</param>
+    public static Result Read(string path, Action<string> onRemoved = null) {
         var config = new AppConfiguration();
         var comments = new List<string>();
         string section = null;
@@ -34,7 +36,12 @@ internal static class LegacyIniReader {
                 if (comment >= 0) { comments.Add(value[(comment + 1)..].Trim()); value = value[..comment].TrimEnd(); }
             }
             bool known = typeof(AppConfiguration).GetProperties().Any(p => p.Name.Equals(section, StringComparison.OrdinalIgnoreCase) && p.Name != "Upstreams");
-            ConfigurationLoader.Set(config, known ? $"{section}.{key}" : $"Upstreams.{section}.{key}", value, location);
+            string full = known ? $"{section}.{key}" : $"Upstreams.{section}.{key}";
+            if (onRemoved != null && ConfigurationLoader.IsRemoved(full, out string advice)) {
+                onRemoved($"{location}: dropped {full}, which was removed; {advice}");
+                continue;
+            }
+            ConfigurationLoader.Set(config, full, value, location);
         }
         return new(config, comments);
     }

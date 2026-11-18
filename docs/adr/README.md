@@ -55,6 +55,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0028 | [Decode textures as stored](0028-decode-textures-as-stored.md) | Accepted | Owner decision; managed CoreJ2K, partial decodes are ordinary successes; supersedes the decoder part of 0027; see execution record |
 | 0029 | [Viewer-faithful sculpt geometry](0029-viewer-faithful-sculpt-geometry.md) | Accepted | Brief 01 step 4; viewer sampling rules, footprint-based detail, omit instead of fallback; refines 0026 for sculpts; see execution record |
 | 0030 | [Meshes, materials and processed geometry](0030-meshes-materials-and-processed-geometry.md) | Accepted | Brief 01 step 5; high-LOD meshes with exact simplification, source-texel alpha masks, durable sculpt/mesh/mask groups (processor version 4); refines 0025 and 0027; see execution record |
+| 0031 | [Removed settings fail loading, convert with a note](0031-removed-settings-fail-loading-but-convert.md) | Accepted | Refines 0013 and 0026; removed keys name their replacement, and the INI converter drops them with a note; see configuration docs |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

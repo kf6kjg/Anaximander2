@@ -177,4 +177,7 @@ offline members retain their files. See [ADR 0025](adr/0025-private-processed-re
 The renderer now uses one geometry path. Remove the obsolete
 `MapTileInfo.RenderTechnique` setting from existing configuration; there is no
 renderer selector. Unknown settings continue to fail validation rather than
-silently selecting a different renderer.
+silently selecting a different renderer. Loading fails with an error that names the removal ("`MapTileInfo.RenderTechnique` was removed; ... delete this
+setting"); other unknown settings report only their location. `--convert-ini` instead drops a setting removed on
+purpose, prints a note on standard error, records it in the TOML header and continues; any setting that never
+existed still fails the conversion. See [ADR 0031](adr/0031-removed-settings-fail-loading-but-convert.md).

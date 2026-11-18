@@ -57,9 +57,15 @@ public static class ConfigurationLoader {
         }
     }
 
-    public static void ConvertIni(string input, string output) {
-        var legacy = LegacyIniReader.Read(input);
+    /// <summary>
+    /// Converts a legacy INI to TOML. Unlike loading, a converter can move on: settings that were removed on purpose are
+    /// dropped, reported through <paramref name="notice"/> and recorded in the TOML header. Any other unknown setting still fails.
+    /// </summary>
+    public static void ConvertIni(string input, string output, Action<string> notice = null) {
+        var dropped = new List<string>();
+        var legacy = LegacyIniReader.Read(input, message => { dropped.Add(message); notice?.Invoke(message); });
         string text = "# Converted from legacy INI; relative paths remain relative to the working directory.\n" +
+            string.Concat(dropped.Select(d => "# " + d + "\n")) +
             string.Join("\n", legacy.Comments.Select(c => "# " + c)) + "\n" + TomlSerializer.Serialize(legacy.Config);
         // Exclusive creation also protects against aliases/symlinks referring to the input.
         var fileOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
@@ -86,6 +92,16 @@ public static class ConfigurationLoader {
         return result;
     }
 
+    // Settings that once existed and now fail validation on purpose. They keep failing (nothing is silently ignored),
+    // but name the change so an operator knows what to do instead of guessing.
+    private static readonly Dictionary<string, string> RemovedSettings = new(StringComparer.OrdinalIgnoreCase) {
+        ["MapTileInfo.RenderTechnique"] =
+            "there is now a single renderer (ADR 0026), so delete this setting from the configuration. Software3dRenderer and the selector no longer exist."
+    };
+
+    /// <summary>Whether the key is a setting that was removed on purpose, with what to do instead.</summary>
+    internal static bool IsRemoved(string key, out string advice) => RemovedSettings.TryGetValue(key, out advice);
+
     internal static void Set(AppConfiguration config, string key, object value, string location, bool strict = false) {
         var parts = key.Split('.');
         object section;
@@ -98,8 +114,11 @@ public static class ConfigurationLoader {
             section = property?.GetValue(config);
         } else section = null;
         var target = section?.GetType().GetProperty(parts[^1], BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-        if (target == null || target.PropertyType != typeof(string) && target.PropertyType != typeof(int) && target.PropertyType != typeof(bool))
+        if (target == null || target.PropertyType != typeof(string) && target.PropertyType != typeof(int) && target.PropertyType != typeof(bool)) {
+            if (IsRemoved(key, out string advice))
+                throw new ConfigurationException($"{location}: {key} was removed; {advice}");
             throw new ConfigurationException($"{location}: unknown configuration setting (expected Section.Key or Upstreams.Name.Key).");
+        }
         try {
             object converted;
             if (target.PropertyType == typeof(string)) converted = value is string s ? s : throw new FormatException();

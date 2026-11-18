@@ -91,7 +91,7 @@ namespace Anaximander {
 
         private static async Task<int> RunAsync(string[] args) {
             if (args.Length == 4 && args[0] == "--convert-ini" && args[2] == "--output") {
-                ConfigurationLoader.ConvertIni(args[1], args[3]);
+                ConfigurationLoader.ConvertIni(args[1], args[3], notice: Console.Error.WriteLine);
                 Console.WriteLine("INI conversion completed; review the TOML before use.");
                 return 0;
             }
