@@ -99,6 +99,33 @@ public class ConfigurationTests {
     }
 
     [Test]
+    public void ConvertedTomlIsLaidOutForPeopleAndMeansTheSameThing() {
+        string input = Write("pretty.ini", "[Startup]\nMaxParallelism = 3\n[MapTileInfo]\n\tPixelScale = 512\n[Upstreams]\n[WHIP]\nHost = \"127.0.0.1\"\nPort = 32700");
+        string output = Path.Combine(Path.GetDirectoryName(input)!, "pretty.toml");
+        ConfigurationLoader.ConvertIni(input, output);
+        string toml = File.ReadAllText(output);
+        // Layout: header comment, a blank line, then each table preceded by a blank line with its keys indented.
+        Assert.That(toml, Does.StartWith("# Converted from legacy INI; relative paths remain relative to the working directory.\n\n[Startup]\n  ServerMode"));
+        Assert.That(toml, Does.Contain("\n\n[MapTileInfo]\n  PixelScale = 512\n"));
+        Assert.That(toml, Does.Not.Contain("\n\n\n"));
+        Assert.That(toml.EndsWith("\n") && !toml.EndsWith("\n\n"), Is.True);
+        foreach (string line in toml.Split('\n')) Assert.That(line, Is.EqualTo(line.TrimEnd()), "no trailing whitespace");
+        // Same meaning: the pretty file loads to exactly what the INI loaded to.
+        Assert.That(Tomlyn.TomlSerializer.Serialize(ConfigurationLoader.ReadFile(output)),
+            Is.EqualTo(Tomlyn.TomlSerializer.Serialize(ConfigurationLoader.ReadFile(input))));
+    }
+
+    [Test]
+    public void PrettyPrintingIsIdempotentAndLeavesMultiLineStringsAlone() {
+        string raw = "[A]\nx = 1\n[B]\ny = \"two\"\n";
+        string once = ConfigurationLoader.PrettyPrint(raw);
+        Assert.That(once, Is.EqualTo("[A]\n  x = 1\n\n[B]\n  y = \"two\"\n"));
+        Assert.That(ConfigurationLoader.PrettyPrint(once), Is.EqualTo(once));
+        string multi = "[A]\ntext = \"\"\"\nline\n\n[not a table]\n  kept\n\"\"\"\n";
+        Assert.That(ConfigurationLoader.PrettyPrint(multi), Is.EqualTo(multi), "whitespace inside a multi-line string is content");
+    }
+
+    [Test]
     public void ConvertingStillFailsForUnknownSettingsThatWereNeverKnown() {
         string input = Write("convert-bad.ini", "[MapTileInfo]\n\tNeverExisted = 1");
         string output = Path.Combine(Path.GetDirectoryName(input)!, "convert-bad.toml");

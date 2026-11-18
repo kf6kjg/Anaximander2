@@ -181,3 +181,6 @@ silently selecting a different renderer. Loading fails with an error that names 
 setting"); other unknown settings report only their location. `--convert-ini` instead drops a setting removed on
 purpose, prints a note on standard error, records it in the TOML header and continues; any setting that never
 existed still fails the conversion. See [ADR 0031](adr/0031-removed-settings-fail-loading-but-convert.md).
+The generated TOML is laid out for reading: a header of notes and comments, then each table preceded by a blank
+line with its keys indented two spaces. TOML ignores that whitespace, so the file loads exactly as the INI did;
+text containing a multi-line string is left as serialized because whitespace is part of such a value.

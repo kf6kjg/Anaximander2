@@ -64,15 +64,37 @@ public static class ConfigurationLoader {
     public static void ConvertIni(string input, string output, Action<string> notice = null) {
         var dropped = new List<string>();
         var legacy = LegacyIniReader.Read(input, message => { dropped.Add(message); notice?.Invoke(message); });
-        string text = "# Converted from legacy INI; relative paths remain relative to the working directory.\n" +
-            string.Concat(dropped.Select(d => "# " + d + "\n")) +
-            string.Join("\n", legacy.Comments.Select(c => "# " + c)) + "\n" + TomlSerializer.Serialize(legacy.Config);
+        var header = new List<string> { "# Converted from legacy INI; relative paths remain relative to the working directory." };
+        header.AddRange(dropped.Select(d => "# " + d));
+        header.AddRange(legacy.Comments.Select(c => ("# " + c).TrimEnd()));
+        string text = string.Join("\n", header) + "\n\n" + PrettyPrint(TomlSerializer.Serialize(legacy.Config));
         // Exclusive creation also protects against aliases/symlinks referring to the input.
         var fileOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
         if (!OperatingSystem.IsWindows()) fileOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         using var stream = new FileStream(output, fileOptions);
         using var writer = new StreamWriter(stream, new UTF8Encoding(false));
         writer.Write(text);
+    }
+
+    /// <summary>
+    /// Lays serialized TOML out for people: one blank line before each table header and keys indented two spaces under
+    /// their table. TOML ignores blank lines and whitespace around keys, so the parsed result is identical. Multi-line
+    /// strings are the exception (whitespace is part of their value), so text containing one is returned unchanged.
+    /// </summary>
+    public static string PrettyPrint(string toml) {
+        if (toml.Contains("\"\"\"") || toml.Contains("\'\'\'")) return toml;
+        var result = new List<string>();
+        bool inTable = false;
+        foreach (string raw in toml.ReplaceLineEndings("\n").Split('\n')) {
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            bool comment = line[0] == '#', header = line[0] == '[';
+            bool previousIsComment = result.Count > 0 && result[^1].TrimStart().StartsWith('#');
+            if (result.Count > 0 && (header || previousIsComment && !comment)) result.Add("");
+            if (header) { inTable = true; result.Add(line); }
+            else result.Add(inTable && !comment ? "  " + line : line);
+        }
+        return string.Join("\n", result) + "\n";
     }
 
     private static Dictionary<string, string> ParseArguments(string[] args) {
