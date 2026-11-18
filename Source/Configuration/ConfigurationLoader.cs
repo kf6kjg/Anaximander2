@@ -77,24 +77,42 @@ public static class ConfigurationLoader {
     }
 
     /// <summary>
-    /// Lays serialized TOML out for people: one blank line before each table header and keys indented two spaces under
-    /// their table. TOML ignores blank lines and whitespace around keys, so the parsed result is identical. Multi-line
-    /// strings are the exception (whitespace is part of their value), so text containing one is returned unchanged.
+    /// Lays serialized TOML out for people: one blank line before each table header, nested tables indented two spaces per
+    /// level below their parent, and keys indented one level below their own table. TOML ignores blank lines and the
+    /// whitespace around keys, so the parsed result is identical. Multi-line strings are the exception (whitespace is part
+    /// of their value), so text containing one is returned unchanged.
     /// </summary>
     public static string PrettyPrint(string toml) {
         if (toml.Contains("\"\"\"") || toml.Contains("\'\'\'")) return toml;
         var result = new List<string>();
-        bool inTable = false;
+        int depth = 0; // dotted-path depth of the current table; 0 before the first table
         foreach (string raw in toml.ReplaceLineEndings("\n").Split('\n')) {
             string line = raw.Trim();
             if (line.Length == 0) continue;
             bool comment = line[0] == '#', header = line[0] == '[';
             bool previousIsComment = result.Count > 0 && result[^1].TrimStart().StartsWith('#');
             if (result.Count > 0 && (header || previousIsComment && !comment)) result.Add("");
-            if (header) { inTable = true; result.Add(line); }
-            else result.Add(inTable && !comment ? "  " + line : line);
+            if (header) { depth = HeaderDepth(line); result.Add(new string(' ', 2 * (depth - 1)) + line); }
+            else result.Add(comment && depth == 0 ? line : new string(' ', 2 * depth) + line);
         }
         return string.Join("\n", result) + "\n";
+    }
+
+    // Number of keys in a table header's dotted path, ignoring dots inside quoted keys: [A] is 1, [A."b.c"] is 2.
+    private static int HeaderDepth(string header) {
+        int start = header.StartsWith("[[") ? 2 : 1, depth = 1;
+        char quote = '\0';
+        for (int i = start; i < header.Length; i++) {
+            char c = header[i];
+            if (quote != '\0') {
+                if (c == '\\' && quote == '"') i++; // an escaped character inside a basic string
+                else if (c == quote) quote = '\0';
+            }
+            else if (c is '"' or '\'') quote = c;
+            else if (c == '.') depth++;
+            else if (c == ']') break;
+        }
+        return depth;
     }
 
     private static Dictionary<string, string> ParseArguments(string[] args) {

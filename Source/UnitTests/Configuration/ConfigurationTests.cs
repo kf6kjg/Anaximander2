@@ -107,6 +107,7 @@ public class ConfigurationTests {
         // Layout: header comment, a blank line, then each table preceded by a blank line with its keys indented.
         Assert.That(toml, Does.StartWith("# Converted from legacy INI; relative paths remain relative to the working directory.\n\n[Startup]\n  ServerMode"));
         Assert.That(toml, Does.Contain("\n\n[MapTileInfo]\n  PixelScale = 512\n"));
+        Assert.That(toml, Does.Contain("\n\n[Upstreams]\n\n  [Upstreams.WHIP]\n    Type = ").And.Contain("\n    Host = \"127.0.0.1\"\n"), "an upstream is a nested table");
         Assert.That(toml, Does.Not.Contain("\n\n\n"));
         Assert.That(toml.EndsWith("\n") && !toml.EndsWith("\n\n"), Is.True);
         foreach (string line in toml.Split('\n')) Assert.That(line, Is.EqualTo(line.TrimEnd()), "no trailing whitespace");
@@ -121,6 +122,13 @@ public class ConfigurationTests {
         string once = ConfigurationLoader.PrettyPrint(raw);
         Assert.That(once, Is.EqualTo("[A]\n  x = 1\n\n[B]\n  y = \"two\"\n"));
         Assert.That(ConfigurationLoader.PrettyPrint(once), Is.EqualTo(once));
+        // Nested tables sit one level in per path segment; a dot inside a quoted key is not a level.
+        string nested = "[U]\n[U.\"a.b\"]\nHost = \"x\"\n[U.c.d]\nk = 1\n[[Arr.item]]\nn = 2\n";
+        Assert.That(ConfigurationLoader.PrettyPrint(nested), Is.EqualTo(
+            "[U]\n\n  [U.\"a.b\"]\n    Host = \"x\"\n\n    [U.c.d]\n      k = 1\n\n  [[Arr.item]]\n    n = 2\n"));
+        string tricky = "[A.'b.c'.\"d\\\".e\"]\nk = 1\n";
+        Assert.That(ConfigurationLoader.PrettyPrint(tricky), Is.EqualTo("    [A.'b.c'.\"d\\\".e\"]\n      k = 1\n"));
+        Assert.That(ConfigurationLoader.PrettyPrint(ConfigurationLoader.PrettyPrint(nested)), Is.EqualTo(ConfigurationLoader.PrettyPrint(nested)));
         string multi = "[A]\ntext = \"\"\"\nline\n\n[not a table]\n  kept\n\"\"\"\n";
         Assert.That(ConfigurationLoader.PrettyPrint(multi), Is.EqualTo(multi), "whitespace inside a multi-line string is content");
     }
