@@ -222,13 +222,16 @@ namespace Anaximander {
             };
         }
 
-        private static RestApi.RulesModel MapRulesDelegate(Guid uuid = new Guid()) {
+        private static RestApi.RulesModel MapRulesDelegate(Guid uuid = new Guid()) => BuildMapRules(_api.AdvertisedUri);
+
+        internal static RestApi.RulesModel BuildMapRules(Uri pushNotifyUri) {
             var rules = new RestApi.RulesModel {
                 Info = new RestApi.GeneralRulesModel {
-                    PushNotifyUri = _api.AdvertisedUri,
+                    PushNotifyUri = pushNotifyUri,
                     PushNotifyEvents = new List<RestApi.PushNotifyOn> {
                         RestApi.PushNotifyOn.ValidatedPrimDBUpdate,
                         RestApi.PushNotifyOn.TerrainUpdate,
+                        RestApi.PushNotifyOn.EnvironmentUpdate,
                     },
                 },
             };

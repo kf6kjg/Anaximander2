@@ -52,6 +52,7 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | AssetsRead | ReadTimeoutSeconds | int | `60` |
 | AssetsRead | ReadGroupTimeoutSeconds | int | `30` |
 | AssetsRead | MaxConcurrentTextureDecodes | int | `4` |
+| Environment | Enabled | bool | `false` |
 | Upstreams.NAME | Type | string | `"WHIP"` |
 | Upstreams.NAME | Host | string | `""` |
 | Upstreams.NAME | Port | int | `32700` |

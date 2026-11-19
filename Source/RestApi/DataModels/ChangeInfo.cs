@@ -51,6 +51,10 @@ namespace RestApi {
 		/// A prim was changed that qualifies to taint the map.  Please be sure of that before using this value.
 		/// </summary>
 		Prim,
+		/// <summary>
+		/// The region's environment (EEP sky, water or day cycle settings) was set or removed.
+		/// </summary>
+		Environment,
 	}
 }
 

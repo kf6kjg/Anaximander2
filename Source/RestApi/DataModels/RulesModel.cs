@@ -49,7 +49,8 @@ namespace RestApi {
 	public enum PushNotifyOn {
 		AnyDBUpdate,
 		ValidatedPrimDBUpdate,
-		TerrainUpdate
+		TerrainUpdate,
+		EnvironmentUpdate
 	}
 
 	public enum OffRegionPrimHandling {

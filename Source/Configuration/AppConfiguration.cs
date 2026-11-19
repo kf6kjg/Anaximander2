@@ -9,6 +9,7 @@ public sealed class AppConfiguration {
     public TileZoomingOptions TileZooming { get; set; } = new();
     public DefaultTilesOptions DefaultTiles { get; set; } = new();
     public AssetsReadOptions AssetsRead { get; set; } = new();
+    public EnvironmentOptions Environment { get; set; } = new();
     public Dictionary<string, UpstreamOptions> Upstreams { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -86,6 +87,11 @@ public sealed class AssetsReadOptions {
     public int ReadTimeoutSeconds { get; set; } = 60;
     public int ReadGroupTimeoutSeconds { get; set; } = 30;
     public int MaxConcurrentTextureDecodes { get; set; } = 4;
+}
+
+public sealed class EnvironmentOptions {
+    /// <summary>Opt in to environment-driven rendering (Brief 04). Off keeps rendering exactly as the MapTileInfo tuning describes.</summary>
+    public bool Enabled { get; set; } = false;
 }
 
 public sealed class UpstreamOptions {

@@ -325,6 +325,100 @@ namespace UnitTests {
 		}
 
 		[Test]
+		public async Task EnvironmentChangeIsAcceptedAndDeliveredToTheUpdateCallback() {
+			Guid? seen=null; ChangeInfo changes=null;
+			await using var host=await Start(new Handlers { UpdateRegion=(id,body,_)=> { seen=id; changes=body; return Task.CompletedTask; } });
+			using var client=Client(host); using var response=await Post(client,"{\"changes\":[\"Environment\"]}");
+			Assert.That(response.StatusCode,Is.EqualTo(HttpStatusCode.NoContent)); Assert.That(seen,Is.EqualTo(Region));
+			Assert.That(changes.Changes,Is.EqualTo(new[] { ChangeCategory.Environment }));
+			Assert.That(await response.Content.ReadAsStringAsync(),Is.Empty);
+		}
+
+		[TestCase("greensleeves")]
+		[TestCase(null)]
+		[TestCase("")]
+		[TestCase("   ")]
+		[TestCase("Bearer synthetic-api-key")]
+		public async Task EnvironmentChangeRequiresTheApiKey(string key) {
+			int updates=0;
+			await using var host=await Start(new Handlers { UpdateRegion=(_,_,_)=> { ++updates; return Task.CompletedTask; } });
+			using var client=Client(host); using var response=await Post(client,"{\"changes\":[\"Environment\"]}",key:key);
+			Assert.That(response.StatusCode,Is.EqualTo(HttpStatusCode.Forbidden)); Assert.That(updates,Is.Zero);
+		}
+
+		[TestCase("{\"changes\":[\"environment\"]}")]
+		[TestCase("{\"changes\":[\"ENVIRONMENT\"]}")]
+		[TestCase("{\"changes\":[\" Environment\"]}")]
+		[TestCase("{\"changes\":[\"Environment \"]}")]
+		[TestCase("{\"changes\":[\"Environments\"]}")]
+		[TestCase("{\"changes\":[\"EnvironmentUpdate\"]}")]
+		[TestCase("{\"changes\":[\"Environment\",\"Weather\"]}")]
+		[TestCase("{\"changes\":[5]}")]
+		[TestCase("{\"changes\":[6]}")]
+		[TestCase("{\"changes\":[\"6\"]}")]
+		public async Task UnknownOrMisspelledEnvironmentNamesReturn400WithoutScheduling(string body) {
+			int updates=0;
+			await using var host=await Start(new Handlers { UpdateRegion=(_,_,_)=> { ++updates; return Task.CompletedTask; } });
+			using var client=Client(host); using var response=await Post(client,body);
+			Assert.That(response.StatusCode,Is.EqualTo(HttpStatusCode.BadRequest)); Assert.That(updates,Is.Zero);
+		}
+
+		[Test]
+		public async Task PublishedRulesAdvertiseEnvironmentUpdateOnGlobalAndRegionRoutes() {
+			Guid? seen=null;
+			await using var host=await Start(new Handlers { GetMapRules=(id,_)=> { seen=id; return Task.FromResult(Anaximander.Application.BuildMapRules(new Uri("http://localhost:6473/"))); } });
+			using var client=Client(host);
+			foreach(string route in new[] { "maprules","maprules/"+Region }) {
+				using var response=await client.GetAsync(route); Assert.That(response.StatusCode,Is.EqualTo(HttpStatusCode.OK));
+				using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+				var events=json.RootElement.GetProperty("info").GetProperty("pushNotifyEvents").EnumerateArray().Select(e=>e.GetString()).ToArray();
+				Assert.That(events,Does.Contain("EnvironmentUpdate"));
+				Assert.That(events,Does.Contain("ValidatedPrimDBUpdate")); Assert.That(events,Does.Contain("TerrainUpdate"));
+				Assert.That(events,Is.Unique);
+				Assert.That(events.All(e=>Enum.TryParse<PushNotifyOn>(e,out _)),Is.True);
+			}
+			Assert.That(seen,Is.EqualTo(Region));
+		}
+
+		[Test]
+		public async Task EnvironmentChangesAreFilteredToDistinctCategoriesInRequestOrder() {
+			ChangeInfo changes=null;
+			await using var host=await Start(new Handlers { UpdateRegion=(_,body,_)=> { changes=body; return Task.CompletedTask; } });
+			using var client=Client(host);
+			using var response=await Post(client,"{\"changes\":[\"Environment\",\"Prim\",\"Environment\",\"TerrainTexture\",\"Prim\"]}");
+			Assert.That(response.StatusCode,Is.EqualTo(HttpStatusCode.NoContent));
+			Assert.That(changes.Changes,Is.EqualTo(new[] { ChangeCategory.Environment,ChangeCategory.Prim,ChangeCategory.TerrainTexture }));
+			using var many=await Post(client,"{\"changes\":["+string.Join(",",Enumerable.Repeat("\"Environment\"",64))+"]}");
+			Assert.That(many.StatusCode,Is.EqualTo(HttpStatusCode.NoContent)); Assert.That(changes.Changes,Is.EqualTo(new[] { ChangeCategory.Environment }));
+			using var tooMany=await Post(client,"{\"changes\":["+string.Join(",",Enumerable.Repeat("\"Environment\"",65))+"]}");
+			Assert.That(tooMany.StatusCode,Is.EqualTo(HttpStatusCode.BadRequest));
+		}
+
+		[Test]
+		public async Task EnvironmentUpdatesShareTheSerialBoundedQueueWithOtherCategories() {
+			int active=0,maximum=0; var order=new System.Collections.Generic.List<ChangeCategory>();
+			var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+			var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+			await using var host=await Start(new Handlers { UpdateRegion=async (_,body,ct)=> {
+				int count=Interlocked.Increment(ref active); maximum=Math.Max(maximum,count);
+				try { lock(order) order.Add(body.Changes[0]); entered.TrySetResult(); await release.Task.WaitAsync(ct); }
+				finally { Interlocked.Decrement(ref active); }
+			} },Options(capacity:2));
+			using var client=Client(host);
+			var first=Post(client,"{\"changes\":[\"Environment\"]}"); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+			var second=Post(client,"{\"changes\":[\"Prim\"]}"); await Until(()=>host.PendingUpdates==1);
+			var third=Post(client,"{\"changes\":[\"Environment\"]}"); await Until(()=>host.PendingUpdates==2);
+			using var overloaded=await Post(client,"{\"changes\":[\"Environment\"]}");
+			Assert.That(overloaded.StatusCode,Is.EqualTo(HttpStatusCode.TooManyRequests)); Assert.That(overloaded.Headers.RetryAfter.Delta,Is.EqualTo(TimeSpan.FromSeconds(1)));
+			Assert.That(first.IsCompleted,Is.False); Assert.That(order,Is.EqualTo(new[] { ChangeCategory.Environment }));
+			release.SetResult();
+			using var one=await first; using var two=await second; using var three=await third;
+			Assert.That(new[] { one.StatusCode,two.StatusCode,three.StatusCode },Is.All.EqualTo(HttpStatusCode.NoContent));
+			Assert.That(maximum,Is.EqualTo(1));
+			Assert.That(order,Is.EqualTo(new[] { ChangeCategory.Environment,ChangeCategory.Prim,ChangeCategory.Environment }));
+		}
+
+		[Test]
 		public async Task ClientCancellationCancelsActiveWorkWithoutPoisoningNextRequest() {
 			var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 			var cancelled=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); int count=0;

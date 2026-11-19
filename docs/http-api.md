@@ -12,7 +12,7 @@ worker. The application owns its host and awaits callback completion and shutdow
 | POST /updateregion/{uuid} | Raw Authorization key, JSON changes, 204 after successful completion |
 
 JSON uses camel case, including pCodesToIgnore, with named string enums,
-null fields and URI strings. All four enum types' names are exercised over HTTP.
+null fields and URI strings. All four enum types' names are exercised over HTTP, including `Environment`.
 
 Kestrel starts before the initial render. Rules and mutations return 503 until
 initialization completes and during shutdown. Health probes bypass authentication
@@ -20,6 +20,31 @@ and the update queue; see [probe semantics](containers.md).
 
 For example, the notification body `{"changes":["TerrainElevation","Prim"]}`
 requests a refresh of the named region after persisted data changes.
+
+## Change categories and published rules
+
+The `changes` array accepts these `ChangeCategory` names, spelled exactly:
+`RegionStart`, `RegionStop`, `TerrainElevation`, `TerrainTexture`, `Prim` and
+`Environment`. Names are case-sensitive; numbers, numeric strings and any other
+name (for example `environment` or `EnvironmentUpdate`) return 400 without
+scheduling work. Repeated names in one request are collapsed.
+
+`Environment` reports that a region's environment (EEP sky, water or day-cycle
+settings) was set or removed. The category is not interpreted by the HTTP layer:
+like every other category it joins the same bounded FIFO queue and runs the same
+serialized refresh-and-render callback, so an `Environment` request is answered
+with 204 only after the region has been re-rendered, and a full queue returns 429.
+Whether the render output changes depends on environment rendering being
+enabled and implemented; the notification itself is accepted regardless.
+
+The rules at `/maprules` and `/maprules/{uuid}` list the events a simulator
+should push in `info.pushNotifyEvents`, using `PushNotifyOn` names:
+`ValidatedPrimDBUpdate`, `TerrainUpdate` and `EnvironmentUpdate`.
+`EnvironmentUpdate` corresponds to the `Environment` change category. The list is
+built in code and is not configurable. Because unknown names are rejected, a
+notifier must only send `Environment` after the server advertises
+`EnvironmentUpdate`; older Anaximander2 builds answer 400 to it. See
+[ADR 0032](adr/0032-environment-change-notification.md).
 
 ## Operator configuration
 

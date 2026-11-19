@@ -7,7 +7,7 @@
 - Historical evidence: `3a61812`, 2016-08-22; `0a09489`/`ecd611c`, 2016-08-28 (author dates)
 - Implementation: Nancy source and five tests inspected at `cb1b245`; tests unrun
 - Supersedes: None
-- Superseded by: None
+- Superseded by: [0032](0032-environment-change-notification.md), only the list of five categories and the rules' event list; the rest of the protocol surface stands
 
 ## Context
 

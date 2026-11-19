@@ -111,8 +111,8 @@ configuration. [ADR 0020](adr/0020-retire-legacy-telemetry.md) records the decis
 
 Each accepted notification refreshes authoritative estate membership, registration,
 coordinates and RDB routing. Terrain and prim reads occur against that new snapshot
-before image publication. RegionStart, RegionStop, TerrainElevation, TerrainTexture
-and Prim all use this path. Registration, not the category name alone, determines
+before image publication. RegionStart, RegionStop, TerrainElevation, TerrainTexture,
+Prim and Environment all use this path. Registration, not the category name alone, determines
 online status; RegionStop does not delete estate membership.
 
 The coordinator retains last successfully rendered locations separately from the
