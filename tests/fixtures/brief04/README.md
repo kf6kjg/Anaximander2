@@ -13,6 +13,8 @@ at elevation `e`). They are CC0-1.0.
 | `clear-water.llsd` | The same sky; water fog (0.05, 0.35, 0.45), density 0.5. |
 | `night-only.llsd` | The sun stays below the horizon (-10 and -30 degrees): midday falls back to 0.5. |
 | `overrides-red-water.llsd` | Script water fog (0.6, 0.1, 0.1), density 6. |
+| `overrides-murky-water.llsd` | Script water fog (0.12, 0.2, 0.06), density 14, on the default sky: a water-only frame whose light and haze are neutral (E1 tests). |
+| `overrides-clear-water.llsd` | Script water fog (0.05, 0.35, 0.45), density 0.5, on the default sky. |
 | `overrides-fixed-sun.llsd` | Script sun at 45 degrees on every sky track (`all`), haze density 2.5 on track 1, gamma on track 3 (ignored), water density 9. |
 
 Malformed, truncated, oversized and hostile documents are generated in the tests themselves.

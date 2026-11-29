@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Anaximander.Eep;
 using DataReader;
@@ -19,6 +20,9 @@ namespace Anaximander {
 		private readonly int _height;
 		private readonly List<Triangle> _triangles = new();
 		private long _pixelTests;
+
+		/// <summary>Triangles accepted so far; a prim that adds none drew nothing (invisible, culled or off the tile).</summary>
+		internal int TriangleCount => _triangles.Count;
 
 		internal SurfaceRasterizer(int width, int height) {
 			_width = width;
@@ -40,9 +44,12 @@ namespace Anaximander {
 		private readonly record struct Triangle(
 			Edge Edge0, Edge Edge1, Edge Edge2, double InverseArea,
 			double Z0, double Z1, double Z2, int Left, int Top, int Right, int Bottom, int Order, SKColor Color,
-			TextureCoordinate UV0, TextureCoordinate UV1, TextureCoordinate UV2, FaceTextureSampler Sampler, TextureMip Mip);
+			TextureCoordinate UV0, TextureCoordinate UV1, TextureCoordinate UV2, FaceTextureSampler Sampler, TextureMip Mip,
+			Vec3 Normal, bool Emissive);
 
-		private readonly record struct Fragment(double Depth, int Order, SKColor Color) {
+		// Index is the fragment's triangle in the sorted triangle list (-1 for the terrain), which E2 reads the face normal and the
+		// emissive flag from; Order is the submission order used only to break depth ties.
+		private readonly record struct Fragment(double Depth, int Order, SKColor Color, int Index = -1) {
 			internal bool IsAbove(Fragment other) => Depth > other.Depth || (Depth == other.Depth && Order > other.Order);
 		}
 
@@ -50,14 +57,15 @@ namespace Anaximander {
 		internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, SKColor color) =>
             AddTriangle(a, b, c, color, default, default, default, null);
 
+        /// <param name="emissive">The face is fullbright or glowing: the environment's light grade does not touch it.</param>
         internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, TextureCoordinate uvA, TextureCoordinate uvB,
-                TextureCoordinate uvC, FaceTextureSampler sampler) {
+                TextureCoordinate uvC, FaceTextureSampler sampler, bool emissive = false) {
             if (sampler == null || sampler.IsInvisible || !uvA.IsFinite || !uvB.IsFinite || !uvC.IsFinite) return;
-            AddTriangle(a, b, c, SKColors.White, uvA, uvB, uvC, sampler);
+            AddTriangle(a, b, c, SKColors.White, uvA, uvB, uvC, sampler, emissive);
         }
 
         private void AddTriangle(Vector3 a, Vector3 b, Vector3 c, SKColor color,
-                TextureCoordinate uvA, TextureCoordinate uvB, TextureCoordinate uvC, FaceTextureSampler sampler) {
+                TextureCoordinate uvA, TextureCoordinate uvB, TextureCoordinate uvC, FaceTextureSampler sampler, bool emissive = false) {
 			if (color.Alpha <= InvisibleAlpha || !float.IsFinite(a.Z) || !float.IsFinite(b.Z) || !float.IsFinite(c.Z))
 				return;
 
@@ -88,7 +96,17 @@ namespace Anaximander {
             }
 
 			_triangles.Add(new Triangle(new Edge(pb, pc), new Edge(pc, pa), new Edge(pa, pb), 1 / area,
-				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color, uvA, uvC, uvB, sampler, mip));
+				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color, uvA, uvC, uvB, sampler, mip,
+				FaceNormal(a, b, c), emissive));
+		}
+
+		// Unit normal of a face wound counterclockwise seen from above, region axes; straight up when the face is degenerate.
+		private static Vec3 FaceNormal(Vector3 a, Vector3 b, Vector3 c) {
+			double ux = (double)b.X - a.X, uy = (double)b.Y - a.Y, uz = (double)b.Z - a.Z;
+			double vx = (double)c.X - a.X, vy = (double)c.Y - a.Y, vz = (double)c.Z - a.Z;
+			var normal = new Vec3(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+			double length = normal.Length;
+			return length > 0 && double.IsFinite(length) ? new Vec3(normal.X / length, normal.Y / length, normal.Z / length) : new Vec3(0, 0, 1);
 		}
 
 		/// <summary>Composites the configured WaterOverlay over one fogged, submerged colour at pixel (x, y); alpha is kept.</summary>
@@ -96,8 +114,10 @@ namespace Anaximander {
 
 		// A null water frame keeps the configured-palette fog below, which fogs toward the painted (already overlaid) water; a custom
 		// frame (E1) fogs submerged fragments with its water settings and then, like the terrain, composites the overlay over them.
+		// A non-null light grade (E2, a non-default frame whose lighting differs from the default's) grades every fragment's own colour
+		// from its face normal before any water fog, the viewer's order: lit surface, then fog (ADR 0034).
 		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentFrame water = null,
-				WaterOverlay overlay = null) {
+				WaterOverlay overlay = null, LightGrade light = null) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (_triangles.Count == 0) return;
 
@@ -125,7 +145,7 @@ namespace Anaximander {
 				Array.Clear(layerCounts);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: true, cancellationToken);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: false, cancellationToken);
-				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, water, overlay);
+				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, water, overlay, light);
 			}
 		}
 
@@ -165,7 +185,7 @@ namespace Anaximander {
                         color = triangle.Sampler.Sample(triangle.Mip, u, v);
                         if (color.Alpha <= InvisibleAlpha || (color.Alpha == 255) != opaque) continue;
                     }
-					var fragment = new Fragment(depth, triangle.Order, color);
+					var fragment = new Fragment(depth, triangle.Order, color, index);
 					if (!fragment.IsAbove(baseDepth[x])) continue;
 					if (opaque) baseDepth[x] = fragment;
 					else AddLayer(fragment, x, layerCounts, layers);
@@ -189,7 +209,7 @@ namespace Anaximander {
 		}
 
 		private void CompositeRow(SKBitmap bitmap, double waterHeight, int y, ReadOnlySpan<Fragment> baseDepth,
-				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, EnvironmentFrame water, WaterOverlay overlay) {
+				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, EnvironmentFrame water, WaterOverlay overlay, LightGrade light) {
 			for (int x = 0; x < _width; ++x) {
 				var opaque = baseDepth[x];
 				int count = counts[x];
@@ -197,22 +217,31 @@ namespace Anaximander {
 				if (count > MaxTranslucentLayers || (count == 0 && opaque.Color.Alpha == 0)) continue;
 
 				if (count == 0 && opaque.Depth >= waterHeight) {
-					bitmap.SetPixel(x, y, opaque.Color);
+					bitmap.SetPixel(x, y, Grade(opaque, light, x, y));
 					continue;
 				}
 
 				var background = bitmap.GetPixel(x, y);
-				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, water, overlay, x, y);
+				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, water, overlay, light, x, y);
 				int offset = x * MaxTranslucentLayers;
 				for (int i = 0; i < count; ++i)
-					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight, water, overlay, x, y), color);
+					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight, water, overlay, light, x, y), color);
 				bitmap.SetPixel(x, y, color);
 			}
 		}
 
-		private static SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight, EnvironmentFrame frame,
-				WaterOverlay overlay, int x, int y) {
-			var color = fragment.Color;
+		// E2 for one fragment: its own colour, lit at its own position by its own face normal; emissive faces pass unchanged.
+		private SKColor Grade(Fragment fragment, LightGrade light, int x, int y) {
+			if (light == null || light.IsNeutral || fragment.Index < 0) return fragment.Color;
+			ref readonly var triangle = ref CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
+			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
+				triangle.Normal, triangle.Emissive);
+			return light.Shade(fragment.Color, point);
+		}
+
+		private SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight, EnvironmentFrame frame,
+				WaterOverlay overlay, LightGrade light, int x, int y) {
+			var color = Grade(fragment, light, x, y);
 			if (fragment.Depth >= waterHeight) return color;
 			if (frame != null) {
 				// The frame's fog does not tend to the painted background, so the overlay is composited over the fogged fragment as it

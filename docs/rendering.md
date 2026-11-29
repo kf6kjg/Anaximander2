@@ -174,7 +174,23 @@ light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, min
 0.1 m), then `WaterOverlay` is composited as before. Submerged prim fragments (opaque and
 translucent) use the same function and the same overlay composite, so a sunken prim does
 not punch a hole through the overlay. The ocean tile and default regions keep the configured
-palette; seams between regions are hard. Light, haze, shadows and parcel environments are later stages.
+palette; seams between regions are hard. Shadows and parcel environments are later stages.
+
+E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md)): a non-default frame also
+lights its surfaces and thins them with air. Per pixel the order is surface colour, light, water fog
+(if submerged), haze: the viewer lights a surface before fogging it, and water keeps its fog colour at
+night. Irradiance is `ambient + direct * max(n . L, 0)` from the frame's sunlight, ambient, cloud
+shadow and atmosphere (the moon, scaled by `moon_brightness`, when the sun is down), divided by the
+irradiance of flat ground in the shipped default, so flat ground in the default sky is unchanged,
+slopes are hillshaded from the terrain normal (prim faces use their own normal), and a darker sun
+darkens everything with no floor. Fullbright and glowing faces skip the light grade; prim lights
+(`ExtraParams` 0x20, colour bytes read as linear like the viewer, radius up to 20 m, at most 128 per
+render, only for prims that drew) add light with the viewer's radius and falloff. Haze blends toward the
+frame's haze colour for a camera 256 m (or `max_y`) above every point, calibrated to the default, so dense
+fog greys the region out. A frame whose lighting or haze equals the default's skips that stage, so a
+water-only frame is exactly the E1 picture. Prims with any scale axis of 1 m or less never reach the
+renderer, so their lights are not on the map.
 
 Fixtures are synthesized ([brief04](../tests/fixtures/brief04/README.md)). Review images
-are written as `environment-water-*.png` when `ANAX_RENDER_REVIEW_DIR` is set.
+are written as `environment-*.png` (water, default, noon, dusk, night, moonlit, fog, hillshade, water
+and fog strip) when `ANAX_RENDER_REVIEW_DIR` is set.

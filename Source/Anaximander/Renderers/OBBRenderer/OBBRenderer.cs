@@ -173,8 +173,11 @@ namespace Anaximander {
 		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
 				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null) {
 			var water = environment is { IsDefault: false } ? environment : null;
-			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, water).ConfigureAwait(false);
-			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, water).ConfigureAwait(false);
+			// E2 grades the terrain's own colour before the water fog, so a non-default frame keeps each pixel's unfogged colour until
+			// the prims (and so the lights) are known. The default path allocates nothing.
+			var terrainColors = water == null ? null : new SKColor[checked(bitmap.Width * bitmap.Height)];
+			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, water, terrainColors).ConfigureAwait(false);
+			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, water, terrainColors).ConfigureAwait(false);
 			return bitmap;
 		}
 
@@ -203,7 +206,7 @@ namespace Anaximander {
 		}
 
 		private async Task TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				EnvironmentFrame water) {
+				EnvironmentFrame water, SKColor[] terrainColors) {
 			var ids = new[] { terrain.TerrainTexture1, terrain.TerrainTexture2, terrain.TerrainTexture3, terrain.TerrainTexture4 };
 			var defaults = new[] { Texture.TERRAIN_TEXTURE_1_COLOR, Texture.TERRAIN_TEXTURE_2_COLOR, Texture.TERRAIN_TEXTURE_3_COLOR, Texture.TERRAIN_TEXTURE_4_COLOR };
 			var textures = new Texture[4];
@@ -278,12 +281,14 @@ namespace Anaximander {
 					if (heightvalue > terrain.WaterHeight) {
 						// Above water
 						result = TerrainHsv(hmod, low, high, ref hsv1, ref hsv2, ref hsv3, ref hsv4).ToColor();
+						if (terrainColors != null) terrainColors[yr * mapbmp.Width + x] = result.ToSkia();
 					}
 					else if (water != null) {
 						// Under water, custom environment (E1): the bed's own terrain color seen through the frame's water fog
 						// replaces the configured ocean/beach palette. Palette copies keep the land pixels' hue state untouched.
 						HSV bed1 = hsv1, bed2 = hsv2, bed3 = hsv3, bed4 = hsv4;
 						var bed = TerrainHsv(hmod, low, high, ref bed1, ref bed2, ref bed3, ref bed4).ToColor();
+						if (terrainColors != null) terrainColors[yr * mapbmp.Width + x] = bed.ToSkia();
 						var fogged = WaterFog.Shade(bed.ToSkia(), terrain.WaterHeight - heightvalue, water);
 						result = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
 					}
@@ -329,8 +334,10 @@ namespace Anaximander {
 		}
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				EnvironmentFrame water) {
+				EnvironmentFrame water, SKColor[] terrainColors) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
+			// Lights of the prims that drew something, collected only for a non-default environment (ADR 0034).
+			var lights = water == null ? null : new List<SceneLight>();
 			long assetTriangles = 0; int shareOmitted = 0;
 			// Render-local only: (asset, detail) pairs already judged unusable in THIS render. Never persisted, never carried to the
 			// next render, never a success cache: it only stops N identical omitted meshes costing N reads, parses and warnings.
@@ -356,7 +363,7 @@ namespace Anaximander {
 				if (pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight)
 					continue;
 
-				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape)) continue;
+				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape, out var primLight)) continue;
 				// Once the share is spent no further asset prim can fit: do not even read its asset.
 				if (assetShape != null && assetTriangles >= AssetTriangleShare) { ++shareOmitted; continue; }
 				GeometryMesh mesh;
@@ -425,6 +432,8 @@ namespace Anaximander {
 					if (assetTriangles + counted > AssetTriangleShare) { ++shareOmitted; LastAssetShare = (assetTriangles, shareOmitted); continue; }
 					assetTriangles += counted; LastAssetShare = (assetTriangles, shareOmitted);
 				}
+				int trianglesBefore = rasterizer.TriangleCount;
+				var faceEmissive = lights == null ? null : new Dictionary<int, bool>();
 				foreach (var triangle in drawn) {
 					cancellationToken.ThrowIfCancellationRequested();
 					var (a, b, c, face) = triangle;
@@ -435,20 +444,71 @@ namespace Anaximander {
 						faceTextures.Add(face, sampler);
 					}
 					cancellationToken.ThrowIfCancellationRequested();
-					if (sampler != null) rasterizer.AddTriangle(vertices[a], vertices[b], vertices[c],
+					if (sampler == null) continue;
+					// Fullbright and glow are read from the face's texture-entry fields (bump byte bit 5; the glow byte).
+					bool emissive = false;
+					if (faceEmissive != null && !faceEmissive.TryGetValue(face, out emissive)) {
+						var texture = entry.GetFace((uint)face);
+						faceEmissive.Add(face, emissive = texture.Fullbright || texture.Glow > 0);
+					}
+					rasterizer.AddTriangle(vertices[a], vertices[b], vertices[c],
                         sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale),
-                        sampler.Transform(mesh.Vertices[c], prim.Scale), sampler);
+                        sampler.Transform(mesh.Vertices[c], prim.Scale), sampler, emissive);
 				}
+				// A light counts only on a prim that put at least one triangle into the render.
+				if (lights != null && primLight is PrimLightParams lightParams && rasterizer.TriangleCount > trianglesBefore)
+					lights.Add(SceneLight.From(pos.X, pos.Y, pos.Z, lightParams));
 			}
 
 			LastAssetShare = (assetTriangles, shareOmitted);
 			if (shareOmitted > 0)
 				LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) were omitted because the asset-derived triangles of this render reached their share of {AssetTriangleShare} triangles.");
+			// E2 then E3 for a non-default frame. A frame whose lighting or haze equals the default's skips that stage entirely, so
+			// a frame that differs only in water is exactly the E1 picture.
+			var look = water == null ? null : new EnvironmentLook(water, SceneLights.Create(lights));
+			if (look != null && look.Light.IsNeutral && look.Haze.IsNeutral) look = null;
+			if (look != null && !look.Light.IsNeutral) GradeTerrain(terrain, mapbmp, look, terrainColors, cancellationToken);
 			rasterizer.Draw(terrain, mapbmp, cancellationToken, water, water == null || _waterOverlay == null ? null : (x, y, fogged) => {
 				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
 				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
-			});
+			}, look?.Light);
 			cancellationToken.ThrowIfCancellationRequested();
+			look?.Haze.Apply(mapbmp.Bitmap, cancellationToken);
+			cancellationToken.ThrowIfCancellationRequested();
+		}
+
+		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,
+		// then water fog and the configured overlay for submerged pixels. The viewer lights a surface first and fogs it afterwards.
+		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, EnvironmentLook look, SKColor[] terrainColors, CancellationToken cancellationToken) {
+			int width = mapbmp.Width, height = mapbmp.Height;
+			for (int x = 0; x < width; ++x) {
+				cancellationToken.ThrowIfCancellationRequested();
+				var columnRatio = (double)x / (width - 1);
+				for (int y = 0; y < height; ++y) {
+					var rowRatio = (double)y / (height - 1);
+					var yr = (height - 1) - y;
+					// The same terrain coordinates the terrain pass sampled for this pixel.
+					double sampleX = width == 256 ? x : 255 * columnRatio, sampleY = width == 256 ? y : 255 * rowRatio;
+					double ground = terrain.GetBlendedHeight(sampleX, sampleY);
+					if (!double.IsFinite(ground)) ground = 0;
+					var point = new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false);
+					var lit = look.Light.Shade(terrainColors[yr * width + x], point);
+					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, lit); continue; }
+					var fogged = WaterFog.Shade(lit, terrain.WaterHeight - ground, look.Frame);
+					var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
+					mapbmp.Bitmap.SetPixel(x, yr, new SKColor(overlaid.R, overlaid.G, overlaid.B, lit.Alpha));
+				}
+			}
+		}
+
+		/// <summary>The unit normal of the blended terrain at a sample point, from a central difference over about 2 m.</summary>
+		internal static Vec3 TerrainNormal(Terrain terrain, double x, double y) {
+			double x0 = Math.Max(x - 1, 0), x1 = Math.Min(x + 1, 255), y0 = Math.Max(y - 1, 0), y1 = Math.Min(y + 1, 255);
+			double slopeX = x1 > x0 ? (terrain.GetBlendedHeight(x1, y) - terrain.GetBlendedHeight(x0, y)) / (x1 - x0) : 0;
+			double slopeY = y1 > y0 ? (terrain.GetBlendedHeight(x, y1) - terrain.GetBlendedHeight(x, y0)) / (y1 - y0) : 0;
+			if (!double.IsFinite(slopeX) || !double.IsFinite(slopeY)) return SurfacePoint.Up;
+			double length = Math.Sqrt(slopeX * slopeX + slopeY * slopeY + 1);
+			return new Vec3(-slopeX / length, -slopeY / length, 1 / length);
 		}
 
 		/// <summary>

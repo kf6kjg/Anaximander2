@@ -6,6 +6,13 @@ namespace Anaximander.Eep;
 internal readonly record struct Vec3(double X, double Y, double Z) {
     internal static Vec3 Lerp(Vec3 a, Vec3 b, double t) => new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t);
     internal double Length => Math.Sqrt(X * X + Y * Y + Z * Z);
+    internal double Dot(Vec3 other) => X * other.X + Y * other.Y + Z * other.Z;
+    public static Vec3 operator +(Vec3 a, Vec3 b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    public static Vec3 operator -(Vec3 a, Vec3 b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+    public static Vec3 operator *(Vec3 a, double scale) => new(a.X * scale, a.Y * scale, a.Z * scale);
+    /// <summary>Per-channel product.</summary>
+    public static Vec3 operator *(Vec3 a, Vec3 b) => new(a.X * b.X, a.Y * b.Y, a.Z * b.Z);
+    internal Vec3 Map(Func<double, double> f) => new(f(X), f(Y), f(Z));
     internal bool IsFinite => double.IsFinite(X) && double.IsFinite(Y) && double.IsFinite(Z);
     internal Vec3 Normalized() { double length = Length; return new(X / length, Y / length, Z / length); }
     internal Vec3 Clamp(double min, double max) => new(Math.Clamp(X, min, max), Math.Clamp(Y, min, max), Math.Clamp(Z, min, max));

@@ -1,0 +1,378 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Anaximander;
+using Anaximander.Eep;
+using Anaximander.Geometry;
+using DataReader;
+using InWorldz.Data.Assets.Stratus;
+using LibreMetaverse;
+using NUnit.Framework;
+using SkiaSharp;
+using UnitTests.Eep;
+using UnitTests.Geometry;
+
+namespace UnitTests.Rendering {
+	/// <summary>Production-path renders of the environment's light (E2) and haze (E3): ADR 0034.</summary>
+	[TestFixture, Category("Rendering")]
+	public class EnvironmentLightTests {
+		private static readonly SKColor Black = new(0, 0, 0);
+
+		private static TextureCache EmptyCache() => new((_, _) => Task.FromResult<StratusAsset>(null));
+
+		internal static Prim Box(float x, float y, float z, Color4 tint, float size = 24, byte[] extraParams = null, bool fullbright = false, float glow = 0) {
+			var prim = (Prim)Activator.CreateInstance(typeof(Prim), nonPublic: true);
+			Fixtures.Set(prim, "Shape", PrimShape.Box);
+			Fixtures.Set(prim, "GroupPosition", new Vector3(x, y, z));
+			Fixtures.Set(prim, "Rotation", new Quaternion(0, 0, 0, 1));
+			Fixtures.Set(prim, "Scale", new Vector3(size, size, 2));
+			var entry = new Primitive.TextureEntry(new UUID(Guid.Parse(Texture.BLANK_TEXTURE_ID)));
+			entry.DefaultTexture.RGBA = tint;
+			entry.DefaultTexture.Fullbright = fullbright;
+			entry.DefaultTexture.Glow = glow;
+			Fixtures.Set(prim, "Texture", entry.GetBytes());
+			if (extraParams != null) Fixtures.Set(prim, "ExtraParams", extraParams);
+			return prim;
+		}
+
+		internal static async Task<DirectBitmap> RenderAsync(EnvironmentFrame frame, Terrain terrain, IEnumerable<Prim> prims, string overlay = null) {
+			await using var cache = EmptyCache();
+			var image = new DirectBitmap(256, 256);
+			try {
+				await new OBBRenderer(EnvironmentScene.Config(overlay), cache).RenderAsync(terrain, new Vector2(1000, 1000), prims, image, CancellationToken.None, frame);
+				return image;
+			} catch { image.Dispose(); throw; }
+		}
+
+		private static double Luma(SKColor c) => 0.2126 * c.Red + 0.7152 * c.Green + 0.0722 * c.Blue;
+		/// <summary>The pixel at world position (x, y) in a 256-pixel tile: north up, so row = 255 - y.</summary>
+		private static SKColor At(DirectBitmap image, int x, int y) => image.Bitmap.GetPixel(x, 255 - y);
+		private static Terrain Flat(double height = 30) => Fixtures.Terrain((_, _) => height, water: 20);
+
+		private static byte[] Lamp(float radius = 12, float falloff = 0.5f, byte intensity = 255) =>
+			ExtraParamsLightTests.LightBlob(255, 255, 255, intensity, radius, 0, falloff);
+
+		// Night scene on flat ground: an ordinary box, a fullbright box, a glowing box, a floating lamp with a white light, a box beside it
+		// and a box far from every light.
+		private static Prim[] NightPrims(bool lampVisible = true) => new[] {
+			Box(60, 60, 31, new Color4(0.8f, 0.2f, 0.2f, 1f)),
+			Box(110, 60, 31, new Color4(0.2f, 0.8f, 0.2f, 1f), fullbright: true),
+			Box(160, 60, 31, new Color4(0.2f, 0.2f, 0.9f, 1f), glow: 0.4f),
+			Box(60, 160, 36, new Color4(0.5f, 0.5f, 0.5f, lampVisible ? 1f : 0f), size: 6, extraParams: Lamp()),
+			Box(70, 160, 31, new Color4(0.8f, 0.8f, 0.8f, 1f), size: 8),
+			Box(200, 200, 31, new Color4(0.8f, 0.8f, 0.2f, 1f)),
+		};
+
+		[Test]
+		public async Task PitchBlackNightKeepsFullbrightAndGlowFacesAndLightsTheirSurroundings() {
+			var night = TestFrames.PitchBlack();
+			using var today = await RenderAsync(null, Flat(), NightPrims());
+			using var image = await RenderAsync(night, Flat(), NightPrims());
+			static bool Near(SKColor a, SKColor b, int tolerance = 8) => Math.Abs(a.Red - b.Red) <= tolerance && Math.Abs(a.Green - b.Green) <= tolerance && Math.Abs(a.Blue - b.Blue) <= tolerance;
+
+			// No readability floor: far ground and an ordinary prim away from any light are black.
+			Assert.That(At(image, 230, 20), Is.EqualTo(Black));
+			Assert.That(At(image, 20, 230), Is.EqualTo(Black));
+			Assert.That(At(image, 60, 60), Is.EqualTo(Black));
+			Assert.That(At(image, 200, 200), Is.EqualTo(Black));
+			// Fullbright and glow faces are exempt from the darkening: they keep today's colour. Only the haze touches them, and a pitch-black sky
+			// has none of the default's faint blue haze, so the dark blue channel of a pixel moves by a few units.
+			Assert.That(At(today, 110, 60), Is.Not.EqualTo(Black));
+			Assert.That(Near(At(image, 110, 60), At(today, 110, 60)), $"fullbright {At(image, 110, 60)} vs {At(today, 110, 60)}");
+			Assert.That(Near(At(image, 160, 60), At(today, 160, 60)), $"glow {At(image, 160, 60)} vs {At(today, 160, 60)}");
+
+			// The lamp (60, 160, 36; a 6 m box, whose own top faces away from its light) lights the ground and the box beside it, nothing beyond
+			// its 18 m reach. The ground is 6 m below the light.
+			Assert.That(At(image, 60, 160), Is.EqualTo(Black));
+			double previous = double.PositiveInfinity;
+			foreach (int distance in new[] { 5, 7, 9, 12, 14 }) {
+				double luma = Luma(At(image, 60, 160 - distance));
+				Assert.That(luma, Is.GreaterThan(0), $"{distance} m");
+				Assert.That(luma, Is.LessThan(previous), $"{distance} m");
+				previous = luma;
+			}
+			Assert.That(At(image, 60, 160 - 20), Is.EqualTo(Black));
+			Assert.That(At(image, 60 + 22, 160 + 12), Is.EqualTo(Black));
+			// The box beside the lamp (top face at 32 m, 4 m below the lamp's height and 10 m away) is lit on its top.
+			Assert.That(Luma(At(image, 70, 160)), Is.GreaterThan(0));
+			// A lit surface stays darker than its daylit self.
+			Assert.That(Luma(At(image, 60, 160 - 5)), Is.LessThan(Luma(At(today, 60, 160 - 5))));
+		}
+
+		[Test]
+		public async Task DefaultAndDisabledEnvironmentsIgnoreLightsAndEmissiveFlagsExactly() {
+			using var plain = await RenderAsync(null, Flat(), NightPrims());
+			using var asDefault = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims());
+			Assert.That(EnvironmentScene.Hash(asDefault), Is.EqualTo(EnvironmentScene.Hash(plain)));
+			// Water-only frames on the default sky also skip every E2 and E3 step.
+			var waterOnly = TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.3, 0.1, 0.1), 5));
+			using var withWater = await RenderAsync(waterOnly, Flat(), NightPrims());
+			Assert.That(EnvironmentScene.Hash(withWater), Is.EqualTo(EnvironmentScene.Hash(plain))); // No water on this terrain: nothing changes.
+		}
+
+		[Test]
+		public async Task ALightCountsOnlyWhenItsPrimDrewSomething() {
+			var night = TestFrames.PitchBlack();
+			using var lit = await RenderAsync(night, Flat(), NightPrims());
+			Assert.That(Luma(At(lit, 60, 150)), Is.GreaterThan(0));
+			// An invisible lamp (alpha 0) adds no triangles, so it adds no light.
+			using var invisible = await RenderAsync(night, Flat(), NightPrims(lampVisible: false));
+			Assert.That(At(invisible, 60, 150), Is.EqualTo(Black));
+			// A lamp whose prim is wholly outside the region is skipped before it is drawn, so its light does not reach in either.
+			var outside = NightPrims().Where((_, i) => i != 3).Append(Box(-12, 160, 36, new Color4(0.5f, 0.5f, 0.5f, 1f), size: 6, extraParams: Lamp(20))).ToArray();
+			using var off = await RenderAsync(night, Flat(), outside);
+			Assert.That(At(off, 2, 160), Is.EqualTo(Black));
+			// A prim with an unusable light parameter still draws exactly as it did without lights.
+			var broken = Box(60, 160, 36, new Color4(0.5f, 0.5f, 0.5f, 1f), size: 6, extraParams: ExtraParamsLightTests.Blob((0x20, new byte[15])));
+			using var plainLamp = await RenderAsync(night, Flat(), new[] { Box(60, 160, 36, new Color4(0.5f, 0.5f, 0.5f, 1f), size: 6) });
+			using var brokenLamp = await RenderAsync(night, Flat(), new[] { broken });
+			Assert.That(EnvironmentScene.Hash(brokenLamp), Is.EqualTo(EnvironmentScene.Hash(plainLamp)));
+		}
+
+		[Test]
+		public async Task TheOrderOfThePrimsDoesNotChangeTheRender() {
+			var night = TestFrames.Moonlit();
+			using var forward = await RenderAsync(night, Flat(), NightPrims());
+			using var backward = await RenderAsync(night, Flat(), NightPrims().Reverse());
+			Assert.That(EnvironmentScene.Hash(backward), Is.EqualTo(EnvironmentScene.Hash(forward)));
+			using var again = await RenderAsync(night, Flat(), NightPrims());
+			Assert.That(EnvironmentScene.Hash(again), Is.EqualTo(EnvironmentScene.Hash(forward)));
+		}
+
+		[Test]
+		public async Task ParallelRendersOfDifferentFramesAreIndependentAndMatchTheirSerialRenders() {
+			var frames = new[] { TestFrames.PitchBlack(), TestFrames.Moonlit(), TestFrames.DenseFog(), TestFrames.Fixed(s => s with { SunRotation = TestFrames.Sun(12) }) };
+			var serial = new List<string>();
+			foreach (var frame in frames) { using var image = await RenderAsync(frame, EnvironmentScene.Islands(), NightPrims()); serial.Add(EnvironmentScene.Hash(image)); }
+			var parallel = await Task.WhenAll(Enumerable.Range(0, 8).Select(async i => {
+				using var image = await RenderAsync(frames[i % frames.Length], EnvironmentScene.Islands(), NightPrims());
+				return (i % frames.Length, EnvironmentScene.Hash(image));
+			}));
+			foreach (var (index, hash) in parallel) Assert.That(hash, Is.EqualTo(serial[index]), $"frame {index}");
+			Assert.That(serial.Distinct().Count(), Is.EqualTo(frames.Length));
+		}
+
+		[Test]
+		public void FullbrightAndGlowAreReadFromTheViewersTextureEntryBytes() {
+			// One default face in the wire layout: image, colour, scale s and t, offset s and t, rotation, bump, media, glow.
+			byte[] Entry(byte bump, byte glow) {
+				var bytes = new List<byte>();
+				void Field(params byte[] value) { bytes.AddRange(value); bytes.Add(0); }
+				Field(new UUID(Guid.Parse(Texture.BLANK_TEXTURE_ID)).GetBytes());
+				Field(0, 0, 0, 0); Field(0, 0, 128, 63); Field(0, 0, 128, 63); Field(0, 0); Field(0, 0); Field(0, 0); Field(bump); Field(0);
+				bytes.Add(glow);
+				return bytes.ToArray();
+			}
+			var plain = new Primitive.TextureEntry(Entry(0x00, 0), 0, Entry(0x00, 0).Length).GetFace(0);
+			Assert.That(plain.Fullbright, Is.False);
+			Assert.That(plain.Glow, Is.EqualTo(0f));
+			var bright = new Primitive.TextureEntry(Entry(0x20, 0), 0, Entry(0x20, 0).Length).GetFace(0);
+			Assert.That(bright.Fullbright, Is.True); // Bit 5 of the bump byte.
+			Assert.That(bright.Glow, Is.EqualTo(0f));
+			var glowing = new Primitive.TextureEntry(Entry(0x05, 102), 0, Entry(0x05, 102).Length).GetFace(0);
+			Assert.That(glowing.Fullbright, Is.False);
+			Assert.That(glowing.Glow, Is.EqualTo(102 / 255f).Within(1e-6)); // The glow byte over 255.
+		}
+
+		[Test]
+		public async Task ABusyHighResolutionTileKeepsTheLightWorkBounded() {
+			var rng = new Random(5);
+			var prims = Enumerable.Range(0, 400).Select(i => Box(10 + (float)rng.NextDouble() * 236, 10 + (float)rng.NextDouble() * 236, 36,
+				new Color4(0.6f, 0.6f, 0.6f, 1f), size: 3 + (i % 4), extraParams: Lamp(2 + (i % 18)))).ToArray();
+			await using var cache = EmptyCache();
+			using var image = new DirectBitmap(512, 512);
+			var watch = System.Diagnostics.Stopwatch.StartNew();
+			await new OBBRenderer(EnvironmentScene.Config(), cache).RenderAsync(Flat(), new Vector2(1000, 1000), prims, image, CancellationToken.None,
+				TestFrames.Moonlit(0.3));
+			TestContext.WriteLine($"512 px tile with 400 lights: {watch.ElapsedMilliseconds} ms");
+			Assert.That(SceneLights.Create(prims.Select(p => SceneLight.From(p.GroupPosition.Value.X, p.GroupPosition.Value.Y, p.GroupPosition.Value.Z,
+				ExtraParams.TryRead(p.ExtraParams, out _, out var light) && light.HasValue ? light.Value : default))).Count, Is.EqualTo(SceneLights.MaxLights));
+			Assert.That(Luma(image.Bitmap.GetPixel(256, 256)), Is.GreaterThanOrEqualTo(0));
+		}
+
+		// ---- hillshade
+
+		[Test]
+		public async Task HillshadeLightsSlopesAgainstTheSunAndLeavesFlatGroundAtGainOne() {
+			// Flat at 40 m, an east-facing slope falling 0.6 m per metre, flat at 10 m, a west-facing slope rising back to 40 m.
+			static double Height(int x, int y) => x < 80 ? 40 : x < 130 ? 40 - (x - 80) * 0.6 : x < 180 ? 10 : x < 230 ? 10 + (x - 180) * 0.6 : 40;
+			var terrain = Fixtures.Terrain(Height, water: 0);
+			using var today = await RenderAsync(null, terrain, Array.Empty<Prim>());
+			var groundToday = At(today, 20, 128);
+			Assert.That(At(today, 100, 128), Is.EqualTo(groundToday)); // Today's look has no hillshade at all.
+
+			// The default's own sun elevation at another azimuth: flat ground is exactly as today, slopes are shaded.
+			using var sameElevation = await RenderAsync(TestFrames.DefaultElevationOtherAzimuth(), terrain, Array.Empty<Prim>());
+			Assert.That(At(sameElevation, 20, 128), Is.EqualTo(groundToday));
+			Assert.That(At(sameElevation, 150, 128), Is.EqualTo(groundToday));
+
+			// A lower sun in the east: slopes facing it are brighter than flat ground, slopes facing away are darker.
+			using var low = await RenderAsync(TestFrames.Fixed(s => s with { SunRotation = TestFrames.Sun(35) }), terrain, Array.Empty<Prim>());
+			double flat = Luma(At(low, 20, 128)), toward = Luma(At(low, 105, 128)), away = Luma(At(low, 205, 128));
+			Assert.That(At(low, 150, 128), Is.EqualTo(At(low, 20, 128))); // Flat is flat at any height.
+			Assert.That(toward, Is.GreaterThan(flat));
+			Assert.That(flat, Is.GreaterThan(away));
+			Fixtures.Review("environment-hillshade.png", low.Bitmap);
+		}
+
+		[Test]
+		public void TheTerrainNormalPointsAwayFromTheUphillSide() {
+			var terrain = Fixtures.Terrain((x, _) => 100 - x * 0.5, water: 0);
+			var normal = OBBRenderer.TerrainNormal(terrain, 100, 100);
+			Assert.That(normal.Length, Is.EqualTo(1).Within(1e-12));
+			Assert.That(normal.X, Is.GreaterThan(0)); // Falls toward +x, so the surface faces east.
+			Assert.That(normal.Y, Is.EqualTo(0).Within(1e-12));
+			Assert.That(normal.X / normal.Z, Is.EqualTo(0.5).Within(1e-9));
+			Assert.That(OBBRenderer.TerrainNormal(terrain, 0, 0).Length, Is.EqualTo(1).Within(1e-12)); // The region's corners are inside the reach.
+			Assert.That(OBBRenderer.TerrainNormal(terrain, 255, 255).Length, Is.EqualTo(1).Within(1e-12));
+			Assert.That(OBBRenderer.TerrainNormal(Flat(), 40, 40), Is.EqualTo(new Vec3(0, 0, 1)));
+		}
+
+		// ---- haze and the combination with water
+
+		[Test]
+		public async Task DenseFogGreysTheWholeRegionOut() {
+			using var image = await RenderAsync(TestFrames.DenseFog(), EnvironmentScene.Islands(), EnvironmentScene.IslandPrims());
+			int minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
+			for (int y = 0; y < 256; ++y)
+				for (int x = 0; x < 256; ++x) {
+					var c = image.Bitmap.GetPixel(x, y);
+					minR = Math.Min(minR, c.Red); maxR = Math.Max(maxR, c.Red); minG = Math.Min(minG, c.Green); maxG = Math.Max(maxG, c.Green);
+					minB = Math.Min(minB, c.Blue); maxB = Math.Max(maxB, c.Blue);
+				}
+			Assert.That(Math.Max(maxR - minR, Math.Max(maxG - minG, maxB - minB)), Is.LessThanOrEqualTo(3));
+			Assert.That(maxG, Is.GreaterThan(100));
+			Fixtures.Review("environment-dense-fog.png", image.Bitmap);
+		}
+
+		[Test]
+		public async Task WaterLightAndHazeComposeInTheDocumentedOrderOnEveryPixel() {
+			// Flat sea bed at 5 m under 20 m of water on the west half, flat land at 30 m on the east half.
+			var terrain = Fixtures.Terrain((x, _) => x < 128 ? 5 : 30, water: 20);
+			var frame = TestFrames.Fixed(s => s with {
+				SunRotation = TestFrames.Sun(28), HazeDensity = 1.2, DensityMultiplier = 0.0015, HazeHorizon = 0.5,
+			}, w => WaterSettings.Create(new Vec3(0.1, 0.25, 0.3), 3));
+			using var image = await RenderAsync(frame, terrain, Array.Empty<Prim>());
+			var look = new EnvironmentLook(frame, SceneLights.None);
+			Assert.That(look.Light.IsNeutral, Is.False);
+			Assert.That(look.Haze.IsNeutral, Is.False);
+			var ground = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
+			foreach (var (x, y) in new[] { (10, 10), (60, 200), (100, 128) }) {
+				var expected = look.Compose(ground, 15, new SurfacePoint(x + 0.5, y + 0.5, 5, new Vec3(0, 0, 1), false));
+				Assert.That(At(image, x, y), Is.EqualTo(expected), $"sea bed {x},{y}");
+			}
+			foreach (var (x, y) in new[] { (200, 10), (240, 200), (160, 128) }) {
+				var expected = look.Compose(ground, null, new SurfacePoint(x + 0.5, y + 0.5, 30, new Vec3(0, 0, 1), false));
+				Assert.That(At(image, x, y), Is.EqualTo(expected), $"land {x},{y}");
+			}
+			// The sunlit sea bed is dimmed by the low sun before the fog, the fog colour is not.
+			Assert.That(At(image, 10, 10), Is.Not.EqualTo(At(image, 200, 10)));
+		}
+
+		// ---- goldens
+
+		/// <summary>
+		/// SHA-256 of the BGRA pixels of the E1 water-only scenes (default sky, custom water: the light grade and the haze are neutral)
+		/// as rendered by the commit before E2/E3, d74a455, in a disposable `git archive` export with the same scene code, fixtures and
+		/// the captured-02 library snapshot. A frame that differs from the default only in water must stay exactly that picture.
+		/// </summary>
+		[TestCase("overrides-murky-water.llsd", false, "AA167BA4BBBF213B0F4E0E828AD6701C81E9BBF7A84E7053F5F1DDCFA0645F04")]
+		[TestCase("overrides-murky-water.llsd", true, "2C83A8E1E02D3DCAE8D7B666158415F020C66DAA9EF1F6D53271E8675978A350")]
+		[TestCase("overrides-red-water.llsd", false, "0885888967965875F75012895C95626FFBFEC02262CD1516564F0CF921886993")]
+		[TestCase("overrides-clear-water.llsd", true, "CF560C52D3DE1A3DFFE6F6841D78610249E07683FED8F6B018A120CA6B119FCB")]
+		public async Task WaterOnlyFramesRenderExactlyAsTheE1CommitDid(string overrides, bool withOverlay, string golden) {
+			var frame = EnvironmentResolver.Resolve(new EnvironmentInputs(null, LlsdNotationTests.Fixture(overrides)), message => Assert.Fail(message));
+			Assert.That(frame.IsDefault, Is.False);
+			var look = new EnvironmentLook(frame, SceneLights.None);
+			Assert.That(look.IsNeutral, Is.True);
+			var folder = System.IO.Directory.CreateTempSubdirectory("anax-environment-golden-");
+			try {
+				using var image = await RenderAsync(frame, EnvironmentScene.Islands(), EnvironmentScene.IslandPrims(),
+					withOverlay ? EnvironmentScene.WriteOverlay(folder.FullName) : null);
+				Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(golden));
+			} finally { folder.Delete(true); }
+		}
+
+		/// <summary>
+		/// Pixel hashes of the review scenes (see <see cref="ReviewImages"/>), captured only after the images were inspected. They are
+		/// a tripwire for unintended change; an intended change to the effects regenerates them together with a fresh look at the images.
+		/// </summary>
+		private static readonly Dictionary<string, string> ReviewGoldens = new() {
+			["noon"] = "59CEB341838C3F99143AA6E522E4B03273ADF0F3063AA8C3C8CC85F43891F37A",
+			["dusk"] = "5A0BD7EB2A49EE879F9ABCCAE1E07D8B6C7E7AF6E8239E26C0C7AABD3D822E5A",
+			["night"] = "34665EAFBB4F84D7E42C824F97A9BEEDBAC452A6DEBE26BE56D65CC0C88F27A8",
+			["moonlit"] = "CD4B9ECD05DAD7529EFB3BE0D7C1674BBD190251E2325089140B5614B496A855",
+			["fog"] = "21577F1B00D86E896D9800811F2A90C3F34F33A84ABA0943DA179B8A51AED5B6",
+			["strip-a"] = "EFBD6E0EB8C8F1D39B280B51FBB9E6ACC4FE70BE05FC8CE2DF59D2866EE06E7B",
+			["strip-b"] = "02A80C219868F8503EFAE7D5FDF32546216B07286DBEEBF22D6D81A30405995E",
+			["strip-c"] = "91B26972B1658A6CA2316E58A63738179FACAEDD06D0D6BA5AABA6F3764465EA",
+		};
+
+		// ---- review images
+
+		private static SkySettings Dusk(SkySettings s) => s with {
+			SunRotation = TestFrames.Sun(7), SunlightColor = new Vec3(1.4, 0.8, 0.45), Ambient = new Vec3(0.45, 0.4, 0.5), HazeHorizon = 0.5,
+			BlueHorizon = new Vec3(0.7, 0.45, 0.4),
+		};
+
+		private static Prim[] ReviewPrims(Terrain terrain) {
+			float Ground(double x, double y) => (float)terrain.GetBlendedHeight(x, y);
+			return EnvironmentScene.IslandPrims().Concat(new[] {
+				Box(100, 60, Ground(100, 60) + 7, new Color4(0.6f, 0.6f, 0.6f, 1f), size: 5, extraParams: Lamp(15, 0.6f)),
+				Box(215, 90, Ground(215, 90) + 7, new Color4(0.6f, 0.6f, 0.6f, 1f), size: 5, extraParams: ExtraParamsLightTests.LightBlob(255, 150, 60, 255, 14, 0, 0.7f)),
+				Box(40, 190, Ground(40, 190) + 1, new Color4(0.2f, 0.9f, 0.3f, 1f), size: 16, fullbright: true),
+				Box(190, 215, Ground(190, 215) + 1, new Color4(0.9f, 0.3f, 0.9f, 1f), size: 16, glow: 0.5f),
+				Box(120, 170, Ground(120, 170) + 1, new Color4(0.85f, 0.85f, 0.85f, 1f), size: 20),
+			}).ToArray();
+		}
+
+		private static void Save(string name, params DirectBitmap[] images) {
+			using var strip = new SKBitmap(256 * images.Length, 256);
+			using (var canvas = new SKCanvas(strip))
+				for (int i = 0; i < images.Length; ++i) canvas.DrawBitmap(images[i].Bitmap, 256 * i, 0);
+			Fixtures.Review(name, strip);
+		}
+
+		[Test]
+		public async Task ReviewImages() {
+			var terrain = EnvironmentScene.Islands();
+			var prims = ReviewPrims(terrain);
+			var water = WaterSettings.Create(new Vec3(0.08, 0.3, 0.3), 1.5);
+			var frames = new Dictionary<string, EnvironmentFrame> {
+				["noon"] = TestFrames.Fixed(s => s with { SunRotation = TestFrames.Sun(62), SunlightColor = new Vec3(1.1, 1.05, 0.95) }),
+				["dusk"] = TestFrames.Fixed(Dusk),
+				["night"] = TestFrames.PitchBlack(),
+				["moonlit"] = TestFrames.Moonlit(0.6),
+				["fog"] = TestFrames.DenseFog(0.0025, 3, 0.45),
+			};
+			using var today = await RenderAsync(null, terrain, prims);
+			Fixtures.Review("environment-default.png", today.Bitmap);
+			var rendered = new Dictionary<string, DirectBitmap>();
+			var hashes = new Dictionary<string, string>();
+			try {
+				foreach (var (name, frame) in frames) {
+					Assert.That(frame.IsDefault, Is.False, name);
+					rendered[name] = await RenderAsync(frame, terrain, prims);
+					Fixtures.Review($"environment-{name}.png", rendered[name].Bitmap);
+					Assert.That(EnvironmentScene.Hash(rendered[name]), Is.Not.EqualTo(EnvironmentScene.Hash(today)), name);
+					hashes[name] = EnvironmentScene.Hash(rendered[name]);
+				}
+				// Water alone, then the same water under a low sun, then under fog.
+				var waterOnly = TestFrames.Edited(water: _ => water);
+				var duskWater = TestFrames.Fixed(Dusk, _ => water);
+				var fogWater = TestFrames.Edited(sky => sky with { HazeDensity = 2.5, DensityMultiplier = 0.0015, DistanceMultiplier = 1.5, HazeHorizon = 0.45 }, _ => water);
+				using var a = await RenderAsync(waterOnly, terrain, prims);
+				using var b = await RenderAsync(duskWater, terrain, prims);
+				using var c = await RenderAsync(fogWater, terrain, prims);
+				Save("environment-water-fog-strip.png", a, b, c);
+				Assert.That(EnvironmentScene.Hash(a), Is.Not.EqualTo(EnvironmentScene.Hash(b)));
+				Assert.That(EnvironmentScene.Hash(b), Is.Not.EqualTo(EnvironmentScene.Hash(c)));
+				hashes["strip-a"] = EnvironmentScene.Hash(a); hashes["strip-b"] = EnvironmentScene.Hash(b); hashes["strip-c"] = EnvironmentScene.Hash(c);
+				foreach (var (name, golden) in ReviewGoldens)
+					Assert.That(hashes[name], Is.EqualTo(golden), $"{name}; all hashes: {string.Join(' ', hashes.Select(h => h.Key + '=' + h.Value))}");
+			} finally { foreach (var image in rendered.Values) image.Dispose(); }
+		}
+	}
+}

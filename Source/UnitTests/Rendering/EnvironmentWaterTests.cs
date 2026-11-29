@@ -64,7 +64,7 @@ namespace UnitTests.Rendering {
 		public async Task CustomWaterChangesOnlySubmergedPixels() {
 			var terrain = EnvironmentScene.Islands();
 			using var before = await RenderAsync(EnvironmentScene.Config(), null, terrain);
-			using var after = await RenderAsync(EnvironmentScene.Config(), Frame("murky-water.llsd"), terrain);
+			using var after = await RenderAsync(EnvironmentScene.Config(), Frame(null, "overrides-murky-water.llsd"), terrain);
 			int changed = 0;
 			for (int y = 0; y < 256; ++y)
 				for (int x = 0; x < 256; ++x) {
@@ -80,7 +80,7 @@ namespace UnitTests.Rendering {
 		public async Task SubmergedTerrainIsItsBedColorThroughTheFrameFog() {
 			// Uniform bed colour (texture 1 fallback below the elevation band) on a slope from 0 to 32 m under 20 m of water.
 			var terrain = Fixtures.Terrain((x, y) => x / 8.0, water: 20);
-			var frame = Frame("murky-water.llsd");
+			var frame = Frame(null, "overrides-murky-water.llsd");
 			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>());
 			var bed = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
 			foreach (int x in new[] { 0, 10, 40, 80, 120, 159 }) {
@@ -114,7 +114,7 @@ namespace UnitTests.Rendering {
 		[Test]
 		public async Task WaterOverlayIsCompositedOverCustomWater() {
 			var terrain = Fixtures.Terrain((_, _) => 5, water: 20);
-			var frame = Frame("clear-water.llsd");
+			var frame = Frame(null, "overrides-clear-water.llsd");
 			using var image = await RenderAsync(EnvironmentScene.Config(EnvironmentScene.WriteOverlay(_folder.FullName)), frame, terrain, Array.Empty<Prim>());
 			var water = EnvironmentResolverTests.ExpectedShade(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), 15, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
 			var pixel = image.Bitmap.GetPixel(100, 100);
@@ -172,7 +172,7 @@ namespace UnitTests.Rendering {
 		[Test]
 		public async Task EverySubmergedPixelCarriesTheOverlayInACustomRegion() {
 			var terrain = EnvironmentScene.Islands();
-			var frame = Frame("murky-water.llsd");
+			var frame = Frame(null, "overrides-murky-water.llsd");
 			var config = EnvironmentScene.Config(EnvironmentScene.WriteOverlay(_folder.FullName));
 			using var overlaid = await RenderAsync(config, frame, terrain);
 			using var plain = await RenderAsync(EnvironmentScene.Config(), frame, terrain);
@@ -201,7 +201,7 @@ namespace UnitTests.Rendering {
 			var terrain = EnvironmentScene.Islands();
 			var config = EnvironmentScene.Config(EnvironmentScene.WriteOverlay(_folder.FullName));
 			using var plain = await RenderAsync(config, null, terrain);
-			using var custom = await RenderAsync(config, Frame("murky-water.llsd"), terrain);
+			using var custom = await RenderAsync(config, Frame(null, "overrides-murky-water.llsd"), terrain);
 			using var both = new SKBitmap(512, 256);
 			using (var canvas = new SKCanvas(both)) {
 				canvas.DrawBitmap(plain.Bitmap, 0, 0);
