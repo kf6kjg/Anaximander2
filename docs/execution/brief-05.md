@@ -9,10 +9,11 @@
 
 | Task/stage | Dependencies | Status | Worker and owned paths | Acceptance/evidence |
 | --- | --- | --- | --- | --- |
-| T1 generator, species table, template builder, ADR draft | viewer source pinned | implemented, in review (worker report: generator compiles the viewer's own llvotree/llvograss code with g++; `--check` byte-identical x3; Plants tests 17/17; Debug+Release 0 warnings; container-free 1094/1094; not committed yet) | T1 worker (Opus, high): `eng/plant-templates/**`, committed species table, template builder under `Source/Anaximander/Geometry/` (new files), its tests | see brief |
-| T1 review | T1 | running | fresh Opus, generator and table vs viewer source | |
-| T2 renderer integration, query, textures | T1 | pending | T2/T3 worker (Sonnet, high) | |
-| T3 grass | T2 | pending | same worker | |
+| T1 generator, species table, template builder | viewer source pinned | verified for scope, committed `f15a677`, `76edccb` (ADR 0039; fresh Opus review 01: 0 blocker/high, 4 medium, 7 low, 5 nit, all fixed or accepted; independent oracle matches all 21 species; `--check` byte-identical; Plants tests, Debug+Release 0 warnings) | T1 worker (Opus) | `brief-05-review-01-findings.md` |
+| Billboard leaf cards (owner suggestion 2026-11-29) | T1 | verified for scope, in `76edccb` | same worker | cards turn about their branch axis toward the map camera; flat fallback within 15 deg of vertical |
+| T2 query, trees, textures, shares | T1 | verified for scope, committed `2150e5a`, `779db49` (container-free 1145/1145 at the time; 38 MySQL tests; goldens for plantless scenes unchanged; images inspected by coordinator; no fresh reviewer per plan) | T2/T3 worker (Sonnet) | |
+| T3 grass | T2 | verified for scope, committed `086a124`, `18f5f0c` | same worker | seeded 32-blade layout, terrain-following cards, own share (1/8) |
+| Mask cutoff (owner-approved 2026-11-29) | T2 | verified for scope, in `18f5f0c` | same worker | plant mask faces cut at 128 on the sampled alpha so small plants cast; ordinary mask prims unchanged; final container-free 1188/1188 |
 
 ## Contracts and decisions
 
@@ -20,8 +21,14 @@
 - Regeneration needs the viewer's local autobuild packages and the same g++; `--check` fails on a different compiler banner. Viewer-derived code lives only under `eng/plant-templates/` (LGPL-2.1, own NOTICE).
 - ADR 0039 allocated.
 
+- Query keeps the raw scale/texture filter for every non-plant PCode (not only PCode 9) so other PCodes are not newly admitted; plants are scale-filtered in the renderer by max(prim scale, rendered OBB) per axis.
+- Plant triangle shares: trees 1/4, grass 1/8 of the budget; whole-object omission, never simplification.
+- Owner direction 2026-11-29: leaf cards as axis-constrained billboards; the mask cutoff fix instead of a denser height field. A shadow-map-from-light approach (canopy gaps, partial opacity) is a possible later design for the owner to open; overlaps Brief 04 stage F.
+
 ## Checks
 
 ## Reviews
 
 ## Handoff
+
+Checkpoint 2026-11-29: Brief 05 T1, T2, T3, the billboard cards and the mask cutoff are implemented and committed on `brief/05-linden-plants` (`f15a677` to `18f5f0c`, plus this record). Nothing pushed. Last verified: Debug/Release builds 0 warnings; full container-free `mise run test` 1188 passed, 0 failed; `generate.py --check` identical. Not verified: `mise run test:integration` (fresh publish, Docker), real library textures or a real grid asset store/database, any viewer comparison, goldens on other libm platforms. Known: plant size steps rather than fades because of the cutoff; sparse foliage under 50% cell coverage casts nothing when small; the canopy shadow smear from the height field remains; a coarse 256 px tile shows little grass. Open for the owner: shadow-map approach (see above), the 'sides' interpretation, process-wide render concurrency.
