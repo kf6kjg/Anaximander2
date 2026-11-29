@@ -54,6 +54,7 @@ namespace Anaximander {
 
         private static TileImageWriter _tileWriter;
         private static MapUpdateCoordinator _updates;
+        private static EnvironmentRenderScheduler _environmentRenders;
 
         public static async Task<int> Main(string[] args) {
             // Standalone probe: no config, DB, rendering, output lease or logging initialization.
@@ -70,7 +71,7 @@ namespace Anaximander {
             catch (Exception error) { Console.Error.WriteLine($"Application failed ({error.GetType().Name}); existing complete tiles are retained."); LOG.Error("Map generation failed; existing complete tiles are retained.", error); return 1; }
             finally {
                 _renderStop.Cancel();
-                try { if (_api != null) await _api.DisposeAsync().ConfigureAwait(false); }
+                try { await StopUpdatesAsync().ConfigureAwait(false); }
                 finally {
                     try { if (_textures != null) await _textures.DisposeAsync().ConfigureAwait(false); }
                     finally {
@@ -87,6 +88,13 @@ namespace Anaximander {
                 }
                 // Legacy WHIP transport reads can outlive cancellation; SkipWrite removes their write authority.
             }
+        }
+
+        // Close admission and drain accepted updates, then drain delayed environment renders (ADR 0037, ADR 0018).
+        // Both must finish before the renderer, caches and output lease are released.
+        private static async Task StopUpdatesAsync() {
+            try { if (_api != null) await _api.DisposeAsync().ConfigureAwait(false); }
+            finally { if (_environmentRenders != null) await _environmentRenders.DisposeAsync().ConfigureAwait(false); }
         }
 
         private static async Task<int> RunAsync(string[] args) {
@@ -190,6 +198,9 @@ namespace Anaximander {
                 superGen.GeneratePreloadedTree(_renderStop.Token);
                 CleanupTiles(liveNodes);
                 _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData);
+                _environmentRenders = new EnvironmentRenderScheduler(
+                    TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), configSource.Environment.Enabled,
+                    _updates.IsKnown, _updates.UpdateAsync, _renderStop.Token);
 
                 watch.Stop();
                 LOG.Info($"Created all super tiles and cleaned owned stale output in {watch.ElapsedMilliseconds} ms.");
@@ -241,7 +252,8 @@ namespace Anaximander {
             return rules;
         }
 
-        private static Task UpdateRegionAsync(Guid id, RestApi.ChangeInfo changes, CancellationToken ct) => _updates.UpdateAsync(id, ct);
+        // An Environment-only notification returns once it is scheduled; anything else returns after its render (ADR 0037).
+        private static Task UpdateRegionAsync(Guid id, RestApi.ChangeInfo changes, CancellationToken ct) => _environmentRenders.NotifyAsync(id, changes.Changes, ct);
 
         private static void CleanupTiles(IEnumerable<string> nodes) {
             if (!_rdbMap.CanAuthorizeCleanup) {

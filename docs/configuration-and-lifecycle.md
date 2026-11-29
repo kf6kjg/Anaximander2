@@ -201,3 +201,14 @@ render reads the current row, so an `Environment` notification, or any other upd
 that region, shows a changed environment; the region's parcels' rows are re-read the same way (and not at all when the
 region's `allow_parcel_override` switch hides them). See [rendering](rendering.md#region-environments-opt-in)
 and [ADR 0033](adr/0033-region-environment-frame-and-water.md).
+
+In server mode an `Environment`-only notification is not rendered at once. The first one for a
+region opens a fixed window of `[Server] EnvironmentRenderDelaySeconds` (default 600, 0 to 86400;
+0 renders immediately) and any more during it join the same render rather than extending it, so
+a script or slider that changes the environment continuously still refreshes the map every window.
+The request is answered 204 when it is scheduled. A notification with another category renders
+immediately and cancels the pending window. With `[Environment] Enabled = false` the notification
+is accepted and schedules nothing. Windows are held in memory, one per member region, and are
+cancelled and awaited at shutdown before the renderer and output lease are released. A failed
+window render is logged and the next notification starts a new window. See
+[ADR 0037](adr/0037-delayed-environment-renders.md).

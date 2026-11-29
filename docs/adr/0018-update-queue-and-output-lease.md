@@ -23,6 +23,9 @@ request can be reduced because every category currently invokes a full redraw.
 A full queue returns 429 and Retry-After: 1; clients retry after at least one
 second with bounded backoff. Admission is not completion: only a successfully
 completed callback returns 204. Failed callbacks return sanitized 500.
+*[Amended 2026-11-29: an Environment-only notification is acknowledged when its render is
+scheduled and rendered after a window, through the same serialized update path; see
+[0037](0037-delayed-environment-renders.md).]*
 
 Link each accepted callback to client disconnection and host cancellation.
 Shutdown closes admission, cancels accepted work, then awaits the worker before

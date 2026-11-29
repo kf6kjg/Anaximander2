@@ -24,6 +24,10 @@ AdvertisedBaseUri = ""
 APIKeys = ""
 UpdateQueueCapacity = 32
 MaxRequestBodyBytes = 16384
+# An Environment-only change notification re-renders its region after at most this many seconds, with
+# any further such notifications in the window folded into that one render. 0 renders immediately;
+# 0..86400. Notifications with any other change category always render immediately.
+EnvironmentRenderDelaySeconds = 600
 
 # Output directories are created intentionally. Do not share output with another running batch.
 [Folders]

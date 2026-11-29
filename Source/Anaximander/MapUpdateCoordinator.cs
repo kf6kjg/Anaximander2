@@ -13,13 +13,25 @@ namespace Anaximander;
 // rendering, zoom and cleanup complete, so retries retain the original coordinates.
 internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer,
     Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null) {
-    private Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
+    // Replaced wholesale and never mutated in place, so IsKnown may be read from any thread.
+    private volatile Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
     private readonly HashSet<Vector2> _pending = new();
+    // Both the HTTP worker and delayed environment renders (ADR 0037) enter UpdateAsync; one runs at a time.
+    private readonly SemaphoreSlim _serial = new(1, 1);
+
+    /// <summary>True when the region was a member at the last committed update. Reads no database and takes no lock.</summary>
+    public bool IsKnown(Guid id) => _committed.ContainsKey(id);
 
     private static Dictionary<Guid, (Vector2? Location, bool Online)> Capture(RDBMap map) => map.GetRegionUUIDs()
         .ToDictionary(id => id, id => (map.GetRegionByUUID(id).Location, map.GetRegionByUUID(id).IsListedAsOnline()));
 
     public async Task UpdateAsync(Guid id, CancellationToken ct) {
+        await _serial.WaitAsync(ct).ConfigureAwait(false);
+        try { await UpdateSerializedAsync(id, ct).ConfigureAwait(false); }
+        finally { _serial.Release(); }
+    }
+
+    private async Task UpdateSerializedAsync(Guid id, CancellationToken ct) {
         await map.UpdateMapAsync(ct).ConfigureAwait(false);
         var current = Capture(map);
         if (!current.ContainsKey(id) && !_committed.ContainsKey(id)) throw new InvalidOperationException("Unknown region notification.");

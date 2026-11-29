@@ -21,6 +21,7 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Server | APIKeys | string | `""` |
 | Server | UpdateQueueCapacity | int | `32` |
 | Server | MaxRequestBodyBytes | int | `16384` |
+| Server | EnvironmentRenderDelaySeconds | int | `600` |
 | Folders | MapTilePath | string | `"./maptiles"` |
 | MapTileInfo | PixelScale | int | `256` |
 | MapTileInfo | ImageFormat | string | `"JPEG"` |
@@ -65,3 +66,8 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 
 `Environment.Enabled` opts in to region environments (EEP); see
 [region environments](configuration-and-lifecycle.md#region-environments).
+
+`Server.EnvironmentRenderDelaySeconds` (0..86400, server mode) is the fixed window after which
+an `Environment`-only change notification re-renders its region; further such notifications in
+the window join it, and 0 renders immediately. See [HTTP API](http-api.md#change-categories-and-published-rules)
+and [ADR 0037](adr/0037-delayed-environment-renders.md).

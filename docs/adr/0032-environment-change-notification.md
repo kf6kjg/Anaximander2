@@ -31,6 +31,10 @@ category and re-renders the notified region after refreshing authoritative
 membership, so no new renderer or coordinator path is introduced. The rule list
 remains fixed in code; no configuration selects it.
 
+*[Amended 2026-11-29: in server mode an Environment-only notification is now acknowledged when
+scheduled and re-rendered after a fixed window; see [0037](0037-delayed-environment-renders.md).
+Validation, queueing and the other categories are as written here.]*
+
 The Halcyon notifier, and any environment-aware rendering, are separate work.
 
 ## Consequences

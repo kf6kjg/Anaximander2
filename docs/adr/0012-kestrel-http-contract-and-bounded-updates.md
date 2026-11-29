@@ -21,6 +21,8 @@ Use ASP.NET Core minimal APIs on Kestrel with isolated host instances and normal
 async handlers. Preserve `/test`, global/region `/maprules`, raw Authorization
 keys, camel-case JSON and string enums. A completed successful update returns
 204; a queued, discarded or failed update must not return successful completion.
+*[Amended 2026-11-29: Environment-only notifications are the one scheduled exception; see
+[0037](0037-delayed-environment-renders.md).]*
 Retain useful 502 unavailable-handler behavior where callbacks remain.
 
 Require configured nonblank keys in server mode, rejecting missing/whitespace/wrong

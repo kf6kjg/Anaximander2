@@ -9,7 +9,7 @@ worker. The application owns its host and awaits callback completion and shutdow
 | GET /test | 200, plain text OK |
 | GET /maprules | Global rules, explicit Guid.Empty callback |
 | GET /maprules/{uuid} | Region rules; malformed UUID is 400 |
-| POST /updateregion/{uuid} | Raw Authorization key, JSON changes, 204 after successful completion |
+| POST /updateregion/{uuid} | Raw Authorization key, JSON changes, 204 after successful completion; 204 on acceptance for an Environment-only body (see below) |
 
 JSON uses camel case, including pCodesToIgnore, with named string enums,
 null fields and URI strings. All four enum types' names are exercised over HTTP, including `Environment`.
@@ -31,11 +31,31 @@ scheduling work. Repeated names in one request are collapsed.
 
 `Environment` reports that a region's environment (EEP sky, water or day-cycle
 settings) was set or removed. The category is not interpreted by the HTTP layer:
-like every other category it joins the same bounded FIFO queue and runs the same
-serialized refresh-and-render callback, so an `Environment` request is answered
-with 204 only after the region has been re-rendered, and a full queue returns 429.
-Whether the render output changes depends on environment rendering being
-enabled and implemented; the notification itself is accepted regardless.
+like every other category it is validated, joins the same bounded FIFO queue and
+reaches the same callback, and a full queue returns 429.
+
+What the callback does with it depends on the other categories in the request and on
+`[Server] EnvironmentRenderDelaySeconds` (default 600):
+
+- A request whose only category is `Environment` is **delayed**. 204 means *accepted and
+  scheduled*: it is returned promptly, not after a render. The first such request for a
+  region opens a fixed window of that many seconds; further Environment-only requests for
+  the region during the window join it without extending it, and when the window ends the
+  region is re-rendered once through the normal serialized update path. A request that
+  arrives while that render is queued or running opens one follow-up window. Windows are
+  in memory and are discarded on shutdown. The notifier cannot tell from the 204 when the
+  picture will be current; a failed render is logged, not reported.
+- A request with `Environment` and any other category renders immediately like any
+  other update, returns 204 only after the render, and also satisfies and cancels a pending
+  window for that region, since the render reads the current environment.
+- With `EnvironmentRenderDelaySeconds = 0` every request renders immediately, as before.
+- With `[Environment] Enabled = false` (and a positive delay) an Environment-only request is
+  accepted with 204 and nothing is scheduled or rendered, because the picture cannot change.
+- A region id that is not a current member takes the immediate path (refresh membership, then
+  render or fail), so unknown ids cannot create windows.
+
+Authentication, the 400 rules, 429 admission and FIFO handling are the same for delayed
+requests. See [ADR 0037](adr/0037-delayed-environment-renders.md).
 
 The rules at `/maprules` and `/maprules/{uuid}` list the events a simulator
 should push in `info.pushNotifyEvents`, using `PushNotifyOn` names:
@@ -79,14 +99,17 @@ An estate UUID absent from the refreshed map fails rather than returning 204.
 
 UpdateQueueCapacity defaults to 32 waiting requests plus one active callback.
 A single FIFO worker owns refresh, rendering, zoom and cleanup. There is no
-cross-request coalescing and no unbounded per-request Task.Run. A full queue
+cross-request coalescing except the Environment-only window above, and no unbounded
+per-request Task.Run. Window renders share the update gate with the worker, so they never
+overlap an update; they do not use queue slots. A full queue
 returns 429 with Retry-After: 1. Retry after at least one second, then use bounded
 backoff; a lost response can require an idempotent redraw retry. 204 is tied to
-completion, never merely to queue admission.
+completion, never merely to queue admission, except for an Environment-only request,
+which is acknowledged once scheduled.
 
 Client cancellation cancels that work. Disposal stops admission, cancels accepted
-work and awaits the worker before releasing rendering/cache ownership and the
-output lease. Connected canceled requests receive 503 on shutdown; disconnected
+work and awaits the worker, then cancels and awaits any pending environment windows,
+before releasing rendering/cache ownership and the output lease. Connected canceled requests receive 503 on shutdown; disconnected
 clients cannot rely on any response. An uncooperative callback delays disposal.
 Synchronous native codec/disk calls cannot be interrupted midway. Cancellation
 does not roll back files already atomically replaced.

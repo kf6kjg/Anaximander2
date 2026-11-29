@@ -36,6 +36,8 @@ public sealed class ServerOptions {
     public string APIKeys { get; set; } = "";
     public int UpdateQueueCapacity { get; set; } = 32;
     public int MaxRequestBodyBytes { get; set; } = 16384;
+    /// <summary>Seconds an Environment-only notification waits before its region is re-rendered; 0 renders at once. Server mode only.</summary>
+    public int EnvironmentRenderDelaySeconds { get; set; } = 600;
 }
 
 public sealed class FoldersOptions {
