@@ -38,7 +38,7 @@ using Anaximander.Eep;
 using System.Collections.Concurrent;
 
 namespace Anaximander {
-	public class OBBRenderer : IRegionRenderer {
+	public partial class OBBRenderer : IRegionRenderer {
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
 		private readonly Color _waterColor;
@@ -452,6 +452,7 @@ namespace Anaximander {
 			// Render-local only: (asset, detail) pairs already judged unusable in THIS render. Never persisted, never carried to the
 			// next render, never a success cache: it only stops N identical omitted meshes costing N reads, parses and warnings.
 			var omittedMeshes = new HashSet<(Guid, int)>();
+			var plants = new PlantPass(this, rasterizer, mapbmp);
 
 			// Issue #23: keep the existing altitude filter for locally owned prim centers.
 			double maxPrimHeight = terrain.TerrainHeightMin + 256.0;
@@ -459,8 +460,10 @@ namespace Anaximander {
 				cancellationToken.ThrowIfCancellationRequested();
 				if (prim.Rotation is not Quaternion localRotation || !IsUsable(localRotation)
 					|| prim.RootRotation is Quaternion rootRotation && !IsUsable(rootRotation)) continue;
-				if (prim.GroupPosition is not Vector3 pos || !IsFinite(pos)
-					|| !IsFinite(prim.Scale) || prim.Scale.X <= 0 || prim.Scale.Y <= 0 || prim.Scale.Z <= 0)
+				// A Linden plant (ADR 0039) is drawn from its species and |scale| alone, so an axis of zero does not make it unusable.
+				bool plant = prim.IsPlant;
+				if (prim.GroupPosition is not Vector3 pos || !IsFinite(pos) || !IsFinite(prim.Scale)
+					|| (plant ? !(prim.Scale.Length() > 0) : prim.Scale.X <= 0 || prim.Scale.Y <= 0 || prim.Scale.Z <= 0))
 					continue;
 				var rot = Normalize(localRotation);
 				if (prim.RootRotation is Quaternion root) {
@@ -473,6 +476,13 @@ namespace Anaximander {
 				if (pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight)
 					continue;
 
+				if (plant) {
+					// Trees only in this stage; grass is skipped without any read (Brief 05 T3). A plant's ExtraParams, texture entry and
+					// materials are the prim's own and not what the viewer draws, so none of them is looked at.
+					if (prim.IsTree) await plants.AddTreeAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
+					else plants.NoteGrass();
+					continue;
+				}
 				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape)) continue;
 				// Once the share is spent no further asset prim can fit: do not even read its asset.
 				if (assetShape != null && assetTriangles >= AssetTriangleShare) { ++shareOmitted; continue; }
@@ -567,6 +577,7 @@ namespace Anaximander {
 			}
 
 			LastAssetShare = (assetTriangles, shareOmitted);
+			plants.Finish();
 			if (shareOmitted > 0)
 				LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) were omitted because the asset-derived triangles of this render reached their share of {AssetTriangleShare} triangles.");
 			// E2 then E3 for every pixel whose frame is not the default's. A frame whose lighting or haze equals the default's skips that stage
@@ -689,9 +700,14 @@ namespace Anaximander {
 		/// projected area and a bounding box holding at least one pixel centre inside the tile. A conservative stand-in: faces whose
 		/// texture later turns out invisible are counted too.
 		/// </summary>
-		private static int CountRasterized(IReadOnlyList<MeshTriangle> triangles, Vector3[] vertices, int width, int height) {
+		private static int CountRasterized(IReadOnlyList<MeshTriangle> triangles, Vector3[] vertices, int width, int height) =>
+			CountRasterized(triangles, vertices, width, height, out _);
+
+		/// <summary>As above, also reporting the pixel tests the rasterizer would add for those triangles (their clipped bounding boxes).</summary>
+		private static int CountRasterized(IReadOnlyList<MeshTriangle> triangles, Vector3[] vertices, int width, int height, out long pixelTests) {
 			double sx = width / 256d, sy = height / 256d;
 			int count = 0;
+			pixelTests = 0;
 			foreach (var (a, b, c, _) in triangles) {
 				if (MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0) continue;
 				// Same projection and vertex order as SurfaceRasterizer.AddTriangle.
@@ -701,7 +717,7 @@ namespace Anaximander {
 				if (!double.IsFinite(area) || area <= 0) continue;
 				double left = Math.Max(0, Math.Ceiling(Math.Min(ax, Math.Min(bx, cx)) - 0.5)), top = Math.Max(0, Math.Ceiling(Math.Min(ay, Math.Min(by, cy)) - 0.5));
 				double right = Math.Min(width - 1, Math.Floor(Math.Max(ax, Math.Max(bx, cx)) - 0.5)), bottom = Math.Min(height - 1, Math.Floor(Math.Max(ay, Math.Max(by, cy)) - 0.5));
-				if (left <= right && top <= bottom) ++count;
+				if (left <= right && top <= bottom) { ++count; pixelTests += ((long)right - (long)left + 1) * ((long)bottom - (long)top + 1); }
 			}
 			return count;
 		}
@@ -864,8 +880,9 @@ namespace Anaximander {
 
 		// The one per-face sampler builder for every prim kind (parametric, sculpt, mesh). Every omission that can be decided
 		// from the texture entry or the Materials blob happens here before any texture is read.
+		// A plant passes the material it is always drawn with (an alpha mask, ADR 0039) instead of one resolved from a Materials blob.
 		private async Task<FaceTextureSampler> GetFaceTextureAsync(Prim prim, uint face, Primitive.TextureEntryFace faceTexture,
-				PrimMaterials materials, CancellationToken cancellationToken) {
+				PrimMaterials materials, CancellationToken cancellationToken, FaceMaterial? forcedMaterial = null) {
 			var tint = faceTexture.RGBA;
 			var id = faceTexture.TextureID.Guid;
 			if (id == Guid.Empty || InvisibleTextureIds.Contains(id)
@@ -877,7 +894,7 @@ namespace Anaximander {
 				|| faceTexture.TexMapType is not (MappingType.Default or MappingType.Planar))
 				return default;
 
-			var material = materials.Resolve(faceTexture);
+			var material = forcedMaterial ?? materials.Resolve(faceTexture);
 			if (material.Kind == FaceMaterialKind.Omit) {
 				// Attributed by the face's own reason: only a parse failure is a data fault worth a warning, and only once per prim.
 				if (material.Reason == MaterialOmission.MalformedBlob && materials.TryTakeMalformedNotice())

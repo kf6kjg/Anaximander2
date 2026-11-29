@@ -12,7 +12,7 @@ namespace Anaximander {
 	internal sealed class SurfaceRasterizer {
 		internal const byte InvisibleAlpha = 1;
 		internal const int MaxTriangles = 262_144;
-		private const long MaxPixelTests = 268_435_456;
+		internal const long MaxPixelTests = 268_435_456;
 		private const int MaxTranslucentLayers = 16;
 		private const double DefaultWaterFogDensity = 16;
 

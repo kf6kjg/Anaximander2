@@ -4,12 +4,14 @@
 - Date: 2026-11-29
 - Recorded: 2026-11-29
 - Kind: Change
-- Implementation: Brief 05 stage T1 only: the LGPL generator in `eng/plant-templates/`, the generated
+- Implementation: Brief 05 stages T1 and T2 (trees). T1: the LGPL generator in `eng/plant-templates/`, the generated
   `Source/Anaximander/Plants/LindenPlantTable.g.cs`, the template builder `Source/Anaximander/Plants/TreeTemplateBuilder.cs`
   and the container-free fixtures in `Source/UnitTests/Plants/`. `generate.py --check` reproduces the table byte for byte on
-  the recorded toolchain (see Consequences). Renderer integration (query, scale filter, synthesized texture entries,
-  triangle budget) and grass layout are later stages and not implemented. Nothing here was compared with a viewer, a live
-  Halcyon database or a grid asset store.
+  the recorded toolchain (see Consequences). T2: the geometry query selects plants (`Source/DataReader/Entities/Prim.cs`), the
+  renderer places and draws trees (`Source/Anaximander/Plants/PlantPlacement.cs`, `Source/Anaximander/Renderers/OBBRenderer/OBBRenderer.Plants.cs`)
+  and the fixtures are `Source/UnitTests/Plants/Plant*Tests.cs` and `Source/UnitTests/Database/Plant*Tests.cs` (see "Integration (stage T2)").
+  Grass layout and drawing are stage T3 and not implemented: grass rows are read and skipped. Everything was exercised on
+  synthetic rows and synthetic textures; nothing here was compared with a viewer, a live Halcyon database or a grid asset store.
 - Supersedes: None; applies [0024](0024-top-down-visibility.md), [0026](0026-coarse-prim-meshes-and-depth.md),
   [0030](0030-meshes-materials-and-processed-geometry.md), [0034](0034-environment-light-and-haze.md) and
   [0035](0035-environment-shadows-from-a-height-field.md) to Linden plants
@@ -117,6 +119,22 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
 - A template above 8192 triangles (the per-mesh output cap of 0030, counting two per card) is omitted, never simplified.
   The largest species, Cypress 2 (160 segments, 324 clusters), has 5448 at 5 sides. Templates count against the tile triangle budget.
 
+### Integration (stage T2)
+
+- **Query.** `PCode IN (255,111,95)` rows are selected by the geometry query without the `scale > 1` and nonempty-texture tests; every other PCode still passes
+  those tests exactly as before and a NULL PCode stays excluded. Moving flags (0038), `GroupPositionZ` and the region apply to plants. A plant's texture entry may be
+  empty or NULL (the viewer ignores it). `Prim.State` carries the species byte and `Prim.PCode` is read independently of the packed shape.
+- **Scale filter in the renderer.** Per axis, `max(prim scale, rendered extent) > 1 m`, the extent being `GetBounds(species).Size * radius` in the tree's own frame.
+  Trees whose bounds are unavailable (undefined template or over the cap) are omitted.
+- **Texture.** One synthesized entry per species (species texture, white, opaque, no material, not fullbright, no glow) through the one face-sampler path with a forced
+  alpha-mask material at cutoff 128; one sampler per species per render, never remembered across renders; a missing, undecodable or invisible texture omits the species'
+  trees for that render. Bark and leaf are both masks, so opaque leaf and bark texels cast shadows through the existing height field.
+- **Budgets.** Trees have their own share, a quarter of the rasterizer's triangle budget (`OBBRenderer.DefaultPlantTriangleShare`, 65,536) and a quarter of its pixel-test
+  budget, counted as the rasterizer counts; sculpts and meshes keep their half. An over-share tree is omitted whole in query order, never simplified.
+- **Per render state.** Templates are cached by (species, sides) in a bounded thread-safe `TreeTemplateCache` owned by the render; nothing is static.
+- **Known limit found here.** A plant a few pixels wide samples a coarse mip of the mask, whose partial coverage is translucent, so it draws softly and casts no
+  shadow (a translucent fragment never enters the height field, 0035). The same plant larger casts normally. No remedy is attempted in this stage.
+
 ## Consequences
 
 - Wooded regions gain canopies with ragged alpha-mask edges, at the viewer's positions and sizes, and the canopies
@@ -149,5 +167,9 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
   [template fixtures](../../Source/UnitTests/Plants/TreeTemplateTests.cs) (counts, faces, billboarded cards in the
   neutral frame and under sideways, upside-down and arbitrary rotations, the flat fallback and its threshold, UV corners,
   bark winding on every segment, bounds, determinism, cap and failure cases).
-- Unverified: whether a grid's asset store holds the library textures; the renderer integration; any visual
-  comparison with a viewer or a live region.
+- [Query, row and read fixtures](../../Source/UnitTests/Database/PlantReadTests.cs) (real MySQL) and
+  [row tests](../../Source/UnitTests/Database/PlantRowTests.cs); [renderer fixtures](../../Source/UnitTests/Plants/PlantRenderTests.cs) (species, masks at cutoff
+  127/128, omission on texture trouble, scale filter, rotation, budgets, per-render state) and
+  [review scenes](../../Source/UnitTests/Plants/PlantReviewTests.cs) (single species and a grove with and without shadows, with pixel-hash tripwires).
+- Unverified: whether a grid's asset store holds the library textures; any visual comparison with a viewer or a live region; how many plant
+  rows a real region returns; the look of the real leaf art (the review textures are synthetic).

@@ -149,6 +149,38 @@ region draws its translated portion. This known limitation is retained, not a
 claim that issues19/23 are fixed by replacing bounds geometry. See
 `AdjacentTerrainTests` and the execution record before changing this policy.
 
+## Linden trees (Brief 05, ADR 0039; grass is not drawn yet)
+
+Rows of PCode 255 (Tree) and 111 (NewTree) draw as the viewer's species, always: there is no operator setting, and no second renderer. The species is
+`primshapes.State` (a value the table does not define falls back to the lowest defined species, as the viewer does; a NULL State is species 0), and the prim's own
+texture entry, scale axes and materials are not used. Grass (PCode 95) rows are read and skipped without any asset read until stage T3.
+
+- **Geometry.** The committed species table gives a skeleton in unit-radius tree space; `TreeTemplateBuilder` makes the bark as coarse tapered cylinders
+  (3, 4 or 5 sides by the projected footprint: under 32 px, under 64 px, else 5, as sculpts) and each leaf cluster as one square card that turns about its branch axis
+  to face up. A tree is placed at `position + rotation * (radius * p) + (0, 0, -0.1)` with `radius = |scale| * 0.05` (position and rotation of a child prim as for
+  any prim) and fed to the one rasterizer beside every other surface. Plants are never light sources (the light query is PCode 9 only).
+- **Texture.** Both faces (0 bark, 1 leaf) use a synthesized texture entry: the species' library texture, white, full alpha, no material, not fullbright, no glow. It goes through
+  the one per-face sampler path with an alpha-mask material at cutoff 128 (the viewer's 0.5), so texels of source alpha 128 or more are drawn fully opaque and the rest not at all
+  (127 is as absent as 0), reusing the processed store's mask variants. Opaque texels enter the shadow height field like any opaque surface. One sampler per species is shared
+  by the whole render. A texture that is missing, undecodable, or has no texel at 128 or more omits the species' trees for that render with one warning, never with a colour
+  fallback; it is not remembered, so a later render with the asset present draws them.
+- **Scale filter.** The geometry query's `scale > 1` test on each axis cannot judge a plant by its prim scale (a tree's size comes from |scale| alone), so plants skip it in SQL and the
+  renderer tests, per axis, `max(prim scale, rendered extent) > 1 m` where the rendered extent is the species' template bounds at unit radius (in its own rotated frame) times
+  the radius. A 0.6 m prim of a large species stays; a tree that is small in both is omitted without reading its texture.
+- **Budgets.** A render's trees may use at most a quarter of the rasterizer's triangle budget (65,536 of 262,144; sculpts and meshes keep their own half, so parametric prims
+  keep at least the other quarter) and a quarter of its pixel-test budget (a very large tree's cards could otherwise abort the tile). Triangles are counted as the rasterizer
+  counts them. A tree that would pass a share is omitted whole, in query order (GroupPositionZ, PositionZ, UUID, then neighbours), never simplified; so is a tree whose template exceeds the
+  8192-triangle per-plant cap. One warning per render says how many were omitted. Templates are built once per (species, sides) per render in a bounded, thread-safe cache that lives
+  and dies with the render.
+- **Known limits.** The height field treats everything below the top surface as solid, so a canopy's shadow smears from the trunk to the canopy's offset (ADR 0035). A small
+  plant's leaf texels are averaged by the mask mip chain into partial coverage, which is translucent: it draws softly but, like every translucent fragment, casts no shadow, so a tree a
+  few pixels wide shades less than the same tree larger. Plants are lit by the card or bark normal under the light grade, not the viewer's crossed-quad lighting. Wind, LOD
+  switching, radius noise and billboards are not reproduced. Nothing here was compared with a viewer, and the library textures' presence in a grid's asset store is unverified.
+
+Review images (`plants-*.png`, from `ANAX_RENDER_REVIEW_DIR`) are synthetic: a texture per species with the viewer's layout (bark left, leaf art upper right) served under the
+species' library UUID, in single-species renders with a morning sun and a mixed grove on rolling ground at default, noon and morning with and without shadows. The tests pin their pixel
+hashes after inspection (exact on the recording platform only, like the environment goldens).
+
 ## Region environments (opt-in)
 
 With `[Environment] Enabled = true`, each region's EEP environment is resolved to one
