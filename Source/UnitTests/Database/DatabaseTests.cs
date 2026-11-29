@@ -245,7 +245,7 @@ namespace UnitTests.Database {
         public async Task PrimFiltersPreserveChildOfFilteredRootAndLegacyTextureOverrides() {
             Guid root=Guid.NewGuid(), child=Guid.NewGuid();
             await AddPrim(root,root,1,0.5); await AddPrim(child,root,2,4,child:true);
-            foreach (var filter in new[] { (0x1,9,2d,30d),(0x20000000,9,2d,30d),(0x40000000,9,2d,30d),(0x60000001,9,2d,30d),(0,255,2d,30d),(0,111,2d,30d),(0,95,2d,30d),(0,9,1d,30d),(0,9,2d,766d) }) {
+            foreach (var filter in new[] { (0x1,9,2d,30d),(0x20000000,9,2d,30d),(0x40000000,9,2d,30d),(0x60000001,9,2d,30d),(0,9,1d,30d),(0,9,2d,766d) }) {
                 Guid id=Guid.NewGuid(); await AddPrim(id,id,1,filter.Item3,filter.Item1,filter.Item2,filter.Item4);
             }
             foreach (string axis in new[] { "ScaleX", "ScaleY", "ScaleZ" }) {

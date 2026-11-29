@@ -42,6 +42,19 @@ namespace DataReader {
         /// </summary>
         internal const int MovingPrimFlags = 0x60000001;
 
+        /// <summary>The viewer's PCode for a tree (<c>LL_PCODE_LEGACY_TREE</c>).</summary>
+        public const int TreePCode = 255;
+        /// <summary>The viewer's PCode for a new tree (<c>LL_PCODE_TREE_NEW</c>).</summary>
+        public const int NewTreePCode = 111;
+        /// <summary>The viewer's PCode for grass (<c>LL_PCODE_LEGACY_GRASS</c>).</summary>
+        public const int GrassPCode = 95;
+
+        /// <summary>
+        /// The geometry query (Brief 05, ADR 0039). Linden plants (PCode 255, 111 and 95) are selected; the viewer ignores their texture entry
+        /// and draws them at a size that depends on the species and not on the prim scale, so the nonempty-texture and scale &gt; 1 tests, which
+        /// every other PCode still has to pass exactly as before, do not apply to them: the renderer tests a plant's rendered size instead.
+        /// Moving prims, GroupPositionZ and the region bounds apply to plants as to everything else. A NULL PCode stays excluded, as it was by NOT IN.
+        /// </summary>
         internal const string Query = @"SELECT pr.UUID, pr.SceneGroupID, pr.LinkNumber, pr.Name, pr.ObjectFlags, ps.State,
             pr.PositionX,pr.PositionY,pr.PositionZ,pr.GroupPositionX,pr.GroupPositionY,pr.GroupPositionZ,
             pr.RotationX,pr.RotationY,pr.RotationZ,pr.RotationW,ps.ScaleX,ps.ScaleY,ps.ScaleZ,ps.Texture,
@@ -51,10 +64,11 @@ namespace DataReader {
             ps.ProfileCurve,ps.ProfileBegin,ps.ProfileEnd,ps.ProfileHollow,ps.ExtraParams,ps.Materials
             FROM prims pr INNER JOIN primshapes ps USING(UUID)
             LEFT JOIN prims root ON root.UUID=pr.SceneGroupID AND root.RegionUUID=pr.RegionUUID
-            WHERE pr.GroupPositionZ < 766 AND LENGTH(ps.Texture) > 0
+            WHERE pr.GroupPositionZ < 766
             AND (pr.ObjectFlags & 1610612737) = 0 AND (COALESCE(root.ObjectFlags,0) & 1610612737) = 0
-            AND ps.ScaleX > 1.0 AND ps.ScaleY > 1.0 AND ps.ScaleZ > 1.0
-            AND ps.PCode NOT IN (255,111,95) AND pr.RegionUUID=@region_id
+            AND ps.PCode IS NOT NULL
+            AND (ps.PCode IN (255,111,95) OR (LENGTH(ps.Texture) > 0 AND ps.ScaleX > 1.0 AND ps.ScaleY > 1.0 AND ps.ScaleZ > 1.0))
+            AND pr.RegionUUID=@region_id
             ORDER BY pr.GroupPositionZ,pr.PositionZ,pr.UUID";
 
         internal static async Task<IReadOnlyList<Prim>> LoadPrimsAsync(string route, Guid regionId, CancellationToken cancellationToken, int timeout) {
@@ -143,15 +157,20 @@ namespace DataReader {
 
         internal static Prim FromRecord(IDataRecord reader, Guid regionId) {
             if (DBHelpers.Id(reader,"SceneGroupID") == Guid.Empty) throw new DatabaseException("Missing prim group UUID.");
+            // The PCode is read on its own: a Linden plant's shape columns are not meaningful and a shape that does not parse (Shape is null)
+            // must not hide that the row is a plant, and a plant's texture entry, which the viewer ignores, may legitimately be empty.
+            int? pcode = DBHelpers.Optional<int>(reader, "PCode");
+            bool plant = IsPlantPCode(pcode);
             var prim = new Prim {
-                Id = DBHelpers.Id(reader, "UUID"), RegionId = regionId,
+                Id = DBHelpers.Id(reader, "UUID"), RegionId = regionId, PCode = pcode,
                 Name = DBHelpers.Text(reader, "Name"), ObjectFlags = DBHelpers.Required<int>(reader, "ObjectFlags"),
                 State = DBHelpers.Optional<int>(reader, "State"),
                 GroupPosition = new Vector3(DBHelpers.Single(reader,"GroupPositionX"),DBHelpers.Single(reader,"GroupPositionY"),DBHelpers.Single(reader,"GroupPositionZ")),
                 Position = new Vector3(DBHelpers.Single(reader,"PositionX"),DBHelpers.Single(reader,"PositionY"),DBHelpers.Single(reader,"PositionZ")),
                 Rotation = new Quaternion(DBHelpers.Single(reader,"RotationX"),DBHelpers.Single(reader,"RotationY"),DBHelpers.Single(reader,"RotationZ"),DBHelpers.Single(reader,"RotationW")),
                 Scale = new Vector3(DBHelpers.Single(reader,"ScaleX"),DBHelpers.Single(reader,"ScaleY"),DBHelpers.Single(reader,"ScaleZ")),
-                Texture = reader["Texture"] is byte[] bytes && bytes.Length > 0 ? bytes : throw new InvalidDataException("Missing prim texture entry."),
+                Texture = reader["Texture"] is byte[] bytes && bytes.Length > 0 ? bytes
+                    : plant && (reader["Texture"] is DBNull || reader["Texture"] is byte[]) ? Array.Empty<byte>() : throw new InvalidDataException("Missing prim texture entry."),
                 Shape = PrimShape.FromRecord(reader),
                 ExtraParams = ReadBlob(reader, "ExtraParams"), Materials = ReadBlob(reader, "Materials")
             };
@@ -177,7 +196,22 @@ namespace DataReader {
 
 		public int? ObjectFlags { get; private set; }
 
+		/// <summary><c>primshapes.State</c>: for a Linden plant the species byte (Halcyon sends it as the object update's data byte).</summary>
 		public int? State { get; private set; }
+
+		/// <summary><c>primshapes.PCode</c> as stored, read independently of <see cref="Shape"/> (which is null when any packed shape value is invalid).</summary>
+		public int? PCode { get; private set; }
+
+		/// <summary>True for a Linden tree (PCode 255 or 111) or grass (95): drawn from the species, not from the shape or the texture entry.</summary>
+		public bool IsPlant => IsPlantPCode(PCode);
+
+		/// <summary>True for a Linden tree: PCode 255 (Tree) or 111 (NewTree).</summary>
+		public bool IsTree => PCode is TreePCode or NewTreePCode;
+
+		/// <summary>True for Linden grass: PCode 95.</summary>
+		public bool IsGrass => PCode == GrassPCode;
+
+		internal static bool IsPlantPCode(int? pcode) => pcode is TreePCode or NewTreePCode or GrassPCode;
 
 		public Vector3? Position { get; private set; }
 
