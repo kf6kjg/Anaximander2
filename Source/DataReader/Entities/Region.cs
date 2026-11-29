@@ -65,6 +65,27 @@ namespace DataReader {
             }
             catch { ReadFailed?.Invoke(); throw; }
         }
+        /// <summary>
+        /// The light-bearing prims of this region and its adjacent regions (shifted like <see cref="GetPrimsAsync"/>): read-only, independent of
+        /// the geometry filters, so a prim too small, untextured or phantom to be drawn still lights the map (ADR 0034 amendment). A read failure
+        /// throws and revokes cleanup authority like every other read.
+        /// </summary>
+        public async Task<PrimLightSet> GetLightPrimsAsync(CancellationToken cancellationToken = default) {
+            try {
+                if (!Location.HasValue) throw new DatabaseException("Region has no known coordinates.");
+                var own = await Prim.LoadLightsAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false);
+                var lights = own.Lights.ToList();
+                int truncated = own.Truncated;
+                foreach (var adjacent in _adjacentRegions ?? Array.Empty<Region>()) {
+                    if (!adjacent.Location.HasValue) continue;
+                    var neighboring = await Prim.LoadLightsAsync(adjacent._rdbConnectionString, adjacent.Id, cancellationToken, _timeout).ConfigureAwait(false);
+                    truncated += neighboring.Truncated;
+                    foreach (var light in neighboring.Lights) { light.Offset((adjacent.Location.Value - Location.Value) * Size); lights.Add(light); }
+                }
+                return new PrimLightSet(lights, truncated);
+            }
+            catch { ReadFailed?.Invoke(); throw; }
+        }
         public Terrain GetTerrain() => GetTerrainAsync().GetAwaiter().GetResult();
         public async Task<Terrain> GetTerrainAsync(CancellationToken cancellationToken = default) {
             try {

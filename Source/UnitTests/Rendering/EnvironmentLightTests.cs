@@ -37,11 +37,23 @@ namespace UnitTests.Rendering {
 			return prim;
 		}
 
-		internal static async Task<DirectBitmap> RenderAsync(EnvironmentFrame frame, Terrain terrain, IEnumerable<Prim> prims, string overlay = null) {
+		/// <summary>What the light query would return for these prims: one record per prim that carries ExtraParams, at its group position.</summary>
+		internal static PrimLight[] LightsOf(IEnumerable<Prim> prims) => prims.Where(p => p.ExtraParams != null)
+			.Select(p => new PrimLight(Guid.NewGuid(), p.GroupPosition.Value, default, null, p.ExtraParams)).ToArray();
+
+		/// <summary>A light-only prim as the light query returns it: a position and an ExtraParams blob, nothing to draw.</summary>
+		internal static PrimLight LightOnly(float x, float y, float z, byte[] extraParams) => new(Guid.NewGuid(), new Vector3(x, y, z), default, null, extraParams);
+
+		/// <summary>Renders like production does: geometry from <paramref name="prims"/>, lights from <paramref name="lights"/> (the light query's
+		/// answer), which default to what the query would return for <paramref name="prims"/>.</summary>
+		internal static async Task<DirectBitmap> RenderAsync(EnvironmentFrame frame, Terrain terrain, IEnumerable<Prim> prims, string overlay = null,
+				IEnumerable<PrimLight> lights = null) {
 			await using var cache = EmptyCache();
 			var image = new DirectBitmap(256, 256);
 			try {
-				await new OBBRenderer(EnvironmentScene.Config(overlay), cache).RenderAsync(terrain, new Vector2(1000, 1000), prims, image, CancellationToken.None, frame);
+				prims = prims.ToArray();
+				await new OBBRenderer(EnvironmentScene.Config(overlay), cache).RenderAsync(terrain, new Vector2(1000, 1000), prims, image, CancellationToken.None, frame,
+					lights ?? LightsOf(prims));
 				return image;
 			} catch { image.Dispose(); throw; }
 		}
@@ -113,22 +125,150 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task ALightCountsOnlyWhenItsPrimDrewSomething() {
+		public async Task ALightDoesNotNeedItsPrimToDrawAnything() {
 			var night = TestFrames.PitchBlack();
 			using var lit = await RenderAsync(night, Flat(), NightPrims());
 			Assert.That(Luma(At(lit, 60, 150)), Is.GreaterThan(0));
-			// An invisible lamp (alpha 0) adds no triangles, so it adds no light.
+			// An invisible lamp (alpha 0) adds no triangles but still shines: the viewer's light does not depend on the prim's alpha.
 			using var invisible = await RenderAsync(night, Flat(), NightPrims(lampVisible: false));
-			Assert.That(At(invisible, 60, 150), Is.EqualTo(Black));
-			// A lamp whose prim is wholly outside the region is skipped before it is drawn, so its light does not reach in either.
+			Assert.That(Luma(At(invisible, 60, 150)), Is.GreaterThan(0));
+			Assert.That(At(invisible, 60, 150), Is.EqualTo(At(lit, 60, 150)));
+			// A lamp whose prim is wholly outside the region draws nothing but its light reaches in, up to its 30 m reach.
 			var outside = NightPrims().Where((_, i) => i != 3).Append(Box(-12, 160, 36, new Color4(0.5f, 0.5f, 0.5f, 1f), size: 6, extraParams: Lamp(20))).ToArray();
-			using var off = await RenderAsync(night, Flat(), outside);
-			Assert.That(At(off, 2, 160), Is.EqualTo(Black));
-			// A prim with an unusable light parameter still draws exactly as it did without lights.
+			using var edge = await RenderAsync(night, Flat(), outside);
+			Assert.That(Luma(At(edge, 2, 160)), Is.GreaterThan(0));
+			Assert.That(At(edge, 40, 160), Is.EqualTo(Black)); // Beyond the 30 m reach.
+			// A light parameter that is unusable adds no light and the prim draws exactly as it did without lights.
 			var broken = Box(60, 160, 36, new Color4(0.5f, 0.5f, 0.5f, 1f), size: 6, extraParams: ExtraParamsLightTests.Blob((0x20, new byte[15])));
 			using var plainLamp = await RenderAsync(night, Flat(), new[] { Box(60, 160, 36, new Color4(0.5f, 0.5f, 0.5f, 1f), size: 6) });
 			using var brokenLamp = await RenderAsync(night, Flat(), new[] { broken });
 			Assert.That(EnvironmentScene.Hash(brokenLamp), Is.EqualTo(EnvironmentScene.Hash(plainLamp)));
+		}
+
+		[Test]
+		public async Task LightsAreTakenOnlyFromTheLightQueryNeverFromTheDrawnPrimsAndNeverCountedTwice() {
+			var night = TestFrames.PitchBlack();
+			var prims = NightPrims();
+			var fromQuery = LightsOf(prims);
+			Assert.That(fromQuery, Has.Length.EqualTo(1));
+			using var both = await RenderAsync(night, Flat(), prims, lights: fromQuery);
+			// With an empty query answer the drawn lamp contributes no light at all: the geometry pass is not a light source.
+			using var none = await RenderAsync(night, Flat(), prims, lights: Array.Empty<PrimLight>());
+			Assert.That(At(none, 60, 150), Is.EqualTo(Black));
+			Assert.That(EnvironmentScene.Hash(none), Is.Not.EqualTo(EnvironmentScene.Hash(both)));
+			// The lamp's light with and without its prim being drawn is the same light: not doubled by the geometry loop.
+			using var lightOnly = await RenderAsync(night, Flat(), prims.Where((_, i) => i != 3), lights: fromQuery);
+			Assert.That(At(lightOnly, 60, 150), Is.EqualTo(At(both, 60, 150)));
+			Assert.That(At(lightOnly, 60, 160 - 9), Is.EqualTo(At(both, 60, 160 - 9)));
+		}
+
+		[Test]
+		public async Task ATinyUndrawnLampLightsItsSurroundingsAtNightWithoutRenderingAnyGeometry() {
+			var night = TestFrames.PitchBlack();
+			// A 0.3 m lamp is far below the geometry query's 1 m rule: the geometry pass never sees it, the light query does.
+			var lamp = LightOnly(128, 128, 34, Lamp(12, 0.6f));
+			var ground = new[] { Box(60, 60, 31, new Color4(0.8f, 0.2f, 0.2f, 1f)), Box(138, 128, 31, new Color4(0.8f, 0.8f, 0.8f, 1f), size: 6) };
+			using var dark = await RenderAsync(night, Flat(), ground, lights: Array.Empty<PrimLight>());
+			using var lit = await RenderAsync(night, Flat(), ground, lights: new[] { lamp });
+			Assert.That(At(dark, 128, 128), Is.EqualTo(Black));
+			double previous = double.PositiveInfinity;
+			foreach (int distance in new[] { 3, 6, 9, 12, 14 }) {
+				double luma = Luma(At(lit, 128, 128 - distance));
+				Assert.That(luma, Is.GreaterThan(0), $"{distance} m");
+				Assert.That(luma, Is.LessThan(previous), $"{distance} m");
+				previous = luma;
+			}
+			Assert.That(At(lit, 128, 128 - 20), Is.EqualTo(Black)); // Beyond the 18 m reach.
+			Assert.That(At(lit, 60, 60), Is.EqualTo(Black));       // Far prim stays dark.
+			Assert.That(Luma(At(lit, 138, 128)), Is.GreaterThan(0)); // The beside box's top is lit by it.
+			// No geometry: every pixel the light does not reach is exactly the render with no light at all.
+			for (int y = 0; y < 256; y += 5)
+				for (int x = 0; x < 256; x += 5)
+					if (Math.Sqrt((x - 128) * (x - 128) + (y - 128) * (y - 128)) > 25) Assert.That(At(lit, x, y), Is.EqualTo(At(dark, x, y)), $"{x},{y}");
+			using var noLamps = await RenderAsync(night, Flat(), ground, lights: Array.Empty<PrimLight>());
+			Assert.That(EnvironmentScene.Hash(noLamps), Is.EqualTo(EnvironmentScene.Hash(dark)));
+		}
+
+		[Test]
+		public async Task ReviewImageOfSmallLampsAtNight() {
+			var terrain = EnvironmentScene.Islands();
+			float Ground(double x, double y) => (float)terrain.GetBlendedHeight(x, y);
+			var frame = TestFrames.Moonlit(0.15);
+			var lamps = new[] {
+				LightOnly(70, 70, Ground(70, 70) + 2, Lamp(12, 0.6f)),
+				LightOnly(100, 120, Ground(100, 120) + 3, ExtraParamsLightTests.LightBlob(255, 150, 60, 255, 14, 0, 0.7f)),
+				LightOnly(180, 90, Ground(180, 90) + 2, ExtraParamsLightTests.LightBlob(120, 180, 255, 255, 10, 0, 0.5f)),
+				LightOnly(150, 190, Ground(150, 190) + 2, ExtraParamsLightTests.LightBlob(255, 255, 255, 255, 8, 0, 0.5f)),
+				LightOnly(160, 190, Ground(160, 190) + 2, ExtraParamsLightTests.LightBlob(255, 255, 255, 255, 8, 0, 0.5f)),
+				LightOnly(40, 200, Ground(40, 200) + 2, ExtraParamsLightTests.LightBlob(255, 80, 80, 255, 12, 0, 0.5f)),
+			};
+			var prims = EnvironmentScene.IslandPrims();
+			using var dark = await RenderAsync(frame, terrain, prims, lights: Array.Empty<PrimLight>());
+			using var lit = await RenderAsync(frame, terrain, prims, lights: lamps);
+			Assert.That(EnvironmentScene.Hash(lit), Is.Not.EqualTo(EnvironmentScene.Hash(dark)));
+			Save("environment-night-small-lamps.png", dark, lit);
+		}
+
+		[Test]
+		public async Task TheOrderAndDuplicationOfTheLightQueryRowsDoNotChangeTheRender() {
+			var night = TestFrames.Moonlit();
+			var rng = new Random(11);
+			var lamps = Enumerable.Range(0, 40).Select(i => LightOnly(10 + (float)rng.NextDouble() * 236, 10 + (float)rng.NextDouble() * 236, 34,
+				ExtraParamsLightTests.LightBlob((byte)(100 + i * 3), 200, (byte)(255 - i * 2), 255, 4 + i % 12, 0, 0.5f))).ToList();
+			// Two prims at the very same place with the very same light are two lights, in either order.
+			lamps.Add(lamps[0]); lamps.Add(LightOnly(lamps[1].GroupPosition.X, lamps[1].GroupPosition.Y, lamps[1].GroupPosition.Z, lamps[1].ExtraParams));
+			using var forward = await RenderAsync(night, Flat(), Array.Empty<Prim>(), lights: lamps);
+			using var backward = await RenderAsync(night, Flat(), Array.Empty<Prim>(), lights: Enumerable.Reverse(lamps).ToArray());
+			var shuffled = lamps.OrderBy(_ => rng.Next()).ToArray();
+			using var mixed = await RenderAsync(night, Flat(), Array.Empty<Prim>(), lights: shuffled);
+			Assert.That(EnvironmentScene.Hash(backward), Is.EqualTo(EnvironmentScene.Hash(forward)));
+			Assert.That(EnvironmentScene.Hash(mixed), Is.EqualTo(EnvironmentScene.Hash(forward)));
+			using var withoutDuplicates = await RenderAsync(night, Flat(), Array.Empty<Prim>(), lights: lamps.Take(40).ToArray());
+			Assert.That(EnvironmentScene.Hash(withoutDuplicates), Is.Not.EqualTo(EnvironmentScene.Hash(forward)));
+		}
+
+		[Test]
+		public async Task OnlyANonDefaultFrameWithOwnLightingRunsTheLightQuery() {
+			await using var cache = EmptyCache();
+			var enabled = EnvironmentScene.Config(); enabled.Environment.Enabled = true;
+			int calls = 0;
+			var renderer = new OBBRenderer(enabled, cache) { LightSource = (_, _) => { ++calls; return Task.FromResult(new PrimLightSet(new[] { LightOnly(1, 2, 3, Lamp()) }, 0)); } };
+			var region = new Region(null) { Id = Guid.NewGuid(), Location = new Vector2(1000, 1000) };
+			// Disabled by the caller (no frame), the default, and frames that differ from the default in water or haze only: nothing is read.
+			Assert.That(await renderer.ResolveLightsAsync(region, null, CancellationToken.None), Is.Null);
+			Assert.That(await renderer.ResolveLightsAsync(region, EnvironmentFrame.Default, CancellationToken.None), Is.Null);
+			var waterOnly = TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.3, 0.1, 0.1), 5));
+			Assert.That(waterOnly.IsDefault, Is.False);
+			Assert.That(await renderer.ResolveLightsAsync(region, waterOnly, CancellationToken.None), Is.Null);
+			var hazeOnly = TestFrames.Edited(sky => sky with { HazeHorizon = 0.5, BlueHorizon = new Vec3(0.7, 0.45, 0.4) });
+			Assert.That(hazeOnly.IsDefault, Is.False);
+			Assert.That(new LightGrade(hazeOnly, null).IsNeutral, Is.True, "a horizon-colour edit leaves the lighting inputs alone");
+			Assert.That(await renderer.ResolveLightsAsync(region, hazeOnly, CancellationToken.None), Is.Null);
+			Assert.That(calls, Is.Zero);
+			// A night frame reads once and the answer is used.
+			var read = await renderer.ResolveLightsAsync(region, TestFrames.PitchBlack(), CancellationToken.None);
+			Assert.That(read, Has.Count.EqualTo(1));
+			Assert.That(calls, Is.EqualTo(1));
+			// A failure of the read propagates, and so does cancellation.
+			var failing = new OBBRenderer(enabled, cache) { LightSource = (_, _) => throw new DatabaseException("down") };
+			await Assert.ThrowsAsync<DatabaseException>(async () => await failing.ResolveLightsAsync(region, TestFrames.PitchBlack(), CancellationToken.None));
+			// A cut read is reported, not hidden.
+			var warnings = new List<string>();
+			var cut = new OBBRenderer(enabled, cache) { LightSource = (_, _) => Task.FromResult(new PrimLightSet(Array.Empty<PrimLight>(), 2)), LightWarning = warnings.Add };
+			await cut.ResolveLightsAsync(region, TestFrames.PitchBlack(), CancellationToken.None);
+			Assert.That(warnings, Has.Count.EqualTo(1));
+			Assert.That(warnings[0], Does.Contain(region.Id.ToString()).And.Contain("4096"));
+		}
+
+		[Test]
+		public async Task DefaultAndDisabledRendersIgnoreSuppliedLightsEvenForADefaultFrame() {
+			// The light query is not run for them, but even if lights are handed to the renderer a default or null frame never uses them.
+			var lamps = new[] { LightOnly(60, 160, 36, Lamp()) };
+			using var plain = await RenderAsync(null, Flat(), NightPrims(), lights: Array.Empty<PrimLight>());
+			using var withLights = await RenderAsync(null, Flat(), NightPrims(), lights: lamps);
+			using var asDefault = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), lights: lamps);
+			Assert.That(EnvironmentScene.Hash(withLights), Is.EqualTo(EnvironmentScene.Hash(plain)));
+			Assert.That(EnvironmentScene.Hash(asDefault), Is.EqualTo(EnvironmentScene.Hash(plain)));
 		}
 
 		[Test]
@@ -185,7 +325,7 @@ namespace UnitTests.Rendering {
 			using var image = new DirectBitmap(512, 512);
 			var watch = System.Diagnostics.Stopwatch.StartNew();
 			await new OBBRenderer(EnvironmentScene.Config(), cache).RenderAsync(Flat(), new Vector2(1000, 1000), prims, image, CancellationToken.None,
-				TestFrames.Moonlit(0.3));
+				TestFrames.Moonlit(0.3), LightsOf(prims));
 			TestContext.WriteLine($"512 px tile with 400 lights: {watch.ElapsedMilliseconds} ms");
 			Assert.That(SceneLights.Create(prims.Select(p => SceneLight.From(p.GroupPosition.Value.X, p.GroupPosition.Value.Y, p.GroupPosition.Value.Z,
 				ExtraParams.TryRead(p.ExtraParams, out _, out var light) && light.HasValue ? light.Value : default))).Count, Is.EqualTo(SceneLights.MaxLights));

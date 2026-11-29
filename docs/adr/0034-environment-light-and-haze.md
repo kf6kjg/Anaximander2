@@ -76,11 +76,11 @@ Colour handling: the bytes are **linear** values divided by 255, multiplied by t
 `1.5 * radius` metres with `falloff * 0.5`, and attenuates as `2 * (1 - clamp((d / size + falloff) / (1 + falloff), 0, 1))^2`, times the
 colour and `max(n . direction to the light, 0)`; the map uses exactly that, in 3D against the surface point's position and normal (the viewer's
 PBR path's extra `x3` is not modelled). The cutoff is parsed and validated but unused: the viewer's shaders never read it. A light joins
-the render only if its prim put at least one triangle into the rasterizer (so an invisible, culled or off-region prim contributes none).
+the render only if its prim put at least one triangle into the rasterizer (so an invisible, culled or off-region prim contributes none). *[Amended 2026-11-28: lights now come from their own query and no longer depend on the prim drawing; see Amendment.]*
 At most 128 lights are kept, ranked by peak colour times size squared with a total canonical tie-break, then summed in canonical position
 and colour order through a 16 m grid: the set, the order and the result never depend on prim order, and the work per tile is bounded by the
 cap and the 30 m reach. Lights are ignored when the frame's lighting is neutral. The existing prim query still excludes prims with any scale
-axis of 1 m or less, so such tiny light prims (common in-world) are not on the map until that query changes.
+axis of 1 m or less, so such tiny light prims (common in-world) are not on the map until that query changes. *[Amended 2026-11-28: the geometry query is unchanged, and a separate light query reads such prims; see Amendment.]*
 
 **E3 haze** (`Haze`): a nominal camera 256 m straight above every surface point (or `max_y` when smaller, the viewer clamps the vertical reach
 there), so the effect is one affine map per channel in linear light. From the viewer's legacy haze: `atten = exp(-(blue_density + haze_density) *
@@ -109,8 +109,8 @@ its fullbright, glowing and lit surfaces visible, dense fog greys the region out
 default's lighting but custom water stays the E1 picture. Frames just off the default turn on hillshade and lights at once (a hard jump), with
 flat ground continuous with today. The viewer's clouds, shadows, tonemapping, glow bloom, reflections and its HDR scaling are not modelled;
 parcel overrides (E5) and structure shadows (E4) are later stages. Dense fog also dims the sun, as in the viewer, so a fog-only edit that changes
-`haze_density` or `density_multiplier` is also a lighting edit. Lights under a prim that never drew, lights of prims the query excludes, and the
-128-light cap are known omissions. The constants (reference irradiance, the haze map, the glow term, the glow-as-binary rule) are provisional
+`haze_density` or `density_multiplier` is also a lighting edit. The 128-light cap is a known omission (the two further omissions this paragraph
+listed at acceptance, lights of prims that never drew and of prims the geometry query excludes, are closed by the Amendment). The constants (reference irradiance, the haze map, the glow term, the glow-as-binary rule) are provisional
 until compared with a viewer.
 
 ## Evidence
@@ -130,3 +130,72 @@ until compared with a viewer.
   `pbrCalcPointLightOrSpotLight`, `llvovolume.cpp` (`getLightLinearColor`, radius, falloff), `pipeline.cpp` (light size 1.5, falloff 0.5),
   `llprimitive.cpp` (`LLLightParams::unpack` and limits), `llenvironment.cpp` (`getClampedLightNorm`). No code copied.
 - Pending: a viewer-side comparison of any scene, a live Halcyon row, and the owner's review of the look.
+
+## Amendment 2026-11-28: prim lights from a light-only query
+
+Owner direction: a light source's effect on the map does not need its geometry. A lamp that the geometry pass never draws (below the 1 m
+rule, untextured, phantom, fully transparent, culled, outside the region) must still light its surroundings. The decision above that a light
+joins the render "only if its prim put at least one triangle into the rasterizer", and its consequence that the geometry query's exclusions
+hid most lamps, are replaced as follows. Everything else in this record stands.
+
+**A separate, read-only light query.** `Prim.LightQuery` (run by `Region.GetLightPrimsAsync`, with `LoadLightsAsync`'s deadline, cancellation,
+disposal and error mapping and the same `ReadFailed` behaviour as every other read) selects only what a light needs: the prim and group ids,
+the position fields and the root's rotation for a child (joined from the root's own row exactly as the geometry query does, so a child of a
+tiny unlit root is placed correctly; a child whose root row is missing is skipped, and a malformed root still fails the read), and `ExtraParams`. Adjacent regions are read the same way and
+shifted by the region offset, so a light within reach of the edge brightens this tile, bounded by the existing 30 m reach. The geometry
+query, `GetPrimsAsync`, and so every default render, are byte-for-byte what they were.
+
+**What is filtered, and why.** Only what bears on whether a prim can shine, verified in source (Halcyon at `75d9dac3`, Firestorm 26.5.0):
+
+- Same region and `GroupPositionZ < 766` bounds as the geometry query; the renderer also keeps the geometry loop's altitude bound
+  (`terrain.TerrainHeightMin + 256` for a prim inside the region square).
+- `PCode = 9` (a prim): only prims carry a light parameter; trees and grass (255, 111, 95) are vegetation.
+- `COALESCE(State, 0) = 0`: a root with a non-zero `State` is an attachment (`SceneObjectPart.IsAttachment`). Halcyon never persists
+  attachments (`SceneObjectGroup.isTimeToPersist` is false for them) and deletes any stale `PCode = 9 AND State <> 0` row when a region loads
+  (`MySQLRegionData.LoadObjects`), and the viewer draws attachment lights only when asked (`pipeline.cpp`, `RenderAttachedLights`); an avatar's
+  lamp does not belong on a region map. Attachments can therefore appear in the table only as crash leftovers.
+- `ExtraParams` non-null, 23 to 1024 bytes (the count byte, one 6-byte parameter header and the 16-byte light; real blobs are tens of
+  bytes, so a larger one is not transferred) and containing the bytes `20 00 10 00 00 00` (kind `0x0020`, length 16, little endian), which every
+  valid light parameter has. The pattern can match by chance, so the true parse stays in C#; it cannot miss a valid light. This keeps sculpt-,
+  flexi- and material-carrying prims, whose blobs are as long as a light's, out of the result.
+
+**What is not filtered, from Halcyon and viewer source.** `ObjectFlags` is the persisted `PrimFlags` of the part (`MySQLRegionData` writes
+`prim.ObjectFlags`; `LocalFlags`, the transient folded permission bits, are never persisted). `0x20000` is `FLAGS_OBJECT_TRANSFER` and `0x40000`
+`FLAGS_OBJECT_GROUP_OWNED` (Firestorm `object_flags.h`, bits 17 and 18; Halcyon's `PermissionsModule` uses them as `ObjectTransfer` and
+`ObjectGroupOwned` in the flags it sends a client): they tell a client who owns or may take the object. Phantom (`0x400`) only changes the
+physics shape (`GeneratePhysicsAddPrimShapeFlags`). In the viewer a volume is a light exactly when it has a light parameter
+(`LLVOVolume::getIsLight`); `calcNearbyLights` then excludes it only for avatar muting or complexity, attachments, and distance, never for
+scale, texture, alpha or phantom. So the light query ignores these flags, scale, texture and the prim's visibility. (The geometry query's
+`0x40000|0x20000` rule is unchanged; it excludes group-owned and transferable prims from the picture, which is not examined here.)
+
+**Bounds.** At most `Prim.MaxLightRows = 4096` rows per region database (`LIMIT 4097` learns whether the cap was hit), in UUID order so the cut is
+deterministic, each at most 1024 bytes of `ExtraParams`: about 4 MiB per region, and a region has at most eight neighbours. The renderer still
+keeps only its 128 brightest lights. A cut read is reported (`PrimLightSet.Truncated`) and logged once per render, never silent. 4096 is a guard
+against a pathological region, not a budget: it takes more than 4096 prims each carrying a real light parameter to reach it.
+
+**Renderer.** Lights come solely from the query: the geometry loop no longer collects them, so a lamp that is also drawn is not counted
+twice, and the "only if triangles were produced" condition is gone. `ExtraParams.TryRead` still judges the blob: a blob it refuses (a malformed
+sculpt parameter, say) gives no light, a light parameter that is itself malformed gives none and never refuses a drawn prim. Positions are
+computed as the geometry loop computes them (usable root rotation, normalized, finite). Canonical order-independent summing, the 128 cap and
+the reach bounds are unchanged; exact duplicates, being distinct prims, are distinct lights.
+
+**Defaults are untouched.** `OBBRenderer.ResolveLightsAsync` runs the query only for a frame that is non-default *and* whose lighting inputs
+differ from the default's (the condition under which the light grade runs at all). With `[Environment] Enabled = false`, a default frame, or
+a frame that differs only in water or horizon colour, nothing new is read and every pixel is as before; the E1 water goldens and the default
+hashes in `EnvironmentLightTests` are unchanged. A failed light read fails the tile like any other read, so a transient outage cannot publish
+a night tile without its lamps.
+
+**Known limits.** Not run against a live Halcyon database or compared with a viewer. A neighbour's lights are limited by the same
+4096-row cap, applied before reach (a neighbour full of far lights could displace edge lights; pathological only). A child prim whose root
+row is missing (an orphan left by a crash) is skipped with no light rather than failing the tile: a light is cosmetic, and the light query is
+broader than the geometry query, so failing would block tiles over a glow. A root row that is present but malformed still aborts the read.
+
+Evidence: [light query](../../Source/DataReader/Entities/Prim.cs), [Region.GetLightPrimsAsync](../../Source/DataReader/Entities/Region.cs),
+[renderer wiring](../../Source/Anaximander/Renderers/OBBRenderer/OBBRenderer.cs),
+[MySQL read tests](../../Source/UnitTests/Database/LightReadTests.cs) (tiny, untextured, phantom, group-owned and transferable lamps read;
+non-lights, vegetation, attachments, oversized blobs excluded; child with root rotation; neighbour shift; cap; failure and cancellation; a
+night tile lit only by a 0.3 m phantom lamp, and a disabled renderer that never runs the query),
+[render tests](../../Source/UnitTests/Rendering/EnvironmentLightTests.cs) (light-only lamp, solely-from-query, no doubling, row order and
+duplicates, the query not run for disabled, default, water-only and horizon-only frames; review image `environment-night-small-lamps.png`).
+Upstream (read only): Firestorm `object_flags.h`, `pipeline.cpp` `calcNearbyLights`, `llvovolume.cpp` `getIsLight`; Halcyon `SceneObjectPart.cs`
+(`ObjectFlags`, `GetEffectiveObjectFlags`, `IsAttachment`), `SceneObjectGroup.cs`, `MySQLRegionData.cs`, `PermissionsModule.cs`.

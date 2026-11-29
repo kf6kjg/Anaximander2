@@ -55,6 +55,12 @@ namespace Anaximander {
 		// warns once per region and process, and unusable stored text warns once per region and distinct content (source hash).
 		private readonly ConcurrentDictionary<Guid, EnvironmentRowStatus> _schemaWarned = new();
 		private readonly ConcurrentDictionary<Guid, string> _textWarned = new();
+		/// <summary>Test seam: where a non-default environment's prim lights come from. Production reads the light-only query
+		/// (<see cref="Region.GetLightPrimsAsync"/>), which is independent of the geometry filters; it is never called for a disabled or
+		/// default environment, nor for a frame whose lighting equals the default's (ADR 0034, amendment 2026-11-28).</summary>
+		internal Func<Region, CancellationToken, Task<PrimLightSet>> LightSource { get; set; } = (region, ct) => region.GetLightPrimsAsync(ct);
+		/// <summary>Test seam: receives the light-read warnings that would be logged.</summary>
+		internal Action<string> LightWarning { get; set; }
 		/// <summary>Test seam: receives the environment warnings that would be logged.</summary>
 		internal Action<string> EnvironmentWarning { get; set; }
 		private void WarnEnvironment(string message) { if (EnvironmentWarning != null) EnvironmentWarning(message); else LOG.Warn(message); }
@@ -131,7 +137,24 @@ namespace Anaximander {
 			cancellationToken.ThrowIfCancellationRequested();
 			var environment = await ResolveEnvironmentAsync(region, cancellationToken).ConfigureAwait(false);
 			cancellationToken.ThrowIfCancellationRequested();
-			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken, environment).ConfigureAwait(false);
+			var lights = await ResolveLightsAsync(region, environment, cancellationToken).ConfigureAwait(false);
+			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken, environment, lights).ConfigureAwait(false);
+		}
+
+		/// <summary>
+		/// The region's prim lights, or null when none are wanted. Lights come from their own query and only when they can matter: a disabled
+		/// environment resolves to no frame, and a default frame, or one whose lighting equals the default's, ignores lights, so in those cases
+		/// the query is not even run and nothing extra is read.
+		/// </summary>
+		internal async Task<IReadOnlyList<PrimLight>> ResolveLightsAsync(Region region, EnvironmentFrame environment, CancellationToken cancellationToken) {
+			if (environment is not { IsDefault: false } || new LightGrade(environment, null).IsNeutral) return null;
+			var read = await LightSource(region, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Light read failed for {region.Id}.");
+			cancellationToken.ThrowIfCancellationRequested();
+			if (read.Truncated > 0) {
+				string message = $"Region {region.Id}: more than {Prim.MaxLightRows} light-bearing prims in {read.Truncated} region database(s); the excess, in UUID order, does not light the map.";
+				if (LightWarning != null) LightWarning(message); else LOG.Warn(message);
+			}
+			return read.Lights;
 		}
 
 		/// <summary>
@@ -170,14 +193,16 @@ namespace Anaximander {
 
 		// The same production render path is used by synthetic pixel/geometry fixtures without DB I/O. A null or default
 		// environment frame takes exactly the configured MapTileInfo path; a non-default frame replaces the water colors.
+		// Prim lights are taken only from `lights` (the light query), never from `prims`: a lamp that draws nothing still lights the map, and
+		// a lamp that draws is not counted twice. They are used only for a non-default environment.
 		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
-				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null) {
+				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null, IEnumerable<PrimLight> lights = null) {
 			var water = environment is { IsDefault: false } ? environment : null;
 			// E2 grades the terrain's own colour before the water fog, so a non-default frame keeps each pixel's unfogged colour until
 			// the prims (and so the lights) are known. The default path allocates nothing.
 			var terrainColors = water == null ? null : new SKColor[checked(bitmap.Width * bitmap.Height)];
 			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, water, terrainColors).ConfigureAwait(false);
-			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, water, terrainColors).ConfigureAwait(false);
+			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, water, terrainColors, lights).ConfigureAwait(false);
 			return bitmap;
 		}
 
@@ -334,10 +359,8 @@ namespace Anaximander {
 		}
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				EnvironmentFrame water, SKColor[] terrainColors) {
+				EnvironmentFrame water, SKColor[] terrainColors, IEnumerable<PrimLight> primLights) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
-			// Lights of the prims that drew something, collected only for a non-default environment (ADR 0034).
-			var lights = water == null ? null : new List<SceneLight>();
 			long assetTriangles = 0; int shareOmitted = 0;
 			// Render-local only: (asset, detail) pairs already judged unusable in THIS render. Never persisted, never carried to the
 			// next render, never a success cache: it only stops N identical omitted meshes costing N reads, parses and warnings.
@@ -363,7 +386,7 @@ namespace Anaximander {
 				if (pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight)
 					continue;
 
-				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape, out var primLight)) continue;
+				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape)) continue;
 				// Once the share is spent no further asset prim can fit: do not even read its asset.
 				if (assetShape != null && assetTriangles >= AssetTriangleShare) { ++shareOmitted; continue; }
 				GeometryMesh mesh;
@@ -432,8 +455,7 @@ namespace Anaximander {
 					if (assetTriangles + counted > AssetTriangleShare) { ++shareOmitted; LastAssetShare = (assetTriangles, shareOmitted); continue; }
 					assetTriangles += counted; LastAssetShare = (assetTriangles, shareOmitted);
 				}
-				int trianglesBefore = rasterizer.TriangleCount;
-				var faceEmissive = lights == null ? null : new Dictionary<int, bool>();
+				var faceEmissive = water == null ? null : new Dictionary<int, bool>();
 				foreach (var triangle in drawn) {
 					cancellationToken.ThrowIfCancellationRequested();
 					var (a, b, c, face) = triangle;
@@ -455,9 +477,6 @@ namespace Anaximander {
                         sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale),
                         sampler.Transform(mesh.Vertices[c], prim.Scale), sampler, emissive);
 				}
-				// A light counts only on a prim that put at least one triangle into the render.
-				if (lights != null && primLight is PrimLightParams lightParams && rasterizer.TriangleCount > trianglesBefore)
-					lights.Add(SceneLight.From(pos.X, pos.Y, pos.Z, lightParams));
 			}
 
 			LastAssetShare = (assetTriangles, shareOmitted);
@@ -465,7 +484,7 @@ namespace Anaximander {
 				LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) were omitted because the asset-derived triangles of this render reached their share of {AssetTriangleShare} triangles.");
 			// E2 then E3 for a non-default frame. A frame whose lighting or haze equals the default's skips that stage entirely, so
 			// a frame that differs only in water is exactly the E1 picture.
-			var look = water == null ? null : new EnvironmentLook(water, SceneLights.Create(lights));
+			var look = water == null ? null : new EnvironmentLook(water, SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken)));
 			if (look != null && look.Light.IsNeutral && look.Haze.IsNeutral) look = null;
 			if (look != null && !look.Light.IsNeutral) GradeTerrain(terrain, mapbmp, look, terrainColors, cancellationToken);
 			rasterizer.Draw(terrain, mapbmp, cancellationToken, water, water == null || _waterOverlay == null ? null : (x, y, fogged) => {
@@ -475,6 +494,29 @@ namespace Anaximander {
 			cancellationToken.ThrowIfCancellationRequested();
 			look?.Haze.Apply(mapbmp.Bitmap, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
+		}
+
+		/// <summary>
+		/// The map's lights from the light query: one per usable light parameter, placed exactly as the geometry loop places a prim (finite
+		/// group position, usable root rotation normalized for a child, the same altitude bound) so a lamp that is also drawn is lit from
+		/// where it is drawn. A blob that <see cref="ExtraParams.TryRead(ReadOnlySpan{byte}, out SculptReference?, out PrimLightParams?)"/>
+		/// refuses, or without a light parameter, adds nothing. Order does not matter: <see cref="SceneLights.Create"/> ranks and sorts.
+		/// </summary>
+		private static IEnumerable<SceneLight> SceneLightsOf(IEnumerable<PrimLight> lights, double maxPrimHeight, CancellationToken cancellationToken) {
+			if (lights == null) yield break;
+			foreach (var light in lights) {
+				cancellationToken.ThrowIfCancellationRequested();
+				if (light == null || !IsFinite(light.GroupPosition)) continue;
+				var pos = light.GroupPosition;
+				if (light.RootRotation is Quaternion rootRotation) {
+					if (!IsUsable(rootRotation) || !IsFinite(light.Position)) continue;
+					pos += light.Position * Normalize(rootRotation);
+				}
+				if (!IsFinite(pos)) continue;
+				if (pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight) continue;
+				if (ExtraParams.TryRead(light.ExtraParams, out _, out var parameters) && parameters is PrimLightParams found)
+					yield return SceneLight.From(pos.X, pos.Y, pos.Z, found);
+			}
 		}
 
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,

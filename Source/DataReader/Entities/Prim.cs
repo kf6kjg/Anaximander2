@@ -64,6 +64,73 @@ namespace DataReader {
             catch (MySqlException error) { throw DBHelpers.Failure(error); }
         }
 
+        /// <summary>
+        /// Most light-bearing rows read from one region database (Brief 04 E2; ADR 0034, amendment 2026-11-28). The renderer keeps only
+        /// its 128 brightest lights, so this is a guard against a pathological region, not a budget: a region with more candidate rows
+        /// (prims whose ExtraParams hold a 16-byte light header) keeps the first <see cref="MaxLightRows"/> in UUID order and the read
+        /// reports <see cref="PrimLightSet.Truncated"/>.
+        /// </summary>
+        public const int MaxLightRows = 4096;
+        /// <summary>Smallest ExtraParams blob that can hold a light: the count byte, one 6-byte parameter header and the 16-byte light.</summary>
+        internal const int MinLightExtraParamsBytes = 1 + 6 + 16;
+        /// <summary>
+        /// Largest ExtraParams blob the light query transfers. Real blobs are tens of bytes (a light is 23; flexible, sculpt, reflection probe and
+        /// render-material parameters add less than 300 more); a blob over this is not read, so the result set is bounded by
+        /// <see cref="MaxLightRows"/> times this many bytes.
+        /// </summary>
+        internal const int MaxLightExtraParamsBytes = 1024;
+
+        // Lamps for the map only need where they are and what their light parameter says, not whether the prim can be seen, so the geometry
+        // filters (scale, texture, phantom/ObjectFlags, nonempty texture) do not apply. What does apply, from Halcyon and Firestorm sources:
+        //  - ps.PCode = 9 (PCode.Prim): only a prim carries a light parameter; trees and grass are vegetation.
+        //  - COALESCE(ps.State,0) = 0: a prim with a non-zero State is an attachment (SceneObjectPart.IsAttachment); Halcyon never persists
+        //    them, deletes any stale row at region load (MySQLRegionData.LoadObjects) and the viewer draws their lights only on request.
+        //  - the same region and GroupPositionZ < 766 bounds as the geometry query.
+        //  - ExtraParams IS NOT NULL, long enough for one light and no longer than MaxLightExtraParamsBytes, containing the byte pattern
+        //    20 00 10 00 00 00 (parameter kind 0x0020, length 16, little endian), which every valid light parameter has. The pattern can
+        //    match by chance, so the true parse stays in C#; it can never miss a valid light. The 6-byte pattern is a binary literal and
+        //    LOCATE on a longblob compares bytes.
+        // ObjectFlags 0x40000 (ObjectGroupOwned) and 0x20000 (ObjectTransfer) and phantom (0x400) say who owns or may take a prim and whether
+        // it collides, not whether it shines, so they are not filtered. A world position needs the root rotation for a child, joined from the
+        // root's own row exactly like the geometry query.
+        internal const string LightQuery = @"SELECT pr.UUID, pr.SceneGroupID, pr.LinkNumber,
+            pr.PositionX,pr.PositionY,pr.PositionZ,pr.GroupPositionX,pr.GroupPositionY,pr.GroupPositionZ,
+            root.RotationX AS RootX,root.RotationY AS RootY,root.RotationZ AS RootZ,root.RotationW AS RootW,
+            ps.ExtraParams
+            FROM prims pr INNER JOIN primshapes ps USING(UUID)
+            LEFT JOIN prims root ON root.UUID=pr.SceneGroupID AND root.RegionUUID=pr.RegionUUID
+            WHERE pr.RegionUUID=@region_id AND pr.GroupPositionZ < 766 AND ps.PCode = 9 AND COALESCE(ps.State,0) = 0
+            AND ps.ExtraParams IS NOT NULL AND OCTET_LENGTH(ps.ExtraParams) BETWEEN @min_bytes AND @max_bytes
+            AND LOCATE(0x200010000000, ps.ExtraParams) > 0
+            ORDER BY pr.UUID
+            LIMIT @row_limit";
+
+        /// <summary>
+        /// Reads the light-bearing prims of one region, read-only, with the same connection, deadline, cancellation and error handling as
+        /// <see cref="LoadPrimsAsync"/>. At most <see cref="MaxLightRows"/> rows are returned; one more is requested to learn whether the
+        /// cap was hit.
+        /// </summary>
+        internal static async Task<PrimLightSet> LoadLightsAsync(string route, Guid regionId, CancellationToken cancellationToken, int timeout) {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
+            try {
+                await using var connection = await DBHelpers.OpenAsync(route, deadline.Token).ConfigureAwait(false);
+                await using var command = DBHelpers.Command(connection, LightQuery, timeout);
+                command.Parameters.AddWithValue("region_id", regionId.ToString("D"));
+                command.Parameters.AddWithValue("min_bytes", MinLightExtraParamsBytes);
+                command.Parameters.AddWithValue("max_bytes", MaxLightExtraParamsBytes);
+                command.Parameters.AddWithValue("row_limit", MaxLightRows + 1);
+                await using var reader = await command.ExecuteReaderAsync(deadline.Token).ConfigureAwait(false);
+                var lights = new List<PrimLight>();
+                while (await reader.ReadAsync(deadline.Token).ConfigureAwait(false)) { if (PrimLight.FromRecord(reader) is PrimLight light) lights.Add(light); }
+                deadline.Token.ThrowIfCancellationRequested();
+                bool truncated = lights.Count > MaxLightRows;
+                if (truncated) lights.RemoveRange(MaxLightRows, lights.Count - MaxLightRows);
+                return new PrimLightSet(lights, truncated ? 1 : 0);
+            }
+            catch (MySqlException error) { throw DBHelpers.Failure(error); }
+        }
+
         internal static Prim FromRecord(IDataRecord reader, Guid regionId) {
             if (DBHelpers.Id(reader,"SceneGroupID") == Guid.Empty) throw new DatabaseException("Missing prim group UUID.");
             var prim = new Prim {
@@ -168,4 +235,53 @@ namespace DataReader {
 
 		#endregion
 	}
+
+    /// <summary>
+    /// What a light needs of a prim (Brief 04 E2, ADR 0034): where it is and its ExtraParams, nothing about its geometry. The position
+    /// semantics are those of <see cref="Prim.ComputeWorldPosition"/>: a root or childless prim sits at its group position, a child at the
+    /// group position plus its offset rotated by the root's rotation.
+    /// </summary>
+    public sealed class PrimLight {
+        public Guid Id { get; private init; }
+        public Vector3 GroupPosition { get; private set; }
+        /// <summary>The offset within the linkset (child prims only are rotated by it).</summary>
+        public Vector3 Position { get; private init; }
+        /// <summary>Null for a root or childless prim.</summary>
+        public Quaternion? RootRotation { get; private init; }
+        public byte[] ExtraParams { get; private init; }
+
+        internal PrimLight(Guid id, Vector3 groupPosition, Vector3 position, Quaternion? rootRotation, byte[] extraParams) {
+            Id = id; GroupPosition = groupPosition; Position = position; RootRotation = rootRotation; ExtraParams = extraParams;
+        }
+
+        internal static PrimLight FromRecord(IDataRecord reader) {
+            if (DBHelpers.Id(reader, "SceneGroupID") == Guid.Empty) throw new DatabaseException("Missing prim group UUID.");
+            Quaternion? root = null;
+            if (DBHelpers.Required<int>(reader, "LinkNumber") > 1) {
+                // A child's root row is joined independently of any filter. A light is cosmetic, so a child whose root row is missing (an orphan left by a crash)
+                // is skipped rather than failing the tile; a root row that is present but malformed still aborts the read.
+                if (reader.IsDBNull(reader.GetOrdinal("RootX"))) return null;
+                root = new Quaternion(DBHelpers.Single(reader, "RootX"), DBHelpers.Single(reader, "RootY"), DBHelpers.Single(reader, "RootZ"), DBHelpers.Single(reader, "RootW"));
+            }
+            return new PrimLight(DBHelpers.Id(reader, "UUID"),
+                new Vector3(DBHelpers.Single(reader, "GroupPositionX"), DBHelpers.Single(reader, "GroupPositionY"), DBHelpers.Single(reader, "GroupPositionZ")),
+                new Vector3(DBHelpers.Single(reader, "PositionX"), DBHelpers.Single(reader, "PositionY"), DBHelpers.Single(reader, "PositionZ")),
+                root, reader["ExtraParams"] is byte[] bytes ? bytes : throw new InvalidDataException("Invalid prim ExtraParams blob."));
+        }
+
+        /// <summary>Same arithmetic as <see cref="Prim.ComputeWorldPosition"/> (the renderer additionally normalizes the root rotation).</summary>
+        public Vector3 ComputeWorldPosition() => RootRotation is Quaternion root ? GroupPosition + Position * root : GroupPosition;
+
+        /// <summary>Shifts the light by the given amount: for a light owned by an adjacent region.</summary>
+        internal void Offset(Vector2 offset) => GroupPosition = new Vector3(GroupPosition.X + offset.X, GroupPosition.Y + offset.Y, GroupPosition.Z);
+    }
+
+    /// <summary>The lights read for one region (its own and its adjacent regions') and how many of the reads hit <see cref="Prim.MaxLightRows"/>.</summary>
+    public sealed class PrimLightSet {
+        public static readonly PrimLightSet Empty = new(Array.Empty<PrimLight>(), 0);
+        public IReadOnlyList<PrimLight> Lights { get; }
+        /// <summary>Number of region databases read whose light rows exceeded the cap (the excess, in UUID order, was not read).</summary>
+        public int Truncated { get; }
+        public PrimLightSet(IReadOnlyList<PrimLight> lights, int truncated) { Lights = lights; Truncated = truncated; }
+    }
 }

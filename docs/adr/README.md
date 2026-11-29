@@ -58,7 +58,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0031 | [Removed settings fail loading, convert with a note](0031-removed-settings-fail-loading-but-convert.md) | Accepted | Refines 0013 and 0026; removed keys name their replacement, and the INI converter drops them with a note; see configuration docs |
 | 0032 | [Environment change notification](0032-environment-change-notification.md) | Accepted | Brief 04 stage N; adds the Environment category and EnvironmentUpdate rule; scoped amendment of 0006 |
 | 0033 | [Region environment frame and water](0033-region-environment-frame-and-water.md) | Accepted | Brief 04 stages R and E1; opt-in midday frame, bounded LLSD parser, script overrides, default calibration, Firestorm water fog; refines 0024 water when enabled; not verified against a live Halcyon |
-| 0034 | [Environment light and haze](0034-environment-light-and-haze.md) | Accepted | Brief 04 stages E2 and E3; pure light grade (hillshade, night, emissive exemption, prim lights from ExtraParams 0x20) and overhead haze, calibrated to the default frame; extends 0033; not compared with a viewer |
+| 0034 | [Environment light and haze](0034-environment-light-and-haze.md) | Accepted | Brief 04 stages E2 and E3; pure light grade (hillshade, night, emissive exemption, prim lights from ExtraParams 0x20) and overhead haze, calibrated to the default frame, with prim lights from a dedicated light-only query (amended 2026-11-28); extends 0033; not compared with a viewer |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading
