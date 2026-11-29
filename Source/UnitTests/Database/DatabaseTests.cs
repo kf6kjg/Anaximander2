@@ -228,10 +228,24 @@ namespace UnitTests.Database {
         }
 
         [Test]
+        public async Task MovingPrimsAreExcludedByTheirRealFlagsAndPermissionFlagsAreNot() {
+            // ADR 0038: Physics, Temporary and TemporaryOnRez keep a prim (or a child of such a root) off the map; ObjectGroupOwned (0x40000) and
+            // ObjectTransfer (0x20000), which the query used to test by mistake, do not.
+            Assert.That(Prim.Query, Does.Contain(Prim.MovingPrimFlags.ToString()));
+            Assert.That(Prim.MovingPrimFlags, Is.EqualTo(0x1 | 0x20000000 | 0x40000000));
+            Guid owned = Guid.NewGuid(), transfer = Guid.NewGuid(), plain = Guid.NewGuid(), physical = Guid.NewGuid(), physicalChild = Guid.NewGuid(), temporary = Guid.NewGuid();
+            await AddPrim(owned, owned, 1, 2, 0x40000); await AddPrim(transfer, transfer, 1, 2, 0x20000); await AddPrim(plain, plain, 1, 2, 0x400 | 0x40);
+            await AddPrim(physical, physical, 1, 2, 0x1); await AddPrim(physicalChild, physical, 2, 2, 0, child: true);
+            await AddPrim(temporary, temporary, 1, 2, 0x20000000 | 0x4);
+            var prims = await new RDBMap(_config).GetRegionByUUID(_localId).GetPrimsAsync();
+            Assert.That(prims.Select(p => p.Id), Is.EquivalentTo(new[] { owned, transfer, plain }));
+        }
+
+        [Test]
         public async Task PrimFiltersPreserveChildOfFilteredRootAndLegacyTextureOverrides() {
             Guid root=Guid.NewGuid(), child=Guid.NewGuid();
             await AddPrim(root,root,1,0.5); await AddPrim(child,root,2,4,child:true);
-            foreach (var filter in new[] { (0x40000,9,2d,30d),(0x20000,9,2d,30d),(0,255,2d,30d),(0,111,2d,30d),(0,95,2d,30d),(0,9,1d,30d),(0,9,2d,766d) }) {
+            foreach (var filter in new[] { (0x1,9,2d,30d),(0x20000000,9,2d,30d),(0x40000000,9,2d,30d),(0x60000001,9,2d,30d),(0,255,2d,30d),(0,111,2d,30d),(0,95,2d,30d),(0,9,1d,30d),(0,9,2d,766d) }) {
                 Guid id=Guid.NewGuid(); await AddPrim(id,id,1,filter.Item3,filter.Item1,filter.Item2,filter.Item4);
             }
             foreach (string axis in new[] { "ScaleX", "ScaleY", "ScaleZ" }) {

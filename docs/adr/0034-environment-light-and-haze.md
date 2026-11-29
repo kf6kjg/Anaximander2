@@ -169,7 +169,7 @@ query, `GetPrimsAsync`, and so every default render, are byte-for-byte what they
 physics shape (`GeneratePhysicsAddPrimShapeFlags`). In the viewer a volume is a light exactly when it has a light parameter
 (`LLVOVolume::getIsLight`); `calcNearbyLights` then excludes it only for avatar muting or complexity, attachments, and distance, never for
 scale, texture, alpha or phantom. So the light query ignores these flags, scale, texture and the prim's visibility. (The geometry query's
-`0x40000|0x20000` rule is unchanged; it excludes group-owned and transferable prims from the picture, which is not examined here.)
+`0x40000|0x20000` rule was a mistake for the physical and temporary flags; [0038](0038-exclude-moving-prims-by-real-flags.md) corrects it for both queries, and the light query now skips moving prims too.)
 
 **Bounds.** At most `Prim.MaxLightRows = 4096` rows per region database (`LIMIT 4097` learns whether the cap was hit), in UUID order so the cut is
 deterministic, each at most 1024 bytes of `ExtraParams`: about 4 MiB per region, and a region has at most eight neighbours. The renderer still

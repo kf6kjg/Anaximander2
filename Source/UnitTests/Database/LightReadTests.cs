@@ -50,7 +50,12 @@ namespace UnitTests.Database {
             // A light after a sculpt parameter, and one with the light type but the wrong length (never a light).
             await AddLamp(_local, _localId, laterParam, laterParam, 1, 0.5, ExtraParamsLightTests.Blob((0x30, ExtraParamsLightTests.SculptValue(3)), (0x20, ExtraParamsLightTests.LightValue(1, 2, 3, 4, 5, 0, 1))));
 
-            // Not lights, or not lights the map should use.
+            // Not lights, or not lights the map should use: moving ones (ADR 0038), which would paint a fixed glow where nothing stays.
+            Guid movingRoot = Lamp();
+            await AddLamp(_local, _localId, movingRoot, movingRoot, 1, 0.5, WhiteLamp, flags: 0x1);                            // physical
+            await AddLamp(_local, _localId, Lamp(), Guid.NewGuid(), 1, 0.5, WhiteLamp, flags: 0x20000000);                       // temporary on rez
+            await AddLamp(_local, _localId, Lamp(), Guid.NewGuid(), 1, 0.5, WhiteLamp, flags: 0x40000000);                       // temporary
+            await AddLamp(_local, _localId, Lamp(), movingRoot, 2, 0.5, WhiteLamp, child: true);                                  // a lamp on a physical linkset
             await AddLamp(_local, _localId, Lamp(), Guid.NewGuid(), 1, 0.5, null);                                              // no ExtraParams
             await AddLamp(_local, _localId, Lamp(), Guid.NewGuid(), 1, 0.5, ExtraParamsLightTests.Blob((0x30, ExtraParamsLightTests.SculptValue(3)))); // sculpt only
             await AddLamp(_local, _localId, Lamp(), Guid.NewGuid(), 1, 0.5, new byte[22]);                                       // too short for a light

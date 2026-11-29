@@ -33,6 +33,15 @@ using MySqlConnector;
 
 namespace DataReader {
     public class Prim {
+        /// <summary>
+        /// Flags of prims that move on their own and so never belong on a map: Physics (1 &lt;&lt; 0), TemporaryOnRez (1 &lt;&lt; 29) and Temporary (1 &lt;&lt; 30),
+        /// the mask the author recorded for the rules (<c>PrimFlags.Physics | Temporary | TemporaryOnRez</c>) and the one Halcyon applies when it
+        /// decides whether a change can taint a map tile. Tested on the prim and on its root, because Halcyon sets these on the root part only.
+        /// Until ADR 0038 the query tested 0x40000 | 0x20000 (ObjectGroupOwned, ObjectTransfer) instead, per-viewer permission flags that are not
+        /// persisted, apparently the same two values with three zeros dropped.
+        /// </summary>
+        internal const int MovingPrimFlags = 0x60000001;
+
         internal const string Query = @"SELECT pr.UUID, pr.SceneGroupID, pr.LinkNumber, pr.Name, pr.ObjectFlags, ps.State,
             pr.PositionX,pr.PositionY,pr.PositionZ,pr.GroupPositionX,pr.GroupPositionY,pr.GroupPositionZ,
             pr.RotationX,pr.RotationY,pr.RotationZ,pr.RotationW,ps.ScaleX,ps.ScaleY,ps.ScaleZ,ps.Texture,
@@ -43,7 +52,7 @@ namespace DataReader {
             FROM prims pr INNER JOIN primshapes ps USING(UUID)
             LEFT JOIN prims root ON root.UUID=pr.SceneGroupID AND root.RegionUUID=pr.RegionUUID
             WHERE pr.GroupPositionZ < 766 AND LENGTH(ps.Texture) > 0
-            AND (pr.ObjectFlags & (0x40000 | 0x20000)) = 0
+            AND (pr.ObjectFlags & 1610612737) = 0 AND (COALESCE(root.ObjectFlags,0) & 1610612737) = 0
             AND ps.ScaleX > 1.0 AND ps.ScaleY > 1.0 AND ps.ScaleZ > 1.0
             AND ps.PCode NOT IN (255,111,95) AND pr.RegionUUID=@region_id
             ORDER BY pr.GroupPositionZ,pr.PositionZ,pr.UUID";
@@ -100,6 +109,7 @@ namespace DataReader {
             FROM prims pr INNER JOIN primshapes ps USING(UUID)
             LEFT JOIN prims root ON root.UUID=pr.SceneGroupID AND root.RegionUUID=pr.RegionUUID
             WHERE pr.RegionUUID=@region_id AND pr.GroupPositionZ < 766 AND ps.PCode = 9 AND COALESCE(ps.State,0) = 0
+            AND (COALESCE(pr.ObjectFlags,0) & 1610612737) = 0 AND (COALESCE(root.ObjectFlags,0) & 1610612737) = 0
             AND ps.ExtraParams IS NOT NULL AND OCTET_LENGTH(ps.ExtraParams) BETWEEN @min_bytes AND @max_bytes
             AND LOCATE(0x200010000000, ps.ExtraParams) > 0
             ORDER BY pr.UUID
