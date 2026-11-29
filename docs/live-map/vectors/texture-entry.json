@@ -1,0 +1,73 @@
+{
+ "cases": [
+  {
+   "description": "Every field's default value, each followed by 0; glow ends the entry.",
+   "hex": "5748deccf629461c9a36a35a221fe21f0000000000000000803f000000803f000000000000000000000000000000",
+   "id": "minimal",
+   "valid": true
+  },
+  {
+   "description": "The same, with glow's optional terminator.",
+   "hex": "5748deccf629461c9a36a35a221fe21f0000000000000000803f000000803f00000000000000000000000000000000",
+   "id": "glow-terminated",
+   "valid": true
+  },
+  {
+   "description": "Glow terminated, then a legacy material id default (16 bytes).",
+   "hex": "5748deccf629461c9a36a35a221fe21f0000000000000000803f000000803f0000000000000000000000000000000000000000000000000000000000000000",
+   "id": "with-material-defaults",
+   "valid": true
+  },
+  {
+   "description": "Face 2 overrides the texture (mask 0x04).",
+   "hex": "5748deccf629461c9a36a35a221fe21f04e97cf4108e617005ec06629eba4cd1fb0000000000000000803f000000803f000000000000000000000000000000",
+   "id": "face-override",
+   "valid": true
+  },
+  {
+   "description": "Face 20 overrides the texture: mask 1<<20 in three 7-bit groups.",
+   "hex": "5748deccf629461c9a36a35a221fe21fc08000000000000000000000000000000000000000000000000000803f000000803f000000000000000000000000000000",
+   "id": "multi-byte-mask",
+   "valid": true
+  },
+  {
+   "description": "Cut inside the texture default.",
+   "hex": "5748deccf629461c9a36",
+   "id": "truncated-default",
+   "valid": false
+  },
+  {
+   "description": "Texture default with no terminator and nothing after it.",
+   "hex": "5748deccf629461c9a36a35a221fe21f",
+   "id": "missing-terminator",
+   "valid": false
+  },
+  {
+   "description": "A face mask starting with the byte 0x80 (a leading zero group).",
+   "hex": "5748deccf629461c9a36a35a221fe21f8084000000000000000000000000000000000000000000000000803f000000803f000000000000000000000000000000",
+   "id": "noncanonical-mask",
+   "valid": false
+  },
+  {
+   "description": "Masks 0x06 and 0x03 both name face 1.",
+   "hex": "5748deccf629461c9a36a35a221fe21f060000000000000000000000000000000003000000000000000000000000000000000000000000000000803f000000803f000000000000000000000000000000",
+   "id": "overlapping-masks",
+   "valid": false
+  },
+  {
+   "description": "Legacy material and render material defaults, the last one unterminated.",
+   "hex": "5748deccf629461c9a36a35a221fe21f0000000000000000803f000000803f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "id": "with-both-material-defaults",
+   "valid": true
+  },
+  {
+   "description": "A byte after the render material field's terminator.",
+   "hex": "5748deccf629461c9a36a35a221fe21f0000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+   "id": "trailing-bytes",
+   "valid": false
+  }
+ ],
+ "description": "Texture entry framing (visibility.md, Texture entry framing). A prim whose texture entry fails framing has no visible face.",
+ "generator": "eng/live-map/generate_vectors.py",
+ "spec_version": "1.0"
+}

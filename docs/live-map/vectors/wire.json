@@ -1,0 +1,1050 @@
+{
+ "description": "Single-message codec vectors. hex is the complete WebSocket message payload. Rejections name the error class and the close code.",
+ "generator": "eng/live-map/generate_vectors.py",
+ "spec_version": "1.0",
+ "vectors": [
+  {
+   "description": "The producer's first message.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+   "id": "producer-hello",
+   "length": 39,
+   "message": {
+    "hello": {
+     "grid_x": 1000,
+     "grid_y": 1001,
+     "minor_version": 0,
+     "region_size_m": 256,
+     "session_nonce": 9962459161288902424,
+     "software": "stand-in/1",
+     "start_unix_ms": 1795000000000
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello in a new session",
+   "description": "A first snapshot with an avatar and a physical object, full layout. Motion record values cover the field extremes.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "1249080110011a0908c80110011801200f22380801180120012a0708ab34100118012a0f0880fe0110011802200228a080810e32162b1a00800040900104fe00007f0100ffffffff7f8000",
+   "id": "region-data-snapshot",
+   "length": 75,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 1,
+       "kind": 1,
+       "motion": [
+        [6699, 32768, 16384, 400, 4, -2, 0],
+        [32512, 1, 65535, 65535, 127, -128, 0]
+       ],
+       "states": [
+        {
+         "index": 6699,
+         "kind": 1,
+         "op": 1
+        },
+        {
+         "color": 29376544,
+         "index": 32512,
+         "kind": 2,
+         "op": 1,
+         "size_class": 2
+        }
+       ],
+       "t_ms": 0
+      }
+     ],
+     "message_seq": 1
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session; frame 31 follows frame 30",
+   "description": "Two frames in one message (frames_per_message 5 allows up to five), coarse layout. Frame 2 is a delta that moves one entity and adds none.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "1233080710011a0908c80110051802200f2210081f10f02e2001320703000a140201ff2210082010b8302001320703000b140201ff",
+   "id": "region-data-coarse-multi-frame",
+   "length": 53,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 5,
+      "kinds": 15,
+      "layout": 2
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 31,
+       "motion": [
+        [3, 10, 20, 2, 1, -1]
+       ],
+       "t_ms": 6000
+      },
+      {
+       "epoch": 1,
+       "frame_seq": 32,
+       "motion": [
+        [3, 11, 20, 2, 1, -1]
+       ],
+       "t_ms": 6200
+      }
+     ],
+     "message_seq": 7
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "A heartbeat: no frames.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "120f080910011a0908c80110011801200f",
+   "id": "region-data-heartbeat",
+   "length": 17,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [],
+     "message_seq": 9
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "An aggregate frame with 64 m cells (n = 4, 64 count bytes). Cell 0 is the south-west corner; cell 15 is the north-east corner. A count of 255 means 255 or more.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "125f080c10011a0b08e80710011801200f2840224c083c10a09c01180220023a400300000000ff00000000000000000001000000000000000000000000000000000000000000000000000000000000000000000700000000000000000000000000",
+   "id": "region-data-aggregate",
+   "length": 97,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "aggregate_cell_m": 64,
+      "frame_interval_ms": 1000,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "aggregate": {
+        "avatar": [3, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        "emitter": [0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "physical": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "vehicle": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+       },
+       "epoch": 2,
+       "frame_seq": 60,
+       "kind": 2,
+       "t_ms": 20000
+      }
+     ],
+     "message_seq": 12
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "A paused heartbeat (level 6).",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "1211080d10011a0b08c80110011801200f3001",
+   "id": "region-data-paused",
+   "length": 19,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1,
+      "paused": true
+     },
+     "frames": [],
+     "message_seq": 13
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "The relay's answer to a hello, with the default initial control.",
+   "direction": "relay-to-producer",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+   "id": "relay-hello",
+   "length": 28,
+   "message": {
+    "hello": {
+     "control": {
+      "control_seq": 1,
+      "max_entities": 1000,
+      "params": {
+       "frame_interval_ms": 200,
+       "frames_per_message": 1,
+       "kinds": 15,
+       "layout": 1
+      },
+      "rotation_interval_s": 900,
+      "snapshot_interval_frames": 25,
+      "state_min_interval_ms": 1000
+     },
+     "minor_version": 0
+    }
+   },
+   "type": "RelayMessage"
+  },
+  {
+   "description": "A control that drops particle emitters (kinds 7) at a lower rate.",
+   "direction": "relay-to-producer",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "12180802120908f403100218012007181920e80728e807308407",
+   "id": "control-level-4",
+   "length": 26,
+   "message": {
+    "control": {
+     "control_seq": 2,
+     "max_entities": 1000,
+     "params": {
+      "frame_interval_ms": 500,
+      "frames_per_message": 2,
+      "kinds": 7,
+      "layout": 1
+     },
+     "rotation_interval_s": 900,
+     "snapshot_interval_frames": 25,
+     "state_min_interval_ms": 1000
+    }
+   },
+   "type": "RelayMessage"
+  },
+  {
+   "description": "A subscriber viewport: zoom 2 (tiles of 2 x 2 regions), 2 x 2 tiles.",
+   "direction": "subscriber-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a0e100218e80720e80728ea0730ea07",
+   "id": "subscribe",
+   "length": 16,
+   "message": {
+    "subscribe": {
+     "minor_version": 0,
+     "tile_x_max": 1002,
+     "tile_x_min": 1000,
+     "tile_y_max": 1002,
+     "tile_y_min": 1000,
+     "zoom": 2
+    }
+   },
+   "type": "SubscriberMessage"
+  },
+  {
+   "description": "A subscriber asks for a fresh snapshot of one region.",
+   "direction": "subscriber-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "120608e80710e907",
+   "id": "resync",
+   "length": 8,
+   "message": {
+    "resync": {
+     "grid_x": 1000,
+     "grid_y": 1001
+    }
+   },
+   "type": "SubscriberMessage"
+  },
+  {
+   "description": "The relay's first message to a subscriber.",
+   "direction": "relay-to-subscriber",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a021840",
+   "id": "welcome",
+   "length": 4,
+   "message": {
+    "welcome": {
+     "max_tiles": 64,
+     "minor_version": 0
+    }
+   },
+   "type": "RelayToSubscriber"
+  },
+  {
+   "description": "One region gone (producer gone), one live region with a snapshot, one stale region.",
+   "direction": "relay-to-subscriber",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "120808de0710de0718011a3408e80710e9071801320908c80110011801200f3a1f0801109003180120012a0708ab3410011801320b2b1a00800040900104fe001a1708e90710e907180320012803320908e80710011801200f",
+   "id": "subscriber-update",
+   "length": 89,
+   "message": {
+    "gone": [
+     {
+      "grid_x": 990,
+      "grid_y": 990,
+      "reason": 1
+     }
+    ],
+    "regions": [
+     {
+      "frames": [
+       {
+        "epoch": 1,
+        "frame_seq": 1,
+        "kind": 1,
+        "motion": [
+         [6699, 32768, 16384, 400, 4, -2, 0]
+        ],
+        "states": [
+         {
+          "index": 6699,
+          "kind": 1,
+          "op": 1
+         }
+        ],
+        "t_ms": 400
+       }
+      ],
+      "grid_x": 1000,
+      "grid_y": 1001,
+      "level": 0,
+      "params": {
+       "frame_interval_ms": 200,
+       "frames_per_message": 1,
+       "kinds": 15,
+       "layout": 1
+      },
+      "session": 1
+     },
+     {
+      "frames": [],
+      "grid_x": 1001,
+      "grid_y": 1001,
+      "level": 3,
+      "params": {
+       "frame_interval_ms": 1000,
+       "frames_per_message": 1,
+       "kinds": 15,
+       "layout": 1
+      },
+      "session": 3,
+      "status": 1
+     }
+    ]
+   },
+   "type": "RelayToSubscriber"
+  },
+  {
+   "description": "ProducerHello with unknown fields 15 (varint), 16 (fixed64), 17 (bytes) and 18 (fixed32). Decodes to the same hello.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a4118e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f3178ac02810100000000000000008a0106667574757265950100000000",
+   "id": "unknown-fields-skipped",
+   "length": 67,
+   "message": {
+    "hello": {
+     "grid_x": 1000,
+     "grid_y": 1001,
+     "minor_version": 0,
+     "region_size_m": 256,
+     "session_nonce": 9962459161288902424,
+     "software": "stand-in/1",
+     "start_unix_ms": 1795000000000
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "grid_x appears twice (5, then 1000). Proto3 keeps the last value: 1000. Producers must not send this, receivers accept it.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a27180520e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f3118e807",
+   "id": "duplicate-scalar-last-wins",
+   "length": 41,
+   "message": {
+    "hello": {
+     "grid_x": 1000,
+     "grid_y": 1001,
+     "minor_version": 0,
+     "region_size_m": 256,
+     "session_nonce": 9962459161288902424,
+     "software": "stand-in/1",
+     "start_unix_ms": 1795000000000
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "minor_version encoded as the two-byte varint 80 00 (value 0), then the normal hello. Valid protobuf; decodes to the same hello.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a2808800018e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+   "id": "overlong-varint-accepted",
+   "length": 42,
+   "message": {
+    "hello": {
+     "grid_x": 1000,
+     "grid_y": 1001,
+     "minor_version": 0,
+     "region_size_m": 256,
+     "session_nonce": 9962459161288902424,
+     "software": "stand-in/1",
+     "start_unix_ms": 1795000000000
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "The snapshot message cut off in the middle of a length-delimited field.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "length-delimited field runs past the end",
+    "result": "reject"
+   },
+   "hex": "1249080110011a0908c80110011801200f22380801180120012a0708ab34100118012a0f0880fe01",
+   "id": "truncated",
+   "length": 40,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "A tag followed by an 11-byte varint.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "varint longer than 10 bytes",
+    "result": "reject"
+   },
+   "hex": "0a0c08ffffffffffffffffffff01",
+   "id": "varint-too-long",
+   "length": 14,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "Field 2 claims 1,000,000 bytes in a 6-byte message.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "length exceeds the message",
+    "result": "reject"
+   },
+   "hex": "12c0843d0000",
+   "id": "length-overflow",
+   "length": 6,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "Known field 2 (data, a message) sent as a varint.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "wire type does not match the schema",
+    "result": "reject"
+   },
+   "hex": "1005",
+   "id": "wrong-wire-type",
+   "length": 2,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "A ProducerMessage with neither hello nor data.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "no body",
+    "result": "reject"
+   },
+   "hex": "",
+   "id": "empty-message",
+   "length": 0,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "region_size_m 512: variable-size regions are not version 1.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "region_size_m must be 256",
+    "result": "reject"
+   },
+   "hex": "0a2518e80720e907288004311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+   "id": "hello-region-size",
+   "length": 39,
+   "message": {
+    "hello": {
+     "grid_x": 1000,
+     "grid_y": 1001,
+     "minor_version": 0,
+     "region_size_m": 512,
+     "session_nonce": 9962459161288902424,
+     "software": "stand-in/1",
+     "start_unix_ms": 1795000000000
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "session_nonce 0.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "session_nonce must be nonzero",
+    "result": "reject"
+   },
+   "hex": "0a1c18e80720e9072880023880bcd9f29e34420a7374616e642d696e2f31",
+   "id": "hello-zero-nonce",
+   "length": 30,
+   "message": {
+    "hello": {
+     "grid_x": 1000,
+     "grid_y": 1001,
+     "minor_version": 0,
+     "region_size_m": 256,
+     "software": "stand-in/1",
+     "start_unix_ms": 1795000000000
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "software is 65 bytes.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "software over 64 bytes",
+    "result": "reject"
+   },
+   "hex": "0a5c18e80720e907288002311807f6e5d2c3418a3880bcd9f29e3442417878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878",
+   "id": "hello-long-software",
+   "length": 94,
+   "message": {
+    "hello": {
+     "grid_x": 1000,
+     "grid_y": 1001,
+     "minor_version": 0,
+     "region_size_m": 256,
+     "session_nonce": 9962459161288902424,
+     "software": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "start_unix_ms": 1795000000000
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "effective.frame_interval_ms 50 (below 100).",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "frame_interval_ms out of range",
+    "result": "reject"
+   },
+   "hex": "120e080210011a08083210011801200f",
+   "id": "params-out-of-range",
+   "length": 16,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 50,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [],
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "effective.layout 3.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "unknown layout",
+    "result": "reject"
+   },
+   "hex": "120f080210011a0908c80110011803200f",
+   "id": "params-unknown-layout",
+   "length": 17,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 3
+     },
+     "frames": [],
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "effective.aggregate_cell_m 20.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "aggregate_cell_m not 0/16/32/64",
+    "result": "reject"
+   },
+   "hex": "1211080210011a0b08c80110011801200f2814",
+   "id": "params-bad-cell",
+   "length": 19,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "aggregate_cell_m": 20,
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [],
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "RegionData without effective.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "effective is required",
+    "result": "reject"
+   },
+   "hex": "120408021001",
+   "id": "params-missing",
+   "length": 6,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "Three frames with frames_per_message 2.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "more frames than frames_per_message",
+    "result": "reject"
+   },
+   "hex": "122a080210011a0908c80110021801200f2207080210c80120012207080310900320012207080410d8042001",
+   "id": "too-many-frames",
+   "length": 44,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 2,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 2,
+       "t_ms": 200
+      },
+      {
+       "epoch": 1,
+       "frame_seq": 3,
+       "t_ms": 400
+      },
+      {
+       "epoch": 1,
+       "frame_seq": 4,
+       "t_ms": 600
+      }
+     ],
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "A full-layout motion blob of 12 bytes (not a multiple of 11).",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "motion length not a multiple of the record size",
+    "result": "reject"
+   },
+   "hex": "1226080210011a0908c80110011801200f2215080210c8012001320c000000000000000000000000",
+   "id": "motion-stride",
+   "length": 40,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 2,
+       "motion_hex": "000000000000000000000000",
+       "t_ms": 200
+      }
+     ],
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "A motion record with index 0.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "index 0 is reserved",
+    "result": "reject"
+   },
+   "hex": "1225080210011a0908c80110011801200f2214080210c8012001320b0000010001000100000000",
+   "id": "motion-index-zero",
+   "length": 39,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 2,
+       "motion": [
+        [0, 1, 1, 1, 0, 0, 0]
+       ],
+       "t_ms": 200
+      }
+     ],
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "An aggregate frame with 63 count bytes for 64 m cells (needs 64).",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "aggregate length must be 4 * n * n",
+    "result": "reject"
+   },
+   "hex": "125d080210011a0b08e80710011801200f2840224a080210e807180220013a3f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "id": "aggregate-length",
+   "length": 95,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "aggregate_cell_m": 64,
+      "frame_interval_ms": 1000,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "aggregate_hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+       "epoch": 1,
+       "frame_seq": 2,
+       "kind": 2,
+       "t_ms": 1000
+      }
+     ],
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session",
+   "description": "A paused message that carries a frame.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "a paused message has no frames",
+    "result": "reject"
+   },
+   "hex": "121a080210011a0b08c80110011801200f30012207080210c8012001",
+   "id": "paused-with-frames",
+   "length": 28,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1,
+      "paused": true
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 2,
+       "t_ms": 200
+      }
+     ],
+     "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "Any producer message of 262,145 bytes (256 KiB + 1). Only the length matters: the limit is enforced before decoding. The hex field holds just the first bytes.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1009,
+    "error": "limit",
+    "reason": "message over 262,144 bytes",
+    "result": "reject",
+    "synthetic_length": 262145
+   },
+   "hex": "0a2518e8",
+   "id": "oversize-producer-message",
+   "length": 4,
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello in a new session",
+   "description": "A snapshot with 4,097 avatars (protocol maximum 4,096 per frame). Too large to list: build it from the recipe (message_seq 1, control_seq 1, full parameters, one snapshot frame, frame_seq 1, t_ms 0, epoch 1, avatars at indices 1 to 4097 in order, every motion record [i, 100, 100, 100, 0, 0, 0]); the canonical encoding has the given length and SHA-256. hex holds its first 64 bytes.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1008,
+    "error": "limit",
+    "reason": "more than 4,096 states or motion records in a frame",
+    "result": "reject",
+    "synthetic_length": 81846,
+    "synthetic_sha256": "411635384e2dc6c2bcdf2037d12348b966b9d1658d8d75838fd2bb97065acea5"
+   },
+   "hex": "12b2ff04080110011a0908c80110011801200f229fff040801180120012a060801100118012a060802100118012a060803100118012a060804100118012a0608",
+   "id": "too-many-entities",
+   "length": 64,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "A control with max_entities 5000.",
+   "direction": "relay-to-producer",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "max_entities above 4096; the producer closes the connection",
+    "result": "reject"
+   },
+   "hex": "12180802120908c80110011801200f181920e807288827308407",
+   "id": "control-out-of-range",
+   "length": 26,
+   "message": {
+    "control": {
+     "control_seq": 2,
+     "max_entities": 5000,
+     "params": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "rotation_interval_s": 900,
+     "snapshot_interval_frames": 25,
+     "state_min_interval_ms": 1000
+    }
+   },
+   "type": "RelayMessage"
+  },
+  {
+   "description": "zoom 9 (ADR 0005 highest zoom is 8).",
+   "direction": "subscriber-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "zoom out of range",
+    "result": "reject"
+   },
+   "hex": "0a021009",
+   "id": "subscribe-bad-zoom",
+   "length": 4,
+   "message": {
+    "subscribe": {
+     "tile_x_max": 0,
+     "tile_x_min": 0,
+     "tile_y_max": 0,
+     "tile_y_min": 0,
+     "zoom": 9
+    }
+   },
+   "type": "SubscriberMessage"
+  },
+  {
+   "description": "zoom 3 tile origin 1001 is not a multiple of 4.",
+   "direction": "subscriber-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "tile coordinates must be aligned to 2^(zoom-1)",
+    "result": "reject"
+   },
+   "hex": "0a0e100318e90720e80728e90730e807",
+   "id": "subscribe-unaligned",
+   "length": 16,
+   "message": {
+    "subscribe": {
+     "tile_x_max": 1001,
+     "tile_x_min": 1001,
+     "tile_y_max": 1000,
+     "tile_y_min": 1000,
+     "zoom": 3
+    }
+   },
+   "type": "SubscriberMessage"
+  },
+  {
+   "description": "zoom 1, 9 x 9 = 81 tiles, above max_tiles 64.",
+   "direction": "subscriber-to-relay",
+   "expect": {
+    "close_code": 1008,
+    "error": "limit",
+    "reason": "subscription larger than max_tiles",
+    "result": "reject"
+   },
+   "hex": "0a0e100118e80720e80728f00730f007",
+   "id": "subscribe-too-many-tiles",
+   "length": 16,
+   "message": {
+    "subscribe": {
+     "tile_x_max": 1008,
+     "tile_x_min": 1000,
+     "tile_y_max": 1008,
+     "tile_y_min": 1000,
+     "zoom": 1
+    }
+   },
+   "type": "SubscriberMessage"
+  },
+  {
+   "description": "A region update whose level (0) does not match its params (level 3).",
+   "direction": "relay-to-subscriber",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "level must equal the level derived from params; the subscriber disconnects",
+    "result": "reject"
+   },
+   "hex": "1a1508e90710e90718032001320908e80710011801200f",
+   "id": "subscriber-level-mismatch",
+   "length": 23,
+   "message": {
+    "regions": [
+     {
+      "frames": [],
+      "grid_x": 1001,
+      "grid_y": 1001,
+      "level": 0,
+      "params": {
+       "frame_interval_ms": 1000,
+       "frames_per_message": 1,
+       "kinds": 15,
+       "layout": 1
+      },
+      "session": 3,
+      "status": 1
+     }
+    ]
+   },
+   "type": "RelayToSubscriber"
+  }
+ ]
+}

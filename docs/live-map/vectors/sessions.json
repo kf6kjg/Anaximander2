@@ -1,0 +1,4297 @@
+{
+ "control": {
+  "control_seq": 1,
+  "max_entities": 1000,
+  "params": {
+   "frame_interval_ms": 200,
+   "frames_per_message": 1,
+   "kinds": 15,
+   "layout": 1
+  },
+  "rotation_interval_s": 900,
+  "snapshot_interval_frames": 25,
+  "state_min_interval_ms": 1000
+ },
+ "description": "Producer-leg sessions on one connection, in order. state is what the relay's session model holds after the step.",
+ "generator": "eng/live-map/generate_vectors.py",
+ "sessions": [
+  {
+   "description": "Snapshot, then deltas that move, add and update. Entities at rest are not repeated.",
+   "id": "normal-deltas",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25856, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1225080210011a0908c80110011801200f2214080210c8012001320b0500006500649001040000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "motion": [
+          [5, 25856, 25600, 400, 4, 0, 0]
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 3,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [26112, 25600, 400, 4, 0, 0]
+        },
+        "77": {
+         "color": 18882592,
+         "kind": 3,
+         "motion": [1000, 1000, 330, 40, 0, 0],
+         "size_class": 4
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "123f080310011a0908c80110011801200f222e080310900320012a0d084d10011803200428a0c08009321605000066006490010400004d00e803e8034a01280000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "motion": [
+          [5, 26112, 25600, 400, 4, 0, 0],
+          [77, 1000, 1000, 330, 40, 0, 0]
+         ],
+         "states": [
+          {
+           "color": 18882592,
+           "index": 77,
+           "kind": 3,
+           "op": 1,
+           "size_class": 4
+          }
+         ],
+         "t_ms": 400
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 4,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [26112, 25600, 400, 4, 0, 0]
+        },
+        "77": {
+         "color": 18882592,
+         "kind": 3,
+         "motion": [1000, 1000, 330, 40, 0, 0],
+         "size_class": 4
+        },
+        "900": {
+         "color": 33488896,
+         "kind": 2,
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1228080410011a0908c80110011801200f2217080410f80a20012a0e088407100218022002288080fc0f",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 4,
+         "states": [
+          {
+           "color": 33488896,
+           "index": 900,
+           "kind": 2,
+           "op": 2,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 1400
+        }
+       ],
+       "message_seq": 4
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Five frames per message (level 1): one message a second at 5 fps.",
+   "id": "multi-frame-messages",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110051801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 5,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 5,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [350, 100, 0, 1, 0, 0]
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "128401080110011a0908c80110051801200f221b0801180120012a06080510011801320b05006400640000000000002214080210c8012001320b0500c80064000000010000221408031090032001320b0500fa00640000000100002214080410d8042001320b05002c01640000000100002214080510a0062001320b05005e0164000000010000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 5,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 100, 100, 0, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 0
+        },
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "motion": [
+          [5, 200, 100, 0, 1, 0, 0]
+         ],
+         "t_ms": 200
+        },
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "motion": [
+          [5, 250, 100, 0, 1, 0, 0]
+         ],
+         "t_ms": 400
+        },
+        {
+         "epoch": 1,
+         "frame_seq": 4,
+         "motion": [
+          [5, 300, 100, 0, 1, 0, 0]
+         ],
+         "t_ms": 600
+        },
+        {
+         "epoch": 1,
+         "frame_seq": 5,
+         "motion": [
+          [5, 350, 100, 0, 1, 0, 0]
+         ],
+         "t_ms": 800
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "An entity is hidden (for example it entered an opted-out parcel) and later comes back under a new random index. The old index may be reused afterwards for anything.",
+   "id": "hide-then-readd",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1220080210011a0908c80110011801200f220f080210c80120012a06080510031801",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 3
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 3,
+       "live": {
+        "4242": {
+         "kind": 1,
+         "motion": [25000, 25600, 400, -4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "122e080310011a0908c80110011801200f221d080310f80a20012a0708922110011801320b9210a86100649001fc0000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "motion": [
+          [4242, 25000, 25600, 400, -4, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 4242,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 1400
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 4,
+       "live": {
+        "4242": {
+         "kind": 1,
+         "motion": [25000, 25600, 400, -4, 0, 0]
+        },
+        "5": {
+         "color": 18882592,
+         "kind": 3,
+         "motion": [1, 1, 1, 0, 0, 0],
+         "size_class": 4
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1234080410011a0908c80110011801200f2223080410c00c20012a0d080510011803200428a0c08009320b0500010001000100000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 4,
+         "motion": [
+          [5, 1, 1, 1, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "color": 18882592,
+           "index": 5,
+           "kind": 3,
+           "op": 1,
+           "size_class": 4
+          }
+         ],
+         "t_ms": 1600
+        }
+       ],
+       "message_seq": 4
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Motion for an entity in the frame that hides it.",
+   "id": "hide-with-motion-same-frame",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "motion for an index hidden in the same frame",
+      "result": "reject"
+     },
+     "hex": "122d080210011a0908c80110011801200f221c080210c80120012a06080510031801320b0500006500649001040000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "motion": [
+          [5, 25856, 25600, 400, 4, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 3
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Motion for an entity in a frame after its removal.",
+   "id": "motion-after-remove",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1228080210011a0908c80110011801200f2217080210c80120012a0e08840710041802200228a080810e",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "states": [
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 4,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "motion for an index that is not live",
+      "result": "reject"
+     },
+     "hex": "1225080310011a0908c80110011801200f221408031090032001320b8403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "motion": [
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "t_ms": 400
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A session whose first frame is a delta.",
+   "id": "delta-first",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "the first frame of a session must be a snapshot",
+      "result": "reject"
+     },
+     "hex": "1215080110011a0908c80110011801200f220408012001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "motion": [],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "frame_seq jumps from 1 to 3.",
+   "id": "frame-gap",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "frame_seq not consecutive",
+      "result": "reject"
+     },
+     "hex": "1218080210011a0908c80110011801200f220708031090032001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "t_ms": 400
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "frame_seq 1 sent again.",
+   "id": "frame-duplicate",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "frame_seq not consecutive",
+      "result": "reject"
+     },
+     "hex": "1218080210011a0908c80110011801200f2207080110c8012001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Frame 2 has the same t_ms as frame 1.",
+   "id": "time-not-increasing",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "t_ms must strictly increase",
+      "result": "reject"
+     },
+     "hex": "1215080210011a0908c80110011801200f220408022001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "message_seq jumps from 1 to 3.",
+   "id": "message-seq-gap",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "message_seq not consecutive",
+      "result": "reject"
+     },
+     "hex": "1218080310011a0908c80110011801200f2207080210c8012001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A rotation: a snapshot with epoch 2 in which every entity has a new random index.",
+   "id": "rotation",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 2,
+       "last_frame_seq": 2,
+       "live": {
+        "311": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        },
+        "60001": {
+         "kind": 1,
+         "motion": [25856, 25600, 400, 4, 0, 0]
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "124c080210011a0908c80110011801200f223b080210c801180120022a0e08b70210011802200228a080810e2a0808e1d4031001180132163701003200c8400100000061ea006500649001040000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 2,
+         "frame_seq": 2,
+         "kind": 1,
+         "motion": [
+          [311, 12800, 51200, 320, 0, 0, 0],
+          [60001, 25856, 25600, 400, 4, 0, 0]
+         ],
+         "states": [
+          {
+           "color": 29376544,
+           "index": 311,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          },
+          {
+           "index": 60001,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 2,
+       "last_frame_seq": 3,
+       "live": {
+        "311": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        },
+        "60001": {
+         "kind": 1,
+         "motion": [26112, 25600, 400, 4, 0, 0]
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1225080310011a0908c80110011801200f221408031090032002320b61ea006600649001040000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 2,
+         "frame_seq": 3,
+         "motion": [
+          [60001, 26112, 25600, 400, 4, 0, 0]
+         ],
+         "t_ms": 400
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A snapshot that jumps from epoch 1 to epoch 3.",
+   "id": "epoch-skip",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "epoch must stay or increase by one",
+      "result": "reject"
+     },
+     "hex": "122f080210011a0908c80110011801200f221e080210c801180120032a06080510011801320b0500010001000100000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 3,
+         "frame_seq": 2,
+         "kind": 1,
+         "motion": [
+          [5, 1, 1, 1, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "After a rotation to epoch 2, a delta still labelled epoch 1.",
+   "id": "stale-epoch-delta",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 2,
+       "last_frame_seq": 2,
+       "live": {
+        "311": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1237080210011a0908c80110011801200f2226080210c801180120022a0e08b70210011802200228a080810e320b3701003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 2,
+         "frame_seq": 2,
+         "kind": 1,
+         "motion": [
+          [311, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "color": 29376544,
+           "index": 311,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "delta epoch must equal the current epoch",
+      "result": "reject"
+     },
+     "hex": "1218080310011a0908c80110011801200f220708031090032001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "t_ms": 400
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Level 5 and back: the aggregate frame drops every entity; returning to dots needs a snapshot with the next epoch.",
+   "id": "aggregate-and-back",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {},
+       "mode": "aggregate"
+      }
+     },
+     "hex": "12a002080210011a0b08e80710011801200f2820228c02080210e807180220013a800201000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "aggregate_cell_m": 32,
+        "frame_interval_ms": 1000,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "aggregate": {
+          "avatar": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "emitter": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "physical": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "vehicle": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+         },
+         "epoch": 1,
+         "frame_seq": 2,
+         "kind": 2,
+         "t_ms": 1000
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 2,
+       "last_frame_seq": 3,
+       "live": {
+        "17": {
+         "kind": 1,
+         "motion": [100, 100, 100, 0, 0, 0]
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "122f080310011a0908c80110011801200f221e080310d00f180120022a06081110011801320b1100640064006400000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 2,
+         "frame_seq": 3,
+         "kind": 1,
+         "motion": [
+          [17, 100, 100, 100, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 17,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 2000
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A delta straight after aggregate frames.",
+   "id": "delta-after-aggregate",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {},
+       "mode": "aggregate"
+      }
+     },
+     "hex": "12a002080210011a0b08e80710011801200f2820228c02080210e807180220013a800200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "aggregate_cell_m": 32,
+        "frame_interval_ms": 1000,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "aggregate": {
+          "avatar": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "emitter": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "physical": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "vehicle": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+         },
+         "epoch": 1,
+         "frame_seq": 2,
+         "kind": 2,
+         "t_ms": 1000
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "leaving aggregate mode needs a snapshot",
+      "result": "reject"
+     },
+     "hex": "1218080310011a0908c80110011801200f2207080310b0092001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "t_ms": 1200
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Level 6: paused heartbeats, then a snapshot with the next epoch.",
+   "id": "pause-and-resume",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {},
+       "mode": "paused"
+      }
+     },
+     "hex": "1211080210011a0b08c80110011801200f3001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1,
+        "paused": true
+       },
+       "frames": [],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 2,
+       "last_frame_seq": 2,
+       "live": {
+        "17": {
+         "kind": 1,
+         "motion": [100, 100, 100, 0, 0, 0]
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "122f080310011a0908c80110011801200f221e080210a846180120022a06081110011801320b1100640064006400000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 2,
+         "frame_seq": 2,
+         "kind": 1,
+         "motion": [
+          [17, 100, 100, 100, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 17,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 9000
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "The effective kinds drop physical objects (kinds 13) but a physical object stays live.",
+   "id": "kinds-drop-without-remove",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "a live entity's kind is not in effective.kinds",
+      "result": "reject"
+     },
+     "hex": "1218080210011a0908c80110011801200d2207080210c8012001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 13,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "The same drop, with the physical object removed in the message's first frame.",
+   "id": "kinds-drop-with-remove",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1228080210011a0908c80110011801200d2217080210c80120012a0e08840710041802200228a080810e",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 13,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "states": [
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 4,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Two updates of one entity 400 ms apart with state_min_interval_ms 1000.",
+   "id": "update-rate-limit",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 16777216,
+         "kind": 2,
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1228080210011a0908c80110011801200f2217080210e80720012a0e0884071002180220022880808008",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "states": [
+          {
+           "color": 16777216,
+           "index": 900,
+           "kind": 2,
+           "op": 2,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 1000
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "updated sooner than state_min_interval_ms after the previous added/updated",
+      "result": "reject"
+     },
+     "hex": "1228080310011a0908c80110011801200f2217080310f80a20012a0e08840710021802200228ffffff0f",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "states": [
+          {
+           "color": 33554431,
+           "index": 900,
+           "kind": 2,
+           "op": 2,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 1400
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "An added entity with no motion record in its frame.",
+   "id": "added-without-motion",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "an added entity needs a motion record in the same frame",
+      "result": "reject"
+     },
+     "hex": "1227080210011a0908c80110011801200f2216080210c80120012a0d084210011803200428a0c08009",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "states": [
+          {
+           "color": 18882592,
+           "index": 66,
+           "kind": 3,
+           "op": 1,
+           "size_class": 4
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Added for an index that is already live.",
+   "id": "added-twice",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "added for a live index",
+      "result": "reject"
+     },
+     "hex": "122d080210011a0908c80110011801200f221c080210c80120012a06080510011801320b0500010001000100000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "motion": [
+          [5, 1, 1, 1, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Two states in descending index order.",
+   "id": "states-unordered",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "states must be in strictly ascending index order",
+      "result": "reject"
+     },
+     "hex": "1230080210011a0908c80110011801200f221f080210c80120012a0e08840710041802200228a080810e2a06080510041801",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "states": [
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 4,
+           "size_class": 2
+          },
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 4
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "The same index twice in one motion blob.",
+   "id": "motion-duplicate-index",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "motion records must be in strictly ascending index order",
+      "result": "reject"
+     },
+     "hex": "1230080210011a0908c80110011801200f221f080210c8012001321605000100010001000000000500020002000200000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "motion": [
+          [5, 1, 1, 1, 0, 0, 0],
+          [5, 2, 2, 2, 0, 0, 0]
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "An avatar with a colour (avatars carry no appearance).",
+   "id": "avatar-appearance",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "avatars have size_class 0, no colour, no particles",
+      "result": "reject"
+     },
+     "hex": "1232080210011a0908c80110011801200f2221080210c80120012a0b08081001180128ffffff0f320b0800010001000100000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "motion": [
+          [8, 1, 1, 1, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "color": 33554431,
+           "index": 8,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "An emitter with no particle summary.",
+   "id": "emitter-without-particles",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "an emitter needs particles",
+      "result": "reject"
+     },
+     "hex": "122d080210011a0908c80110011801200f221c080210c80120012a06080810011804320b0800010001000100000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "motion": [
+          [8, 1, 1, 1, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 8,
+           "kind": 4,
+           "op": 1
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Three live entities with max_entities 2.",
+   "id": "over-dot-cap",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": 9962459161288902424,
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a191a170801120908c80110011801200f181920e8072802308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 2,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "more live entities than max_entities; the producer must aggregate instead",
+      "result": "reject"
+     },
+     "hex": "1252080110011a0908c80110011801200f22410801180120012a060801100118012a060802100118012a060803100118013221010001000100010000000002000200020002000000000300030003000300000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [1, 1, 1, 1, 0, 0, 0],
+          [2, 2, 2, 2, 0, 0, 0],
+          [3, 3, 3, 3, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 1,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "index": 2,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "index": 3,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    }
+   ]
+  }
+ ],
+ "spec_version": "1.0"
+}

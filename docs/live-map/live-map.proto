@@ -1,0 +1,174 @@
+// Anaximander live map wire protocol, major version 1, minor version 0.
+//
+// Normative schema. The prose rules in protocol.md (ordering, ranges, limits,
+// errors) apply on top of it; a message that parses against this schema can
+// still be invalid. Proto3 wire format. Every integer that carries an
+// enumeration is a plain uint32 with the values listed here, so an
+// out-of-range value reaches the semantic checks instead of depending on how
+// a protobuf library treats unknown enum values.
+//
+// Field numbers are permanent. A later minor version may add fields; it never
+// renumbers, retypes or reuses one. Receivers skip unknown fields.
+
+syntax = "proto3";
+
+package anaximander.live.v1;
+
+// ---------------------------------------------------------------------------
+// Shared parts
+// ---------------------------------------------------------------------------
+
+// Quality parameters in effect for one message (producer leg) or one region
+// update (subscriber leg). The ladder level is derived from them
+// (protocol.md, "Quality ladder").
+message Params {
+  uint32 frame_interval_ms = 1;   // 100..10000; time between frames
+  uint32 frames_per_message = 2;  // 1..10
+  uint32 layout = 3;              // motion record layout: 1 = full, 2 = coarse
+  uint32 kinds = 4;               // bit mask: 1 avatar, 2 physical, 4 vehicle, 8 emitter
+  uint32 aggregate_cell_m = 5;    // 0 = individual entities; 16, 32 or 64 = aggregate cells
+  bool paused = 6;                // true = no frames at all (level 6)
+}
+
+// One sample of a region. States apply first, in list order, then motion.
+message Frame {
+  uint64 frame_seq = 1;   // consecutive within a stream, starting at 1
+  uint64 t_ms = 2;        // sample time, ms since the producer session started; strictly increasing
+  uint32 kind = 3;        // 0 = delta, 1 = snapshot, 2 = aggregate
+  uint32 epoch = 4;       // index epoch, >= 1 (protocol.md, "Entity indices")
+  repeated EntityState states = 5;  // strictly ascending index
+  bytes motion = 6;       // fixed-width records, strictly ascending index (protocol.md, "Motion records")
+  bytes aggregate = 7;    // aggregate frames only: 4 * n * n count bytes, n = 256 / aggregate_cell_m
+}
+
+message EntityState {
+  uint32 index = 1;       // 1..65535
+  uint32 op = 2;          // 1 added, 2 updated, 3 hidden, 4 removed
+  uint32 kind = 3;        // added/updated only: 1 avatar, 2 physical, 3 vehicle, 4 emitter
+  uint32 size_class = 4;  // added/updated only: 0..7
+  uint32 color = 5;       // added/updated only: 0 = none, else 0x01RRGGBB
+  ParticleSummary particles = 6;  // added/updated only; required for emitters
+}
+
+message ParticleSummary {
+  uint32 count = 1;    // 1..65535, steady-state particle estimate
+  uint32 color = 2;    // 0x01RRGGBB
+  uint32 alpha = 3;    // 2..255
+  uint32 size_cm = 4;  // 1..400
+}
+
+// ---------------------------------------------------------------------------
+// Producer (simulator) to relay. One ProducerMessage per WebSocket message.
+// ---------------------------------------------------------------------------
+
+message ProducerMessage {
+  oneof body {
+    ProducerHello hello = 1;  // exactly once, first
+    RegionData data = 2;
+  }
+}
+
+message ProducerHello {
+  uint32 minor_version = 1;
+  uint64 features = 2;        // none defined in 1.0; unknown bits are ignored
+  uint32 grid_x = 3;          // region grid coordinate, in region units (metres / 256)
+  uint32 grid_y = 4;
+  uint32 region_size_m = 5;   // MUST be 256 in version 1
+  fixed64 session_nonce = 6;  // random, nonzero, new for every connection
+  uint64 start_unix_ms = 7;   // wall clock at t_ms = 0
+  string software = 8;        // optional, at most 64 bytes of UTF-8
+}
+
+message RegionData {
+  uint64 message_seq = 1;  // consecutive per session, starting at 1
+  uint32 control_seq = 2;  // the latest Control the producer has applied
+  Params effective = 3;    // required: what this message's frames were produced with
+  repeated Frame frames = 4;  // 0..effective.frames_per_message; 0 is a heartbeat
+}
+
+// ---------------------------------------------------------------------------
+// Relay to producer.
+// ---------------------------------------------------------------------------
+
+message RelayMessage {
+  oneof body {
+    RelayHello hello = 1;  // exactly once, first, in answer to ProducerHello
+    Control control = 2;
+  }
+}
+
+message RelayHello {
+  uint32 minor_version = 1;
+  uint64 features = 2;     // the accepted subset of the producer's features
+  Control control = 3;     // required: the initial control
+}
+
+message Control {
+  uint32 control_seq = 1;               // strictly increasing per session, starting at 1
+  Params params = 2;                    // required: the richest parameters the producer may use
+  uint32 snapshot_interval_frames = 3;  // 1..600
+  uint32 state_min_interval_ms = 4;     // 250..10000
+  uint32 max_entities = 5;              // 1..4096, the region's dot cap
+  uint32 rotation_interval_s = 6;       // 60..3600
+}
+
+// ---------------------------------------------------------------------------
+// Subscriber (browser) to relay.
+// ---------------------------------------------------------------------------
+
+message SubscriberMessage {
+  oneof body {
+    Subscribe subscribe = 1;
+    Resync resync = 2;
+  }
+}
+
+// Replaces the connection's previous subscription. Tile coordinates follow
+// ADR 0005: at zoom Z a tile spans 2^(Z-1) regions per axis and is named by its
+// lowest grid coordinates, which are multiples of 2^(Z-1).
+message Subscribe {
+  uint32 minor_version = 1;
+  uint32 zoom = 2;        // 1..8
+  uint32 tile_x_min = 3;  // aligned, inclusive
+  uint32 tile_y_min = 4;
+  uint32 tile_x_max = 5;  // aligned, inclusive
+  uint32 tile_y_max = 6;
+  uint32 kinds = 7;       // bit mask as in Params; 0 = all kinds
+}
+
+message Resync {
+  uint32 grid_x = 1;
+  uint32 grid_y = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Relay to subscriber. One RelayToSubscriber per WebSocket message.
+// ---------------------------------------------------------------------------
+
+message RelayToSubscriber {
+  SubscriberWelcome welcome = 1;     // only in the first message, which carries nothing else
+  repeated RegionGone gone = 2;      // applied before regions
+  repeated RegionUpdate regions = 3;
+}
+
+message SubscriberWelcome {
+  uint32 minor_version = 1;
+  uint64 features = 2;
+  uint32 max_tiles = 3;   // largest accepted subscription, in tiles
+}
+
+message RegionUpdate {
+  uint32 grid_x = 1;
+  uint32 grid_y = 2;
+  uint32 session = 3;     // >= 1; changes when the region's producer session changes
+  uint32 status = 4;      // 0 live, 1 stale (producer disconnected, within grace)
+  uint32 level = 5;       // quality level 0..6, MUST equal the level derived from params
+  Params params = 6;      // required
+  repeated Frame frames = 7;
+}
+
+message RegionGone {
+  uint32 grid_x = 1;
+  uint32 grid_y = 2;
+  uint32 reason = 3;      // 0 left the subscription, 1 producer gone
+}

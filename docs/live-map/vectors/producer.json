@@ -1,0 +1,2305 @@
+{
+ "emission": {
+  "cases": [
+   {
+    "expect": [
+     {
+      "op": "added",
+      "state": "red",
+      "t_ms": 0
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 200
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 400
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 600
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 800
+     },
+     {
+      "op": "updated",
+      "state": "blue",
+      "t_ms": 1000
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 1200
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 1400
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 1600
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 1800
+     },
+     {
+      "op": "updated",
+      "state": "red",
+      "t_ms": 2000
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2200
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2400
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2600
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2800
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 3000
+     }
+    ],
+    "id": "appearance-flicker",
+    "input": [
+     [0, true, "red"],
+     [200, true, "blue"],
+     [400, true, "red"],
+     [600, true, "blue"],
+     [800, true, "red"],
+     [1000, true, "blue"],
+     [1200, true, "red"],
+     [1400, true, "blue"],
+     [1600, true, "red"],
+     [1800, true, "blue"],
+     [2000, true, "red"],
+     [2200, true, "red"],
+     [2400, true, "red"],
+     [2600, true, "red"],
+     [2800, true, "red"],
+     [3000, true, "red"]
+    ]
+   },
+   {
+    "expect": [
+     {
+      "op": "added",
+      "state": "red",
+      "t_ms": 0
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 200
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 400
+     },
+     {
+      "op": "hidden",
+      "state": null,
+      "t_ms": 600
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 800
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 1000
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 1200
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 1400
+     },
+     {
+      "op": "added",
+      "state": "red",
+      "t_ms": 1600
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 1800
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2000
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2200
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2400
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2600
+     },
+     {
+      "op": null,
+      "state": null,
+      "t_ms": 2800
+     }
+    ],
+    "id": "visibility-flicker",
+    "input": [
+     [0, true, "red"],
+     [200, true, "red"],
+     [400, true, "red"],
+     [600, false, "red"],
+     [800, true, "red"],
+     [1000, false, "red"],
+     [1200, true, "red"],
+     [1400, true, "red"],
+     [1600, true, "red"],
+     [1800, true, "red"],
+     [2000, true, "red"],
+     [2200, true, "red"],
+     [2400, true, "red"],
+     [2600, true, "red"],
+     [2800, true, "red"]
+    ]
+   }
+  ],
+  "description": "Per-entity state rate limit with state_min_interval_ms 1000 and frames every 200 ms (producer.md, State changes). Each input row is the sampled truth at that frame (shown, appearance); each output row is the state op the producer sends in that frame. Re-added entities get a new index (not modelled here)."
+ },
+ "entities": {
+  "cases": [
+   {
+    "entity": {
+     "type": "avatar"
+    },
+    "expect": {
+     "color": 0,
+     "kind": 1,
+     "size_class": 0
+    },
+    "id": "avatar"
+   },
+   {
+    "entity": {
+     "extent_m": 1.5,
+     "physical": true,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 0, 0],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1
+      }
+     ],
+     "type": "object"
+    },
+    "expect": {
+     "color": 33521792,
+     "kind": 2,
+     "position_link": 1,
+     "size_class": 2
+    },
+    "id": "physical-ball"
+   },
+   {
+    "entity": {
+     "extent_m": 1.5,
+     "physical": true,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "e97cf410-8e61-7005-ec06-629eba4cd1fb"
+        }
+       ],
+       "link": 1
+      }
+     ],
+     "type": "object"
+    },
+    "expect": null,
+    "id": "physical-all-invisible"
+   },
+   {
+    "entity": {
+     "extent_m": 6,
+     "physical": true,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1
+      },
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 0, 0],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 255,
+         "color": [255, 0, 0],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 2
+      }
+     ],
+     "type": "object",
+     "vehicle": true
+    },
+    "expect": {
+     "color": 33510741,
+     "kind": 3,
+     "position_link": 1,
+     "size_class": 4
+    },
+    "id": "vehicle-two-prims"
+   },
+   {
+    "entity": {
+     "extent_m": 1,
+     "note": "a mesh whose decoded high LOD has faces 0-6 only; face 7 has an opaque texture entry but no geometry, so it is not listed",
+     "physical": true,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 0,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1
+      }
+     ],
+     "type": "object"
+    },
+    "expect": null,
+    "id": "nonexistent-face-does-not-count"
+   },
+   {
+    "entity": {
+     "extent_m": 1,
+     "physical": true,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1,
+       "te_valid": false
+      }
+     ],
+     "type": "object"
+    },
+    "expect": null,
+    "id": "malformed-texture-entry"
+   },
+   {
+    "entity": {
+     "extent_m": 1,
+     "physical": true,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "geometry_known": false,
+       "link": 1
+      }
+     ],
+     "type": "object"
+    },
+    "expect": null,
+    "id": "mesh-geometry-unknown"
+   },
+   {
+    "entity": {
+     "extent_m": 0.5,
+     "physical": false,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "e97cf410-8e61-7005-ec06-629eba4cd1fb"
+        }
+       ],
+       "link": 1
+      },
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "e97cf410-8e61-7005-ec06-629eba4cd1fb"
+        }
+       ],
+       "link": 3,
+       "particles": {
+        "burst_part_count": 5,
+        "burst_rate_q": 26,
+        "end_rgba": [255, 255, 255, 0],
+        "end_scale": [32, 32],
+        "flags": 0,
+        "part_max_age_q": 512,
+        "start_rgba": [128, 192, 255, 200],
+        "start_scale": [16, 16],
+        "texture": "00000000-0000-0000-0000-000000000000"
+       }
+      }
+     ],
+     "type": "object"
+    },
+    "expect": {
+     "color": 0,
+     "kind": 4,
+     "particles": {
+      "alpha": 200,
+      "color": 25215231,
+      "count": 98,
+      "size_cm": 50
+     },
+     "position_link": 3,
+     "size_class": 1
+    },
+    "id": "invisible-emitter"
+   },
+   {
+    "entity": {
+     "extent_m": 0.5,
+     "physical": false,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1,
+       "particles": {
+        "burst_part_count": 5,
+        "burst_rate_q": 26,
+        "end_rgba": [255, 255, 255, 0],
+        "end_scale": [32, 32],
+        "flags": 0,
+        "part_max_age_q": 512,
+        "start_rgba": [1, 1, 1, 0],
+        "start_scale": [16, 16],
+        "texture": "00000000-0000-0000-0000-000000000000"
+       }
+      }
+     ],
+     "type": "object"
+    },
+    "expect": null,
+    "id": "emitter-invisible-particles"
+   },
+   {
+    "entity": {
+     "extent_m": 4,
+     "physical": false,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 0, 0],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1
+      }
+     ],
+     "type": "object"
+    },
+    "expect": null,
+    "id": "stationary-object"
+   },
+   {
+    "entity": {
+     "attachment": true,
+     "extent_m": 0.2,
+     "physical": false,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1,
+       "particles": {
+        "burst_part_count": 5,
+        "burst_rate_q": 26,
+        "end_rgba": [255, 255, 255, 0],
+        "end_scale": [32, 32],
+        "flags": 0,
+        "part_max_age_q": 512,
+        "start_rgba": [128, 192, 255, 200],
+        "start_scale": [16, 16],
+        "texture": "00000000-0000-0000-0000-000000000000"
+       }
+      }
+     ],
+     "type": "object"
+    },
+    "expect": null,
+    "id": "attachment"
+   },
+   {
+    "entity": {
+     "extent_m": 33,
+     "physical": true,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 255,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1
+      },
+      {
+       "faces": [],
+       "link": 2,
+       "particles": {
+        "burst_part_count": 5,
+        "burst_rate_q": 26,
+        "end_rgba": [255, 255, 255, 0],
+        "end_scale": [32, 32],
+        "flags": 0,
+        "part_max_age_q": 512,
+        "start_rgba": [128, 192, 255, 200],
+        "start_scale": [16, 16],
+        "texture": "00000000-0000-0000-0000-000000000000"
+       }
+      },
+      {
+       "faces": [],
+       "link": 4,
+       "particles": {
+        "burst_part_count": 15,
+        "burst_rate_q": 26,
+        "end_rgba": [255, 255, 255, 0],
+        "end_scale": [32, 32],
+        "flags": 0,
+        "part_max_age_q": 512,
+        "start_rgba": [255, 0, 0, 255],
+        "start_scale": [16, 16],
+        "texture": "00000000-0000-0000-0000-000000000000"
+       }
+      }
+     ],
+     "type": "object"
+    },
+    "expect": {
+     "color": 33554431,
+     "kind": 2,
+     "particles": {
+      "alpha": 255,
+      "color": 31404096,
+      "count": 393,
+      "size_cm": 50
+     },
+     "position_link": 1,
+     "size_class": 7
+    },
+    "id": "physical-with-particles"
+   }
+  ],
+  "description": "Linksets and avatars to their added state (producer.md, Entities). expect null: not a live entity. position_link: the link number whose world position the motion records carry (1 = root)."
+ },
+ "faces": {
+  "cases": [
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [255, 255, 255]
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "blank-white"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [255, 0, 0]
+    },
+    "face": {
+     "alpha": 128,
+     "color": [255, 0, 0],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "blank-tinted-half"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "no-texture",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    },
+    "id": "zero-texture"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "invisible-texture",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texture": "e97cf410-8e61-7005-ec06-629eba4cd1fb"
+    },
+    "id": "invisiprim-1"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "invisible-texture",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texture": "38b86f85-2575-52a9-a531-23108d8da837"
+    },
+    "id": "invisiprim-2"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "invisible-texture",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texture": "3a367d1c-bef1-6d43-7595-e88c1e3aadb3"
+    },
+    "id": "viewer-invisible"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "invisible-texture",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texture": "8dcd4a48-2d37-4909-9f78-f7a9eb4ef903"
+    },
+    "id": "halcyon-transparent"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "transparent-face",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 0,
+     "color": [255, 255, 255],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "face-alpha-0"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "transparent-face",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 1,
+     "color": [255, 255, 255],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "face-alpha-1"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [255, 255, 255]
+    },
+    "face": {
+     "alpha": 2,
+     "color": [255, 255, 255],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "face-alpha-2"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [200, 100, 50]
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": [
+      [200, 100, 50, 255]
+     ],
+     "texture": "b15ca21d-a787-4106-a0dc-f32d7ac6509a"
+    },
+    "id": "opaque-texture"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [10, 10, 10]
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": [
+      [10, 10, 10, 2]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000001"
+    },
+    "id": "product-boundary-pass"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "transparent-texture",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 254,
+     "color": [255, 255, 255],
+     "texels": [
+      [10, 10, 10, 2]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000002"
+    },
+    "id": "product-boundary-fail"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [90, 90, 90]
+    },
+    "face": {
+     "alpha": 85,
+     "color": [255, 255, 255],
+     "texels": [
+      [90, 90, 90, 6]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000003"
+    },
+    "id": "product-85-6"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "partially-visible",
+     "renderer_may_draw": true,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": [
+      [255, 255, 255, 255],
+      [0, 0, 0, 0]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000004"
+    },
+    "id": "cutout-texture"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "transparent-texture",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": [
+      [255, 0, 0, 0],
+      [0, 255, 0, 1]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000005"
+    },
+    "id": "transparent-texture"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [9, 0, 245]
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": [
+      [255, 0, 0, 10],
+      [0, 0, 255, 250]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000006"
+    },
+    "id": "alpha-weighted-colour"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "texture-uncertain",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": "unavailable",
+     "texture": "11111111-0000-4000-8000-000000000007"
+    },
+    "id": "texture-unavailable"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "texture-uncertain",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": "undecodable",
+     "texture": "11111111-0000-4000-8000-000000000008"
+    },
+    "id": "texture-undecodable"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [0, 255, 0]
+    },
+    "face": {
+     "alpha": 255,
+     "color": [0, 255, 0],
+     "mapping": 2,
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "planar-mapping"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "unsupported-mapping",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "mapping": 4,
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "spherical-mapping"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "unsupported-mapping",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "mapping": 6,
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "cylindrical-mapping"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "non-finite-mapping",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "finite": false,
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "non-finite-repeat"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "material-pbr",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "kind": "pbr"
+     },
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "pbr-material"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "material-missing",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "kind": "missing"
+     },
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "material-missing"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "material-malformed",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "kind": "malformed"
+     },
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "material-malformed"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "material-default-mode",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "cutoff": 0,
+      "kind": "legacy",
+      "mode": 4
+     },
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "material-default-mode"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "material-unknown-mode",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "cutoff": 0,
+      "kind": "legacy",
+      "mode": 5
+     },
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "material-unknown-mode"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "partially-visible",
+     "renderer_may_draw": true,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "cutoff": 0,
+      "kind": "legacy",
+      "mode": 0
+     },
+     "texels": [
+      [255, 255, 255, 255],
+      [0, 0, 0, 0]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000009"
+    },
+    "id": "material-none-mode-keeps-alpha"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [50, 50, 0]
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "cutoff": 128,
+      "kind": "legacy",
+      "mode": 2
+     },
+     "texels": [
+      [100, 0, 0, 128],
+      [0, 100, 0, 200]
+     ],
+     "texture": "11111111-0000-4000-8000-00000000000a"
+    },
+    "id": "mask-all-pass"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "partially-visible",
+     "renderer_may_draw": true,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "cutoff": 128,
+      "kind": "legacy",
+      "mode": 2
+     },
+     "texels": [
+      [100, 0, 0, 127],
+      [0, 100, 0, 200]
+     ],
+     "texture": "11111111-0000-4000-8000-00000000000b"
+    },
+    "id": "mask-some-pass"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "transparent-texture",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "cutoff": 0,
+      "kind": "legacy",
+      "mode": 2
+     },
+     "texels": [
+      [1, 1, 1, 0]
+     ],
+     "texture": "11111111-0000-4000-8000-00000000000c"
+    },
+    "id": "mask-cutoff-0-alpha-0"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [100, 0, 0]
+    },
+    "face": {
+     "alpha": 254,
+     "color": [255, 255, 255],
+     "material": {
+      "cutoff": 128,
+      "kind": "legacy",
+      "mode": 2
+     },
+     "texels": [
+      [100, 0, 0, 50]
+     ],
+     "texture": "11111111-0000-4000-8000-00000000000d"
+    },
+    "id": "mask-below-opaque-face-is-blend"
+   }
+  ],
+  "description": "Per-face live visibility (visibility.md, Faces). counts: the face makes its object visible and contributes its colour. renderer_may_draw: whether the tile renderer can draw any of this face (the cross-check property: counts implies renderer_may_draw)."
+ },
+ "generator": "eng/live-map/generate_vectors.py",
+ "levels": {
+  "cases": [
+   {
+    "level": 0,
+    "params": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1
+    }
+   },
+   {
+    "level": 1,
+    "params": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 5,
+     "kinds": 15,
+     "layout": 1
+    }
+   },
+   {
+    "level": 2,
+    "params": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 5,
+     "kinds": 15,
+     "layout": 2
+    }
+   },
+   {
+    "level": 3,
+    "params": {
+     "frame_interval_ms": 1000,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 2
+    }
+   },
+   {
+    "level": 4,
+    "params": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 7,
+     "layout": 1
+    }
+   },
+   {
+    "level": 4,
+    "params": {
+     "frame_interval_ms": 1000,
+     "frames_per_message": 1,
+     "kinds": 1,
+     "layout": 1
+    }
+   },
+   {
+    "level": 5,
+    "params": {
+     "aggregate_cell_m": 32,
+     "frame_interval_ms": 1000,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1
+    }
+   },
+   {
+    "level": 6,
+    "params": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1,
+     "paused": true
+    }
+   },
+   {
+    "level": 2,
+    "params": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 2
+    }
+   }
+  ],
+  "description": "Quality level derived from parameters (protocol.md, Quality ladder)."
+ },
+ "optouts": {
+  "cases": [
+   {
+    "entity": {
+     "type": "avatar"
+    },
+    "expect": {
+     "reason": null,
+     "suppressed": false
+    },
+    "id": "avatar-open",
+    "position_m": [10, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "avatar"
+    },
+    "expect": {
+     "reason": null,
+     "suppressed": false
+    },
+    "id": "avatar-last-cell-before-private",
+    "position_m": [63.99609375, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "avatar"
+    },
+    "expect": {
+     "reason": "parcel-avatars",
+     "suppressed": true
+    },
+    "id": "avatar-first-cell-of-private",
+    "position_m": [64, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "object"
+    },
+    "expect": {
+     "reason": null,
+     "suppressed": false
+    },
+    "id": "ball-in-private",
+    "position_m": [100, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "object"
+    },
+    "expect": {
+     "reason": "parcel-all",
+     "suppressed": true
+    },
+    "id": "ball-in-closed",
+    "position_m": [130, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "avatar"
+    },
+    "expect": {
+     "reason": "parcel-all",
+     "suppressed": true
+    },
+    "id": "avatar-in-closed",
+    "position_m": [130, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "seated": [
+      {}
+     ],
+     "type": "object"
+    },
+    "expect": {
+     "reason": "seated-parcel-avatars",
+     "suppressed": true
+    },
+    "id": "vehicle-carrying-avatar-in-private",
+    "position_m": [100, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "avatar",
+     "user_optout": true
+    },
+    "expect": {
+     "reason": "user",
+     "suppressed": true
+    },
+    "id": "opted-out-user-open-parcel",
+    "position_m": [10, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "seated": [
+      {
+       "user_optout": true
+      }
+     ],
+     "type": "object"
+    },
+    "expect": {
+     "reason": "seated-user",
+     "suppressed": true
+    },
+    "id": "vehicle-carrying-opted-out-user",
+    "position_m": [10, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "avatar"
+    },
+    "expect": {
+     "reason": "region-avatars",
+     "suppressed": true
+    },
+    "id": "region-avatars-optout",
+    "position_m": [200, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "avatars"
+    }
+   },
+   {
+    "entity": {
+     "type": "object"
+    },
+    "expect": {
+     "reason": null,
+     "suppressed": false
+    },
+    "id": "region-avatars-optout-ball",
+    "position_m": [200, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "avatars"
+    }
+   },
+   {
+    "entity": {
+     "type": "object"
+    },
+    "expect": {
+     "reason": "region-all",
+     "suppressed": true
+    },
+    "id": "region-all-optout-ball",
+    "position_m": [200, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 63, 63],
+       "id": "east",
+       "optout": "none"
+      }
+     ],
+     "region_optout": "all"
+    }
+   }
+  ],
+  "description": "Producer-side opt-outs (producer.md, Opt-outs). Parcels as inclusive 4 m cell rectangles [x0, y0, x1, y1]; cell = (floor(x / 4), floor(y / 4)). A suppressed entity is neither sent nor counted in aggregates."
+ },
+ "particles": {
+  "cases": [
+   {
+    "expect": {
+     "reason": "visible",
+     "summary": {
+      "alpha": 200,
+      "color": 25215231,
+      "count": 98,
+      "size_cm": 50
+     },
+     "visible": true
+    },
+    "id": "default-texture",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "visible",
+     "summary": {
+      "alpha": 90,
+      "color": 25215231,
+      "count": 98,
+      "size_cm": 50
+     },
+     "visible": true
+    },
+    "id": "interp-colour-uses-max-alpha",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [0, 0, 0, 90],
+     "end_scale": [32, 32],
+     "flags": 1,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 1],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "transparent-particles",
+     "summary": null,
+     "visible": false
+    },
+    "id": "start-alpha-1",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 1],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "visible",
+     "summary": {
+      "alpha": 200,
+      "color": 25215231,
+      "count": 98,
+      "size_cm": 400
+     },
+     "visible": true
+    },
+    "id": "interp-scale",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [128, 64],
+     "flags": 2,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [0, 0],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "zero-size",
+     "summary": null,
+     "visible": false
+    },
+    "id": "zero-scale",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [0, 0],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "no-particles",
+     "summary": null,
+     "visible": false
+    },
+    "id": "no-burst",
+    "particles": {
+     "burst_part_count": 0,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "no-particles",
+     "summary": null,
+     "visible": false
+    },
+    "id": "zero-age",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 0,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "visible",
+     "summary": {
+      "alpha": 200,
+      "color": 25215231,
+      "count": 65535,
+      "size_cm": 50
+     },
+     "visible": true
+    },
+    "id": "rate-floor",
+    "particles": {
+     "burst_part_count": 255,
+     "burst_rate_q": 0,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 7680,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "no-particles",
+     "summary": null,
+     "visible": false
+    },
+    "id": "short-life",
+    "particles": {
+     "burst_part_count": 1,
+     "burst_rate_q": 256,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 1,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "expired",
+     "summary": null,
+     "visible": false
+    },
+    "id": "expired",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "observed_age_ms": 5000,
+     "part_max_age_q": 512,
+     "src_max_age_q": 1280,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "visible",
+     "summary": {
+      "alpha": 200,
+      "color": 25215231,
+      "count": 98,
+      "size_cm": 50
+     },
+     "visible": true
+    },
+    "id": "not-yet-expired",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "observed_age_ms": 4999,
+     "part_max_age_q": 512,
+     "src_max_age_q": 1280,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "invisible-texture",
+     "summary": null,
+     "visible": false
+    },
+    "id": "invisible-texture",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "e97cf410-8e61-7005-ec06-629eba4cd1fb"
+    }
+   },
+   {
+    "expect": {
+     "reason": "transparent-texture",
+     "summary": null,
+     "visible": false
+    },
+    "id": "transparent-texture",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texels": [
+      [255, 255, 255, 1]
+     ],
+     "texture": "22222222-0000-4000-8000-000000000001"
+    }
+   },
+   {
+    "expect": {
+     "reason": "visible",
+     "summary": {
+      "alpha": 200,
+      "color": 25215231,
+      "count": 98,
+      "size_cm": 50
+     },
+     "visible": true
+    },
+    "id": "soft-texture",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texels": [
+      [255, 255, 255, 0],
+      [255, 255, 255, 40]
+     ],
+     "texture": "22222222-0000-4000-8000-000000000002"
+    }
+   },
+   {
+    "expect": {
+     "reason": "texture-uncertain",
+     "summary": null,
+     "visible": false
+    },
+    "id": "texture-unavailable",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texels": "unavailable",
+     "texture": "22222222-0000-4000-8000-000000000003"
+    }
+   },
+   {
+    "expect": {
+     "reason": "visible",
+     "summary": {
+      "alpha": 200,
+      "color": 25215231,
+      "count": 98,
+      "size_cm": 50
+     },
+     "visible": true
+    },
+    "id": "additive-blend",
+    "particles": {
+     "blend_dst": 0,
+     "blend_src": 7,
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "no-contribution-blend",
+     "summary": null,
+     "visible": false
+    },
+    "id": "zero-one-blend",
+    "particles": {
+     "blend_dst": 0,
+     "blend_src": 1,
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "unknown-blend",
+     "summary": null,
+     "visible": false
+    },
+    "id": "unsupported-blend",
+    "particles": {
+     "blend_src": 6,
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   }
+  ],
+  "description": "Particle system visibility and summary (visibility.md, Particles). Fixed-point inputs as stored: rates and ages in 1/256 s, scales in 1/32 m, colours as bytes."
+ },
+ "quantization": {
+  "cases": [
+   {
+    "expect": {
+     "decoded": [128.001953125, 64.001953125, 25.53125, 1.5, -0.25, 0.0],
+     "record_fields": [32768, 16384, 408, 6, -1, 0]
+    },
+    "id": "centre-layout1",
+    "layout": 1,
+    "position_m": ["128", "64", "25.5"],
+    "velocity_mps": ["1.5", "-0.25", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [128.5, 64.5, 24, 2.0, 0.0, 0.0],
+     "record_fields": [128, 64, 1, 2, 0]
+    },
+    "id": "centre-layout2",
+    "layout": 2,
+    "position_m": ["128", "64", "25.5"],
+    "velocity_mps": ["1.5", "-0.25", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [0.001953125, 0.001953125, 0.03125, 0.0, 0.0, 0.0],
+     "record_fields": [0, 0, 0, 0, 0, 0]
+    },
+    "id": "origin-layout1",
+    "layout": 1,
+    "position_m": ["0", "0", "0"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [0.5, 0.5, 8, 0.0, 0.0, 0.0],
+     "record_fields": [0, 0, 0, 0, 0]
+    },
+    "id": "origin-layout2",
+    "layout": 2,
+    "position_m": ["0", "0", "0"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [255.998046875, 255.998046875, 4095.96875, 31.75, -32.0, 0.0],
+     "record_fields": [65535, 65535, 65535, 127, -128, 0]
+    },
+    "id": "last-cell-layout1",
+    "layout": 1,
+    "position_m": ["255.99609375", "255.999", "4095.9375"],
+    "velocity_mps": ["31.75", "-32", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [255.5, 255.5, 4088, 32.0, -32.0, 0.0],
+     "record_fields": [255, 255, 255, 32, -32]
+    },
+    "id": "last-cell-layout2",
+    "layout": 2,
+    "position_m": ["255.99609375", "255.999", "4095.9375"],
+    "velocity_mps": ["31.75", "-32", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [10.001953125, 10.001953125, 4095.96875, 31.75, -32.0, 31.75],
+     "record_fields": [2560, 2560, 65535, 127, -128, 127]
+    },
+    "id": "clamp-high-z-and-velocity-layout1",
+    "layout": 1,
+    "position_m": ["10", "10", "5000"],
+    "velocity_mps": ["40", "-40", "100"]
+   },
+   {
+    "expect": {
+     "decoded": [10.5, 10.5, 4088, 40.0, -40.0, 0.0],
+     "record_fields": [10, 10, 255, 40, -40]
+    },
+    "id": "clamp-high-z-and-velocity-layout2",
+    "layout": 2,
+    "position_m": ["10", "10", "5000"],
+    "velocity_mps": ["40", "-40", "100"]
+   },
+   {
+    "expect": {
+     "decoded": [10.001953125, 10.001953125, 0.03125, 0.0, 0.0, 0.0],
+     "record_fields": [2560, 2560, 0, 0, 0, 0]
+    },
+    "id": "negative-z-layout1",
+    "layout": 1,
+    "position_m": ["10", "10", "-3"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [10.5, 10.5, 8, 0.0, 0.0, 0.0],
+     "record_fields": [10, 10, 0, 0, 0]
+    },
+    "id": "negative-z-layout2",
+    "layout": 2,
+    "position_m": ["10", "10", "-3"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [10.001953125, 10.001953125, 10.03125, 0.25, 0.0, -0.25],
+     "record_fields": [2560, 2560, 160, 1, 0, -1]
+    },
+    "id": "velocity-rounding-layout1",
+    "layout": 1,
+    "position_m": ["10", "10", "10"],
+    "velocity_mps": ["0.125", "-0.125", "-0.375"]
+   },
+   {
+    "expect": {
+     "decoded": [10.5, 10.5, 8, 0.0, 0.0, 0.0],
+     "record_fields": [10, 10, 0, 0, 0]
+    },
+    "id": "velocity-rounding-layout2",
+    "layout": 2,
+    "position_m": ["10", "10", "10"],
+    "velocity_mps": ["0.125", "-0.125", "-0.375"]
+   },
+   {
+    "expect": {
+     "decoded": [63.998046875, 64.001953125, 20.03125, 0.0, 0.0, 0.0],
+     "record_fields": [16383, 16384, 320, 0, 0, 0]
+    },
+    "id": "parcel-boundary-below-layout1",
+    "layout": 1,
+    "position_m": ["63.99609375", "64", "20"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [63.5, 64.5, 24, 0.0, 0.0, 0.0],
+     "record_fields": [63, 64, 1, 0, 0]
+    },
+    "id": "parcel-boundary-below-layout2",
+    "layout": 2,
+    "position_m": ["63.99609375", "64", "20"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": null,
+    "id": "x-is-256-layout1",
+    "layout": 1,
+    "position_m": ["256", "10", "10"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": null,
+    "id": "x-is-256-layout2",
+    "layout": 2,
+    "position_m": ["256", "10", "10"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": null,
+    "id": "x-negative-layout1",
+    "layout": 1,
+    "position_m": ["-0.001", "10", "10"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": null,
+    "id": "x-negative-layout2",
+    "layout": 2,
+    "position_m": ["-0.001", "10", "10"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": null,
+    "id": "x-not-a-number-layout1",
+    "layout": 1,
+    "position_m": ["NaN", "10", "10"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": null,
+    "id": "x-not-a-number-layout2",
+    "layout": 2,
+    "position_m": ["NaN", "10", "10"],
+    "velocity_mps": ["0", "0", "0"]
+   }
+  ],
+  "description": "Region-local float32 position and velocity to motion record fields. Inputs are decimal strings exactly representable as float32 (NaN is the float NaN). expect null means the entity is not reported in this region."
+ },
+ "spec_version": "1.0"
+}
