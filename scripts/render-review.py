@@ -60,7 +60,7 @@ figures = [
     ('quadrants-reference.png', 'Brief-01 independent quadrant reference'),
     ('zoom-partial-raw.png', 'Partial update with preserved distant magenta region'),
 ]
-for pattern in ('visibility-*.png', 'parametric-*.png', 'texture-detail-*.png', 'sculpt-*.png', 'mesh-*.png'):
+for pattern in ('visibility-*.png', 'parametric-*.png', 'texture-detail-*.png', 'sculpt-*.png', 'mesh-*.png', 'environment-*.png'):
     for path in sorted(folder.glob(pattern)):
         figures.append((path.name, path.stem.replace('-', ' ')))
 if args.before:

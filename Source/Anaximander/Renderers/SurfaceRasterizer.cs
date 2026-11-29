@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Anaximander.Eep;
 using DataReader;
 using LibreMetaverse;
 using SkiaSharp;
@@ -90,7 +91,13 @@ namespace Anaximander {
 				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color, uvA, uvC, uvB, sampler, mip));
 		}
 
-		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken) {
+		/// <summary>Composites the configured WaterOverlay over one fogged, submerged colour at pixel (x, y); alpha is kept.</summary>
+		internal delegate SKColor WaterOverlay(int x, int y, SKColor fogged);
+
+		// A null water frame keeps the configured-palette fog below, which fogs toward the painted (already overlaid) water; a custom
+		// frame (E1) fogs submerged fragments with its water settings and then, like the terrain, composites the overlay over them.
+		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentFrame water = null,
+				WaterOverlay overlay = null) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (_triangles.Count == 0) return;
 
@@ -118,7 +125,7 @@ namespace Anaximander {
 				Array.Clear(layerCounts);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: true, cancellationToken);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: false, cancellationToken);
-				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers);
+				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, water, overlay);
 			}
 		}
 
@@ -182,7 +189,7 @@ namespace Anaximander {
 		}
 
 		private void CompositeRow(SKBitmap bitmap, double waterHeight, int y, ReadOnlySpan<Fragment> baseDepth,
-				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers) {
+				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, EnvironmentFrame water, WaterOverlay overlay) {
 			for (int x = 0; x < _width; ++x) {
 				var opaque = baseDepth[x];
 				int count = counts[x];
@@ -195,17 +202,25 @@ namespace Anaximander {
 				}
 
 				var background = bitmap.GetPixel(x, y);
-				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight);
+				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, water, overlay, x, y);
 				int offset = x * MaxTranslucentLayers;
 				for (int i = 0; i < count; ++i)
-					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight), color);
+					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight, water, overlay, x, y), color);
 				bitmap.SetPixel(x, y, color);
 			}
 		}
 
-		private static SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight) {
+		private static SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight, EnvironmentFrame frame,
+				WaterOverlay overlay, int x, int y) {
 			var color = fragment.Color;
 			if (fragment.Depth >= waterHeight) return color;
+			if (frame != null) {
+				// The frame's fog does not tend to the painted background, so the overlay is composited over the fogged fragment as it
+				// is over the fogged bed. The overlay is affine in the colour underneath, so overlaying each fogged layer and then
+				// blending equals overlaying the blend.
+				var fogged = WaterFog.Shade(color, waterHeight - fragment.Depth, frame);
+				return overlay == null ? fogged : overlay(x, y, fogged);
+			}
 
 			// Top-down water path length and viewer default fog density, using the painted water as the fog color.
 			double transmission = Math.Pow(0.98, Math.Max(waterHeight - fragment.Depth, 0.1) * DefaultWaterFogDensity);

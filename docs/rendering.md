@@ -148,3 +148,33 @@ boundary behavior: a crossing object's owner can omit it while a neighboring
 region draws its translated portion. This known limitation is retained, not a
 claim that issues19/23 are fixed by replacing bounds geometry. See
 `AdjacentTerrainTests` and the execution record before changing this policy.
+
+## Region environments (opt-in)
+
+With `[Environment] Enabled = true`, each region's EEP environment is resolved to one
+still frame ([ADR 0033](adr/0033-region-environment-frame-and-water.md)). The day cycle
+is read inline from `region_environment.day_cycle` (NULL is Halcyon's shipped default)
+with the llSetEnvironment layer from `script_overrides`; no settings asset is fetched. A database
+without the table or the column (rdb upgrade 2 or 3 not run) renders the default environment, as
+Halcyon serves it, with one warning per region and process.
+A bounded LLSD notation parser (512 KiB, nesting 16, 152,000 values) validates it as the
+viewer and Halcyon do. Script overrides are layered on every keyframe first; then the
+ground sky track (1) is sampled at 256 positions and the position with the highest sun
+is used (0.5 if the sun never rises or never moves), blending keyframes as the viewer
+does (linear values, shortest-arc slerp for the sun and moon).
+
+Calibration: a region whose frame equals Halcyon's default (row absent, NULL cycle, or
+the same values) renders exactly as with the setting off; tests pin this against pixel
+hashes of the previous renderer. The embedded default is provisional (transcribed from
+Halcyon `d881bc44`, not verified against a live Halcyon).
+
+E1 water: in a region with any other frame, submerged terrain is drawn as its own terrain
+colour seen through the frame's water fog (Firestorm 26.5.0 straight-down form: linear
+light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, minimum
+0.1 m), then `WaterOverlay` is composited as before. Submerged prim fragments (opaque and
+translucent) use the same function and the same overlay composite, so a sunken prim does
+not punch a hole through the overlay. The ocean tile and default regions keep the configured
+palette; seams between regions are hard. Light, haze, shadows and parcel environments are later stages.
+
+Fixtures are synthesized ([brief04](../tests/fixtures/brief04/README.md)). Review images
+are written as `environment-water-*.png` when `ANAX_RENDER_REVIEW_DIR` is set.

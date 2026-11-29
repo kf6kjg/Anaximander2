@@ -185,3 +185,18 @@ The generated TOML is laid out for reading: a header of notes and comments, then
 line, nested tables (such as each upstream under `[Upstreams]`) indented two spaces per level and keys indented
 one level below their table. TOML ignores that whitespace, so the file loads exactly as the INI did;
 text containing a multi-line string is left as serialized because whitespace is part of such a value.
+
+## Region environments
+
+`[Environment] Enabled` (default `false`) opts in to environment-driven rendering
+(Brief 04). Off, no environment row is read and tiles are exactly as configured. On,
+each render reads the region's `region_environment` row from its region database and
+resolves one midday frame; a region on Halcyon's default environment, and the open
+ocean tile, still use the `MapTileInfo` colours, while a region with its own environment
+replaces the ocean and beach palette inside that region with its water settings. A
+region database without the table (Halcyon upgrade 2 not run) renders the default with
+one warning; unusable stored text falls back to the default with a warning and never
+fails a tile; a database read failure fails the tile like terrain and prim reads. Every
+render reads the current row, so an `Environment` notification, or any other update of
+that region, shows a changed environment. See [rendering](rendering.md#region-environments-opt-in)
+and [ADR 0033](adr/0033-region-environment-frame-and-water.md).

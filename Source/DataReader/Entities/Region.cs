@@ -73,6 +73,17 @@ namespace DataReader {
             }
             catch { ReadFailed?.Invoke(); throw; }
         }
+        /// <summary>
+        /// The region's EEP environment row (Brief 04). A database without the table answers <see cref="EnvironmentRow.NoTable"/>,
+        /// not a failure; any other read failure throws and revokes cleanup authority like terrain and prim reads, so a transient
+        /// outage cannot publish a tile drawn with the wrong environment.
+        /// </summary>
+        public async Task<EnvironmentRow> GetEnvironmentAsync(CancellationToken cancellationToken = default) {
+            try {
+                return await EnvironmentRow.LoadAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false);
+            }
+            catch { ReadFailed?.Invoke(); throw; }
+        }
         public bool HasKnownCoordinates() => Location.HasValue;
         public bool IsListedAsOnline() => Name != null;
         public bool IsCurrentlyAccessable() => IsCurrentlyAccessibleAsync().GetAwaiter().GetResult();

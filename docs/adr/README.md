@@ -57,6 +57,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0030 | [Meshes, materials and processed geometry](0030-meshes-materials-and-processed-geometry.md) | Accepted | Brief 01 step 5; high-LOD meshes with exact simplification, source-texel alpha masks, durable sculpt/mesh/mask groups (processor version 4); refines 0025 and 0027; see execution record |
 | 0031 | [Removed settings fail loading, convert with a note](0031-removed-settings-fail-loading-but-convert.md) | Accepted | Refines 0013 and 0026; removed keys name their replacement, and the INI converter drops them with a note; see configuration docs |
 | 0032 | [Environment change notification](0032-environment-change-notification.md) | Accepted | Brief 04 stage N; adds the Environment category and EnvironmentUpdate rule; scoped amendment of 0006 |
+| 0033 | [Region environment frame and water](0033-region-environment-frame-and-water.md) | Accepted | Brief 04 stages R and E1; opt-in midday frame, bounded LLSD parser, script overrides, default calibration, Firestorm water fog; refines 0024 water when enabled; not verified against a live Halcyon |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

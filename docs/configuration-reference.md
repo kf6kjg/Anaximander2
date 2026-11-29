@@ -62,3 +62,6 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Upstreams.NAME | UseInternalURL | bool | `true` |
 | Upstreams.NAME | DefaultRegion | string | `""` |
 | Upstreams.NAME | ContainerPrefix | string | `""` |
+
+`Environment.Enabled` opts in to region environments (EEP); see
+[region environments](configuration-and-lifecycle.md#region-environments).

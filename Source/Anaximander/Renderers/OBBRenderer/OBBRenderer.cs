@@ -34,6 +34,8 @@ using DataReader;
 using Anaximander.Configuration;
 using LibreMetaverse;
 using Anaximander.Geometry;
+using Anaximander.Eep;
+using System.Collections.Concurrent;
 
 namespace Anaximander {
 	public class OBBRenderer : IRegionRenderer {
@@ -42,6 +44,20 @@ namespace Anaximander {
 		private readonly Color _waterColor;
 		private readonly Color _beachColor;
 		private readonly Color[,] _waterOverlay;
+
+		// [Environment] Enabled (Brief 04, ADR 0033). Off: no environment row is read and every pixel is as before.
+		private readonly bool _environmentEnabled;
+		/// <summary>Test seam: where the region's environment row comes from. Production reads the region database on every render,
+		/// so an Environment notification (or any re-render) always sees the current row; nothing is cached between renders.</summary>
+		internal Func<Region, CancellationToken, Task<EnvironmentRow>> EnvironmentSource { get; set; } = (region, ct) => region.GetEnvironmentAsync(ct);
+		// Warnings are not repeated on every render of a region. Both maps hold at most one small entry per region (the last thing
+		// warned about), so they stay bounded by the number of regions: a database that lacks the table or the script_overrides column
+		// warns once per region and process, and unusable stored text warns once per region and distinct content (source hash).
+		private readonly ConcurrentDictionary<Guid, EnvironmentRowStatus> _schemaWarned = new();
+		private readonly ConcurrentDictionary<Guid, string> _textWarned = new();
+		/// <summary>Test seam: receives the environment warnings that would be logged.</summary>
+		internal Action<string> EnvironmentWarning { get; set; }
+		private void WarnEnvironment(string message) { if (EnvironmentWarning != null) EnvironmentWarning(message); else LOG.Warn(message); }
 
 		private static readonly Guid BlankTextureId = new(Texture.BLANK_TEXTURE_ID);
 		private static readonly HashSet<Guid> InvisibleTextureIds = new() {
@@ -72,6 +88,7 @@ namespace Anaximander {
 			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct),
 				(id, detail, ct) => _textures.GetMeshAsync(id, detail, ct), scope: () => _textures.CurrentScope);
 			var tileInfo = config.MapTileInfo;
+			_environmentEnabled = config.Environment.Enabled;
 
 			_waterColor = Color.FromArgb(
 				tileInfo.OceanColorRed,
@@ -112,18 +129,81 @@ namespace Anaximander {
 			cancellationToken.ThrowIfCancellationRequested();
 			var prims = await region.GetPrimsAsync(cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Prim read failed for {region.Id}.");
 			cancellationToken.ThrowIfCancellationRequested();
-			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken).ConfigureAwait(false);
+			var environment = await ResolveEnvironmentAsync(region, cancellationToken).ConfigureAwait(false);
+			cancellationToken.ThrowIfCancellationRequested();
+			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken, environment).ConfigureAwait(false);
 		}
 
-		// The same production render path is used by synthetic pixel/geometry fixtures without DB I/O.
+		/// <summary>
+		/// The region's resolved frame, or null when environments are disabled (then no row is even read). Unusable stored text
+		/// resolves to the default frame with a warning; a database read failure propagates like the terrain and prim reads.
+		/// </summary>
+		internal async Task<EnvironmentFrame> ResolveEnvironmentAsync(Region region, CancellationToken cancellationToken) {
+			if (!_environmentEnabled) return null;
+			var row = await EnvironmentSource(region, cancellationToken).ConfigureAwait(false) ?? EnvironmentRow.NoRow;
+			cancellationToken.ThrowIfCancellationRequested();
+			if (row.Status is EnvironmentRowStatus.NoTable or EnvironmentRowStatus.NoOverridesColumn) {
+				// Halcyon d881bc44 reads these tables and columns unconditionally, so on such a database it answers with its default
+				// day too: nothing a visitor sees is described by a partial row here.
+				if (!_schemaWarned.TryGetValue(region.Id, out var warned) || warned != row.Status) {
+					_schemaWarned[region.Id] = row.Status;
+					WarnEnvironment(row.Status == EnvironmentRowStatus.NoTable
+						? $"Region {region.Id}: its database has no region_environment table (Halcyon region database upgrade 2 not run); rendering the default environment."
+						: $"Region {region.Id}: its region_environment table has no script_overrides column (Halcyon region database upgrade 3 not run); rendering the default environment.");
+				}
+				return EnvironmentFrame.Default;
+			}
+			if (row.Status != EnvironmentRowStatus.Present) return EnvironmentFrame.Default;
+			var inputs = new EnvironmentInputs(row.DayCycle, row.ScriptOverrides, row.DayCycleOversizeBytes, row.ScriptOverridesOversizeBytes);
+			var warnings = new List<string>();
+			var frame = EnvironmentResolver.Resolve(inputs, warnings.Add, cancellationToken);
+			if (warnings.Count > 0) {
+				// The frame carries the hash of exactly the text that produced these warnings.
+				string source = Convert.ToHexString(frame.SourceHash.AsSpan());
+				if (!_textWarned.TryGetValue(region.Id, out var last) || last != source) {
+					_textWarned[region.Id] = source;
+					foreach (string message in warnings) WarnEnvironment($"Region {region.Id}: {message}");
+				}
+			}
+			return frame;
+		}
+
+		// The same production render path is used by synthetic pixel/geometry fixtures without DB I/O. A null or default
+		// environment frame takes exactly the configured MapTileInfo path; a non-default frame replaces the water colors.
 		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
-				DirectBitmap bitmap, CancellationToken cancellationToken = default) {
-			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken).ConfigureAwait(false);
-			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken).ConfigureAwait(false);
+				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null) {
+			var water = environment is { IsDefault: false } ? environment : null;
+			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, water).ConfigureAwait(false);
+			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, water).ConfigureAwait(false);
 			return bitmap;
 		}
 
-		private async Task TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken) {
+		// HSV terrain palette for one pixel: shared by land and, with a custom environment, the bed under the water.
+		// HSV.InterpolateHSV may move its receiver's hue by 360 degrees, and the land path has always let that persist in the
+		// render's four palette locals, so they are passed by reference; the water path passes copies (see the caller).
+		private static HSV TerrainHsv(double hmod, double low, double high, ref HSV hsv1, ref HSV hsv2, ref HSV hsv3, ref HSV hsv4) {
+			if (hmod <= low) return hsv1; // too low
+			if (hmod >= high) return hsv4; // too high
+			// HSV-interpolate along the colors
+			// first, rescale h to 0.0 - 1.0
+			hmod = (hmod - low) / (high - low);
+			// now we have to split: 0.00 => color1, 0.33 => color2, 0.67 => color3, 1.00 => color4
+			if (hmod < 1d / 3d) return hsv1.InterpolateHSV(ref hsv2, (float)(hmod * 3d));
+			if (hmod < 2d / 3d) return hsv2.InterpolateHSV(ref hsv3, (float)((hmod * 3d) - 1d));
+			return hsv3.InterpolateHSV(ref hsv4, (float)((hmod * 3d) - 2d));
+		}
+
+		private Color OverlayWater(Color baseColor, int x, int y) {
+			if (_waterOverlay == null) return baseColor;
+			var overlayColor = _waterOverlay[x, y];
+			var resultR = overlayColor.R + (baseColor.R * (255 - overlayColor.A) / 255);
+			var resultG = overlayColor.G + (baseColor.G * (255 - overlayColor.A) / 255);
+			var resultB = overlayColor.B + (baseColor.B * (255 - overlayColor.A) / 255);
+			return Color.FromArgb(resultR, resultG, resultB);
+		}
+
+		private async Task TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
+				EnvironmentFrame water) {
 			var ids = new[] { terrain.TerrainTexture1, terrain.TerrainTexture2, terrain.TerrainTexture3, terrain.TerrainTexture4 };
 			var defaults = new[] { Texture.TERRAIN_TEXTURE_1_COLOR, Texture.TERRAIN_TEXTURE_2_COLOR, Texture.TERRAIN_TEXTURE_3_COLOR, Texture.TERRAIN_TEXTURE_4_COLOR };
 			var textures = new Texture[4];
@@ -196,54 +276,26 @@ namespace Anaximander {
 
 					Color result;
 					if (heightvalue > terrain.WaterHeight) {
-						HSV hsv;
 						// Above water
-						if (hmod <= low) {
-							hsv = hsv1; // too low
-						}
-						else if (hmod >= high) {
-							hsv = hsv4; // too high
-						}
-						else {
-							// HSV-interpolate along the colors
-							// first, rescale h to 0.0 - 1.0
-							hmod = (hmod - low) / (high - low);
-							// now we have to split: 0.00 => color1, 0.33 => color2, 0.67 => color3, 1.00 => color4
-							if (hmod < 1d / 3d) {
-								hsv = hsv1.InterpolateHSV(ref hsv2, (float)(hmod * 3d));
-							}
-							else if (hmod < 2d / 3d) {
-								hsv = hsv2.InterpolateHSV(ref hsv3, (float)((hmod * 3d) - 1d));
-							}
-							else {
-								hsv = hsv3.InterpolateHSV(ref hsv4, (float)((hmod * 3d) - 2d));
-							}
-						}
-
-						result = hsv.ToColor();
+						result = TerrainHsv(hmod, low, high, ref hsv1, ref hsv2, ref hsv3, ref hsv4).ToColor();
+					}
+					else if (water != null) {
+						// Under water, custom environment (E1): the bed's own terrain color seen through the frame's water fog
+						// replaces the configured ocean/beach palette. Palette copies keep the land pixels' hue state untouched.
+						HSV bed1 = hsv1, bed2 = hsv2, bed3 = hsv3, bed4 = hsv4;
+						var bed = TerrainHsv(hmod, low, high, ref bed1, ref bed2, ref bed3, ref bed4).ToColor();
+						var fogged = WaterFog.Shade(bed.ToSkia(), terrain.WaterHeight - heightvalue, water);
+						result = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
 					}
 					else {
 						// Under water.
 						var deepwater = new HSV(_waterColor);
 						var beachwater = new HSV(_beachColor);
 
-						var water = deepwater.InterpolateHSV(ref beachwater, (float)MathUtilities.SCurve(heightvalue / terrain.WaterHeight));
+						var waterColor = deepwater.InterpolateHSV(ref beachwater, (float)MathUtilities.SCurve(heightvalue / terrain.WaterHeight));
 
-						if (_waterOverlay == null) {
-							result = water.ToColor();
-						}
-						else {
-							// Overlay the water image
-							var baseColor = water.ToColor();
-
-							var overlayColor = _waterOverlay[x, y];
-
-							var resultR = overlayColor.R + (baseColor.R * (255 - overlayColor.A) / 255);
-							var resultG = overlayColor.G + (baseColor.G * (255 - overlayColor.A) / 255);
-							var resultB = overlayColor.B + (baseColor.B * (255 - overlayColor.A) / 255);
-
-							result = Color.FromArgb(resultR, resultG, resultB);
-						}
+						// Overlay the water image, if any
+						result = OverlayWater(waterColor.ToColor(), x, y);
 					}
 
 					// Shade the terrain for shadows
@@ -276,7 +328,8 @@ namespace Anaximander {
 
 		}
 
-		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken) {
+		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
+				EnvironmentFrame water) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
 			long assetTriangles = 0; int shareOmitted = 0;
 			// Render-local only: (asset, detail) pairs already judged unusable in THIS render. Never persisted, never carried to the
@@ -391,7 +444,10 @@ namespace Anaximander {
 			LastAssetShare = (assetTriangles, shareOmitted);
 			if (shareOmitted > 0)
 				LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) were omitted because the asset-derived triangles of this render reached their share of {AssetTriangleShare} triangles.");
-			rasterizer.Draw(terrain, mapbmp, cancellationToken);
+			rasterizer.Draw(terrain, mapbmp, cancellationToken, water, water == null || _waterOverlay == null ? null : (x, y, fogged) => {
+				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
+				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
+			});
 			cancellationToken.ThrowIfCancellationRequested();
 		}
 

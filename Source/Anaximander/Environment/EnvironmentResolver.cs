@@ -1,0 +1,58 @@
+using System;
+using System.Threading;
+
+namespace Anaximander.Eep;
+
+/// <summary>
+/// Resolves a region's environment row to one frame (ADR 0033). Untrusted text never fails a tile: an unusable day cycle is
+/// replaced by Halcyon's shipped default (as Halcyon itself reads a stored cycle that fails its check as NULL), an unusable
+/// override layer is ignored, each with a warning. Only cancellation propagates.
+/// </summary>
+internal static class EnvironmentResolver {
+    internal static EnvironmentFrame Resolve(EnvironmentInputs inputs, Action<string> warn, CancellationToken cancellationToken = default) {
+        cancellationToken.ThrowIfCancellationRequested();
+        inputs ??= EnvironmentInputs.None;
+        if (inputs.IsEmpty) return EnvironmentFrame.Default;
+        byte[] hash = inputs.Hash();
+
+        var cycle = HalcyonDefaultEnvironment.DayCycle;
+        if (inputs.DayCycleOversizeBytes is long cycleBytes)
+            warn($"The stored day cycle is {cycleBytes} bytes, over the {LlsdLimits.Settings.MaxBytes}-byte limit; using the default day cycle.");
+        else if (inputs.DayCycle != null) cycle = TryRead(inputs.DayCycle, "day cycle", warn, cancellationToken,
+            root => DayCycle.FromLlsd(root, cancellationToken)) ?? cycle;
+
+        var overrides = ScriptOverrides.None;
+        if (inputs.ScriptOverridesOversizeBytes is long overrideBytes)
+            warn($"The stored script overrides are {overrideBytes} bytes, over the {LlsdLimits.Settings.MaxBytes}-byte limit; ignoring them.");
+        else if (inputs.ScriptOverrides != null) overrides = TryRead(inputs.ScriptOverrides, "script overrides", warn, cancellationToken,
+            ScriptOverrides.FromLlsd) ?? overrides;
+
+        cancellationToken.ThrowIfCancellationRequested();
+        EnvironmentFrame frame;
+        try {
+            // Overrides are layered on every keyframe before the midday search, which therefore reads an overridden sun.
+            frame = EnvironmentFrame.FromCycle(overrides.ApplyTo(cycle), hash, overridesApplied: !overrides.IsEmpty);
+        } catch (EnvironmentFormatException error) {
+            // Only an override that produces an unusable frame reaches here; the cycle alone was validated.
+            warn($"Ignoring script overrides that cannot be applied: {error.Message}");
+            frame = EnvironmentFrame.FromCycle(cycle, hash, overridesApplied: false);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return frame.With(isDefault: frame.HasSameValues(EnvironmentFrame.Default));
+    }
+
+    private static T TryRead<T>(string text, string what, Action<string> warn, CancellationToken cancellationToken, Func<LlsdValue, T> read)
+            where T : class {
+        try {
+            return read(LlsdNotation.Parse(text, LlsdLimits.Settings, cancellationToken));
+        } catch (LlsdFormatException error) {
+            warn($"Unreadable stored {what}: {error.Message} Using {(what == "day cycle" ? "the default day cycle" : "none")}.");
+        } catch (EnvironmentFormatException error) {
+            warn($"Invalid stored {what}: {error.Message} Using {(what == "day cycle" ? "the default day cycle" : "none")}.");
+        } catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException) {
+            // Defensive: a reader defect must cost the environment, never the tile.
+            warn($"Unexpected {error.GetType().Name} reading the stored {what}; using {(what == "day cycle" ? "the default day cycle" : "none")}.");
+        }
+        return null;
+    }
+}
