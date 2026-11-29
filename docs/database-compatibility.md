@@ -100,8 +100,10 @@ With `[Environment] Enabled`, and only when the region allows parcel overrides (
 default; a missing table or `script_overrides` column also shows none), a read-only, parameterised read (ADR 0036) takes the region's `parcel_environment`
 rows that have a non-NULL `day_cycle` (`parcel_id` = `land.UUID`; a NULL cycle means no environment of its own) and their `land` rows
 (`RegionUUID` = the region, `Bitmap` longblob). Phase one reads sizes only (`OCTET_LENGTH`), at most 128 rows in `parcel_id` order; phase two reads the text of the
-chosen parcels, each column at most 512 KiB (larger is measured, not transferred) and 4 MiB over all parcels (the first parcel past it, in id order, and
-the rest are skipped); phase three reads each parcel's `Bitmap` only when it is exactly 512 bytes (NULL is the whole region; other lengths are reported and
+chosen parcels, each column bounded in SQL by the length phase one measured for that parcel and column (an oversized one, over 512 KiB, by 0: measured, not
+transferred), so the transfer cannot exceed the 4 MiB phase one budgeted over all parcels (in phase one the first parcel past it, in id order, and the rest are
+skipped; a column that grew in between comes back NULL and only its parcel is left out; the received text is totalled again and the first parcel past the budget
+ends the list); phase three reads each parcel's `Bitmap` only when it is exactly 512 bytes (NULL is the whole region; other lengths are reported and
 the parcel is ignored). A missing `parcel_environment` table or `script_overrides` column is no parcel environments with one warning per region, as for the
 region row; a missing `land` table, any other error, cancellation or the deadline fails the read and revokes cleanup authority. Parcels, bitmaps and
 text are untrusted: nothing fails a tile or is echoed in a warning. The fixtures are `region-environment.sql` and `land.sql` (the base dump's statement),

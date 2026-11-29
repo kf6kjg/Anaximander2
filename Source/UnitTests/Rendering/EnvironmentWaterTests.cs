@@ -196,6 +196,59 @@ namespace UnitTests.Rendering {
 			Assert.That(overlaidPixels, Is.GreaterThan(20_000));
 		}
 
+		/// <summary>
+		/// L1 of review 02. The overlay is indexed like the starting commit's terrain pass indexes it (the default path is the reference): the
+		/// pixel at image (x, row) shows file pixel (x, 255 - row). Every custom-water path, terrain (E1), graded terrain (E2/E4) and a submerged
+		/// prim's fogged fragment, must show the same texel at the same pixel. The overlay's own colour is recovered exactly as
+		/// <c>with - without * 127 / 255</c> (alpha 128: result = premultiplied texel + base * (255 - 128) / 255, in integers).
+		/// </summary>
+		[Test]
+		public async Task TheOverlayHasTheSameOrientationOnDefaultTerrainCustomTerrainAndSubmergedPrims() {
+			var terrain = Fixtures.Terrain((_, _) => 5, water: 20);
+			var gradient = EnvironmentScene.WriteGradientOverlay(_folder.FullName);
+			var prims = new[] { EnvironmentScene.Box(128, 128, 10, new Color4(0f, 1f, 0f, 1f), size: 100) };   // x and rows 78..177, top 11 m: 9 m under.
+
+			static (int R, int G, int B) Recover(SKColor with, SKColor without) =>
+				(with.Red - without.Red * 127 / 255, with.Green - without.Green * 127 / 255, with.Blue - without.Blue * 127 / 255);
+			// The premultiplied texel of file pixel (x, 255 - row), as OBBRenderer builds it.
+			static (int R, int G, int B) Texel(int x, int row) => (x * 128 / 255, (255 - row) * 128 / 255, (255 - x) * 128 / 255);
+			static void AssertNear((int R, int G, int B) actual, (int R, int G, int B) expected, string what) {
+				Assert.That(Math.Abs(actual.R - expected.R) <= 2 && Math.Abs(actual.G - expected.G) <= 2 && Math.Abs(actual.B - expected.B) <= 2,
+					$"{what}: overlay {actual} but file pixel (x, 255 - row) gives {expected}");
+			}
+
+			// The default path: terrain pixels, and a prim fogged toward the painted pixel (so it inherits the terrain's overlay).
+			foreach (var scene in new[] { Array.Empty<Prim>(), prims }) {
+				using var overlaid = await RenderAsync(EnvironmentScene.Config(gradient), null, terrain, scene);
+				using var plain = await RenderAsync(EnvironmentScene.Config(), null, terrain, scene);
+				foreach (var (x, row) in new[] { (5, 5), (250, 5), (5, 250), (250, 250), (40, 200), (200, 40), (128, 20) })
+					AssertNear(Recover(overlaid.Bitmap.GetPixel(x, row), plain.Bitmap.GetPixel(x, row)), Texel(x, row), $"default terrain ({x},{row})");
+			}
+
+			// Custom water through every path: E1 (water only) and a lit frame (graded terrain, graded fragments, shadows).
+			foreach (var frame in new[] { Frame(null, "overrides-murky-water.llsd"), EnvironmentShadowTests.SunAt(40, 90) }) {
+				using var terrainOnly = await RenderAsync(EnvironmentScene.Config(gradient), frame, terrain, Array.Empty<Prim>());
+				using var terrainOnlyPlain = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>());
+				using var withPrim = await RenderAsync(EnvironmentScene.Config(gradient), frame, terrain, prims);
+				using var withPrimPlain = await RenderAsync(EnvironmentScene.Config(), frame, terrain, prims);
+				var seen = new HashSet<(int, int, int)>();
+				int onPrim = 0;
+				for (int row = 0; row < 256; row += 9)
+					for (int x = 0; x < 256; x += 11) {
+						var onTerrain = Recover(terrainOnly.Bitmap.GetPixel(x, row), terrainOnlyPlain.Bitmap.GetPixel(x, row));
+						var here = Recover(withPrim.Bitmap.GetPixel(x, row), withPrimPlain.Bitmap.GetPixel(x, row));
+						// Every pixel here is submerged, so each carries the one texel of its own position.
+						bool prim = x is >= 80 and < 176 && row is >= 80 and < 176;
+						if (prim) { ++onPrim; Assert.That(withPrim.Bitmap.GetPixel(x, row), Is.Not.EqualTo(terrainOnly.Bitmap.GetPixel(x, row)), $"the prim is drawn at ({x},{row})"); }
+						AssertNear(here, Texel(x, row), $"{(prim ? "submerged prim" : "terrain")} ({x},{row})");
+						if (prim) AssertNear(here, onTerrain, $"prim vs the terrain pixel at ({x},{row})");
+						seen.Add(here);
+					}
+				Assert.That(onPrim, Is.GreaterThan(30));
+				Assert.That(seen.Count, Is.GreaterThan(300), "the overlay under the prim and around it is not uniform");
+			}
+		}
+
 		[Test]
 		public async Task ReviewImageOfTheOverlayOverSubmergedPrims() {
 			var terrain = EnvironmentScene.Islands();

@@ -66,6 +66,19 @@ namespace UnitTests.Rendering {
 			return path;
 		}
 
+		/// <summary>A 256 x 256 water overlay whose texels all differ: file pixel (x, r) is (x, r, 255 - x) at alpha 128, so a texel says which file
+		/// column and row it came from (the render's overlay is the file resized to the pixel scale, which is the identity at 256).</summary>
+		internal static string WriteGradientOverlay(string folder) {
+			string path = Path.Combine(folder, "water-overlay-gradient.png");
+			using var bitmap = new SKBitmap(new SKImageInfo(256, 256, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+			for (int r = 0; r < 256; ++r)
+				for (int x = 0; x < 256; ++x) bitmap.SetPixel(x, r, new SKColor((byte)x, (byte)r, (byte)(255 - x), 128));
+			using var image = SKImage.FromBitmap(bitmap);
+			using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+			using (var output = File.Create(path)) data.SaveTo(output);
+			return path;
+		}
+
 		internal static string Hash(DirectBitmap bitmap) => Convert.ToHexString(SHA256.HashData(bitmap.Bitmap.Bytes));
 
 		/// <summary>The scene through the plain render path, as it is called at the starting commit.</summary>

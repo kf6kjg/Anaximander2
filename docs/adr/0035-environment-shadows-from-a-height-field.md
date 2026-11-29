@@ -67,8 +67,27 @@ per-pixel march of the definition, in 14 azimuths and three elevations, equal to
 *Measured* (Debug build, one thread, this machine, a rolling field with 400 structures; the sweep alone): 512 x 512 5 ms, 1024 x 1024 21-23 ms,
 2048 x 2048 85-100 ms, 4096 x 4096 (the configured maximum) 340-390 ms, the same at elevations 60, 12, 1 and 0.05 degrees. In the renderer
 (`EnvironmentShadowTests`): a 1024-pixel tile with 400 prims spends 155 ms in field and plane of a 7.4 s render (7.1 s with shadows off); at 512
-pixels 40 ms of 1.85 s. The extra memory is one `float[width * height]` per render (64 MiB at 4096), alive until the render finishes, beside the
-`SKColor[]` of unfogged terrain colours E2 already holds. These measure the synthetic scenes only and set no general limit.
+pixels 40 ms of 1.85 s. These measure the synthetic scenes only and set no general limit.
+
+**Memory per render (counted, 4096 x 4096 = 16 777 216 pixels, 4 bytes each = 64 MiB per array).** The big arrays of one non-default render are the
+caller's bitmap (BGRA, 64 MiB, there with or without environments), the unfogged terrain colours E2 keeps (`SKColor[]`, 64 MiB), and E4's shadow
+arrays. With **one** shadow direction the caster field is swept in place and *becomes* the plane: field + plane is one array, so the peak is
+64 + 64 + 64 = **192 MiB**. With **several** directions (frames of different parcels, at most 4) they are swept one at a time (`HeightShadow.CastInto`):
+the height field is only read, and each direction writes the planes of the pixels that frame owns into one shared planes array (a pixel only ever asks
+the plane of its own frame's direction, so the pictures are those of separate sweeps, byte for byte). The peak, during the sweeps, is bitmap + colours
++ field + one planes array = 64 x 4 = **256 MiB**, however many directions; the field is released after the last sweep, so the render then holds 192 MiB until
+it finishes. Before this change the planes were kept per direction (the field and up to three clones) for 64 + 64 + 4 x 64 = 384 MiB. The rasterizer's
+own per-row arrays (about 1.5 MiB at 4096) and its triangle list (at most 262 144 triangles, unchanged by Brief 04) are not part of these figures. The
+height field therefore costs, beyond a default render, at most 64 MiB (colours) + 64 MiB (planes) + 64 MiB (field, transient) per render, and the
+renderer is shared by parallel region renders, so the process total is that times the concurrent renders (docs/rendering.md).
+*Measured once* (a throwaway probe, Debug build, 4096 x 4096, flat terrain, 30 towers, peak resident set of the whole test process, which holds about
+110 MiB of runtime and test host beside the 64 MiB bitmap): 175 MiB before the render and a **323 MiB** peak with one direction, **390 MiB** with four
+(+67 MiB: the one extra planes array). Both renders took about 112 s in a Debug build (the sweeps are 0.34 to 0.39 s each of that). One machine, one scene; the counted
+figures above are the contract, this is a check that nothing else is of the same order.
+
+**Cancellation.** The sweep checks its token once per step (one column or row of the tile, so at most about 4096 pixels of work after a cancel at the
+largest scale) and throws `OperationCanceledException`; the renderer also checks between directions. A cancelled render returns nothing and persists nothing
+(the caller discards the bitmap), and a half-written plane is dropped with the render.
 
 **Reach and the horizon.** The reach is a constant, `HeightShadow.DefaultMaxReachMetres = 256` m along the ray (a region's width, since nothing beyond
 the tile is known), not a setting. It is applied to the age of each ray's running maximum, so once a ray's dominant source is out of reach it is

@@ -43,8 +43,11 @@ looks through the air to the water surface too. Each stage takes and returns 8-b
 per channel. `L` is the frame's light direction (sun if up, else moon if up, else straight down). The ambient is
 `ambient + (1 - ambient) * cloud_shadow * 0.5`; the direct light is `sunlight_color * exp(-light_atten / L.z)` with
 `light_atten = (blue_density + 0.25 * haze_density) * density_multiplier * max_y` per channel, zero when the body is at or below the
-horizon; with the sun down the moon's light is scaled by `moon_brightness` (0.001 while the moon is down). These are the viewer's CPU light
-values and haze shader terms; the viewer's HDR scalings (`pow(ambient, 0.9) * 0.57`, sun/ambient scale settings) are not modelled.
+horizon; with the sun down the moon's light is scaled by `moon_brightness` (0.001 while the moon is down). The direct term follows the viewer's
+**atmosphere shader** (`calcAtmosphericVars`: the sunlight attenuated by `exp(-light_atten / max(1e-6, L.z))`), not its CPU-side light values
+(`LLSettingsSky::calculateLightSettings`, which also multiplies the sunlight by a transmittance of the sky's `max_y`); the haze terms follow the shader too.
+Following the shader is a choice made on purpose, because it is what the viewer draws; the consequence is that dense air
+dims the sun here less than the viewer's CPU light values would. The viewer's HDR scalings (`pow(ambient, 0.9) * 0.57`, sun/ambient scale settings) are not modelled.
 The sun's atmospheric path therefore reads `blue_density`, `haze_density`, `density_multiplier` and `max_y`: a frame that changes only
 `haze_horizon`, `blue_horizon` or `distance_multiplier` leaves lighting exactly unchanged, while thickening the air also dims the sun,
 as in the viewer. A night is pitch black only if the sky says so; note that a nonzero `cloud_shadow` lifts a zero ambient in the viewer's

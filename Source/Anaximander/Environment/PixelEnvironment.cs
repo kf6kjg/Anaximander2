@@ -81,6 +81,13 @@ internal sealed class PixelEnvironment {
         return false;
     }
 
+    /// <summary>Whether the frame at image pixel (x, y) is lit with shadows from group <paramref name="group"/>'s direction: the pixels
+    /// <see cref="SetShadow"/> would give that group's sweep to.</summary>
+    internal bool OwnsShadow(int x, int y, int group) {
+        int i = IndexAt(x, y);
+        return Field.ShadowGroupOf(i) == group && _looks[i]?.Light.CastsShadows == true;
+    }
+
     /// <summary>Step 3: gives every frame of a group the sweep of its direction (null when the sweep is empty).</summary>
     internal void SetShadow(int group, HeightShadow shadow) {
         for (int i = 0; i < _shadows.Length; ++i)

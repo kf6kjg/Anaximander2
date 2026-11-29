@@ -370,6 +370,82 @@ public class HeightShadowTests {
         Assert.That(sums.Distinct().Count(), Is.EqualTo(1));
     }
 
+    // M1 (ADR 0035): several directions are swept one at a time into ONE plane array, the height field only read.
+    [Test]
+    public void DirectionsSweptIntoOnePlaneArrayGiveEachOwnedPixelItsOwnDirectionsPlaneAndLeaveTheFieldAlone() {
+        const int width = 120, height = 90;
+        var rng = new Random(11);
+        var field = new float[width * height];
+        for (int i = 0; i < field.Length; ++i) field[i] = (float)(rng.NextDouble() * 40);
+        var original = (float[])field.Clone();
+        var lights = new[] { Toward(15, 20), Toward(35, 140), Toward(9, 255), Toward(50, 330) };
+        // Three of the four directions own pixels in a pattern; the fourth casts nothing (a light at the horizon).
+        var group = new Func<int, int, int>((x, y) => (x / 7 + y / 5) % 3);
+        var planes = HeightShadow.NewPlanes(width, height);
+        Assert.That(planes, Has.All.EqualTo(HeightShadow.NoCaster), "unwritten pixels cast nothing");
+        var composite = HeightShadow.Wrap(planes, width, height);
+        for (int g = 0; g < 3; ++g) {
+            int owned = g;
+            Assert.That(HeightShadow.CastInto(field, planes, width, height, lights[g], (x, y) => group(x, y) == owned), Is.True);
+        }
+        Assert.That(HeightShadow.CastInto(field, planes, width, height, Toward(0, 0), (_, _) => true), Is.False, "no shadow: nothing written");
+        Assert.That(field, Is.EqualTo(original), "the field is only read");
+        for (int g = 0; g < 3; ++g) {
+            var alone = HeightShadow.Cast(field, width, height, lights[g]);
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                    if (group(x, y) == g) Assert.That(composite.PlaneAt(x, y), Is.EqualTo(alone.PlaneAt(x, y)), $"direction {g} pixel {x},{y}");
+        }
+    }
+
+    [Test]
+    public void SweepingADirectionIntoAnotherArrayAllocatesNoPerPixelMemory() {
+        const int size = 512;
+        var field = Flat(size, size, 5);
+        Block(field, size, 100, 100, 40, 40, 60);
+        var planes = HeightShadow.NewPlanes(size, size);
+        HeightShadow.CastInto(field, planes, size, size, Toward(20, 30), (_, _) => true); // Warm up (JIT).
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        HeightShadow.CastInto(field, planes, size, size, Toward(25, 200), (x, y) => (x + y) % 2 == 0);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        // The field is 1 MiB: a clone or a plane per sweep would show here. The sweep's own state is a few arrays of a line's length.
+        Assert.That(allocated, Is.LessThan(256 * 1024), $"{allocated} bytes allocated");
+    }
+
+    // L6: the sweep is cancellable inside a pass.
+    [Test]
+    public void ASweepStopsAtTheNextStepWhenCancelledAndThrows() {
+        const int size = 400;
+        var field = Flat(size, size, 5);
+        Block(field, size, 100, 100, 40, 40, 60);
+        using var cancelled = new System.Threading.CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => HeightShadow.Cast(field, size, size, Toward(20, 30), cancellationToken: cancelled.Token));
+        Assert.Throws<OperationCanceledException>(() => HeightShadow.CastInto(field, new float[size * size], size, size, Toward(20, 30), (_, _) => true, cancellationToken: cancelled.Token));
+
+        // Cancelled from inside the sweep, after a few steps: it stops within a step, not at the end of the pass.
+        using var source = new System.Threading.CancellationTokenSource();
+        long visited = 0;
+        var planes = new float[size * size];
+        Assert.Throws<OperationCanceledException>(() => HeightShadow.CastInto(field, planes, size, size, Toward(20, 30), (_, _) => {
+            if (++visited == 3 * size) source.Cancel();
+            return true;
+        }, cancellationToken: source.Token));
+        Assert.That(visited, Is.LessThanOrEqualTo(4L * size), "at most one more step ran after the cancellation");
+        // An uncancelled token changes nothing.
+        using var live = new System.Threading.CancellationTokenSource();
+        var a = HeightShadow.Cast(field, size, size, Toward(20, 30));
+        var b = HeightShadow.Cast(field, size, size, Toward(20, 30), cancellationToken: live.Token);
+        for (int y = 0; y < size; y += 7) for (int x = 0; x < size; x += 5) Assert.That(b.PlaneAt(x, y), Is.EqualTo(a.PlaneAt(x, y)));
+    }
+
+    // N5: a finite but huge vector must not overflow into a NaN plane.
+    [Test]
+    public void AHugeFiniteLightVectorIsTreatedAsNoLight() {
+        Assert.That(HeightShadow.TryGetLightGeometry(new Vec3(1e200, 1e200, 1e200), out _, out _, out _), Is.False);
+        Assert.That(HeightShadow.Cast(Flat(8, 8), 8, 8, new Vec3(1e200, 1e200, 1e200)).IsNone, Is.True);
+    }
+
     [Test]
     public void TheSunIsPreferredToTheMoonAndNoLightIsNoShadow() {
         // Sun up in the east, moon up in the north: the lighting body is the sun, so the shadow runs west, not south.

@@ -47,9 +47,13 @@ as the region row). In three bounded phases on one connection:
 1. sizes only: `parcel_id`, `OCTET_LENGTH(day_cycle)`, `OCTET_LENGTH(script_overrides)` of the region's `parcel_environment` rows **with a non-NULL
    `day_cycle`**, in `parcel_id` order, at most **128 rows** (one more is requested to learn the cut and reported as `Truncated`). A parcel whose `day_cycle`
    is NULL is not read at all (its row only holds the version and Halcyon discards its overrides);
-2. the text of the chosen parcels, each column guarded in SQL by the region's **512 KiB** limit (an oversized column is measured, never transferred), within a
-   **4 MiB total** of both columns over all parcels: the first parcel in id order that would pass the budget ends the list and it and the rest are counted in
-   `SkippedForBudget`. A column that grew between the phases is held to the same budget, so a race costs a parcel, not memory;
+2. the text of the chosen parcels, each column bounded in SQL by the length phase one **measured for that very parcel and column** (an oversized column, over
+   the region's **512 KiB** limit, by 0: it is measured, never transferred), so whatever the rows became in between, no more is transferred than phase one
+   budgeted: at most **4 MiB in total** of both columns over all parcels. In phase one the first parcel in id order that would pass the budget ends the list, and
+   it and the rest are counted in `SkippedForBudget`. A column that **grew** between the phases comes back NULL and its parcel is left out alone (also counted
+   in `SkippedForBudget`; the others are kept); a column that shrank is read as it is. The received text is then totalled once more, in id order, and the first
+   parcel that would pass the 4 MiB (which only text that decodes longer than it was measured can do) ends the list: it and the rest are discarded unread and
+   counted, as in phase one. So a race costs a parcel, never memory;
 3. the chosen parcels' `land` rows (`RegionUUID = region`, `UUID IN (...)`): `OCTET_LENGTH(Bitmap)` and the bitmap only when it is **exactly 512 bytes**. NULL is
    the whole region, any other length is reported (`BadBitmapBytes`) and never transferred, and a parcel with no `land` row (a stale environment row) is
    reported as `NoLand`.
@@ -88,16 +92,25 @@ lights. The void ocean tile is untouched.
   is not the default's.
 - E3: haze per pixel, from its frame's table (a uniform field still runs the old whole-tile pass).
 - E4: one caster height field per render, as before. A shadow depends on the light direction, so the frames that cast are grouped by direction (within `1e-6`)
-  and **one sweep runs per distinct direction**; a pixel asks its own frame's sweep. At most **4 directions** get a sweep (a constant; each costs one pass and one
-  `float` per pixel); a frame beyond them, in table order, is lit but casts no shadow, with a warning. The last sweep consumes the field in place, as the
-  single-frame case does (one sweep, no copy); each earlier direction clones it first. Consequence, by definition and not an accident: a tower casts onto another
+  and **one sweep runs per distinct direction**; a pixel asks its own frame's sweep. At most **4 directions** get a sweep (a constant; each costs one pass over the
+  tile); a frame beyond them, in table order, is lit but casts no shadow, with a warning. The directions are swept **one at a time**: a single direction
+  consumes the field in place, as the single-frame case does (one sweep, no copy); several read the field and each writes the plane of the pixels its frames own
+  into one shared planes array (`HeightShadow.CastInto`), so the memory is the field plus **one** plane however many directions, not one plane per direction.
+  The pixels' values are those of separate sweeps, byte for byte (a pixel is only asked its own frame's plane). Consequence, by definition and not an accident: a tower casts onto another
   parcel in *that parcel's* sun direction, so a tower in a west parcel can shade the east parcel's ground eastwards (the review image shows both).
 
 **Bounds and cost.** Per render: three small queries (the last two only if a parcel qualifies); at most 4 MiB of parcel text parsed under the parser's limits; at
-most 128 x 4096 bit tests to place parcels; per pixel one table read; at most 4 sweeps of O(pixels) each. The single-frame case allocates and computes exactly what
-it did. Measured (Debug, one thread, 512 px tile with 60 towers, field capture plus sweeps): 35 ms for 1 direction, 44 ms for 2, 46 ms for 4; 128 parcels of
-hostile text 0.2 s. At 4096 px, from 0035's 0.34 to 0.39 s per sweep, four directions are about 1.5 s of sweeps and 256 MiB of planes, plus 64 MiB for the field and
-one transient clone: **extrapolated, not measured**.
+most 128 x 4096 bit tests to place parcels; per pixel one table read; at most 4 sweeps of O(pixels) each, each cancellable within a step. The single-frame case
+allocates and computes exactly what it did. Measured (Debug, one thread, 512 px tile with 60 towers, field capture plus sweeps): 35 ms for 1 direction, 44 ms for 2, 46 ms for 4; 128 parcels of
+hostile text 0.2 s. At 4096 px a sweep is 0.34 to 0.39 s (0035), so four directions are about 1.5 s of sweeps. **Memory per render at 4096 px, counted** (4 bytes per pixel = 64 MiB
+per array): the caller's bitmap, the unfogged terrain colours (`SKColor[]`) and the caster field are 64 MiB each, and the planes array of a multi-direction render
+is a fourth. Peak during the sweeps: bitmap + colours + field + planes = **256 MiB** (with one direction the field is swept in place: 192 MiB); the field is released
+after the last sweep and the render then holds 192 MiB. The first implementation kept one plane per direction (the field plus up to three clones, 384 MiB); its
+sentence "256 MiB of planes, plus 64 MiB for the field" counted the field twice, since the field is the last plane, and omitted the terrain colours. One measured
+4096 px render (0035): 323 MiB peak resident set for one direction and 390 MiB for four, the test host's own 110 MiB included. The renderer is shared by the
+parallel region renders (`Startup.MaxParallelism`, default unbounded), so the process total is these figures times the number of concurrent 4096 px renders; nothing
+bounds that aggregate but that setting, and the number of directions is chosen by whoever sets the parcels' environments, so the operator's `MaxParallelism` is the
+control for large tiles (docs/rendering.md).
 
 **Neutral and default behaviour.** `Enabled = false`, no parcel with its own environment, `allow_parcel_override = 0`, a database without the tables, and parcels
 whose frames equal the region's all give a uniform field and are byte-identical to the 0033 to 0035 pictures. Every existing golden hash is unchanged. A default
@@ -126,7 +139,9 @@ parcel environments was read.
   (per-pixel equality with each frame's own render for split, single-parcel, default-in-custom, quadrants and stripe renders, with and without the overlay and at six pixel
   scales; default and equal-frame fields byte-identical; shadows per parcel direction and beyond the cap; the read gate, fallbacks, warnings once, cancellation, failures; hostile text),
   [MySQL reads](../../Source/UnitTests/Database/ParcelEnvironmentReadTests.cs) (rows, bitmaps, NULL, wrong length, no land row, another region, oversize text, missing
-  table, column and `land`, 5000 rows, the byte budget, cancellation, the gate through a real render); review images `environment-parcel-*.png` inspected.
+  table, column and `land`, 5000 rows, the byte budget, text that grows between the size read and the text read, cancellation, the gate through a real render),
+  [renders through one shared renderer](../../Source/UnitTests/Rendering/EnvironmentSharedRendererTests.cs) (differing regions and parcel scenes at once equal their solo renders);
+  review images `environment-parcel-*.png` inspected.
 - Fixtures: [region-environment.sql](../../tests/fixtures/database/region-environment.sql), [land.sql](../../tests/fixtures/database/land.sql) (the base dump's
   statement, unchanged), [provenance.json](../../tests/fixtures/database/provenance.json) (`parcel_environment`).
 - Upstream (read only): Halcyon `d881bc44` / `75d9dac3`: `database/halcyon-rdb-base.sql`, `database/upgrades/rdb/0002`, `0003`,

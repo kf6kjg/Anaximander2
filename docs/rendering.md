@@ -173,7 +173,8 @@ colour seen through the frame's water fog (Firestorm 26.5.0 straight-down form: 
 light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, minimum
 0.1 m), then `WaterOverlay` is composited as before. Submerged prim fragments (opaque and
 translucent) use the same function and the same overlay composite, so a sunken prim does
-not punch a hole through the overlay. The ocean tile and default regions keep the configured
+not punch a hole through the overlay. The overlay is oriented as the default path has always painted it (the pixel at image row `r` shows overlay row
+`H - 1 - r`), for terrain, graded terrain and submerged prims alike. The ocean tile and default regions keep the configured
 palette; seams between regions are hard. Parcel environments and cast shadows are described below.
 
 E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md)): a non-default frame also
@@ -196,7 +197,7 @@ whose sun (else moon) is up, structures and terrain relief shade what lies away 
 opaque fragment found by the picture's own depth test, so translucent, alpha-masked, invisible and omitted surfaces do not cast;
 clamped up to the water surface), and `HeightShadow` sweeps it once along the light's horizontal direction (a running shadow height
 per ray falling by `tan(elevation)` per metre, so cost is linear in pixels at any pixel scale, 0.35 s of a 4096 x 4096 sweep
-measured in a Debug build; capped at 256 m, with a 0.3 m soft edge; no shadow for a light at or below the horizon, a vertical light or a light with no colour). A shadowed pixel loses the sun's
+measured in a Debug build, and cancellable within a step; capped at 256 m, with a 0.3 m soft edge; no shadow for a light at or below the horizon, a vertical light or a light with no colour). A shadowed pixel loses the sun's
 direct term only: the ambient, prim lights and emissive faces are untouched. Order per pixel: surface colour, light with shadow,
 water fog, haze; a shadowed shallow-water pixel is darker, in deep water the fog colour hides it. Frames with the default's
 lighting, water-only or haze-only edits, a night with no body up, and `Enabled = false` are byte-identical to before. The height
@@ -217,6 +218,19 @@ neighbouring parcel in that parcel's sun direction. A region with no distinct pa
 `allow_parcel_override` = 0 renders exactly as without this stage. Reads are bounded: 128 parcel rows, 512 KiB per text column and 4 MiB of text over
 all parcels of a region ([database compatibility](database-compatibility.md#parcel-environments)); more degrade with warnings, never a failed tile.
 Review images are `environment-parcel-*.png`.
+
+Memory at large tiles (counted, 4096 x 4096 = 16 777 216 pixels, 64 MiB per 4-byte array): an environment render holds, beside the caller's 64 MiB bitmap,
+the 64 MiB of unfogged terrain colours and, while the shadows are swept, the 64 MiB caster field and, with more than one light direction, one more 64 MiB
+planes array (directions are swept one at a time into it): **192 MiB** at most with one direction, **256 MiB** with two to four, falling back to 192 MiB
+once the sweeps are done (ADR 0035). A render without a non-default environment holds only the bitmap. One shared renderer serves every parallel region
+render and `Startup.MaxParallelism` defaults to unbounded, so the process total is that figure times the concurrent large renders: on large-tile
+(`PixelScale` 2048 and up), many-core hosts with `[Environment] Enabled`, set `MaxParallelism` so that the concurrent renders fit the memory. Which
+directions a region has is up to its parcel owners, so the operator's `MaxParallelism` is the bound.
+
+Reproducibility: the graded pixels pass through `Math.Exp` and `Math.Pow` (sky light, haze, water fog, gamma), which .NET takes from the platform's C
+library, so a golden hash of a non-default scene is exact on the platform that recorded it (this Linux x64 host, glibc) and can differ by one rounding on
+another libm without any change in the code (the water-fog and default prim paths use `Math.Pow` too). The goldens have been run on no other platform yet
+(including CI): treat a mismatch there as a prompt to re-inspect the review images before re-recording.
 
 Prim lights come from their own read-only query, not from the geometry pass (ADR 0034, amendment
 2026-11-28): a lamp that is too small (1 m or less), untextured, phantom, fully transparent, group-owned

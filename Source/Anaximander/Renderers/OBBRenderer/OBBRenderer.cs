@@ -67,8 +67,12 @@ namespace Anaximander {
 		internal Func<Region, CancellationToken, Task<PrimLightSet>> LightSource { get; set; } = (region, ct) => region.GetLightPrimsAsync(ct);
 		/// <summary>Test seam: false renders a non-default environment's light without E4's cast shadows (the E2 picture). Production always casts.</summary>
 		internal bool CastShadows { get; set; } = true;
-		/// <summary>Test/diagnostic: milliseconds the most recent render spent building the caster field and its shadow plane (0 when none).</summary>
-		internal long LastShadowMilliseconds { get; private set; }
+		private long _lastShadowMilliseconds;
+		/// <summary>Test/diagnostic: milliseconds some recent render spent building the caster field and its shadow planes (0 when it cast none).
+		/// The renderer is shared by concurrent renders, so this is last-writer-wins: each render stores its own figure once, after its sweeps
+		/// (atomically, never torn), and a reader sees the figure of whichever render finished that step last. A test that needs its own
+		/// render's figure uses a renderer of its own.</summary>
+		internal long LastShadowMilliseconds => Volatile.Read(ref _lastShadowMilliseconds);
 		/// <summary>Test seam: receives the light-read warnings that would be logged.</summary>
 		internal Action<string> LightWarning { get; set; }
 		/// <summary>Test seam: receives the environment warnings that would be logged.</summary>
@@ -571,26 +575,45 @@ namespace Anaximander {
 			// E4: only a frame whose lighting is not the default's and whose sun (or moon) is up and bright casts shadows. The caster field
 			// is the picture's own top surface, so it is captured from the rasterizer after every prim has been submitted. Frames sharing a
 			// light direction share one sweep; each distinct direction (at most EnvironmentField.MaxShadowDirections) costs one pass over the
-			// tile and one float per pixel, and a single-frame region sweeps once, consuming the field in place as before.
-			LastShadowMilliseconds = 0;
+			// tile. Directions are swept one at a time, so the memory is the field plus one plane, however many; a single direction sweeps in
+			// place and needs the field alone (ADR 0035, memory per render).
+			long shadowMilliseconds = 0;
 			if (environment != null && CastShadows) {
 				var groups = Enumerable.Range(0, environment.Field.ShadowDirections.Count).Where(environment.GroupCasts).ToArray();
 				if (groups.Length > 0) {
 					var clock = System.Diagnostics.Stopwatch.StartNew();
 					var field = new float[checked(mapbmp.Width * mapbmp.Height)];
 					rasterizer.BuildHeightField(terrain, field, terrain.WaterHeight, cancellationToken);
-					for (int i = 0; i < groups.Length; ++i) {
-						cancellationToken.ThrowIfCancellationRequested();
-						var shadow = HeightShadow.Cast(i == groups.Length - 1 ? field : (float[])field.Clone(), mapbmp.Width, mapbmp.Height,
-							environment.Field.ShadowDirections[groups[i]], consume: true);
-						environment.SetShadow(groups[i], shadow.IsNone ? null : shadow);
+					if (groups.Length == 1) {
+						// One direction: the sweep consumes the field in place, so the memory is that one array.
+						var shadow = HeightShadow.Cast(field, mapbmp.Width, mapbmp.Height, environment.Field.ShadowDirections[groups[0]], consume: true,
+							cancellationToken: cancellationToken);
+						environment.SetShadow(groups[0], shadow.IsNone ? null : shadow);
 					}
-					LastShadowMilliseconds = clock.ElapsedMilliseconds;
+					else {
+						// Several directions, one at a time: the field is only read, and each direction writes the planes of the pixels it owns into the
+						// one planes array, so the memory is the field plus ONE plane however many directions there are. A pixel is only ever asked
+						// for the plane of its own frame's direction, so the result is what separate sweeps would give.
+						var planes = HeightShadow.NewPlanes(mapbmp.Width, mapbmp.Height);
+						var composite = HeightShadow.Wrap(planes, mapbmp.Width, mapbmp.Height);
+						foreach (int group in groups) {
+							cancellationToken.ThrowIfCancellationRequested();
+							bool cast = HeightShadow.CastInto(field, planes, mapbmp.Width, mapbmp.Height, environment.Field.ShadowDirections[group],
+								(x, y) => environment.OwnsShadow(x, y, group), cancellationToken: cancellationToken);
+							environment.SetShadow(group, cast ? composite : null);
+						}
+					}
+					field = null; // Released before the picture is graded and drawn.
+					shadowMilliseconds = clock.ElapsedMilliseconds;
 				}
 			}
+			Volatile.Write(ref _lastShadowMilliseconds, shadowMilliseconds);
 			if (environment is { AnyLight: true }) GradeTerrain(terrain, mapbmp, environment, terrainColors, cancellationToken);
-			rasterizer.Draw(terrain, mapbmp, cancellationToken, _waterOverlay == null ? null : (x, y, fogged) => {
-				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
+			// The overlay is indexed as the terrain pass has always indexed it (and so as the default path paints it): by the south-up row, the
+			// loop's `y`, while the rasterizer speaks image rows (row 0 north). Both must read the same overlay texel at the same image pixel.
+			int lastRow = mapbmp.Height - 1;
+			rasterizer.Draw(terrain, mapbmp, cancellationToken, _waterOverlay == null ? null : (x, row, fogged) => {
+				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, lastRow - row);
 				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
 			}, environment);
 			cancellationToken.ThrowIfCancellationRequested();

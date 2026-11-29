@@ -74,7 +74,10 @@ namespace DataReader {
 
         private const int NoSuchTable = 1146, BadField = 1054;
 
-        internal static async Task<ParcelEnvironmentSet> LoadAsync(string route, Guid regionId, CancellationToken cancellationToken, int timeout) {
+        /// <param name="afterSizes">Test seam: runs once, after the sizes were measured and before the text is read, so a test can change the
+        /// rows between the two reads. Production passes null.</param>
+        internal static async Task<ParcelEnvironmentSet> LoadAsync(string route, Guid regionId, CancellationToken cancellationToken, int timeout,
+                Func<Task> afterSizes = null) {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
             try {
@@ -92,7 +95,8 @@ namespace DataReader {
                 } catch (MySqlException error) when (error.Number == NoSuchTable) { return NoTable; }
                 if (chosen.Count == 0) return new ParcelEnvironmentSet(ParcelEnvironmentStatus.Read, Array.Empty<ParcelEnvironmentRow>(), skipped, truncated) { InvalidIds = invalid };
 
-                Dictionary<string, (string DayCycle, string Overrides)> text;
+                if (afterSizes != null) await afterSizes().ConfigureAwait(false);
+                Dictionary<string, Text> text;
                 try { text = await TextAsync(connection, regionId, chosen, timeout, deadline.Token).ConfigureAwait(false); }
                 catch (MySqlException error) when (error.Number == NoSuchTable) { return NoTable; }
                 var bitmaps = await BitmapsAsync(connection, regionId, chosen, timeout, deadline.Token).ConfigureAwait(false);
@@ -100,19 +104,23 @@ namespace DataReader {
                 var rows = new List<ParcelEnvironmentRow>(chosen.Count);
                 long budget = MaxTotalTextBytes;
                 int overBudget = skipped;
-                foreach (var meta in chosen) {
+                for (int i = 0; i < chosen.Count; ++i) {
                     deadline.Token.ThrowIfCancellationRequested();
+                    var meta = chosen[i];
                     text.TryGetValue(meta.Key, out var texts);
-                    // A column that grew after the length probe is held to the same budget: the parcel is left out rather than trusted.
-                    long used = (texts.DayCycle == null ? 0 : (long)System.Text.Encoding.UTF8.GetByteCount(texts.DayCycle))
-                        + (texts.Overrides == null ? 0 : System.Text.Encoding.UTF8.GetByteCount(texts.Overrides));
-                    if (used > budget) { ++overBudget; continue; }
+                    // A column that grew after the size probe was not transferred beyond its measured length (the SQL bound): that parcel is left
+                    // out alone, its text cannot be trusted. The total is then re-checked on what was really received; the first parcel that
+                    // would pass the budget ends the list, as in phase one, and the rest are discarded unread by this loop.
+                    if (texts != null && texts.Grew) { ++overBudget; continue; }
+                    long used = (texts?.DayCycle == null ? 0 : (long)System.Text.Encoding.UTF8.GetByteCount(texts.DayCycle))
+                        + (texts?.Overrides == null ? 0 : System.Text.Encoding.UTF8.GetByteCount(texts.Overrides));
+                    if (used > budget) { overBudget += chosen.Count - i; break; }
                     budget -= used;
                     bitmaps.TryGetValue(meta.Id, out var land);
                     rows.Add(new ParcelEnvironmentRow {
                         ParcelId = meta.Id,
-                        DayCycle = meta.DayCycleOversize == null ? texts.DayCycle : null, DayCycleOversizeBytes = meta.DayCycleOversize,
-                        ScriptOverrides = meta.OverridesOversize == null ? texts.Overrides : null, ScriptOverridesOversizeBytes = meta.OverridesOversize,
+                        DayCycle = meta.DayCycleOversize == null ? texts?.DayCycle : null, DayCycleOversizeBytes = meta.DayCycleOversize,
+                        ScriptOverrides = meta.OverridesOversize == null ? texts?.Overrides : null, ScriptOverridesOversizeBytes = meta.OverridesOversize,
                         Bitmap = land?.Bitmap, WholeRegion = land != null && land.Whole, BadBitmapBytes = land?.BadBytes, NoLand = land == null,
                     });
                 }
@@ -122,10 +130,12 @@ namespace DataReader {
             catch (MySqlException error) { throw DBHelpers.Failure(error); }
         }
 
-        private sealed record Meta(string Key, Guid Id, long? DayCycleOversize, long? OverridesOversize, long TextBytes);
+        // DayCycleBytes and OverridesBytes are the lengths measured in phase one of the columns that may be transferred (0 for an oversized one).
+        private sealed record Meta(string Key, Guid Id, long? DayCycleOversize, long? OverridesOversize, long TextBytes, long DayCycleBytes, long OverridesBytes);
+        private sealed record Text(string DayCycle, string Overrides, bool Grew);
         private sealed record Land(byte[] Bitmap, bool Whole, long? BadBytes);
 
-        // Phase 1: sizes only. Rows are taken in parcel_id order; the first that would pass the total budget ends the list.
+        // Phase 1: sizes only. Rows are taken in parcel_id order; the first that would pass the total budget ends the list (it and the rest are skipped).
         private static async Task<(List<Meta> Chosen, int Truncated, int Skipped, int Invalid)> ChooseAsync(MySqlConnection connection, Guid regionId,
                 bool withOverrides, int timeout, CancellationToken cancellationToken) {
             string sql = "SELECT parcel_id, OCTET_LENGTH(day_cycle) AS day_cycle_bytes" + (withOverrides ? ", OCTET_LENGTH(script_overrides) AS script_overrides_bytes" : "")
@@ -148,31 +158,54 @@ namespace DataReader {
                 long bytes = (dayOversize == null ? day : 0) + (overridesOversize == null ? overrides : 0);
                 if (full || bytes > budget) { full = true; ++skipped; continue; }
                 budget -= bytes;
-                chosen.Add(new Meta(key, id, dayOversize, overridesOversize, bytes));
+                chosen.Add(new Meta(key, id, dayOversize, overridesOversize, bytes, dayOversize == null ? day : 0, overridesOversize == null ? overrides : 0));
             }
             cancellationToken.ThrowIfCancellationRequested();
             return (chosen, count > MaxParcels ? 1 : 0, skipped, invalid);
         }
 
-        // Phase 2: the text of the chosen parcels, each column still guarded by the per-column limit in SQL.
-        private static async Task<Dictionary<string, (string, string)>> TextAsync(MySqlConnection connection, Guid regionId, List<Meta> chosen, int timeout,
+        // Phase 2: the text of the chosen parcels. Each column is bounded in SQL by the length phase one measured for that very parcel and
+        // column (an oversized column by 0), so whatever the rows became since, the transfer cannot exceed what phase one budgeted. A column
+        // longer than its measured length comes back NULL, and its parcel is marked as grown (the lengths are returned for that) so the
+        // caller leaves it out.
+        private static async Task<Dictionary<string, Text>> TextAsync(MySqlConnection connection, Guid regionId, List<Meta> chosen, int timeout,
                 CancellationToken cancellationToken) {
             var wanted = chosen.Where(m => m.TextBytes > 0).ToList();
-            var result = new Dictionary<string, (string, string)>(StringComparer.OrdinalIgnoreCase);
+            var result = new Dictionary<string, Text>(StringComparer.OrdinalIgnoreCase);
             if (wanted.Count == 0) return result;
+            string dayBound = Bound(wanted, "d"), overridesBound = Bound(wanted, "o");
             string sql = @"SELECT parcel_id,
-                CASE WHEN OCTET_LENGTH(day_cycle) <= @max THEN day_cycle END AS day_cycle,
-                CASE WHEN OCTET_LENGTH(script_overrides) <= @max THEN script_overrides END AS script_overrides
+                CASE WHEN OCTET_LENGTH(day_cycle) <= " + dayBound + @" THEN day_cycle END AS day_cycle,
+                CASE WHEN OCTET_LENGTH(script_overrides) <= " + overridesBound + @" THEN script_overrides END AS script_overrides,
+                OCTET_LENGTH(day_cycle) AS day_cycle_bytes, OCTET_LENGTH(script_overrides) AS script_overrides_bytes
                 FROM parcel_environment WHERE region_id=@region_id AND parcel_id IN (" + InList(wanted.Count) + ")";
             await using var command = DBHelpers.Command(connection, sql, timeout);
             command.Parameters.AddWithValue("region_id", regionId.ToString("D"));
-            command.Parameters.AddWithValue("max", EnvironmentRow.MaxTextBytes);
-            for (int i = 0; i < wanted.Count; ++i) command.Parameters.AddWithValue("p" + i.ToString(CultureInfo.InvariantCulture), wanted[i].Key);
+            for (int i = 0; i < wanted.Count; ++i) {
+                string n = i.ToString(CultureInfo.InvariantCulture);
+                command.Parameters.AddWithValue("p" + n, wanted[i].Key);
+                command.Parameters.AddWithValue("d" + n, wanted[i].DayCycleBytes);
+                command.Parameters.AddWithValue("o" + n, wanted[i].OverridesBytes);
+            }
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                result[DBHelpers.Text(reader, "parcel_id")] = (DBHelpers.Text(reader, "day_cycle"), DBHelpers.Text(reader, "script_overrides"));
+            var measured = wanted.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+                string key = DBHelpers.Text(reader, "parcel_id");
+                // Grown: a column phase one measured as transferable is now longer than that (an oversized one is never transferred, and says so already).
+                bool grew = measured.TryGetValue(key, out var meta)
+                    && ((meta.DayCycleOversize == null && (DBHelpers.Optional<long>(reader, "day_cycle_bytes") ?? 0) > meta.DayCycleBytes)
+                        || (meta.OverridesOversize == null && (DBHelpers.Optional<long>(reader, "script_overrides_bytes") ?? 0) > meta.OverridesBytes));
+                result[key] = new Text(DBHelpers.Text(reader, "day_cycle"), DBHelpers.Text(reader, "script_overrides"), grew);
+            }
             return result;
         }
+
+        // SQL: the length measured for this row's parcel, 0 for any other row (the IN list leaves none).
+        private static string Bound(List<Meta> wanted, string prefix) =>
+            "(CASE parcel_id " + string.Concat(Enumerable.Range(0, wanted.Count).Select(i => {
+                string n = i.ToString(CultureInfo.InvariantCulture);
+                return " WHEN @p" + n + " THEN @" + prefix + n;
+            })) + " ELSE 0 END)";
 
         // Phase 3: the bitmaps. Anything but exactly 512 bytes is measured and left in the database.
         private static async Task<Dictionary<Guid, Land>> BitmapsAsync(MySqlConnection connection, Guid regionId, List<Meta> chosen, int timeout,

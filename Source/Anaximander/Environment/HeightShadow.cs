@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace Anaximander.Eep;
 
@@ -71,7 +72,7 @@ internal sealed class HeightShadow {
         east = north = tangent = 0;
         if (!toLight.IsFinite || toLight.Z <= 0) return false;
         double horizontal = Math.Sqrt(toLight.X * toLight.X + toLight.Y * toLight.Y);
-        if (!(horizontal >= MinHorizontal)) return false;
+        if (!double.IsFinite(horizontal) || !(horizontal >= MinHorizontal)) return false;
         east = toLight.X / horizontal; north = toLight.Y / horizontal;
         tangent = Math.Max(toLight.Z / horizontal, MinTangent);
         return double.IsFinite(tangent);
@@ -80,17 +81,55 @@ internal sealed class HeightShadow {
     /// <summary>
     /// The shadow plane of a height field. <paramref name="heights"/> is <c>width * height</c> values (see the class remarks);
     /// with <paramref name="consume"/> the array is overwritten and becomes the result's storage (the renderer's choice, to hold one
-    /// array at 4096 x 4096), otherwise it is copied and left unchanged.
+    /// array at 4096 x 4096), otherwise it is copied and left unchanged. The sweep checks <paramref name="cancellationToken"/> once per step
+    /// (a column or row of the tile) and throws <see cref="OperationCanceledException"/>; nothing is returned then, and a consumed array is
+    /// left half-written, so the caller must drop it.
     /// </summary>
     internal static HeightShadow Cast(float[] heights, int width, int height, Vec3 toLight, double maxReachMetres = DefaultMaxReachMetres,
-            bool consume = false, double regionMetres = 256) {
+            bool consume = false, double regionMetres = 256, CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(heights);
         if (width < 1 || height < 1 || heights.LongLength != (long)width * height) throw new ArgumentException("The field must hold width * height values.", nameof(heights));
         if (!(regionMetres > 0) || !double.IsFinite(regionMetres)) throw new ArgumentOutOfRangeException(nameof(regionMetres));
         if (!TryGetLightGeometry(toLight, out double east, out double north, out double tangent) || !(maxReachMetres > 0)) return None;
         var plane = consume ? heights : (float[])heights.Clone();
-        Sweep(plane, width, height, regionMetres / width, regionMetres / height, east, north, tangent, Math.Min(maxReachMetres, 1e9));
+        Sweep(plane, plane, null, width, height, regionMetres / width, regionMetres / height, east, north, tangent, Math.Min(maxReachMetres, 1e9), cancellationToken);
         return new HeightShadow(width, height, plane);
+    }
+
+    /// <summary>
+    /// The renderer's way to hold several directions in one array (ADR 0035): sweeps <paramref name="heights"/>, which is left unchanged,
+    /// for one light direction and writes the shadow plane of exactly the pixels <paramref name="owns"/> accepts into
+    /// <paramref name="planes"/>, leaving every other pixel as it was. Directions are swept one after the other into the same array, so
+    /// the memory is the height field plus this one plane however many directions there are, and each pixel holds the plane of the
+    /// direction that owns it (pixels are owned by the frame they show, and a frame has one light). Returns false, and writes nothing,
+    /// when the light casts no shadow. The planes are those <see cref="Cast"/> gives for the same field and light.
+    /// <paramref name="planes"/> becomes a result through <see cref="Wrap"/> once every direction has been swept.
+    /// </summary>
+    internal static bool CastInto(float[] heights, float[] planes, int width, int height, Vec3 toLight, Func<int, int, bool> owns,
+            double maxReachMetres = DefaultMaxReachMetres, double regionMetres = 256, CancellationToken cancellationToken = default) {
+        ArgumentNullException.ThrowIfNull(heights);
+        ArgumentNullException.ThrowIfNull(planes);
+        ArgumentNullException.ThrowIfNull(owns);
+        if (width < 1 || height < 1 || heights.LongLength != (long)width * height || planes.LongLength != heights.LongLength || ReferenceEquals(heights, planes))
+            throw new ArgumentException("The field and the planes must be separate arrays of width * height values.", nameof(planes));
+        if (!(regionMetres > 0) || !double.IsFinite(regionMetres)) throw new ArgumentOutOfRangeException(nameof(regionMetres));
+        if (!TryGetLightGeometry(toLight, out double east, out double north, out double tangent) || !(maxReachMetres > 0)) return false;
+        Sweep(heights, planes, owns, width, height, regionMetres / width, regionMetres / height, east, north, tangent, Math.Min(maxReachMetres, 1e9), cancellationToken);
+        return true;
+    }
+
+    /// <summary>A new plane array for <see cref="CastInto"/>: every pixel casts nothing until a sweep writes it.</summary>
+    internal static float[] NewPlanes(int width, int height) {
+        var planes = new float[checked(width * height)];
+        Array.Fill(planes, NoCaster);
+        return planes;
+    }
+
+    /// <summary>The queryable result over planes filled by <see cref="CastInto"/>; the array belongs to it from now on and must not change.</summary>
+    internal static HeightShadow Wrap(float[] planes, int width, int height) {
+        ArgumentNullException.ThrowIfNull(planes);
+        if (width < 1 || height < 1 || planes.LongLength != (long)width * height) throw new ArgumentException("The planes must hold width * height values.", nameof(planes));
+        return new HeightShadow(width, height, planes);
     }
 
     /// <summary>
@@ -137,7 +176,10 @@ internal sealed class HeightShadow {
     // centre lies between this pixel's and its neighbour's on the side the ray is off to, so the plane is interpolated toward that neighbour
     // by |e|, once and not along the ray (the running maxima themselves are never blended, so no shadow is smeared along its length). A
     // pixel or neighbour with no caster is left alone: a shadow's own edge is not softened or moved by it.
-    private static void Sweep(float[] field, int width, int height, double pitchX, double pitchY, double east, double north, double tangent, double reach) {
+    // `field` is read and `output` written; they may be the same array (each pixel is read before its step's planes are written back).
+    // With `owns`, only the pixels it accepts (image column, row) are written. The token is checked once per step.
+    private static void Sweep(float[] field, float[] output, Func<int, int, bool> owns, int width, int height, double pitchX, double pitchY,
+            double east, double north, double tangent, double reach, CancellationToken cancellationToken) {
         // Pixel-space direction toward the light: east is +column, north is -row.
         double px = east / pitchX, py = -north / pitchY;
         bool alongColumns = Math.Abs(px) >= Math.Abs(py);
@@ -161,6 +203,7 @@ internal sealed class HeightShadow {
         const double Valid = NoCaster / 2.0;
 
         for (int n = 0; n < steps; ++n) {
+            cancellationToken.ThrowIfCancellationRequested();
             int s = toward > 0 ? steps - 1 - n : n;
             int rounded = (int)Math.Floor(slope * n + 0.5);
             int bin0 = rounded + shift;
@@ -183,7 +226,7 @@ internal sealed class HeightShadow {
                 int other = line + neighbour;
                 if (weight > 0 && plane > Valid && (uint)other < (uint)lines && planes[other] > Valid)
                     plane += weight * (planes[other] - plane);
-                field[start + line * lineStride] = (float)plane;
+                if (owns == null || (alongColumns ? owns(s, line) : owns(line, s))) output[start + line * lineStride] = (float)plane;
             }
         }
     }

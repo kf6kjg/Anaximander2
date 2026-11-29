@@ -163,6 +163,50 @@ namespace UnitTests.Database {
         }
 
         [Test]
+        public async Task TextThatGrowsBetweenTheSizeReadAndTheTextReadIsNotTransferredAndItsParcelIsLeftOut() {
+            // L2 of review 02: the second read is bounded in SQL by the length the first one measured for that parcel and column, so a row that
+            // grew in between cannot make the transfer larger than the 4 MiB the first read budgeted; its parcel is left out, the others are kept.
+            await WithParcelTables(async region => {
+                var ids = Enumerable.Range(1, 6).Select(i => Guid.Parse($"c0000000-0000-0000-0000-{i:D12}")).ToArray();
+                foreach (var id in ids) await AddParcel(_localId, id, null, "{small}", "{over}");
+                async Task Update(string sql, Guid id) => await Execute(_local, sql, ("id", id.ToString()));
+                await Update("UPDATE parcel_environment SET day_cycle=REPEAT('x', 600 * 1024) WHERE parcel_id=@id", ids[4]);   // Oversized at the first read.
+                var set = await ParcelEnvironmentSet.LoadAsync(_local, _localId, CancellationToken.None, 30, async () => {
+                    await Update("UPDATE parcel_environment SET day_cycle=REPEAT('x', 400 * 1024) WHERE parcel_id=@id", ids[1]);       // Grew (still under the per-column limit).
+                    await Update("UPDATE parcel_environment SET script_overrides=REPEAT('y', 500 * 1024) WHERE parcel_id=@id", ids[3]); // Grew.
+                    await Update("UPDATE parcel_environment SET day_cycle='{tiny}' WHERE parcel_id=@id", ids[2]);                       // Shrank: fine.
+                    await Update("UPDATE parcel_environment SET day_cycle='{now small}' WHERE parcel_id=@id", ids[4]);                  // Oversized at the first read, small now: still not transferred.
+                });
+                Assert.That(set.Parcels.Select(p => p.ParcelId), Is.EqualTo(new[] { ids[0], ids[2], ids[4], ids[5] }), "the grown parcels are left out, the others kept in order");
+                Assert.That(set.SkippedForBudget, Is.EqualTo(2));
+                Assert.That(set.Parcels[0].DayCycle, Is.EqualTo("{small}")); Assert.That(set.Parcels[0].ScriptOverrides, Is.EqualTo("{over}"));
+                Assert.That(set.Parcels[1].DayCycle, Is.EqualTo("{tiny}"));
+                Assert.That(set.Parcels[2].DayCycle, Is.Null); Assert.That(set.Parcels[2].DayCycleOversizeBytes, Is.EqualTo(600 * 1024));
+                Assert.That(set.Parcels.Sum(p => (long)(p.DayCycle?.Length ?? 0) + (p.ScriptOverrides?.Length ?? 0)), Is.LessThan(1024));
+
+                // Everything grows to the per-column limit: with the first read's budget nearly spent, the old per-column guard alone would have let
+                // 9 x 512 KiB cross the wire; now nothing grown does.
+                await Execute(_local, "DELETE FROM parcel_environment; DELETE FROM land");
+                var many = Enumerable.Range(1, 9).Select(i => Guid.Parse($"d0000000-0000-0000-0000-{i:D12}")).ToArray();
+                foreach (var id in many) {
+                    await AddParcel(_localId, id, null, "x");
+                    await Update("UPDATE parcel_environment SET day_cycle=REPEAT('x', 450 * 1024) WHERE parcel_id=@id", id);
+                }
+                set = await ParcelEnvironmentSet.LoadAsync(_local, _localId, CancellationToken.None, 30, async () => {
+                    foreach (var id in many) await Update("UPDATE parcel_environment SET day_cycle=REPEAT('x', 512 * 1024) WHERE parcel_id=@id", id);
+                });
+                Assert.That(set.Parcels, Is.Empty);
+                Assert.That(set.SkippedForBudget, Is.EqualTo(9));
+
+                // Without any change in between the same rows are all read.
+                await Execute(_local, "UPDATE parcel_environment SET day_cycle=REPEAT('x', 450 * 1024)");
+                set = await ParcelEnvironmentSet.LoadAsync(_local, _localId, CancellationToken.None, 30);
+                Assert.That(set.Parcels, Has.Count.EqualTo(9)); Assert.That(set.SkippedForBudget, Is.Zero);
+                return 0;
+            });
+        }
+
+        [Test]
         public async Task TheParcelGateThroughARealRenderReadsNoParcelRowWhileOverridesAreDisallowedOrEnvironmentsAreOff() {
             var flat = new byte[256 * 256 * 8];
             for (int i = 0; i < 256 * 256; ++i) BitConverter.TryWriteBytes(flat.AsSpan(i * 8), 30d);
