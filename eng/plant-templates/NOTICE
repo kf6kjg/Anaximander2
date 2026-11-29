@@ -8,6 +8,10 @@ Everything in this directory (eng/plant-templates/) is licensed under the GNU Le
 General Public License, version 2.1 only (LGPL-2.1-only); the full text is in LICENSE.
 It is separate from the rest of the Anaximander2 repository, which is MIT licensed.
 
+One exception: eng/plant-templates/grass-layout/ holds original code that contains no
+viewer code (it only draws random numbers from published distributions). It is MIT
+licensed like the rest of the repository, and is not covered by the LGPL.
+
 The generator compiles and runs Second Life viewer code:
 
     Second Life Viewer Source Code
