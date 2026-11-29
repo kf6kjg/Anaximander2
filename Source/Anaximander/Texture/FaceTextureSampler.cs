@@ -15,9 +15,14 @@ internal sealed class FaceTextureSampler {
     private readonly Color4 _tint;
     private readonly double _repeatU, _repeatV, _offsetU, _offsetV, _cos, _sin;
     private readonly bool _planar;
+    // Plants only (ADR 0039, refinement of 0030/0035): when set, the alpha sampled at the mip level in use is cut at this value, so a mask face is
+    // fully opaque or fully clear at every scale. Null for every other face, whose sampled alpha is used as it is.
+    private readonly byte? _hardCutoff;
     internal bool IsInvisible { get; }
 
-    internal FaceTextureSampler(Texture texture, Primitive.TextureEntryFace face) {
+    /// <param name="hardCutoff">A sampled alpha (after the face colour's alpha) at or above this is 255 and below it is 0; null leaves the alpha as sampled.</param>
+    internal FaceTextureSampler(Texture texture, Primitive.TextureEntryFace face, byte? hardCutoff = null) {
+        _hardCutoff = hardCutoff;
         _texture = texture;
         _tint = face.RGBA;
         _repeatU = face.RepeatU; _repeatV = face.RepeatV;
@@ -29,11 +34,13 @@ internal sealed class FaceTextureSampler {
         IsInvisible = true;
         foreach (var level in texture.Levels)
             for (int offset = 3; offset < level.Pixels.Length; offset += 4)
-                if ((byte)(_tint.A * level.Pixels[offset]) > SurfaceRasterizer.InvisibleAlpha) {
+                if (CutAlpha((byte)(_tint.A * level.Pixels[offset])) > SurfaceRasterizer.InvisibleAlpha) {
                     IsInvisible = false;
                     return;
                 }
     }
+
+    private byte CutAlpha(byte alpha) => _hardCutoff is byte cutoff ? (alpha >= cutoff ? (byte)255 : (byte)0) : alpha;
 
     internal TextureCoordinate Transform(MeshVertex vertex, Vector3 scale) {
         double u = vertex.UV.X, v = vertex.UV.Y;
@@ -82,7 +89,7 @@ internal sealed class FaceTextureSampler {
         var pixels = level.Pixels;
         return new SKColor((byte)((int)(_tint.R*255f)*pixels[offset]/255),
             (byte)((int)(_tint.G*255f)*pixels[offset+1]/255),
-            (byte)((int)(_tint.B*255f)*pixels[offset+2]/255), (byte)(_tint.A*pixels[offset+3]));
+            (byte)((int)(_tint.B*255f)*pixels[offset+2]/255), CutAlpha((byte)(_tint.A*pixels[offset+3])));
     }
 
     private static int WrappedIndex(double coordinate, int size) {

@@ -4,13 +4,14 @@
 - Date: 2026-11-29
 - Recorded: 2026-11-29
 - Kind: Change
-- Implementation: Brief 05 stages T1 and T2 (trees). T1: the LGPL generator in `eng/plant-templates/`, the generated
+- Implementation: Brief 05 stages T1, T2 (trees) and T3 (grass). T1: the LGPL generator in `eng/plant-templates/`, the generated
   `Source/Anaximander/Plants/LindenPlantTable.g.cs`, the template builder `Source/Anaximander/Plants/TreeTemplateBuilder.cs`
   and the container-free fixtures in `Source/UnitTests/Plants/`. `generate.py --check` reproduces the table byte for byte on
   the recorded toolchain (see Consequences). T2: the geometry query selects plants (`Source/DataReader/Entities/Prim.cs`), the
   renderer places and draws trees (`Source/Anaximander/Plants/PlantPlacement.cs`, `Source/Anaximander/Renderers/OBBRenderer/OBBRenderer.Plants.cs`)
   and the fixtures are `Source/UnitTests/Plants/Plant*Tests.cs` and `Source/UnitTests/Database/Plant*Tests.cs` (see "Integration (stage T2)").
-  Grass layout and drawing are stage T3 and not implemented: grass rows are read and skipped. Everything was exercised on
+  T3: the committed blade layout `Source/Anaximander/Plants/GrassLayout.g.cs` (written by `eng/plant-templates/grass-layout/generate.py`),
+  `Source/Anaximander/Plants/GrassPlacement.cs` and the grass path of `OBBRenderer.Plants.cs`, with `Source/UnitTests/Plants/PlantGrassTests.cs`. Everything was exercised on
   synthetic rows and synthetic textures; nothing here was compared with a viewer, a live Halcyon database or a grid asset store.
 - Supersedes: None; applies [0024](0024-top-down-visibility.md), [0026](0026-coarse-prim-meshes-and-depth.md),
   [0030](0030-meshes-materials-and-processed-geometry.md), [0034](0034-environment-light-and-haze.md) and
@@ -132,8 +133,39 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
 - **Budgets.** Trees have their own share, a quarter of the rasterizer's triangle budget (`OBBRenderer.DefaultPlantTriangleShare`, 65,536) and a quarter of its pixel-test
   budget, counted as the rasterizer counts; sculpts and meshes keep their half. An over-share tree is omitted whole in query order, never simplified.
 - **Per render state.** Templates are cached by (species, sides) in a bounded thread-safe `TreeTemplateCache` owned by the render; nothing is static.
-- **Known limit found here.** A plant a few pixels wide samples a coarse mip of the mask, whose partial coverage is translucent, so it draws softly and casts no
-  shadow (a translucent fragment never enters the height field, 0035). The same plant larger casts normally. No remedy is attempted in this stage.
+
+### Integration (stage T3, grass)
+
+- **Layout.** A fixed, versioned set of 32 blades (`GrassLayout.Version` 1, seed 20261129) drawn once by `eng/plant-templates/grass-layout/generate.py` from the distributions the
+  viewer describes: offset X and Y Gaussian (Box-Muller) with SD 0.15 per axis in units of the prim's scale, heading uniform in [0, pi), size factor w uniform in [0.5, 1.5)
+  (which scales both width and height). The viewer's own layout is unseeded and per session, so it cannot be copied; this is original data (no viewer code, so outside the
+  generator's LGPL), reproducible byte for byte (`--check`), and every grass object uses it, scaled by its own prim scale. The blade count is 32, the viewer's count for a near camera.
+- **Blades.** One flat card per blade: `0.25 x blade_size_x x w` by `0.5 x blade_size_y x w`, the whole texture (U 0..1, native V 0..0.98 base to tip), at the blade's heading, centred on
+  its base point and lifted to the terrain height under the point plus half the blade's height. Grass ignores the prim's rotation and Z. The viewer's blade lean (`dz`) and per-vertex
+  terrain heights are dropped; the card is flat, so on a very steep slope its uphill end can dip under the terrain.
+- **Terrain, region, void, water.** Heights are the terrain pass's own samples (`GrassPlacement.GroundAt`). A blade whose base point is outside the region or over a sample with no
+  finite height is left out (counted, `GrassBladesOmitted`), never placed at a guessed height; an object with no blade left is omitted. Submerged blades draw through the water as any prim does.
+- **Texture.** As for trees: species grass texture, synthesized entry, forced alpha mask at cutoff 128, omit on missing, undecodable or transparent texture.
+- **Scale filter.** The patch's extent is region-aligned: X and Y are the extent of all blade cards at the prim's scale, Z the tallest blade; the test is `max(prim scale, extent) > 1` per axis,
+  evaluated in the renderer (the SQL exempts all plants).
+- **Share.** Grass has its own budget, an eighth of the triangle budget (`OBBRenderer.DefaultGrassTriangleShare`, 32,768) and of the pixel-test budget, apart from the trees' quarter: a
+  meadow cannot starve the trees (rows come in `GroupPositionZ` order) and the trees cannot starve a meadow. Over-share objects are omitted whole, in query order.
+- **Known limits.** Blades are small. At coarse tile scales most miss every pixel centre, and where they are a few pixels the plant mask cutoff (below) decides which part of a blade is solid at that scale.
+
+### Refinement of 0030 and 0035 for plant mask faces (cutoff at the sampled alpha)
+
+- **Problem found in T2.** ADR 0030 turns an alpha-mask face into a mip chain whose cell alpha is the fraction of source area at or above the cutoff, and ADR 0035 lets only fully opaque
+  fragments (alpha 255) into the height field. Together, a plant sampled from a coarse mip (a few pixels wide) got alpha 2..254 nearly everywhere: it drew as a soft blend and cast no
+  shadow (a scale 14 palm and a 24 m oak at 2 px per metre cast nothing; the same plants larger did).
+- **Decision (owner-approved).** For a plant's forced alpha-mask faces, the cutoff of 128 is applied to the alpha actually sampled at the mip level in use: sampled alpha at or above 128 is 255
+  (opaque pass, depth test, height field) and below is 0. The viewer's mask is a per-fragment test on the sampled alpha at 0.5, which is exactly this, so the plant is closer to the
+  viewer than coverage alpha was. No translucent band exists for plant faces.
+- **Scope.** Only the forced-material path (plants, trees and grass): `FaceTextureSampler` takes the cutoff from `GetFaceTextureAsync`'s forced Mask material. Ordinary prims with alpha-mask
+  materials keep ADR 0030's coverage alpha (its tests pin that a 1 px prim of the alpha-mask texture shows half coverage), and every non-mask face keeps ADR 0035's rule. The height
+  field's density, sweep and memory are unchanged. Mip RGB is the average of passing texels, so a cell cut to opaque carries the colour of what passed.
+- **Consequence.** A plant's picture steps rather than fades with scale: foliage covering more than half of its area is solid and shades fully when small, foliage covering less disappears
+  when small (a sparse leaf, a thin blade). Large plants have crisp edges and one connected canopy shadow in place of streaks. Review images of the grove before and after, the palm and oak
+  at 2 px per metre, and the grass scene were inspected; the pixel-hash goldens of every plant scene were re-recorded for it, and no non-plant golden changed.
 
 ## Consequences
 
@@ -170,6 +202,8 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
 - [Query, row and read fixtures](../../Source/UnitTests/Database/PlantReadTests.cs) (real MySQL) and
   [row tests](../../Source/UnitTests/Database/PlantRowTests.cs); [renderer fixtures](../../Source/UnitTests/Plants/PlantRenderTests.cs) (species, masks at cutoff
   127/128, omission on texture trouble, scale filter, rotation, budgets, per-render state) and
-  [review scenes](../../Source/UnitTests/Plants/PlantReviewTests.cs) (single species and a grove with and without shadows, with pixel-hash tripwires).
+  [review scenes](../../Source/UnitTests/Plants/PlantReviewTests.cs) (single species, a grove and grass on flat and sloped ground and in a grove, with and without shadows, with pixel-hash tripwires);
+  [mask cutoff fixtures](../../Source/UnitTests/Plants/PlantMaskCutoffTests.cs) (127 and 128 at the sampled level, scope, small plants shading);
+  [grass fixtures](../../Source/UnitTests/Plants/PlantGrassTests.cs) (layout, card sizes per species, analytic terrain following, scale filter, omission, shares).
 - Unverified: whether a grid's asset store holds the library textures; any visual comparison with a viewer or a live region; how many plant
   rows a real region returns; the look of the real leaf art (the review textures are synthetic).

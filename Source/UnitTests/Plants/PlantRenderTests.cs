@@ -166,21 +166,9 @@ public class PlantRenderTests {
     }
 
     [Test]
-    public async Task GrassIsReadAndSkippedUntilItsStageAndNeverReadsAnAssetOrBreaksAnything() {
+    public async Task ATreeWhoseShapeDidNotParseIsStillATreeAndNeverGetsAnInventedShape() {
         var textures = PlantFixtures.Textures.For(0);
-        var grass = new[] { PlantFixtures.Tree(100, 100, 30, 0, new Vector3(3, 3, 3), pcode: 95), PlantFixtures.Tree(150, 100, 30, 99, new Vector3(0.5f, 0.5f, 0.5f), pcode: 95) };
-        var used = new OBBRenderer[1];
-        using var image = await Render(textures, grass, 256, used);
         using var bare = await Render(textures, Array.Empty<Prim>());
-        Assert.That(Hash(image), Is.EqualTo(Hash(bare)));
-        Assert.That(textures.Reads, Is.EqualTo(0));
-        Assert.That(used[0].LastPlants, Has.Property("GrassSkipped").EqualTo(2).And.Property("Drawn").EqualTo(0));
-        // A grass row whose shape did not parse is still grass (PCode is read on its own).
-        var odd = PlantFixtures.Tree(100, 100, 30, 0, pcode: 95);
-        Fixtures.Set(odd, "Shape", null);
-        using var image2 = await Render(textures, new[] { odd });
-        Assert.That(Hash(image2), Is.EqualTo(Hash(bare)));
-        // And a tree whose shape did not parse is still a tree.
         var shapeless = PlantFixtures.Tree(128, 128, 30, 0, new Vector3(30, 30, 30));
         Fixtures.Set(shapeless, "Shape", null);
         using var drawn = await Render(textures, new[] { shapeless });

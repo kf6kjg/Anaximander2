@@ -36,13 +36,13 @@ internal static class PlantFixtures {
     /// Leaf texels are alpha 255 or 0, except the outer ring at alpha 100: below the mask cutoff of 128, so an ordinary blend would show it and a mask must not.
     /// <paramref name="leafAlpha"/> scales every leaf texel's alpha (0 makes the whole texture transparent when the bark is also hidden).
     /// </summary>
-    internal static byte[] Texture(SKColor leaf, byte barkAlpha = 255, byte leafAlpha = 255) {
+    internal static byte[] Texture(SKColor leaf, byte barkAlpha = 255, byte leafAlpha = 255, SKColor? flatBark = null) {
         using var bitmap = new SKBitmap(new SKImageInfo(TextureSize, TextureSize, SKColorType.Rgba8888, SKAlphaType.Unpremul));
         bitmap.Erase(new SKColor(0, 0, 0, 0));
         int n = TextureSize;
         for (int y = 0; y < n; ++y)
             for (int x = 0; x < n * 49 / 100; ++x) {
-                var color = x % 6 < 2 ? BarkDark : Bark;
+                var color = flatBark ?? (x % 6 < 2 ? BarkDark : Bark);
                 bitmap.SetPixel(x, y, color.WithAlpha(barkAlpha));
             }
         double cx = n * 0.75, cy = n * 0.25, radius = n * 0.2;
@@ -55,6 +55,28 @@ internal static class PlantFixtures {
                 byte alpha = d > radius * 0.9 ? (byte)100 : (byte)255;
                 bitmap.SetPixel(x, y, leaf.WithAlpha((byte)(alpha * leafAlpha / 255)));
             }
+        return Codestream(bitmap.EncodeToJ2KLossless());
+    }
+
+    /// <summary>The colours of a grass blade texture: dark at the base (image bottom), light at the tip (image top).</summary>
+    internal static readonly SKColor GrassBase = new(20, 90, 20), GrassTip = new(150, 230, 60);
+
+    /// <summary>
+    /// A grass texture of the viewer's layout: the whole image is the blade (the viewer maps U 0..1 and native V 0..0.98 onto it): a tapering silhouette, wide at the
+    /// base (bottom rows) and narrow at the tip, opaque inside and transparent outside, shading from <see cref="GrassBase"/> up to <see cref="GrassTip"/>.
+    /// The top 2 percent of rows stay transparent (the viewer never samples them).
+    /// </summary>
+    internal static byte[] GrassTexture(byte alpha = 255) {
+        using var bitmap = new SKBitmap(new SKImageInfo(TextureSize, TextureSize, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        bitmap.Erase(new SKColor(0, 0, 0, 0));
+        int n = TextureSize, top = (int)Math.Ceiling(n * 0.02);
+        for (int y = top; y < n; ++y) {
+            double along = (y - top) / (double)(n - 1 - top);              // 0 at the tip, 1 at the base
+            double half = n * (0.08 + 0.38 * along);
+            var colour = new SKColor((byte)(GrassTip.Red + (GrassBase.Red - GrassTip.Red) * along), (byte)(GrassTip.Green + (GrassBase.Green - GrassTip.Green) * along),
+                (byte)(GrassTip.Blue + (GrassBase.Blue - GrassTip.Blue) * along), alpha);
+            for (int x = 0; x < n; ++x) if (Math.Abs(x + 0.5 - n / 2.0) <= half) bitmap.SetPixel(x, y, colour);
+        }
         return Codestream(bitmap.EncodeToJ2KLossless());
     }
 
@@ -93,14 +115,31 @@ internal static class PlantFixtures {
         // The encoded standard texture of a species is immutable test data, encoded once per process.
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte[]> Standard = new();
 
+        /// <summary>Serves a synthetic blade texture for the given grass species (all six when none is given).</summary>
+        public static Textures ForGrass(params int[] species) {
+            var textures = new Textures();
+            foreach (int s in species.Length == 0 ? Enumerable.Range(0, 6).ToArray() : species) textures.AddGrass(s);
+            return textures;
+        }
+
         public void Add(int species, byte[] data = null) {
             var id = LindenPlantTable.FindTree(species).Texture.Guid;
             Map[id] = new StratusAsset { Id = id, Type = 0, Name = "synthetic", Data = data ?? Standard.GetOrAdd(species, s => Texture(Leaf(s))) };
         }
 
+        /// <summary>Serves a synthetic blade texture under the library UUID of a grass species.</summary>
+        public void AddGrass(int species, byte[] data = null) {
+            var id = LindenPlantTable.FindGrass(species).Texture.Guid;
+            Map[id] = new StratusAsset { Id = id, Type = 0, Name = "synthetic", Data = data ?? Standard.GetOrAdd(-1 - species, _ => GrassTexture()) };
+        }
+
         /// <summary>The distinct asset ids requested so far.</summary>
         public readonly List<Guid> Requested = new();
     }
+
+    /// <summary>A grass prim row: PCode 95, the species in State. Its rotation is deliberately not the identity unless given: grass ignores it.</summary>
+    internal static Prim Grass(float x, float y, float z, int species = 0, Vector3? scale = null, Quaternion? rotation = null) =>
+        Tree(x, y, z, species, scale ?? new Vector3(4, 4, 2), rotation, pcode: 95);
 
     /// <summary>A tree prim row as the database yields it: PCode 255, the species in State, the viewer's default scale unless given.</summary>
     internal static Prim Tree(float x, float y, float z, int species = 0, Vector3? scale = null, Quaternion? rotation = null, int pcode = 255,

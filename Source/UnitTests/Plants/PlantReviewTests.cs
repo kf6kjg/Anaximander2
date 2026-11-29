@@ -53,13 +53,13 @@ public class PlantReviewTests {
 
     /// <summary>Pixel hashes of the review scenes, recorded after the images were inspected. Replace them with a new look at the images.</summary>
     private static readonly Dictionary<string, string> ReviewGoldens = new() {
-        ["pine1-shadow"] = "9350A6BC2AB2C00DC72C73C1CF7F429CD0F74E0594D8CB7EFAB231C237CDE08C",
-        ["oak-shadow"] = "224494233A85391B309492C6A9FA451EE7EF2E152D0A89C69CAEA9B3E31B0BD1",
-        ["palm1-shadow"] = "699D9C80ADD7949154A70998D88A0F1E9884D8A64AD1D831262F15BAC2B613E3",
-        ["cypress1-shadow"] = "D7E2A484B3DB6529220271B615388DD7E0386BB482D1CF08DB3E50985C5C7A38",
-        ["grove-default"] = "B1C997F09D65930BA359DA0AF29BCCA928BF5E666BB76AD5A4D61CAC29BDD02C",
-        ["grove-noon"] = "41D93C609E6EB4BB9EC3CF7C5AFCD77EB9CB1882DD18FD4D2F61A762A9CD6B6D",
-        ["grove-morning"] = "C6B06C95A2AD9DDB2CECFB3151EA5DE97B219C036CBBB04D92FD3074EA18B02E",
+        ["pine1-shadow"] = "8EFA9C140E31641BBB39BB1A055829B15243968B2F047185865D10775922556B",
+        ["oak-shadow"] = "2A92D9C48CE07F0D1FBA140065653CC7BE1C15FAE963E3F1A29D56B942BC3A64",
+        ["palm1-shadow"] = "01AB9945FE87F3DA86F65F2000DCF9BC3D9F3200E737ED90615AF0F4C2AFAB43",
+        ["cypress1-shadow"] = "AEFF47DE4ADB0911C515C6AFD2D49BFA8DCEC347AB93291AA34DC8A24DCFF810",
+        ["grove-default"] = "DED7E64EBBFD91248E604D17DEC68809F9DF5B44D857B6D44D566BA7B2CED8E4",
+        ["grove-noon"] = "D97BB676F4BD52524B267DE391618072432525023D203CE188E72181F380B415",
+        ["grove-morning"] = "BE1BFEA5BF7BF6B54A451BF3ADA1A84B66229110ED601194BBE2935A209BEB7B",
     };
 
     [Test]
@@ -99,6 +99,65 @@ public class PlantReviewTests {
         }
         TestContext.WriteLine(string.Join(Environment.NewLine, hashes.Select(h => $"[\"{h.Key}\"] = \"{h.Value}\",")));
         foreach (var (name, golden) in ReviewGoldens)
+            Assert.That(hashes[name], Is.EqualTo(golden), $"{name}; all hashes: {string.Join(' ', hashes.Select(h => h.Key + '=' + h.Value))}");
+    }
+
+    private static PlantFixtures.Textures AllTextures() {
+        var textures = PlantFixtures.Textures.For();
+        for (int i = 0; i < 6; ++i) textures.AddGrass(i);
+        return textures;
+    }
+
+    /// <summary>Grass patches scattered by a fixed generator over the ground; <paramref name="scale"/> spreads each patch's 32 blades.</summary>
+    internal static Prim[] Meadow(Terrain terrain, int count, float scale) {
+        uint state = 0x2545F491;
+        double Next() { state = state * 1664525u + 1013904223u; return (state >> 8) / (double)(1 << 24); }
+        var prims = new List<Prim>();
+        for (int i = 0; i < count; ++i) {
+            double x = 12 + Next() * 232, y = 12 + Next() * 232;
+            prims.Add(PlantFixtures.Grass((float)x, (float)y, (float)terrain.GetBlendedHeight(x, y), (int)(Next() * 6), new Vector3(scale, scale, 2)));
+        }
+        return prims.ToArray();
+    }
+
+    /// <summary>Pixel hashes of the grass review scenes, recorded after the images were inspected (exact on the recording platform only).</summary>
+    private static readonly Dictionary<string, string> GrassGoldens = new() {
+        ["grass-flat"] = "205217D180277D8DD7F94C097BF2FF47E1BAC4101D7F8AEF4D9E5665E3812511",
+        ["grass-slope"] = "5E4B22AA07EB2A51401A97D3E0B8A1A12FF98E8F24BD21A88B3A921A54E81D38",
+        ["grass-grove-morning"] = "0523FA35966316197FC4E93B38E436EBD9615C83F4CF17B3D4611254BB39A91D",
+    };
+
+    [Test]
+    public async Task ReviewImagesOfGrassOnFlatAndSlopedGroundAndInAGroveWithShadows() {
+        var hashes = new Dictionary<string, string>();
+        var textures = AllTextures();
+        var morning = Sun(28, 200);
+        // Flat ground: one patch of every species in a row, at 8 px per metre (a blade is a few pixels at best).
+        var flat = Fixtures.Terrain((_, _) => 30, water: 0);
+        var row = Enumerable.Range(0, 6).Select(i => PlantFixtures.Grass(30 + 40 * i, 128, 30, i, new Vector3(30, 30, 2))).ToArray();
+        using (var image = await PlantFixtures.RenderAsync(textures, flat, row, 2048, morning)) {
+            Fixtures.Review("plants-grass-flat.png", image.Bitmap);
+            hashes["grass-flat"] = Hash(image);
+        }
+        // A tilted plane (a steep one: 0.4 m per metre east, 0.15 north): every blade card sits at its own ground height; sun from the low side.
+        var slope = Fixtures.Terrain((x, y) => 20 + 0.4 * x + 0.15 * y, water: 0);
+        var onSlope = Enumerable.Range(0, 6).Select(i => PlantFixtures.Grass(30 + 40 * i, 128, (float)slope.GetBlendedHeight(30 + 40 * i, 128), 4, new Vector3(30, 30, 2))).ToArray();
+        using (var image = await PlantFixtures.RenderAsync(textures, slope, onSlope, 2048, Sun(35, 90))) {
+            Fixtures.Review("plants-grass-slope.png", image.Bitmap);
+            hashes["grass-slope"] = Hash(image);
+        }
+        // A meadow under a grove, with and without shadows.
+        var terrain = Hills();
+        var scene = Grove(terrain, 30).Concat(Meadow(terrain, 220, 18)).ToArray();
+        using (var on = await PlantFixtures.RenderAsync(textures, terrain, scene, Size, morning))
+        using (var off = await PlantFixtures.RenderAsync(textures, terrain, scene, Size, morning, configure: r => r.CastShadows = false)) {
+            Assert.That(Hash(on), Is.Not.EqualTo(Hash(off)));
+            Fixtures.Review("plants-grass-grove-morning.png", on.Bitmap);
+            Fixtures.Review("plants-grass-grove-morning-noshadow.png", off.Bitmap);
+            hashes["grass-grove-morning"] = Hash(on);
+        }
+        TestContext.WriteLine(string.Join(Environment.NewLine, hashes.Select(h => $"[\"{h.Key}\"] = \"{h.Value}\",")));
+        foreach (var (name, golden) in GrassGoldens)
             Assert.That(hashes[name], Is.EqualTo(golden), $"{name}; all hashes: {string.Join(' ', hashes.Select(h => h.Key + '=' + h.Value))}");
     }
 

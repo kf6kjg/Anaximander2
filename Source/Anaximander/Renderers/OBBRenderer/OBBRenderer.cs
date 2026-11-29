@@ -452,7 +452,7 @@ namespace Anaximander {
 			// Render-local only: (asset, detail) pairs already judged unusable in THIS render. Never persisted, never carried to the
 			// next render, never a success cache: it only stops N identical omitted meshes costing N reads, parses and warnings.
 			var omittedMeshes = new HashSet<(Guid, int)>();
-			var plants = new PlantPass(this, rasterizer, mapbmp);
+			var plants = new PlantPass(this, rasterizer, mapbmp, terrain);
 
 			// Issue #23: keep the existing altitude filter for locally owned prim centers.
 			double maxPrimHeight = terrain.TerrainHeightMin + 256.0;
@@ -480,7 +480,7 @@ namespace Anaximander {
 					// Trees only in this stage; grass is skipped without any read (Brief 05 T3). A plant's ExtraParams, texture entry and
 					// materials are the prim's own and not what the viewer draws, so none of them is looked at.
 					if (prim.IsTree) await plants.AddTreeAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
-					else plants.NoteGrass();
+					else await plants.AddGrassAsync(prim, pos, cancellationToken).ConfigureAwait(false);
 					continue;
 				}
 				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape)) continue;
@@ -922,7 +922,9 @@ namespace Anaximander {
 				return default;
 			}
 
-			var sampler = new FaceTextureSampler(texture, faceTexture);
+			// A plant's forced alpha mask is cut at the sampled alpha (ADR 0039); every other face keeps the alpha it samples.
+			var sampler = new FaceTextureSampler(texture, faceTexture,
+				forcedMaterial is { Kind: FaceMaterialKind.Mask } forced ? PrimMaterials.EffectiveThreshold(forced.Cutoff) : null);
 			return sampler.IsInvisible ? null : sampler;
 		}
 

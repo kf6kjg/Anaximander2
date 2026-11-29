@@ -84,7 +84,7 @@ a non-NULL PCode and GroupPositionZ <766. Linden plants (PCode 255 Tree, 111 New
 whatever their scale and texture entry: the viewer ignores a plant's texture entry and sizes it from its species, so the renderer (not the SQL) tests
 a tree's rendered size, and an empty or NULL `Texture` of a plant reads as an empty entry instead of failing the region read. The moving-prim flags, GroupPositionZ and
 the region apply to plants unchanged. A plant's species is `primshapes.State` (read as `Prim.State`, NULL when the column is NULL), and `Prim.PCode` is read on its own
-so that a row whose packed shape does not parse (`Shape` null) is still recognised as a plant. Grass rows are read and skipped by the renderer until Brief 05 stage T3, and
+so that a row whose packed shape does not parse (`Shape` null) is still recognised as a plant. Grass rows are drawn by the renderer from stage T3 (their `State` is the grass species), and
 rows of PCode 9 and every other PCode still pass or fail exactly the earlier tests (a NULL PCode stays excluded). Unverified: all of this was exercised on synthetic rows in
 the pinned MySQL image, not on a live Halcyon database, and how many plant rows a real region returns (and so the extra transfer) is unmeasured. Ordering is
 GroupPositionZ, PositionZ, then UUID for deterministic ties. Root transforms are

@@ -149,21 +149,30 @@ region draws its translated portion. This known limitation is retained, not a
 claim that issues19/23 are fixed by replacing bounds geometry. See
 `AdjacentTerrainTests` and the execution record before changing this policy.
 
-## Linden trees (Brief 05, ADR 0039; grass is not drawn yet)
+## Linden trees and grass (Brief 05, ADR 0039)
 
 Rows of PCode 255 (Tree) and 111 (NewTree) draw as the viewer's species, always: there is no operator setting, and no second renderer. The species is
 `primshapes.State` (a value the table does not define falls back to the lowest defined species, as the viewer does; a NULL State is species 0), and the prim's own
-texture entry, scale axes and materials are not used. Grass (PCode 95) rows are read and skipped without any asset read until stage T3.
+texture entry, scale axes and materials are not used. Grass (PCode 95) is described after the tree notes below.
 
 - **Geometry.** The committed species table gives a skeleton in unit-radius tree space; `TreeTemplateBuilder` makes the bark as coarse tapered cylinders
   (3, 4 or 5 sides by the projected footprint: under 32 px, under 64 px, else 5, as sculpts) and each leaf cluster as one square card that turns about its branch axis
   to face up. A tree is placed at `position + rotation * (radius * p) + (0, 0, -0.1)` with `radius = |scale| * 0.05` (position and rotation of a child prim as for
   any prim) and fed to the one rasterizer beside every other surface. Plants are never light sources (the light query is PCode 9 only).
 - **Texture.** Both faces (0 bark, 1 leaf) use a synthesized texture entry: the species' library texture, white, full alpha, no material, not fullbright, no glow. It goes through
-  the one per-face sampler path with an alpha-mask material at cutoff 128 (the viewer's 0.5), so texels of source alpha 128 or more are drawn fully opaque and the rest not at all
-  (127 is as absent as 0), reusing the processed store's mask variants. Opaque texels enter the shadow height field like any opaque surface. One sampler per species is shared
+  the one per-face sampler path with an alpha-mask material at cutoff 128 (the viewer's 0.5), reusing the processed store's mask variants. **The cutoff is applied to the alpha actually
+  sampled at the mip level in use** (a refinement of ADR 0030 and 0035 for plants, below): a sampled alpha of 128 or more is fully opaque and anything below is fully clear, at every
+  scale, so a plant has no translucent band; opaque pixels enter the depth test, the opaque pass and the shadow height field like any opaque surface. One sampler per species is shared
   by the whole render. A texture that is missing, undecodable, or has no texel at 128 or more omits the species' trees for that render with one warning, never with a colour
   fallback; it is not remembered, so a later render with the asset present draws them.
+- **Plant mask cutoff at the sampled level.** The mask variants (ADR 0030) hold the fraction of source area passing the cutoff as each mip cell's alpha, and their RGB is the average of the passing
+  texels only. Left as an alpha, a plant a few pixels wide sampled from a coarse mip got fractional alpha everywhere: it drew as a soft translucent blend and, because translucent fragments never
+  enter the height field (ADR 0035), cast no shadow at all (a scale 14 palm and a 24 m oak at 2 px per metre cast nothing). For plants only, `FaceTextureSampler` now cuts the sampled alpha
+  at 128 (after the face colour's alpha, which is 1 for plants), so a mip cell whose coverage is at least 128/255 is solid and below it is clear. Ordinary prims with alpha-mask
+  materials (`Materials` blob) are untouched and keep the coverage alpha of ADR 0030, as does every translucent face; the height-field density, sweep and memory are unchanged.
+  Consequence: a plant's picture no longer fades with distance but steps. Foliage whose texture covers more than half of its area becomes solid and shades fully when small; foliage that
+  covers less than half (a sparse leaf or a thin blade) disappears when small, because every cell it fills is under the cutoff. Edges of larger plants are crisp, and canopy shadows are one
+  connected mass instead of streaks.
 - **Scale filter.** The geometry query's `scale > 1` test on each axis cannot judge a plant by its prim scale (a tree's size comes from |scale| alone), so plants skip it in SQL and the
   renderer tests, per axis, `max(prim scale, rendered extent) > 1 m` where the rendered extent is the species' template bounds at unit radius (in its own rotated frame) times
   the radius. A 0.6 m prim of a large species stays; a tree that is small in both is omitted without reading its texture.
@@ -172,14 +181,40 @@ texture entry, scale axes and materials are not used. Grass (PCode 95) rows are 
   counts them. A tree that would pass a share is omitted whole, in query order (GroupPositionZ, PositionZ, UUID, then neighbours), never simplified; so is a tree whose template exceeds the
   8192-triangle per-plant cap. One warning per render says how many were omitted. Templates are built once per (species, sides) per render in a bounded, thread-safe cache that lives
   and dies with the render.
-- **Known limits.** The height field treats everything below the top surface as solid, so a canopy's shadow smears from the trunk to the canopy's offset (ADR 0035). A small
-  plant's leaf texels are averaged by the mask mip chain into partial coverage, which is translucent: it draws softly but, like every translucent fragment, casts no shadow, so a tree a
-  few pixels wide shades less than the same tree larger. Plants are lit by the card or bark normal under the light grade, not the viewer's crossed-quad lighting. Wind, LOD
+- **Known limits.** The height field treats everything below the top surface as solid, so a canopy's shadow smears from the trunk to the canopy's offset (ADR 0035). Plants are lit by the card or bark normal under the light grade, not the viewer's crossed-quad lighting. Wind, LOD
   switching, radius noise and billboards are not reproduced. Nothing here was compared with a viewer, and the library textures' presence in a grid's asset store is unverified.
+
+**Grass (stage T3).** A grass row (PCode 95) is drawn from its species (`State`; an undefined value falls back to species 0, as the viewer's grass does) and the committed
+**fixed blade layout** (`GrassLayout.g.cs`, version 1, written by `eng/plant-templates/grass-layout/generate.py` from a fixed seed and checked byte for byte with `--check`). The
+viewer draws each grass object's 32 blades from an unseeded generator once per session, so its layout cannot be copied; the committed layout is one draw from the
+distributions the viewer describes (offsets Gaussian with SD 0.15 per axis in units of the prim's scale, heading uniform in [0, pi), size factor w uniform in [0.5, 1.5)) and every
+grass object uses it, as the viewer's objects share theirs within a session. All 32 blades are used (the viewer's count for a near camera; it thins them with distance).
+
+- **Blades.** Each blade is one flat card, `0.25 x blade_size_x x w` wide and `0.5 x blade_size_y x w` long (the viewer's blade width and height), at its heading, with the
+  whole texture on it (U 0..1, native V 0..0.98 from base to tip, so image-row V 1.0 at the base and 0.02 at the tip). It is centred on the blade's base point, which is the prim's
+  X and Y plus the layout's offset times the prim's scale per axis, at the **terrain height under that point plus half the blade's height**, which keeps it clear of the surface.
+  Like the viewer's, grass ignores the prim's rotation and Z. The card is flat: on a steep slope its uphill end can dip under the terrain.
+- **Terrain.** The height is the same blended-height sample the terrain pass and the depth test take (the last metre clamped to 255). A blade whose base point is outside the
+  region, or over a sample with no finite height (a void, which the depth test treats as covering everything), is left out and counted, never placed at a guessed height; an
+  object left with no blade is omitted. Blades over water are drawn through the water like any prim (fog and overlay).
+- **Texture and alpha.** As for trees: the species' grass texture through the one sampler path with the alpha-mask material at cutoff 128; a missing, undecodable or fully transparent
+  texture omits the object (no colour fallback, not remembered across renders). Grass species 0 and 2 share one texture and so one read.
+- **Scale filter.** The grass patch is region-aligned: X and Y are the extent of every blade card around the prim position at the prim's scale, Z the tallest blade. Per axis
+  `max(prim scale, patch extent) > 1 m`, so a 0.1 m prim of the largest species stays and a prim that is large only in X and Z but whose patch is small in Y is omitted.
+  Note that the scale test is strict: a prim of scale `Z = 1` of a species whose blades are shorter than 1 m (species 1 and 3) does not pass.
+- **Budget.** Grass has its own share, an eighth of the rasterizer's triangle budget (32,768) and of its pixel-test budget, apart from the trees' quarter and the assets' half, so a meadow
+  (rows come in `GroupPositionZ` order) cannot starve the trees and the trees cannot starve a meadow; parametric prims keep at least the remaining eighth. An over-share object is
+  omitted whole, in query order, never thinned.
+- **Known limits.** Blades are small: a card of the larger species is 2 to 4 pixels at 4 px per metre and a fraction of a pixel at 256 px per tile, where most blades miss every
+  pixel centre and the rasterizer drops them (a coarse tile shows little or no grass). Under the plant mask cutoff a blade cell at its mip is solid or clear: the part of a blade
+  that fills at least half of a mip cell is drawn and casts its small shadow, and a narrower part is not drawn at that scale. Cards are flat sheets; the viewer's blade lean, wind and per-vertex terrain heights are not reproduced.
+
+The review hashes of every plant scene were re-recorded after the mask cutoff, from images compared before and after.
 
 Review images (`plants-*.png`, from `ANAX_RENDER_REVIEW_DIR`) are synthetic: a texture per species with the viewer's layout (bark left, leaf art upper right) served under the
 species' library UUID, in single-species renders with a morning sun and a mixed grove on rolling ground at default, noon and morning with and without shadows. The tests pin their pixel
-hashes after inspection (exact on the recording platform only, like the environment goldens).
+hashes after inspection (exact on the recording platform only, like the environment goldens). Grass has `plants-grass-flat.png` (a patch of every species, at 8 px per metre), `plants-grass-slope.png`
+(a steep plane) and `plants-grass-grove-morning.png` (a grove with a scattered meadow, with `-noshadow` beside it).
 
 ## Region environments (opt-in)
 
@@ -226,7 +261,7 @@ water-only frame is exactly the E1 picture.
 Shadows ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)): in a frame whose lighting is not the default's and
 whose sun (else moon) is up, structures and terrain relief shade what lies away from the light. The rasterizer captures a
 **height field** of the picture's own top surface (metres at each pixel centre, row 0 north: the terrain, or the highest visibly
-opaque fragment found by the picture's own depth test, so translucent, alpha-masked, invisible and omitted surfaces do not cast;
+opaque fragment found by the picture's own depth test, so translucent, alpha-masked, invisible and omitted surfaces do not cast (a plant's alpha-mask texels are the exception: a sampled alpha of 128 or more is opaque, see the plant mask cutoff above);
 clamped up to the water surface), and `HeightShadow` sweeps it once along the light's horizontal direction (a running shadow height
 per ray falling by `tan(elevation)` per metre, so cost is linear in pixels at any pixel scale, 0.35 s of a 4096 x 4096 sweep
 measured in a Debug build, and cancellable within a step; capped at 256 m, with a 0.3 m soft edge; no shadow for a light at or below the horizon, a vertical light or a light with no colour). A shadowed pixel loses the sun's
