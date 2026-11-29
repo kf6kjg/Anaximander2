@@ -86,4 +86,7 @@ then `mise run dev`. Use `mise run dev:container` for the container loop; the
 - [Integration tests](docs/integration-tests.md)
 - [Project history](docs/history.md) and [architecture decisions](docs/adr/README.md)
 
-Anaximander2 is licensed under the [MIT License](LICENSE).
+Anaximander2 is licensed under the [MIT License](LICENSE), except for third-party code: `third-party/PrimMesher`
+(derived from LibreMetaverse's PrimMesher, under its own BSD-style license; see its `LICENSE.txt` and `NOTICE.md`) and
+the separately licensed LGPL-2.1-only plant-table generator in `eng/plant-templates` (see its `NOTICE`), which is a
+development tool and is not part of the application or its releases.

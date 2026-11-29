@@ -1,0 +1,82 @@
+Linden plant template generator
+===============================
+
+License
+-------
+
+Everything in this directory (eng/plant-templates/) is licensed under the GNU Lesser
+General Public License, version 2.1 only (LGPL-2.1-only); the full text is in LICENSE.
+It is separate from the rest of the Anaximander2 repository, which is MIT licensed.
+
+The generator compiles and runs Second Life viewer code:
+
+    Second Life Viewer Source Code
+    Copyright (C) 2010, Linden Research, Inc.
+    Firestorm modifications copyright The Phoenix Firestorm Project, Inc.
+    Licensed under the GNU Lesser General Public License, version 2.1 only.
+
+Viewer source is not stored here. generate.py copies the needed functions verbatim
+out of a pinned phoenix-firestorm checkout into a temporary build directory at run
+time. The harness sources here (harness/) are written for this generator and are
+distributed under LGPL-2.1-only together with it.
+
+Aggregation, not linking
+------------------------
+
+The generator is a one-off development tool. It is not part of Anaximander.slnx, is
+not built or referenced by any Anaximander project, and is not included in release
+archives or container images (eng/release.py publishes the application, LICENSE and
+docs/ only). Anaximander never links or loads it.
+
+Its only output is Source/Anaximander/Plants/LindenPlantTable.g.cs: a table of the
+viewer's species values, texture UUIDs and computed tree skeleton numbers (segment
+and leaf-cluster transforms). It contains no viewer code. The Anaximander template
+builder that reads it is written independently.
+
+What it does
+------------
+
+For each tree species in the pinned viewer's app_settings/trees.xml it runs the viewer's
+LLVOTree::initClass (XML parsing), the species load excerpted from processUpdateMessage,
+updateGeometry (reference cylinder and leaf quads), updateMesh and genBranchPipeline, for a
+tree at rest. The functions are copied verbatim, except that appendMesh is renamed
+appendMeshViewer and wrapped to record each transform (the generated temporary headers are
+the viewer's declarations restructured into one class, not a verbatim copy): no wind bend (droop = mDroop + 25), no
+radius noise (turbulence3 returns 0), unit radius, identity prim rotation, with the
+prim placed so the viewer's -0.1 m base offset cancels. It records every appendMesh
+transform. It also runs LLVOGrass::initClass on grass.xml; the tree unknown-species fallback
+is recorded from the viewer's species load, while the grass fallback (first entry of the sorted
+map, the lowest id) is derived by the generator. The run fails on any viewer warning. The real llmath, llxml
+and llcommon sources compile alongside; harness/ supplies stand-ins only for
+drawables, buffers, textures, notifications, logging and the random number source,
+none of which affects a recorded value.
+
+Use
+---
+
+Requirements: g++, Python 3, and a phoenix-firestorm checkout at revision
+e5a7184ae263644d4d65d0c6d0a9ab227f9696b8 whose autobuild packages are installed
+(build-linux-x86_64/packages: boost and glm headers and the expat library). The
+checkout is only read; the build directory must be outside it.
+
+    python3 eng/plant-templates/generate.py --viewer ../viewers/phoenix-firestorm
+    python3 eng/plant-templates/generate.py --viewer ../viewers/phoenix-firestorm --check
+
+--check regenerates into memory and fails unless the committed table is byte for byte
+identical. The table records the viewer revision, the blob of every viewer file used,
+the package versions, the compiler banner, libc, architecture and the SHA-256 of the
+generator code.
+
+Byte-for-byte reproduction is conditional on the environment, not just the inputs:
+
+  - the same g++ version banner (it is written into the table, so another compiler fails
+    --check even if every number is identical);
+  - x86-64 Linux (the viewer's -msse2 -m64 flags) and the same glibc version (the viewer
+    code calls cos, sin, sqrt, atan2 and their float forms; the version is recorded);
+  - the viewer's local, git-ignored autobuild packages in build-linux-x86_64/packages
+    (boost, glm, expat; libexpat.a is linked as installed). Their versions are recorded
+    in the table, their hashes are not, and a fresh viewer clone needs an autobuild run first.
+
+If --check fails only on the compiler or libc lines, compare the numeric lines of the two
+tables before concluding that the data changed. The build directory must be outside both
+the viewer checkout and this repository.
