@@ -20,6 +20,7 @@ namespace Anaximander {
 		private readonly int _height;
 		private readonly List<Triangle> _triangles = new();
 		private long _pixelTests;
+		private bool _sorted;
 
 		/// <summary>Triangles accepted so far; a prim that adds none drew nothing (invisible, culled or off the tile).</summary>
 		internal int TriangleCount => _triangles.Count;
@@ -95,6 +96,7 @@ namespace Anaximander {
                     (dv1*y2-dv2*y1)/area, (dv2*x1-dv1*x2)/area);
             }
 
+			_sorted = false;
 			_triangles.Add(new Triangle(new Edge(pb, pc), new Edge(pc, pa), new Edge(pa, pb), 1 / area,
 				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color, uvA, uvC, uvB, sampler, mip,
 				FaceNormal(a, b, c), emissive));
@@ -117,11 +119,11 @@ namespace Anaximander {
 		// A non-null light grade (E2, a non-default frame whose lighting differs from the default's) grades every fragment's own colour
 		// from its face normal before any water fog, the viewer's order: lit surface, then fog (ADR 0034).
 		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentFrame water = null,
-				WaterOverlay overlay = null, LightGrade light = null) {
+				WaterOverlay overlay = null, LightGrade light = null, HeightShadow shadow = null) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (_triangles.Count == 0) return;
 
-			_triangles.Sort((first, second) => first.Top.CompareTo(second.Top));
+			Sort();
 			var active = new List<int>();
 			var baseDepth = new Fragment[_width];
 			var layerCounts = new int[_width];
@@ -129,13 +131,7 @@ namespace Anaximander {
 			int nextStart = 0;
 			for (int y = _triangles[0].Top; y < _height; ++y) {
 				cancellationToken.ThrowIfCancellationRequested();
-				for (int i = active.Count - 1; i >= 0; --i) {
-					if (_triangles[active[i]].Bottom >= y) continue;
-					active[i] = active[^1];
-					active.RemoveAt(active.Count - 1);
-				}
-				while (nextStart < _triangles.Count && _triangles[nextStart].Top == y)
-					active.Add(nextStart++);
+				Advance(active, ref nextStart, y);
 				if (active.Count == 0) {
 					if (nextStart == _triangles.Count) break;
 					continue;
@@ -145,19 +141,70 @@ namespace Anaximander {
 				Array.Clear(layerCounts);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: true, cancellationToken);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: false, cancellationToken);
-				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, water, overlay, light);
+				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, water, overlay, light, shadow);
+			}
+		}
+
+		// Stable for the lifetime of the triangles: sorted once, again only after a triangle was added.
+		private void Sort() {
+			if (_sorted) return;
+			_triangles.Sort((first, second) => first.Top.CompareTo(second.Top));
+			_sorted = true;
+		}
+
+		// Row bookkeeping shared by every pass: triangles whose last row has passed leave, those whose first row is y join.
+		private void Advance(List<int> active, ref int nextStart, int y) {
+			for (int i = active.Count - 1; i >= 0; --i) {
+				if (_triangles[active[i]].Bottom >= y) continue;
+				active[i] = active[^1];
+				active.RemoveAt(active.Count - 1);
+			}
+			while (nextStart < _triangles.Count && _triangles[nextStart].Top == y)
+				active.Add(nextStart++);
+		}
+
+		/// <summary>
+		/// E4's caster height field, captured from the rasterizer's own visibility rules (ADR 0035): for every pixel centre, the height in
+		/// metres of the top of the highest <i>visibly opaque</i> surface, row 0 north like the tile. That is the terrain, or an
+		/// opaque (alpha 255) fragment of a drawn triangle that is above the terrain there, found by the very same depth test, the
+		/// same alpha test per texel and the same invisiprim/transparent-texture omissions as the picture. Translucent fragments (alpha
+		/// 2 to 254) and fully transparent texels do not block and do not enter the field. Values are clamped up to <paramref name="floor"/>
+		/// (the water surface: bed relief under water does not shade the water), and a non-finite terrain sample is the floor. No
+		/// bitmap is touched. Terrain-only rows cost one terrain sample per pixel; the whole pass is the picture's opaque pass again.
+		/// </summary>
+		internal void BuildHeightField(Terrain terrain, float[] field, double floor, CancellationToken cancellationToken) {
+			if (field.LongLength != (long)_width * _height) throw new ArgumentException("The field must hold width * height values.", nameof(field));
+			Sort();
+			var active = new List<int>();
+			var baseDepth = new Fragment[_width];
+			int nextStart = 0;
+			for (int y = 0; y < _height; ++y) {
+				cancellationToken.ThrowIfCancellationRequested();
+				Advance(active, ref nextStart, y);
+				SeedTerrainDepth(terrain, y, baseDepth);
+				if (active.Count > 0) DrawRow(active, y, baseDepth, Span<int>.Empty, Span<Fragment>.Empty, opaque: true, cancellationToken);
+				int row = y * _width;
+				for (int x = 0; x < _width; ++x) {
+					double depth = baseDepth[x].Depth;
+					field[row + x] = (float)(double.IsFinite(depth) ? Math.Max(depth, floor) : floor);
+				}
 			}
 		}
 
 		private Point Project(Vector3 point) => new(point.X * (_width / 256d), _height - point.Y * (_height / 256d));
 
 		private void SeedTerrainDepth(Terrain terrain, int y, Span<Fragment> depth) {
-			double worldY = Math.Min(255, (_height - y - 0.5) * (256d / _height));
-			for (int x = 0; x < _width; ++x) {
-				double worldX = Math.Min(255, (x + 0.5) * (256d / _width));
-				double height = terrain.GetBlendedHeight(worldX, worldY);
-				depth[x] = new Fragment(double.IsFinite(height) ? height : double.PositiveInfinity, int.MaxValue, default);
-			}
+			for (int x = 0; x < _width; ++x)
+				depth[x] = new Fragment(TerrainDepthAt(terrain, x, y, _width, _height), int.MaxValue, default);
+		}
+
+		/// <summary>The terrain height the depth test uses at pixel (x, y) of a width x height tile (row 0 north): the blended height at
+		/// the pixel centre, or +infinity when it is not finite. The caster field and the E4 receivers use this same sample.</summary>
+		internal static double TerrainDepthAt(Terrain terrain, int x, int y, int width, int height) {
+			double worldY = Math.Min(255, (height - y - 0.5) * (256d / height));
+			double worldX = Math.Min(255, (x + 0.5) * (256d / width));
+			double ground = terrain.GetBlendedHeight(worldX, worldY);
+			return double.IsFinite(ground) ? ground : double.PositiveInfinity;
 		}
 
 		private void DrawRow(List<int> active, int y, Span<Fragment> baseDepth, Span<int> layerCounts,
@@ -209,7 +256,8 @@ namespace Anaximander {
 		}
 
 		private void CompositeRow(SKBitmap bitmap, double waterHeight, int y, ReadOnlySpan<Fragment> baseDepth,
-				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, EnvironmentFrame water, WaterOverlay overlay, LightGrade light) {
+				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, EnvironmentFrame water, WaterOverlay overlay, LightGrade light,
+					HeightShadow shadow) {
 			for (int x = 0; x < _width; ++x) {
 				var opaque = baseDepth[x];
 				int count = counts[x];
@@ -217,31 +265,34 @@ namespace Anaximander {
 				if (count > MaxTranslucentLayers || (count == 0 && opaque.Color.Alpha == 0)) continue;
 
 				if (count == 0 && opaque.Depth >= waterHeight) {
-					bitmap.SetPixel(x, y, Grade(opaque, light, x, y));
+					bitmap.SetPixel(x, y, Grade(opaque, light, shadow, waterHeight, x, y));
 					continue;
 				}
 
 				var background = bitmap.GetPixel(x, y);
-				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, water, overlay, light, x, y);
+				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, water, overlay, light, shadow, x, y);
 				int offset = x * MaxTranslucentLayers;
 				for (int i = 0; i < count; ++i)
-					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight, water, overlay, light, x, y), color);
+					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight, water, overlay, light, shadow, x, y), color);
 				bitmap.SetPixel(x, y, color);
 			}
 		}
 
 		// E2 for one fragment: its own colour, lit at its own position by its own face normal; emissive faces pass unchanged.
-		private SKColor Grade(Fragment fragment, LightGrade light, int x, int y) {
+		// E4: the fragment is shadowed by what the caster field says shades its pixel at its own height (a submerged fragment stands on
+		// the water surface, which is what the field is clamped to), so a lower roof beside a tower is in the tower's shadow.
+		private SKColor Grade(Fragment fragment, LightGrade light, HeightShadow shadow, double waterHeight, int x, int y) {
 			if (light == null || light.IsNeutral || fragment.Index < 0) return fragment.Color;
 			ref readonly var triangle = ref CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
+			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
-				triangle.Normal, triangle.Emissive);
+				triangle.Normal, triangle.Emissive, shaded);
 			return light.Shade(fragment.Color, point);
 		}
 
 		private SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight, EnvironmentFrame frame,
-				WaterOverlay overlay, LightGrade light, int x, int y) {
-			var color = Grade(fragment, light, x, y);
+				WaterOverlay overlay, LightGrade light, HeightShadow shadow, int x, int y) {
+			var color = Grade(fragment, light, shadow, waterHeight, x, y);
 			if (fragment.Depth >= waterHeight) return color;
 			if (frame != null) {
 				// The frame's fog does not tend to the painted background, so the overlay is composited over the fogged fragment as it

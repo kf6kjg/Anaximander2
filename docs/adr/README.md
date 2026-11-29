@@ -59,6 +59,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0032 | [Environment change notification](0032-environment-change-notification.md) | Accepted | Brief 04 stage N; adds the Environment category and EnvironmentUpdate rule; scoped amendment of 0006 |
 | 0033 | [Region environment frame and water](0033-region-environment-frame-and-water.md) | Accepted | Brief 04 stages R and E1; opt-in midday frame, bounded LLSD parser, script overrides, default calibration, Firestorm water fog; refines 0024 water when enabled; not verified against a live Halcyon |
 | 0034 | [Environment light and haze](0034-environment-light-and-haze.md) | Accepted | Brief 04 stages E2 and E3; pure light grade (hillshade, night, emissive exemption, prim lights from ExtraParams 0x20) and overhead haze, calibrated to the default frame, with prim lights from a dedicated light-only query (amended 2026-11-28); extends 0033; not compared with a viewer |
+| 0035 | [Environment shadows from a height field](0035-environment-shadows-from-a-height-field.md) | Accepted | Brief 04 stage E4; the rasterizer's visible-opaque top surface captured as a height field, an O(pixels) shadow-plane sweep along the light, the direct term only removed from the E2 grade; extends 0034; not compared with a viewer |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

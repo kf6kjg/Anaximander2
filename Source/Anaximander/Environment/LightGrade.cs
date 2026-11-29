@@ -55,6 +55,16 @@ internal sealed class SkyLight {
     /// <summary>Linear irradiance on a surface with the given unit normal.</summary>
     internal Vec3 Irradiance(Vec3 normal) => Ambient + Direct * Math.Max(normal.Dot(Direction), 0);
 
+    /// <summary>
+    /// Irradiance on a surface that the light body reaches only by the fraction <c>1 - shadow</c> (E4, ADR 0035): a cast shadow takes away the
+    /// direct term and nothing else, since the ambient is the sky light and does not come from the body. <c>shadow</c> is 0 (lit) to 1.
+    /// </summary>
+    internal Vec3 Irradiance(Vec3 normal, double shadow) =>
+        Ambient + Direct * (Math.Max(normal.Dot(Direction), 0) * (1 - Math.Clamp(double.IsNaN(shadow) ? 0 : shadow, 0, 1)));
+
+    /// <summary>The light body is above the horizon and has colour, so a structure or a hill can shade a surface from it.</summary>
+    internal bool CanCastShadows => Direction.Z > 0 && (Frame.SunUp || Frame.MoonUp) && (Direct.X > 0 || Direct.Y > 0 || Direct.Z > 0);
+
     /// <summary>The irradiance of flat ground in the shipped default frame: the unit of the lighting gain (ADR 0034).</summary>
     internal static Vec3 Reference => Default.Irradiance(new Vec3(0, 0, 1));
 
@@ -71,8 +81,12 @@ internal sealed class SkyLight {
     }
 }
 
-/// <summary>A point of a visible surface as the shading functions see it. Region axes, metres; <see cref="Normal"/> is a unit vector.</summary>
-internal readonly record struct SurfacePoint(double X, double Y, double Z, Vec3 Normal, bool Emissive) {
+/// <summary>
+/// A point of a visible surface as the shading functions see it. Region axes, metres; <see cref="Normal"/> is a unit vector.
+/// <see cref="Shadow"/> is the fraction (0 lit, 1 shadowed) of the direct light that structures or terrain between the point and the light
+/// body take away (<see cref="HeightShadow"/>); it is part of the point because it is a property of the surface's surroundings, not of the frame.
+/// </summary>
+internal readonly record struct SurfacePoint(double X, double Y, double Z, Vec3 Normal, bool Emissive, double Shadow = 0) {
     internal static readonly Vec3 Up = new(0, 0, 1);
     internal static SurfacePoint Flat(double x, double y, double z, bool emissive = false) => new(x, y, z, Up, emissive);
 }
@@ -87,7 +101,9 @@ internal readonly record struct SurfacePoint(double X, double Y, double Z, Vec3 
 /// <item><b>Colour.</b> The 8-bit sRGB colour is converted to linear light (the viewer's <c>srgb_to_linear</c>), multiplied by the gain,
 /// clamped to 0..1, passed through the soft clip <c>1 - (1 - c)^g</c> with <c>g = frame gamma / default gamma</c> (identity at the default;
 /// the viewer's CPU <c>gammaCorrect</c> has this shape and newer viewers tonemap instead, so the gamma is calibrated, not absolute), and converted back.</item>
-/// <item><b>Emissive</b> surfaces (a fullbright or glowing face) are returned unchanged: no darkening and no hillshade, no lights.</item>
+/// <item><b>Shadow</b> (E4): a surface whose <see cref="SurfacePoint.Shadow"/> is s gets <c>ambient + direct * max(n . L, 0) * (1 - s)</c>:
+/// the cast shadow removes the direct term only, never the sky's ambient light and never a prim light.</item>
+/// <item><b>Emissive</b> surfaces (a fullbright or glowing face) are returned unchanged: no darkening and no hillshade, no lights, no shadow.</item>
 /// <item>Alpha is kept.</item>
 /// </list>
 /// Immutable after construction; one instance serves any number of threads.
@@ -117,7 +133,11 @@ internal sealed class LightGrade {
 
     /// <summary>The per-channel gain at a surface point (see the class remarks); not clamped.</summary>
     internal Vec3 Gain(in SurfacePoint point) =>
-        (_sky.Irradiance(point.Normal) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal)) * _inverseReference;
+        (_sky.Irradiance(point.Normal, point.Shadow) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal)) * _inverseReference;
+
+    /// <summary>E4 can change a pixel for this grade: the lighting is not the default's and a light body above the horizon shines.
+    /// A neutral grade (the frame's lighting equals the default's) never casts shadows, which keeps today's pictures exactly.</summary>
+    internal bool CastsShadows => !IsNeutral && _sky.CanCastShadows;
 
     internal SKColor Shade(SKColor surface, in SurfacePoint point) {
         if (IsNeutral || point.Emissive) return surface;

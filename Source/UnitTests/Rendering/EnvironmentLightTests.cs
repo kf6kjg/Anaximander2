@@ -438,8 +438,24 @@ namespace UnitTests.Rendering {
 		/// <summary>
 		/// Pixel hashes of the review scenes (see <see cref="ReviewImages"/>), captured only after the images were inspected. They are
 		/// a tripwire for unintended change; an intended change to the effects regenerates them together with a fresh look at the images.
+		/// E4 (ADR 0035) regenerated noon, dusk, moonlit and the two lit-water strips, whose frames have a sun or moon up that structures
+		/// and terrain now shade; night, the dense fog and the water-only strip are unchanged. The earlier values stay in
+		/// <see cref="ShadowlessReviewGoldens"/> as the shadows-off pictures.
 		/// </summary>
 		private static readonly Dictionary<string, string> ReviewGoldens = new() {
+			["noon"] = "BD33E181A2E5301D994B1F98B95E35B12A389CE720FCE2DE60BCD52C99C204C7",
+			["dusk"] = "E0DC8E202E6E1B51992982503FCC11D69D863E4A83C3498045EC6D684BC40FED",
+			["night"] = "34665EAFBB4F84D7E42C824F97A9BEEDBAC452A6DEBE26BE56D65CC0C88F27A8",
+			["moonlit"] = "0262C31833D8E299A9E360D0C8121E070EB86C3FE0959ACB94D62F83E3DF6A53",
+			["fog"] = "21577F1B00D86E896D9800811F2A90C3F34F33A84ABA0943DA179B8A51AED5B6",
+			["strip-a"] = "EFBD6E0EB8C8F1D39B280B51FBB9E6ACC4FE70BE05FC8CE2DF59D2866EE06E7B",
+			["strip-b"] = "EED323F1C6108E748DE4521A44E1E7309CBE6E3496EAEF5DDA6772EA83F97B52",
+			["strip-c"] = "86B84D6CF293B4F033939DE81EB539BD77BB41984E59F2D405B0ED6D4DEF07F3",
+		};
+
+		/// <summary>The review hashes as recorded by ADR 0034 (E2 and E3), before E4's cast shadows existed: what these scenes render with shadows
+		/// switched off, and still what they render with them on whenever the frame has no up and bright light body.</summary>
+		private static readonly Dictionary<string, string> ShadowlessReviewGoldens = new() {
 			["noon"] = "59CEB341838C3F99143AA6E522E4B03273ADF0F3063AA8C3C8CC85F43891F37A",
 			["dusk"] = "5A0BD7EB2A49EE879F9ABCCAE1E07D8B6C7E7AF6E8239E26C0C7AABD3D822E5A",
 			["night"] = "34665EAFBB4F84D7E42C824F97A9BEEDBAC452A6DEBE26BE56D65CC0C88F27A8",
@@ -449,6 +465,20 @@ namespace UnitTests.Rendering {
 			["strip-b"] = "02A80C219868F8503EFAE7D5FDF32546216B07286DBEEBF22D6D81A30405995E",
 			["strip-c"] = "91B26972B1658A6CA2316E58A63738179FACAEDD06D0D6BA5AABA6F3764465EA",
 		};
+
+		internal static string EarlierReviewHash(string name) => ShadowlessReviewGoldens[name];
+
+		/// <summary>The scene and frames of <see cref="ReviewImages"/> that carry a light-body frame of their own (no water-only variants).</summary>
+		internal static (Terrain Terrain, Prim[] Prims, Dictionary<string, EnvironmentFrame> Frames) ReviewScene() {
+			var terrain = EnvironmentScene.Islands();
+			return (terrain, ReviewPrims(terrain), new Dictionary<string, EnvironmentFrame> {
+				["noon"] = TestFrames.Fixed(s => s with { SunRotation = TestFrames.Sun(62), SunlightColor = new Vec3(1.1, 1.05, 0.95) }),
+				["dusk"] = TestFrames.Fixed(Dusk),
+				["night"] = TestFrames.PitchBlack(),
+				["moonlit"] = TestFrames.Moonlit(0.6),
+				["fog"] = TestFrames.DenseFog(0.0025, 3, 0.45),
+			});
+		}
 
 		// ---- review images
 

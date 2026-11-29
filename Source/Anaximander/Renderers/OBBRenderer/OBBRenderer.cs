@@ -59,6 +59,10 @@ namespace Anaximander {
 		/// (<see cref="Region.GetLightPrimsAsync"/>), which is independent of the geometry filters; it is never called for a disabled or
 		/// default environment, nor for a frame whose lighting equals the default's (ADR 0034, amendment 2026-11-28).</summary>
 		internal Func<Region, CancellationToken, Task<PrimLightSet>> LightSource { get; set; } = (region, ct) => region.GetLightPrimsAsync(ct);
+		/// <summary>Test seam: false renders a non-default environment's light without E4's cast shadows (the E2 picture). Production always casts.</summary>
+		internal bool CastShadows { get; set; } = true;
+		/// <summary>Test/diagnostic: milliseconds the most recent render spent building the caster field and its shadow plane (0 when none).</summary>
+		internal long LastShadowMilliseconds { get; private set; }
 		/// <summary>Test seam: receives the light-read warnings that would be logged.</summary>
 		internal Action<string> LightWarning { get; set; }
 		/// <summary>Test seam: receives the environment warnings that would be logged.</summary>
@@ -486,11 +490,23 @@ namespace Anaximander {
 			// a frame that differs only in water is exactly the E1 picture.
 			var look = water == null ? null : new EnvironmentLook(water, SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken)));
 			if (look != null && look.Light.IsNeutral && look.Haze.IsNeutral) look = null;
-			if (look != null && !look.Light.IsNeutral) GradeTerrain(terrain, mapbmp, look, terrainColors, cancellationToken);
+			// E4: only a frame whose lighting is not the default's and whose sun (or moon) is up and bright casts shadows. The caster field
+			// is the picture's own top surface, so it is captured from the rasterizer after every prim has been submitted.
+			HeightShadow shadow = null;
+			LastShadowMilliseconds = 0;
+			if (look != null && CastShadows && look.Light.CastsShadows) {
+				var clock = System.Diagnostics.Stopwatch.StartNew();
+				var field = new float[checked(mapbmp.Width * mapbmp.Height)];
+				rasterizer.BuildHeightField(terrain, field, terrain.WaterHeight, cancellationToken);
+				shadow = HeightShadow.Cast(field, mapbmp.Width, mapbmp.Height, look.Light.Sky.Direction, consume: true);
+				if (shadow.IsNone) shadow = null;
+				LastShadowMilliseconds = clock.ElapsedMilliseconds;
+			}
+			if (look != null && !look.Light.IsNeutral) GradeTerrain(terrain, mapbmp, look, terrainColors, shadow, cancellationToken);
 			rasterizer.Draw(terrain, mapbmp, cancellationToken, water, water == null || _waterOverlay == null ? null : (x, y, fogged) => {
 				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
 				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
-			}, look?.Light);
+			}, look?.Light, shadow);
 			cancellationToken.ThrowIfCancellationRequested();
 			look?.Haze.Apply(mapbmp.Bitmap, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
@@ -521,7 +537,8 @@ namespace Anaximander {
 
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,
 		// then water fog and the configured overlay for submerged pixels. The viewer lights a surface first and fogs it afterwards.
-		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, EnvironmentLook look, SKColor[] terrainColors, CancellationToken cancellationToken) {
+		// E4: a terrain pixel is shadowed by the caster field at the water-clamped height of the same terrain sample the field used.
+		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, EnvironmentLook look, SKColor[] terrainColors, HeightShadow shadow, CancellationToken cancellationToken) {
 			int width = mapbmp.Width, height = mapbmp.Height;
 			for (int x = 0; x < width; ++x) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -533,7 +550,8 @@ namespace Anaximander {
 					double sampleX = width == 256 ? x : 255 * columnRatio, sampleY = width == 256 ? y : 255 * rowRatio;
 					double ground = terrain.GetBlendedHeight(sampleX, sampleY);
 					if (!double.IsFinite(ground)) ground = 0;
-					var point = new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false);
+					double shaded = shadow == null ? 0 : shadow.Occlusion(x, yr, Math.Max(SurfaceRasterizer.TerrainDepthAt(terrain, x, yr, width, height), terrain.WaterHeight));
+					var point = new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
 					var lit = look.Light.Shade(terrainColors[yr * width + x], point);
 					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, lit); continue; }
 					var fogged = WaterFog.Shade(lit, terrain.WaterHeight - ground, look.Frame);

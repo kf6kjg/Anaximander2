@@ -23,6 +23,24 @@ internal static class TestFrames {
 
     internal static Quat Sun(double elevationDegrees) => TestNotation.SunAt(elevationDegrees);
 
+    /// <summary>A body at an elevation and an azimuth (degrees, 0 = east, 90 = north, counterclockwise from above): the x axis lifted by the elevation, then turned about z.</summary>
+    internal static Quat Body(double elevationDegrees, double azimuthDegrees) {
+        var up = Sun(elevationDegrees);
+        double half = azimuthDegrees * Math.PI / 360, sin = Math.Sin(half), cos = Math.Cos(half);
+        // yaw (0, 0, sin, cos) times up: rotate by up first, then by the yaw.
+        return new Quat(
+            cos * up.X - sin * up.Y,
+            cos * up.Y + sin * up.X,
+            cos * up.Z + sin * up.W,
+            cos * up.W - sin * up.Z);
+    }
+
+    /// <summary>The unit vector toward a body at the given elevation and azimuth (degrees; 0 = east, 90 = north).</summary>
+    internal static Vec3 Toward(double elevationDegrees, double azimuthDegrees) {
+        double e = elevationDegrees * Math.PI / 180, a = azimuthDegrees * Math.PI / 180;
+        return new Vec3(Math.Cos(e) * Math.Cos(a), Math.Cos(e) * Math.Sin(a), Math.Sin(e));
+    }
+
     internal static double ElevationOf(Vec3 direction) => Math.Asin(direction.Z) * 180 / Math.PI;
 
     /// <summary>The sun straight over the default's elevation but at another azimuth: flat ground is lit exactly as in the default, slopes are not.</summary>

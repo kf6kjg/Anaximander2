@@ -174,7 +174,7 @@ light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, min
 0.1 m), then `WaterOverlay` is composited as before. Submerged prim fragments (opaque and
 translucent) use the same function and the same overlay composite, so a sunken prim does
 not punch a hole through the overlay. The ocean tile and default regions keep the configured
-palette; seams between regions are hard. Shadows and parcel environments are later stages.
+palette; seams between regions are hard. Parcel environments are a later stage; cast shadows are described below.
 
 E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md)): a non-default frame also
 lights its surfaces and thins them with air. Per pixel the order is surface colour, light, water fog
@@ -189,6 +189,18 @@ render) add light with the viewer's radius and falloff. Haze blends toward the
 frame's haze colour for a camera 256 m (or `max_y`) above every point, calibrated to the default, so dense
 fog greys the region out. A frame whose lighting or haze equals the default's skips that stage, so a
 water-only frame is exactly the E1 picture.
+
+Shadows ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)): in a frame whose lighting is not the default's and
+whose sun (else moon) is up, structures and terrain relief shade what lies away from the light. The rasterizer captures a
+**height field** of the picture's own top surface (metres at each pixel centre, row 0 north: the terrain, or the highest visibly
+opaque fragment found by the picture's own depth test, so translucent, alpha-masked, invisible and omitted surfaces do not cast;
+clamped up to the water surface), and `HeightShadow` sweeps it once along the light's horizontal direction (a running shadow height
+per ray falling by `tan(elevation)` per metre, so cost is linear in pixels at any pixel scale, 0.35 s of a 4096 x 4096 sweep
+measured in a Debug build; capped at 256 m, with a 0.3 m soft edge; no shadow for a light at or below the horizon, a vertical light or a light with no colour). A shadowed pixel loses the sun's
+direct term only: the ambient, prim lights and emissive faces are untouched. Order per pixel: surface colour, light with shadow,
+water fog, haze; a shadowed shallow-water pixel is darker, in deep water the fog colour hides it. Frames with the default's
+lighting, water-only or haze-only edits, a night with no body up, and `Enabled = false` are byte-identical to before. The height
+field is not an output; it exists only during the render, and is the server reference for a later browser shader (stage F, deferred).
 
 Prim lights come from their own read-only query, not from the geometry pass (ADR 0034, amendment
 2026-11-28): a lamp that is too small (1 m or less), untextured, phantom, fully transparent, group-owned
