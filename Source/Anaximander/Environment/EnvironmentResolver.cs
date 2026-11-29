@@ -18,13 +18,37 @@ internal static class EnvironmentResolver {
         var cycle = HalcyonDefaultEnvironment.DayCycle;
         if (inputs.DayCycleOversizeBytes is long cycleBytes)
             warn($"The stored day cycle is {cycleBytes} bytes, over the {LlsdLimits.Settings.MaxBytes}-byte limit; using the default day cycle.");
-        else if (inputs.DayCycle != null) cycle = TryRead(inputs.DayCycle, "day cycle", warn, cancellationToken,
+        else if (inputs.DayCycle != null) cycle = TryRead(inputs.DayCycle, "day cycle", "the default day cycle", warn, cancellationToken,
             root => DayCycle.FromLlsd(root, cancellationToken)) ?? cycle;
 
+        return Finish(inputs, hash, cycle, warn, cancellationToken);
+    }
+
+    /// <summary>
+    /// A parcel's frame from the text of its <c>parcel_environment</c> row (E5, ADR 0036). A parcel's cycle that is missing, oversized or
+    /// unusable is not the shipped default: Halcyon reads such a row as having no environment of its own, so the parcel shows
+    /// <paramref name="region"/>'s, which is returned (with a warning for the unusable cases). Script overrides layer on the parcel's own cycle
+    /// and, being unusable, are ignored with a warning, as for the region. Only cancellation propagates.
+    /// </summary>
+    internal static EnvironmentFrame ResolveParcel(EnvironmentInputs inputs, EnvironmentFrame region, Action<string> warn, CancellationToken cancellationToken = default) {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (inputs.DayCycleOversizeBytes is long cycleBytes) {
+            warn($"The stored day cycle is {cycleBytes} bytes, over the {LlsdLimits.Settings.MaxBytes}-byte limit; using the region's environment.");
+            return region;
+        }
+        if (inputs.DayCycle == null) return region;
+        var cycle = TryRead(inputs.DayCycle, "day cycle", "the region's environment", warn, cancellationToken, root => DayCycle.FromLlsd(root, cancellationToken));
+        if (cycle == null) return region;
+        return Finish(inputs, inputs.Hash(), cycle, warn, cancellationToken);
+    }
+
+    // Overrides, the midday frame and the default flag: shared by the region and parcel resolutions.
+    private static EnvironmentFrame Finish(EnvironmentInputs inputs, byte[] hash, DayCycle cycle, Action<string> warn,
+            CancellationToken cancellationToken) {
         var overrides = ScriptOverrides.None;
         if (inputs.ScriptOverridesOversizeBytes is long overrideBytes)
             warn($"The stored script overrides are {overrideBytes} bytes, over the {LlsdLimits.Settings.MaxBytes}-byte limit; ignoring them.");
-        else if (inputs.ScriptOverrides != null) overrides = TryRead(inputs.ScriptOverrides, "script overrides", warn, cancellationToken,
+        else if (inputs.ScriptOverrides != null) overrides = TryRead(inputs.ScriptOverrides, "script overrides", "none", warn, cancellationToken,
             ScriptOverrides.FromLlsd) ?? overrides;
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -41,17 +65,17 @@ internal static class EnvironmentResolver {
         return frame.With(isDefault: frame.HasSameValues(EnvironmentFrame.Default));
     }
 
-    private static T TryRead<T>(string text, string what, Action<string> warn, CancellationToken cancellationToken, Func<LlsdValue, T> read)
+    private static T TryRead<T>(string text, string what, string fallback, Action<string> warn, CancellationToken cancellationToken, Func<LlsdValue, T> read)
             where T : class {
         try {
             return read(LlsdNotation.Parse(text, LlsdLimits.Settings, cancellationToken));
         } catch (LlsdFormatException error) {
-            warn($"Unreadable stored {what}: {error.Message} Using {(what == "day cycle" ? "the default day cycle" : "none")}.");
+            warn($"Unreadable stored {what}: {error.Message} Using {fallback}.");
         } catch (EnvironmentFormatException error) {
-            warn($"Invalid stored {what}: {error.Message} Using {(what == "day cycle" ? "the default day cycle" : "none")}.");
+            warn($"Invalid stored {what}: {error.Message} Using {fallback}.");
         } catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException) {
             // Defensive: a reader defect must cost the environment, never the tile.
-            warn($"Unexpected {error.GetType().Name} reading the stored {what}; using {(what == "day cycle" ? "the default day cycle" : "none")}.");
+            warn($"Unexpected {error.GetType().Name} reading the stored {what}; using {fallback}.");
         }
         return null;
     }

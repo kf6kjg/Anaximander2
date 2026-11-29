@@ -25,5 +25,19 @@
       127,
       191
     ]
+  },
+  "parcel_environment": {
+    "fixture": "region-environment.sql (the parcel_environment table) and land.sql (the land table, extracted unchanged from the base dump)",
+    "head": "d881bc44cd9d010b3a6a43bf8859d4a487c60a95",
+    "checked_against_head": "75d9dac3a138b22bb1598171b56f54db49ffdc5d (none of the files below differ from d881bc44)",
+    "source_files": {
+      "database/halcyon-rdb-base.sql": "61e6945c32cfb75a348396294ec3a21285c8109015417e830510e11834c0ef2a",
+      "database/upgrades/rdb/0002-extended-environment.sql": "f2d84dce8edac5edafbaf47056ae22e2b7a8b5a33e60035afebca5b01de3b87c",
+      "database/upgrades/rdb/0003-script-environment-overrides.sql": "e6ca530f326d85e6022af4640e0cabdfe71566f6048430c44b2a6b15063a2ea3",
+      "src/Halcyon.Region/CoreModules/World/Land/LandObject.cs": "cf0ea1bbab6165ce0d43930b9357bcd6e7ae9cc92b986bc4743606334c70c69f",
+      "src/Halcyon.Region/CoreModules/World/Environment/EnvironmentState.cs": "865babb364c07a07372bcc0d8576cc04167709a93a4584c660a58d2ea430d24b",
+      "src/Halcyon.Region/Data/MySQL/MySQLRegionData.cs": "561e0acc5e1a26e7526c3164655415682784db5ea28eb2c9d5d5813bd49598ce"
+    },
+    "notes": "land: UUID varchar(255) primary key, RegionUUID, LocalLandID, Bitmap longblob (512 bytes, 64x64 cells of 4 m, least significant bit first, cell = y*64+x, row 0 south; NULL = the whole region). parcel_environment.parcel_id = land.UUID. EnvironmentState: a region with no row allows parcel environments, allow_parcel_override = 0 hides them, a parcel row with no valid day cycle has none of its own."
   }
 }

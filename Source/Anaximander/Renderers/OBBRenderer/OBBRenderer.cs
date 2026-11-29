@@ -55,6 +55,12 @@ namespace Anaximander {
 		// warns once per region and process, and unusable stored text warns once per region and distinct content (source hash).
 		private readonly ConcurrentDictionary<Guid, EnvironmentRowStatus> _schemaWarned = new();
 		private readonly ConcurrentDictionary<Guid, string> _textWarned = new();
+		private readonly ConcurrentDictionary<Guid, ParcelEnvironmentStatus> _parcelSchemaWarned = new();
+		private readonly ConcurrentDictionary<Guid, string> _parcelWarned = new();
+		/// <summary>Test seam: where a region's parcel environments (the parcels with a day cycle of their own, with their land bitmaps) come from.
+		/// Production reads them from the region database on every render, and only when environments are enabled and the region allows
+		/// parcel overrides; a disabled or disallowing region never calls it (ADR 0036).</summary>
+		internal Func<Region, CancellationToken, Task<ParcelEnvironmentSet>> ParcelSource { get; set; } = (region, ct) => region.GetParcelEnvironmentsAsync(ct);
 		/// <summary>Test seam: where a non-default environment's prim lights come from. Production reads the light-only query
 		/// (<see cref="Region.GetLightPrimsAsync"/>), which is independent of the geometry filters; it is never called for a disabled or
 		/// default environment, nor for a frame whose lighting equals the default's (ADR 0034, amendment 2026-11-28).</summary>
@@ -139,9 +145,9 @@ namespace Anaximander {
 			cancellationToken.ThrowIfCancellationRequested();
 			var prims = await region.GetPrimsAsync(cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Prim read failed for {region.Id}.");
 			cancellationToken.ThrowIfCancellationRequested();
-			var environment = await ResolveEnvironmentAsync(region, cancellationToken).ConfigureAwait(false);
+			var environment = await ResolveEnvironmentFieldAsync(region, cancellationToken).ConfigureAwait(false);
 			cancellationToken.ThrowIfCancellationRequested();
-			var lights = await ResolveLightsAsync(region, environment, cancellationToken).ConfigureAwait(false);
+			var lights = await ResolveFieldLightsAsync(region, environment, cancellationToken).ConfigureAwait(false);
 			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken, environment, lights).ConfigureAwait(false);
 		}
 
@@ -150,8 +156,12 @@ namespace Anaximander {
 		/// environment resolves to no frame, and a default frame, or one whose lighting equals the default's, ignores lights, so in those cases
 		/// the query is not even run and nothing extra is read.
 		/// </summary>
-		internal async Task<IReadOnlyList<PrimLight>> ResolveLightsAsync(Region region, EnvironmentFrame environment, CancellationToken cancellationToken) {
-			if (environment is not { IsDefault: false } || new LightGrade(environment, null).IsNeutral) return null;
+		internal Task<IReadOnlyList<PrimLight>> ResolveLightsAsync(Region region, EnvironmentFrame environment, CancellationToken cancellationToken) =>
+			ResolveFieldLightsAsync(region, EnvironmentField.Uniform(environment), cancellationToken);
+
+		/// <summary>As for a frame, for a region whose parcels may show other frames: the query runs only if some frame has lighting of its own.</summary>
+		internal async Task<IReadOnlyList<PrimLight>> ResolveFieldLightsAsync(Region region, EnvironmentField environment, CancellationToken cancellationToken) {
+			if (environment == null || !environment.Frames.Any(frame => !frame.IsDefault && !new LightGrade(frame, null).IsNeutral)) return null;
 			var read = await LightSource(region, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Light read failed for {region.Id}.");
 			cancellationToken.ThrowIfCancellationRequested();
 			if (read.Truncated > 0) {
@@ -165,7 +175,14 @@ namespace Anaximander {
 		/// The region's resolved frame, or null when environments are disabled (then no row is even read). Unusable stored text
 		/// resolves to the default frame with a warning; a database read failure propagates like the terrain and prim reads.
 		/// </summary>
-		internal async Task<EnvironmentFrame> ResolveEnvironmentAsync(Region region, CancellationToken cancellationToken) {
+		internal async Task<EnvironmentFrame> ResolveEnvironmentAsync(Region region, CancellationToken cancellationToken) =>
+			(await ResolveRegionEnvironmentAsync(region, cancellationToken).ConfigureAwait(false))?.Frame;
+
+		private sealed record RegionEnvironment(EnvironmentFrame Frame, bool ParcelsApply);
+
+		// The region row to the region's frame, and whether parcel environments may be shown at all (Halcyon EnvironmentState: a region with no
+		// row allows them; a row's allow_parcel_override switch hides every parcel's when 0; a database Halcyon cannot load shows none).
+		private async Task<RegionEnvironment> ResolveRegionEnvironmentAsync(Region region, CancellationToken cancellationToken) {
 			if (!_environmentEnabled) return null;
 			var row = await EnvironmentSource(region, cancellationToken).ConfigureAwait(false) ?? EnvironmentRow.NoRow;
 			cancellationToken.ThrowIfCancellationRequested();
@@ -178,9 +195,9 @@ namespace Anaximander {
 						? $"Region {region.Id}: its database has no region_environment table (Halcyon region database upgrade 2 not run); rendering the default environment."
 						: $"Region {region.Id}: its region_environment table has no script_overrides column (Halcyon region database upgrade 3 not run); rendering the default environment.");
 				}
-				return EnvironmentFrame.Default;
+				return new RegionEnvironment(EnvironmentFrame.Default, false);
 			}
-			if (row.Status != EnvironmentRowStatus.Present) return EnvironmentFrame.Default;
+			if (row.Status != EnvironmentRowStatus.Present) return new RegionEnvironment(EnvironmentFrame.Default, true);
 			var inputs = new EnvironmentInputs(row.DayCycle, row.ScriptOverrides, row.DayCycleOversizeBytes, row.ScriptOverridesOversizeBytes);
 			var warnings = new List<string>();
 			var frame = EnvironmentResolver.Resolve(inputs, warnings.Add, cancellationToken);
@@ -192,21 +209,81 @@ namespace Anaximander {
 					foreach (string message in warnings) WarnEnvironment($"Region {region.Id}: {message}");
 				}
 			}
-			return frame;
+			return new RegionEnvironment(frame, row.AllowParcelOverride);
+		}
+
+		/// <summary>
+		/// The region's environment as a field of frames (E5, ADR 0036), or null when environments are disabled (then nothing is read). The
+		/// region's frame comes from <see cref="ResolveEnvironmentAsync"/>. Parcels are read only when the region allows parcel environments
+		/// (no row, or <c>allow_parcel_override</c> = 1; a database without the EEP tables or the script_overrides column shows none), and each
+		/// parcel's own cycle and overrides become its frame; a parcel whose cycle is unusable shows the region's frame. A read failure
+		/// propagates like the terrain and prim reads. Every render reads the current rows; nothing is kept between renders.
+		/// </summary>
+		internal async Task<EnvironmentField> ResolveEnvironmentFieldAsync(Region region, CancellationToken cancellationToken) {
+			var resolved = await ResolveRegionEnvironmentAsync(region, cancellationToken).ConfigureAwait(false);
+			if (resolved == null) return null;
+			if (!resolved.ParcelsApply) return EnvironmentField.Uniform(resolved.Frame);
+			var set = await ParcelSource(region, cancellationToken).ConfigureAwait(false) ?? ParcelEnvironmentSet.Empty;
+			cancellationToken.ThrowIfCancellationRequested();
+			var warnings = new List<string>();
+			if (set.Status != ParcelEnvironmentStatus.Read) {
+				if (!_parcelSchemaWarned.TryGetValue(region.Id, out var warned) || warned != set.Status) {
+					_parcelSchemaWarned[region.Id] = set.Status;
+					WarnEnvironment(set.Status == ParcelEnvironmentStatus.NoTable
+						? $"Region {region.Id}: its database has no parcel_environment table (Halcyon region database upgrade 2 not run); no parcel has an environment of its own."
+						: $"Region {region.Id}: its parcel_environment table has no script_overrides column (Halcyon region database upgrade 3 not run); no parcel has an environment of its own.");
+				}
+				return EnvironmentField.Uniform(resolved.Frame);
+			}
+			_parcelSchemaWarned.TryRemove(region.Id, out _);
+			if (set.Truncated) warnings.Add($"More than {ParcelEnvironmentSet.MaxParcels} parcels have an environment of their own; the rest, in parcel id order, show the region's.");
+			if (set.SkippedForBudget > 0) warnings.Add($"{set.SkippedForBudget} parcel environment(s) were left out because the parcels' day cycles exceed {ParcelEnvironmentSet.MaxTotalTextBytes} bytes together; they show the region's.");
+			if (set.InvalidIds > 0) warnings.Add($"{set.InvalidIds} parcel environment row(s) have no valid parcel id and are ignored.");
+			var claims = new List<ParcelClaim>(set.Parcels.Count);
+			foreach (var parcel in set.Parcels) {
+				cancellationToken.ThrowIfCancellationRequested();
+				if (parcel.NoLand) { warnings.Add($"Parcel {parcel.ParcelId}: it has an environment but no land row; ignored."); continue; }
+				if (parcel.BadBitmapBytes is long bad) { warnings.Add($"Parcel {parcel.ParcelId}: its land bitmap is {bad} bytes, not {ParcelEnvironmentRow.BitmapBytes}; ignored."); continue; }
+				if (!parcel.WholeRegion && parcel.Bitmap is not { Length: ParcelEnvironmentRow.BitmapBytes }) continue;
+				var current = parcel;
+				claims.Add(new ParcelClaim(parcel.ParcelId, parcel.WholeRegion ? null : parcel.Bitmap, () => {
+					var inputs = new EnvironmentInputs(current.DayCycle, current.ScriptOverrides, current.DayCycleOversizeBytes, current.ScriptOverridesOversizeBytes);
+					return EnvironmentResolver.ResolveParcel(inputs, resolved.Frame, message => warnings.Add($"Parcel {current.ParcelId}: {message}"), cancellationToken);
+				}));
+			}
+			var field = EnvironmentField.Build(resolved.Frame, claims, warnings.Add);
+			WarnParcels(region, warnings);
+			return field;
+		}
+
+		// A region's parcel warnings are repeated only when they change: one small hash per region.
+		private void WarnParcels(Region region, List<string> warnings) {
+			if (warnings.Count == 0) { _parcelWarned.TryRemove(region.Id, out _); return; }
+			string key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", warnings))));
+			if (_parcelWarned.TryGetValue(region.Id, out var last) && last == key) return;
+			_parcelWarned[region.Id] = key;
+			foreach (string message in warnings) WarnEnvironment($"Region {region.Id}: {message}");
 		}
 
 		// The same production render path is used by synthetic pixel/geometry fixtures without DB I/O. A null or default
 		// environment frame takes exactly the configured MapTileInfo path; a non-default frame replaces the water colors.
 		// Prim lights are taken only from `lights` (the light query), never from `prims`: a lamp that draws nothing still lights the map, and
 		// a lamp that draws is not counted twice. They are used only for a non-default environment.
+		internal Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
+				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null, IEnumerable<PrimLight> lights = null) =>
+			RenderAsync(terrain, location, prims, bitmap, cancellationToken, EnvironmentField.Uniform(environment), lights);
+
+		// The same, for a field of frames (ADR 0036): each pixel takes the frame of its 4 m cell. A field whose every frame is the default's, like a
+		// null one, takes exactly the configured MapTileInfo path.
 		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
-				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null, IEnumerable<PrimLight> lights = null) {
-			var water = environment is { IsDefault: false } ? environment : null;
+				DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentField environment, IEnumerable<PrimLight> lights = null) {
+			var pixels = environment == null ? null : new PixelEnvironment(environment, bitmap.Width, bitmap.Height);
+			if (pixels is { AnyCustom: false }) pixels = null;
 			// E2 grades the terrain's own colour before the water fog, so a non-default frame keeps each pixel's unfogged colour until
 			// the prims (and so the lights) are known. The default path allocates nothing.
-			var terrainColors = water == null ? null : new SKColor[checked(bitmap.Width * bitmap.Height)];
-			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, water, terrainColors).ConfigureAwait(false);
-			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, water, terrainColors, lights).ConfigureAwait(false);
+			var terrainColors = pixels == null ? null : new SKColor[checked(bitmap.Width * bitmap.Height)];
+			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, pixels, terrainColors).ConfigureAwait(false);
+			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, pixels, terrainColors, lights).ConfigureAwait(false);
 			return bitmap;
 		}
 
@@ -235,7 +312,7 @@ namespace Anaximander {
 		}
 
 		private async Task TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				EnvironmentFrame water, SKColor[] terrainColors) {
+				PixelEnvironment environment, SKColor[] terrainColors) {
 			var ids = new[] { terrain.TerrainTexture1, terrain.TerrainTexture2, terrain.TerrainTexture3, terrain.TerrainTexture4 };
 			var defaults = new[] { Texture.TERRAIN_TEXTURE_1_COLOR, Texture.TERRAIN_TEXTURE_2_COLOR, Texture.TERRAIN_TEXTURE_3_COLOR, Texture.TERRAIN_TEXTURE_4_COLOR };
 			var textures = new Texture[4];
@@ -307,6 +384,8 @@ namespace Anaximander {
 					}
 
 					Color result;
+					// The frame of this pixel (null: its frame is the default's, so the configured palette, as without environments).
+					var water = environment?.WaterAt(x, yr);
 					if (heightvalue > terrain.WaterHeight) {
 						// Above water
 						result = TerrainHsv(hmod, low, high, ref hsv1, ref hsv2, ref hsv3, ref hsv4).ToColor();
@@ -363,7 +442,7 @@ namespace Anaximander {
 		}
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				EnvironmentFrame water, SKColor[] terrainColors, IEnumerable<PrimLight> primLights) {
+				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
 			long assetTriangles = 0; int shareOmitted = 0;
 			// Render-local only: (asset, detail) pairs already judged unusable in THIS render. Never persisted, never carried to the
@@ -459,7 +538,7 @@ namespace Anaximander {
 					if (assetTriangles + counted > AssetTriangleShare) { ++shareOmitted; LastAssetShare = (assetTriangles, shareOmitted); continue; }
 					assetTriangles += counted; LastAssetShare = (assetTriangles, shareOmitted);
 				}
-				var faceEmissive = water == null ? null : new Dictionary<int, bool>();
+				var faceEmissive = environment == null ? null : new Dictionary<int, bool>();
 				foreach (var triangle in drawn) {
 					cancellationToken.ThrowIfCancellationRequested();
 					var (a, b, c, face) = triangle;
@@ -486,29 +565,36 @@ namespace Anaximander {
 			LastAssetShare = (assetTriangles, shareOmitted);
 			if (shareOmitted > 0)
 				LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) were omitted because the asset-derived triangles of this render reached their share of {AssetTriangleShare} triangles.");
-			// E2 then E3 for a non-default frame. A frame whose lighting or haze equals the default's skips that stage entirely, so
-			// a frame that differs only in water is exactly the E1 picture.
-			var look = water == null ? null : new EnvironmentLook(water, SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken)));
-			if (look != null && look.Light.IsNeutral && look.Haze.IsNeutral) look = null;
+			// E2 then E3 for every pixel whose frame is not the default's. A frame whose lighting or haze equals the default's skips that stage
+			// entirely, so a frame that differs only in water is exactly the E1 picture.
+			environment?.BuildLooks(SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken)));
 			// E4: only a frame whose lighting is not the default's and whose sun (or moon) is up and bright casts shadows. The caster field
-			// is the picture's own top surface, so it is captured from the rasterizer after every prim has been submitted.
-			HeightShadow shadow = null;
+			// is the picture's own top surface, so it is captured from the rasterizer after every prim has been submitted. Frames sharing a
+			// light direction share one sweep; each distinct direction (at most EnvironmentField.MaxShadowDirections) costs one pass over the
+			// tile and one float per pixel, and a single-frame region sweeps once, consuming the field in place as before.
 			LastShadowMilliseconds = 0;
-			if (look != null && CastShadows && look.Light.CastsShadows) {
-				var clock = System.Diagnostics.Stopwatch.StartNew();
-				var field = new float[checked(mapbmp.Width * mapbmp.Height)];
-				rasterizer.BuildHeightField(terrain, field, terrain.WaterHeight, cancellationToken);
-				shadow = HeightShadow.Cast(field, mapbmp.Width, mapbmp.Height, look.Light.Sky.Direction, consume: true);
-				if (shadow.IsNone) shadow = null;
-				LastShadowMilliseconds = clock.ElapsedMilliseconds;
+			if (environment != null && CastShadows) {
+				var groups = Enumerable.Range(0, environment.Field.ShadowDirections.Count).Where(environment.GroupCasts).ToArray();
+				if (groups.Length > 0) {
+					var clock = System.Diagnostics.Stopwatch.StartNew();
+					var field = new float[checked(mapbmp.Width * mapbmp.Height)];
+					rasterizer.BuildHeightField(terrain, field, terrain.WaterHeight, cancellationToken);
+					for (int i = 0; i < groups.Length; ++i) {
+						cancellationToken.ThrowIfCancellationRequested();
+						var shadow = HeightShadow.Cast(i == groups.Length - 1 ? field : (float[])field.Clone(), mapbmp.Width, mapbmp.Height,
+							environment.Field.ShadowDirections[groups[i]], consume: true);
+						environment.SetShadow(groups[i], shadow.IsNone ? null : shadow);
+					}
+					LastShadowMilliseconds = clock.ElapsedMilliseconds;
+				}
 			}
-			if (look != null && !look.Light.IsNeutral) GradeTerrain(terrain, mapbmp, look, terrainColors, shadow, cancellationToken);
-			rasterizer.Draw(terrain, mapbmp, cancellationToken, water, water == null || _waterOverlay == null ? null : (x, y, fogged) => {
+			if (environment is { AnyLight: true }) GradeTerrain(terrain, mapbmp, environment, terrainColors, cancellationToken);
+			rasterizer.Draw(terrain, mapbmp, cancellationToken, _waterOverlay == null ? null : (x, y, fogged) => {
 				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
 				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
-			}, look?.Light, shadow);
+			}, environment);
 			cancellationToken.ThrowIfCancellationRequested();
-			look?.Haze.Apply(mapbmp.Bitmap, cancellationToken);
+			environment?.ApplyHaze(mapbmp.Bitmap, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
 		}
 
@@ -538,7 +624,7 @@ namespace Anaximander {
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,
 		// then water fog and the configured overlay for submerged pixels. The viewer lights a surface first and fogs it afterwards.
 		// E4: a terrain pixel is shadowed by the caster field at the water-clamped height of the same terrain sample the field used.
-		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, EnvironmentLook look, SKColor[] terrainColors, HeightShadow shadow, CancellationToken cancellationToken) {
+		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, CancellationToken cancellationToken) {
 			int width = mapbmp.Width, height = mapbmp.Height;
 			for (int x = 0; x < width; ++x) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -546,6 +632,10 @@ namespace Anaximander {
 				for (int y = 0; y < height; ++y) {
 					var rowRatio = (double)y / (height - 1);
 					var yr = (height - 1) - y;
+					// A pixel whose frame is the default's, or whose light is neutral, keeps what the terrain pass painted.
+					var look = environment.LookAt(x, yr);
+					if (look == null || look.Light.IsNeutral) continue;
+					var shadow = environment.ShadowAt(x, yr);
 					// The same terrain coordinates the terrain pass sampled for this pixel.
 					double sampleX = width == 256 ? x : 255 * columnRatio, sampleY = width == 256 ? y : 255 * rowRatio;
 					double ground = terrain.GetBlendedHeight(sampleX, sampleY);

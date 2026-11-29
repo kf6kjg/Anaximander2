@@ -114,12 +114,13 @@ namespace Anaximander {
 		/// <summary>Composites the configured WaterOverlay over one fogged, submerged colour at pixel (x, y); alpha is kept.</summary>
 		internal delegate SKColor WaterOverlay(int x, int y, SKColor fogged);
 
-		// A null water frame keeps the configured-palette fog below, which fogs toward the painted (already overlaid) water; a custom
-		// frame (E1) fogs submerged fragments with its water settings and then, like the terrain, composites the overlay over them.
-		// A non-null light grade (E2, a non-default frame whose lighting differs from the default's) grades every fragment's own colour
-		// from its face normal before any water fog, the viewer's order: lit surface, then fog (ADR 0034).
-		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentFrame water = null,
-				WaterOverlay overlay = null, LightGrade light = null, HeightShadow shadow = null) {
+		// A pixel with no environment frame (a null environment, or one whose frame at that pixel is the default's) keeps the
+		// configured-palette fog below, which fogs toward the painted (already overlaid) water; a custom frame (E1) fogs submerged fragments
+		// with its water settings and then, like the terrain, composites the overlay over them. A custom frame whose lighting differs from the
+		// default's (E2) grades every fragment's own colour from its face normal before any water fog, the viewer's order: lit surface, then fog
+		// (ADR 0034). Each pixel asks the environment for its own frame, light and shadow, so seams between parcels are hard (ADR 0036).
+		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken, WaterOverlay overlay = null,
+				PixelEnvironment environment = null) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (_triangles.Count == 0) return;
 
@@ -141,7 +142,7 @@ namespace Anaximander {
 				Array.Clear(layerCounts);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: true, cancellationToken);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: false, cancellationToken);
-				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, water, overlay, light, shadow);
+				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, overlay, environment);
 			}
 		}
 
@@ -256,8 +257,7 @@ namespace Anaximander {
 		}
 
 		private void CompositeRow(SKBitmap bitmap, double waterHeight, int y, ReadOnlySpan<Fragment> baseDepth,
-				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, EnvironmentFrame water, WaterOverlay overlay, LightGrade light,
-					HeightShadow shadow) {
+				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, WaterOverlay overlay, PixelEnvironment environment) {
 			for (int x = 0; x < _width; ++x) {
 				var opaque = baseDepth[x];
 				int count = counts[x];
@@ -265,15 +265,15 @@ namespace Anaximander {
 				if (count > MaxTranslucentLayers || (count == 0 && opaque.Color.Alpha == 0)) continue;
 
 				if (count == 0 && opaque.Depth >= waterHeight) {
-					bitmap.SetPixel(x, y, Grade(opaque, light, shadow, waterHeight, x, y));
+					bitmap.SetPixel(x, y, Grade(opaque, environment?.LightAt(x, y), environment?.ShadowAt(x, y), waterHeight, x, y));
 					continue;
 				}
 
 				var background = bitmap.GetPixel(x, y);
-				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, water, overlay, light, shadow, x, y);
+				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, environment?.WaterAt(x, y), overlay, environment?.LightAt(x, y), environment?.ShadowAt(x, y), x, y);
 				int offset = x * MaxTranslucentLayers;
 				for (int i = 0; i < count; ++i)
-					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight, water, overlay, light, shadow, x, y), color);
+					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight, environment?.WaterAt(x, y), overlay, environment?.LightAt(x, y), environment?.ShadowAt(x, y), x, y), color);
 				bitmap.SetPixel(x, y, color);
 			}
 		}

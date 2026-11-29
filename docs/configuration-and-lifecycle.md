@@ -198,5 +198,6 @@ region database without the table (Halcyon upgrade 2 not run) renders the defaul
 one warning; unusable stored text falls back to the default with a warning and never
 fails a tile; a database read failure fails the tile like terrain and prim reads. Every
 render reads the current row, so an `Environment` notification, or any other update of
-that region, shows a changed environment. See [rendering](rendering.md#region-environments-opt-in)
+that region, shows a changed environment; the region's parcels' rows are re-read the same way (and not at all when the
+region's `allow_parcel_override` switch hides them). See [rendering](rendering.md#region-environments-opt-in)
 and [ADR 0033](adr/0033-region-environment-frame-and-water.md).

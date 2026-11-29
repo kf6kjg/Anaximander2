@@ -105,6 +105,18 @@ namespace DataReader {
             }
             catch { ReadFailed?.Invoke(); throw; }
         }
+        /// <summary>
+        /// The parcels of this region that have an environment of their own, with their <c>land</c> bitmaps (Brief 04 E5, ADR 0036): read-only and
+        /// bounded (<see cref="ParcelEnvironmentSet.MaxParcels"/> rows, <see cref="ParcelEnvironmentSet.MaxTotalTextBytes"/> of text). A database without
+        /// the table or the <c>script_overrides</c> column answers an empty set with that status, not a failure; any other read failure throws and
+        /// revokes cleanup authority like the other reads.
+        /// </summary>
+        public async Task<ParcelEnvironmentSet> GetParcelEnvironmentsAsync(CancellationToken cancellationToken = default) {
+            try {
+                return await ParcelEnvironmentSet.LoadAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false);
+            }
+            catch { ReadFailed?.Invoke(); throw; }
+        }
         public bool HasKnownCoordinates() => Location.HasValue;
         public bool IsListedAsOnline() => Name != null;
         public bool IsCurrentlyAccessable() => IsCurrentlyAccessibleAsync().GetAwaiter().GetResult();

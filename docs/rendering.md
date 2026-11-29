@@ -174,7 +174,7 @@ light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, min
 0.1 m), then `WaterOverlay` is composited as before. Submerged prim fragments (opaque and
 translucent) use the same function and the same overlay composite, so a sunken prim does
 not punch a hole through the overlay. The ocean tile and default regions keep the configured
-palette; seams between regions are hard. Parcel environments are a later stage; cast shadows are described below.
+palette; seams between regions are hard. Parcel environments and cast shadows are described below.
 
 E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md)): a non-default frame also
 lights its surfaces and thins them with air. Per pixel the order is surface colour, light, water fog
@@ -201,6 +201,22 @@ direct term only: the ambient, prim lights and emissive faces are untouched. Ord
 water fog, haze; a shadowed shallow-water pixel is darker, in deep water the fog colour hides it. Frames with the default's
 lighting, water-only or haze-only edits, a night with no body up, and `Enabled = false` are byte-identical to before. The height
 field is not an output; it exists only during the render, and is the server reference for a later browser shader (stage F, deferred).
+
+Parcel environments ([ADR 0036](adr/0036-parcel-environments-as-a-per-pixel-frame-field.md)): a parcel with its own day cycle
+(`parcel_environment`, joined to `land.UUID`) shows it on the 4 m cells of its `land.Bitmap`, with **hard seams** (nearest cell, no
+blending). The bitmap is Halcyon's: 512 bytes, 64 x 64 cells, row-major with y outer, least significant bit first, row 0 south
+(the north-up image flips it), NULL meaning the whole region; one that is not 512 bytes is ignored with a warning. Parcels are read
+only when the region allows them (no `region_environment` row, or `allow_parcel_override` = 1, Halcyon's default; with the switch 0 no parcel
+row is read at all). A parcel with no cycle, or an unusable one, shows the **region's** frame, not the default, and a script layer needs the
+parcel's own cycle (Halcyon discards it otherwise). Bitmaps that overlap give each contested cell to the lowest parcel id with a warning; cells no
+parcel claims show the region's frame. Frames are deduplicated by value in a table of at most 32, and each pixel takes the frame of its cell: a
+default-frame pixel renders exactly as today even inside a custom region and the reverse, and every stage (water, light, haze, shadows) uses
+the pixel's frame while the water height, terrain, prims and lamps stay region-wide. Cast shadows run one sweep per distinct light direction
+among the parcels' frames (at most 4; a frame beyond them is lit but casts none), each pixel using its own frame's sweep, so a tower can shade a
+neighbouring parcel in that parcel's sun direction. A region with no distinct parcel environment, `Enabled = false` or
+`allow_parcel_override` = 0 renders exactly as without this stage. Reads are bounded: 128 parcel rows, 512 KiB per text column and 4 MiB of text over
+all parcels of a region ([database compatibility](database-compatibility.md#parcel-environments)); more degrade with warnings, never a failed tile.
+Review images are `environment-parcel-*.png`.
 
 Prim lights come from their own read-only query, not from the geometry pass (ADR 0034, amendment
 2026-11-28): a lamp that is too small (1 m or less), untextured, phantom, fully transparent, group-owned

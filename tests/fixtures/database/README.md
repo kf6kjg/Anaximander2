@@ -8,6 +8,10 @@ Halcyon's HEAD advanced independently during this session. File hashes identify
 the actual inputs. No simulator assembly, library source, owner dump or credential
 was imported. SQL schemas retain their source licensing; fixtures contain no rows.
 
+`parcel_environment` in `region-environment.sql` and the `land` table in `land.sql` (the base dump's statement, unchanged) back the parcel
+environment read (ADR 0036); `provenance.json` records the Halcyon sources cited for the bitmap layout and the
+parcel override gate.
+
 Tests insert entirely synthetic rows into two disposable MySQL containers, with
 separate core/local-region schemas and an independently routed remote-region
 server. The pinned official image digest is in provenance.json. Existing containers

@@ -94,6 +94,19 @@ hold a light, ignoring the geometry filters above (scale, texture, flags, phanto
 of 23-1024 bytes, at most 4096 rows per region database in UUID order. A child whose root row is missing is skipped. The geometry query is
 unchanged.
 
+## Parcel environments
+
+With `[Environment] Enabled`, and only when the region allows parcel overrides (no `region_environment` row, or `allow_parcel_override` = 1, Halcyon's
+default; a missing table or `script_overrides` column also shows none), a read-only, parameterised read (ADR 0036) takes the region's `parcel_environment`
+rows that have a non-NULL `day_cycle` (`parcel_id` = `land.UUID`; a NULL cycle means no environment of its own) and their `land` rows
+(`RegionUUID` = the region, `Bitmap` longblob). Phase one reads sizes only (`OCTET_LENGTH`), at most 128 rows in `parcel_id` order; phase two reads the text of the
+chosen parcels, each column at most 512 KiB (larger is measured, not transferred) and 4 MiB over all parcels (the first parcel past it, in id order, and
+the rest are skipped); phase three reads each parcel's `Bitmap` only when it is exactly 512 bytes (NULL is the whole region; other lengths are reported and
+the parcel is ignored). A missing `parcel_environment` table or `script_overrides` column is no parcel environments with one warning per region, as for the
+region row; a missing `land` table, any other error, cancellation or the deadline fails the read and revokes cleanup authority. Parcels, bitmaps and
+text are untrusted: nothing fails a tile or is echoed in a warning. The fixtures are `region-environment.sql` and `land.sql` (the base dump's statement),
+with the Halcyon sources and hashes in `provenance.json`.
+
 ## Checks
 
 ```sh
