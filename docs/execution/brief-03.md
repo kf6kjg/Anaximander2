@@ -10,7 +10,7 @@
 | --- | --- | --- | --- | --- |
 | A protocol and producer spec, conformance vectors | Brief 01 step 1 visibility contract (ADR 0024, 0038) | verified for scope (spec, ADR 0040, 5 vector files; generator `--check` ok; protobuf-net cross-check 288/288; reworked after review; commits `5b1ca01`, `f1be5e7`) | A worker (Opus, high) | self-contained versioned spec + vectors; fresh cold-read review |
 | A review | A | done (see Reviews) | fresh Opus, spec cold read | what would you have to guess |
-| B codec and stand-in producer | A reviewed | running | fresh Sonnet, spec only | executable conformance; gap list written back into the spec |
+| B codec and stand-in producer | A reviewed | verified for scope (394 tests Debug+Release, 259 vector cases; 23 gaps found and written back into the spec; two vector defects fixed in the generator; no real relay, simulator or browser) | fresh Sonnet, spec only | executable conformance; gap list written back into the spec |
 | C relay project and ADR | B + corrected spec | pending | Opus, streak with D | separate executable, bounded drop-stale fan-out, auth; wiring |
 | D quality ladder, control channel | C | pending | same | ladder, hysteresis, overload tests; combined C+D fresh review |
 | E load measurement | D + stand-in | pending | Sonnet | numbers recorded in-tree; no claim about simulator cost |
@@ -18,6 +18,8 @@
 ## Contracts and decisions
 
 Owner decisions, 2026-11-29 (on stage A's open items): avatar altitude travels in 4 m bands (position precision, not body height; hides posture); live visibility needs combined alpha of at least 64/255, provisional until a real grid shows a problem; texture alpha summaries are a requirement on the future Halcyon producer (background decode with a cache) and not an Anax-served interface; non-physical scripted movers and attachments are excluded from version 1; a region opted out of everything looks like an offline one; Halcyon has no `SeeAVs` parcel flag, which the spec treats as an avatar opt-out if one is added.
+
+Stage B decisions (coordinator, routine): gaps B-12 (hide timing counts toward the 20/s message bound only; healing snapshot still waits for spacing), B-13 (first frame after a control change spaced by 0.9 x the smaller interval; partial batches end early at 1 s) and B-14 accepted as the worker chose them; vector weakness B-11 is covered by `RuleTests`. Stage C starts from the corrected spec. ADR 0040 stays Proposed until the relay verifies it.
 
 Process: stage A spec cold-read review (fresh Opus) found blocker 1, high 9, medium 12, low 12, nit 5; all fixed except nit N5 (kept with a note); dispositions in `docs/live-map/README.md`; commit `f1be5e7`. No second cold read: stage B's fresh codec worker is the follow-up consumer check. ADR numbers: 0040 live-map wire protocol; 0041 and 0042 were taken by the Leaflet demo prototype; 0043 and 0044 reserved for light-everywhere and the prim size rule; the relay ADR takes the next free number.
 
