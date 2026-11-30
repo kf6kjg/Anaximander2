@@ -6741,7 +6741,7 @@
         "live": {
          "5": {
           "kind": 1,
-          "motion": [25856, 25600, 400, 4, 0, 0]
+          "motion": [25600, 25600, 400, 4, 0, 0]
          },
          "900": {
           "color": 29376544,
@@ -6886,14 +6886,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a0e100518e80720e80728e80730e807",
+     "hex": "0a0e100518e00720e00728e00730e007",
      "message": {
       "subscribe": {
        "minor_version": 0,
-       "tile_x_max": 1000,
-       "tile_x_min": 1000,
-       "tile_y_max": 1000,
-       "tile_y_min": 1000,
+       "tile_x_max": 992,
+       "tile_x_min": 992,
+       "tile_y_max": 992,
+       "tile_y_min": 992,
        "zoom": 5
       }
      }
@@ -8521,7 +8521,7 @@
         "live": {
          "5": {
           "kind": 1,
-          "motion": [101, 100, 1, 1, 0]
+          "motion": [100, 100, 1, 1, 0]
          }
         },
         "mode": "dots",

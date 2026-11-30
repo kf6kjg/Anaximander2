@@ -37,8 +37,9 @@ simulator holding the alpha as a float A in [0, 1] uses a_f = floor(A × 255),
 which is how LibreMetaverse 3.3.0 serializes it (verified: 0.5 stores 127, 0.999
 and 0.9999 store 254, only 1.0 stores 255); colour channels likewise. A float
 channel outside [0, 1], or NaN, makes the face not count (`colour-out-of-range`),
-as the renderer omits such faces (`UnitChannel`). The renderer reads the stored
-byte back as a_f / 255 in single precision.
+as the renderer omits such faces (`UnitChannel`); this check comes before step 1 of
+[Faces](#faces) (B-09). The product is computed in single precision, `(byte)(A * 255f)`
+(B-08). The renderer reads the stored byte back as a_f / 255 in single precision.
 
 ### Texture summary
 
@@ -179,7 +180,8 @@ It is visible only if all of these hold (the vector's `reason` names the first
 that fails):
 
 1. Not expired: with a nonzero source maximum age, less than that time has
-   passed since the producer saw this system set. The producer cannot know a
+   passed since the producer saw this system set (exactly: observed age in ms × 256 <
+   source maximum age in 1/256 s × 1000, B-23). The producer cannot know a
    viewer's start time, so it uses its own observation (`expired`).
 2. n ≥ 1 and g ≥ 1 (`no-particles`).
 3. Alpha: a = start alpha, or max(start, end) with interpolate colour; a ≥ 64,

@@ -78,7 +78,7 @@ message ProducerHello {
   uint32 region_size_m = 5;   // MUST be 256 in version 1
   uint64 session_nonce = 6;   // random, nonzero, new for every connection
   uint64 start_unix_ms = 7;   // wall clock at t_ms = 0
-  string software = 8;        // optional, at most 64 bytes; untrusted text for logs only
+  string software = 8;        // optional, at most 64 bytes on the wire (measured before any text decoding); untrusted text for logs only
 }
 
 message RegionData {

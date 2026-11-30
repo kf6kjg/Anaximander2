@@ -101,7 +101,9 @@ A session is one producer connection.
 Hello rules: `region_size_m` MUST be 256; `session_nonce` MUST be nonzero and
 SHOULD be 64 random bits from a cryptographic generator, new for each
 connection; `software`, when present, is at most 64 bytes on the wire and is
-untrusted text for logs only (invalid UTF-8 is accepted); `grid_x` and `grid_y`
+untrusted text for logs only (invalid UTF-8 is accepted; the length is that of the
+field's bytes as received, so a library that replaces invalid UTF-8 while decoding must
+read the field as bytes, B-07); `grid_x` and `grid_y`
 are the region's grid coordinates in region units (metres east and north
 divided by 256), the same values the tile server writes to `by_uuid/<uuid>`.
 
@@ -255,15 +257,31 @@ frame rate.
   that it MAY carry fewer when it ends a batch early: because parameters change
   (a control is applied, the producer degrades itself, a mode, kinds or layout
   change), because a hide caused by an opt-out must go out at once, after
-  discarding unsent messages, to stay within the size limit, or at shutdown.
+  discarding unsent messages, to stay within the size limit, to name a control it
+  received within 1 s ([Control channel](#control-channel-and-quality-ladder)), when
+  it enters pause, or at shutdown (B-16).
 - A message with no frames is a heartbeat. The producer sends a message at least
   every 5 s, a heartbeat when no frames are due; a heartbeat never splits a
-  batch's frames.
-- Consecutive frames are at least 0.9 × `effective.frame_interval_ms` apart by
-  `t_ms`.
+  batch's frames: frames of a batch that is still filling stay with their batch and
+  a heartbeat is a separate message (B-17). A heartbeat names the newest control
+  whose parameters change no mode, kinds or layout from the previous message's,
+  otherwise it repeats the previous message's control and effective parameters
+  (a change of mode, kinds or layout needs a frame, [Mode changes](#mode-changes)).
+  The first message of a session MAY be a heartbeat while the first batch fills; its
+  `effective` states what the frames will use, and the first frame of the stream is
+  still a snapshot or an aggregate frame (B-04).
+- Consecutive frames are at least 0.9 × the smaller of the `frame_interval_ms` the
+  previous frame was produced with and this message's `effective.frame_interval_ms`
+  apart by `t_ms` (the first frame under a slower control can follow within the old
+  interval, B-13).
 - Averaged over any 10 s, a producer sends at most
   10 000 / (frame_interval_ms × frames_per_message) + 2 data messages that carry
-  frames.
+  frames. When the parameters change inside the window, the bound uses the smallest
+  frame_interval_ms × frames_per_message among the messages with frames in the
+  window (B-14). A message that carries a `hidden` state or a snapshot counts toward
+  the 20 per second bound only: an opt-out hide has to go out at once, and snapshots
+  are already spaced by `state_min_interval_ms` (B-12). Heartbeats count toward the
+  per-second bound and not toward the average (B-15).
 
 `RegionData.effective` is required and states the parameters this message's
 frames were produced with. `RegionData.control_seq` names the control the
@@ -313,7 +331,9 @@ Receivers (the relay on the producer leg, subscribers on theirs) apply a frame
 in this order and reject anything that breaks a rule:
 
 1. `frame_seq` is the previous plus one; `t_ms` is greater than the previous
-   (producer leg: by at least 0.9 × `frame_interval_ms`).
+   (producer leg: by the spacing in [Messages and frames](#messages-and-frames)). The
+   first frame of a producer's stream may have any `t_ms` (B-21); on the subscriber
+   leg it is 0.
 2. **Snapshot**: allowed only while `aggregate_cell_m` is 0. Its epoch is the
    current one plus one when a new epoch is required (first frame of a stream,
    after aggregate frames, after a pause, after a layout change, at a
@@ -324,17 +344,24 @@ in this order and reject anything that breaks a rule:
    (receivers keep its interpolation history), an index not in the snapshot has
    ended, and a new index is a new entity. Producer leg: snapshots are at least
    `state_min_interval_ms` apart by `t_ms`, except where a new epoch is required
-   by a stream start, a layout change or the end of aggregate or paused mode.
+   by a stream start, a layout change or the end of aggregate or paused mode. A
+   rotation, a periodic snapshot (`snapshot_interval_frames` is a target, spacing
+   wins) and the healing snapshot after a discard are not exempt: when one is due
+   sooner, it waits (B-06).
 3. **Delta**: allowed only while dots are live, with the current epoch and the
    epoch's layout. States apply in order: `added` needs an index that is not
    live; `updated`, `hidden` and `removed` need a live one. At most one state
    per index per frame (strict ascending order guarantees it). Producer leg
    only: an `updated` comes at least `Control.state_min_interval_ms` (by `t_ms`)
    after that index's previous `added` (in a delta or a new-epoch snapshot) or
-   `updated`; a same-epoch snapshot neither counts nor resets that interval.
+   `updated`; a same-epoch snapshot neither counts nor resets that interval of an index that was
+   live before it, and an index that first appears in a same-epoch snapshot has its
+   interval start at that snapshot (B-05).
 4. **Aggregate**: allowed only while `aggregate_cell_m` is nonzero; no states,
    no motion; the epoch equals the current one (1 at a stream start). It empties
-   the live set.
+   the live set. Only an aggregate frame carries `aggregate` bytes; a count for a
+   kind outside `Params.kinds` (on the subscriber leg also outside the subscriber's
+   own kinds) other than 0 is a violation (B-19).
 5. Then motion: every record's index is live after step 2 or 3. An index made
    `hidden` or `removed` in this frame is no longer live, so a record for it is
    an error. Every index `added` in a delta has a record in the same frame.
@@ -482,7 +509,13 @@ with a strictly increasing `control_seq` (gaps allowed).
 
 - **Applying**: the producer applies a control at its next frame: it ends the
   current batch early, and the message carrying that frame names the new
-  `control_seq`. It applies the control within 1 s of receiving it.
+  `control_seq`. It applies the control within 1 s of receiving it (B-13): the first
+  frame after the control arrives follows the previous one by the spacing in
+  [Messages and frames](#messages-and-frames) (at most the old interval), a batch
+  that is still filling under the new control ends early 1 s after the control
+  arrived, and unsent heartbeats that name the old control are dropped. A producer
+  that is stalled cannot name a control it has no frame for; the deadline below then
+  closes it.
 - **Naming**: each data message names, in `control_seq`, a control the relay
   sent in this session, never an older one than the previous message named. The
   relay checks the message against the named control, so a message still naming
@@ -603,6 +636,17 @@ producer only needs the richest level any of its subscribers can use.
   level of its `params`.
 - Handle violations as in [Ordering and healing](#ordering-and-healing).
 - Drop an entity the moment its `removed` (or the end of its stream) arrives.
+- Edge cases (B-18): an update with a `stream` lower than its region's current one, a
+  `status` 1 update that carries frames, a `params` outside the parameter ranges and a
+  `stream` of 0 are violations of that region. A discarded region keeps its stream
+  number, status and level, with no mode, epoch, frame sequence or entities, until a
+  higher stream arrives (updates of that or an older stream are ignored). `gone`
+  forgets the region: a later update starts a new stream with any number from 1. A
+  Subscribe replaces the subscription and the kinds filter but discards no region by
+  itself (the relay sends `gone` and new streams). More live regions than
+  `max_regions` closes the connection (1008). The first update of a stream may carry
+  no frames (a stale or paused start); its first frame is a snapshot or an aggregate
+  frame with frame_seq 1, t_ms 0 and epoch 1.
 - **Extrapolation**: interpolate between records using `t_ms`. Extrapolate with
   velocity for at most min(one frame interval, 1 s) beyond the newest record,
   then hold the position. A subscriber SHOULD render one message span behind the
@@ -628,7 +672,7 @@ regions over several messages; one region's `RegionUpdate` is never split.
 | States per frame, motion records per frame, live entities per stream | 4,096 each | 1008 |
 | Frames per message | `frames_per_message`, itself 1 to 10 | 4000 |
 | `software` | 64 bytes on the wire | 4000 |
-| Producer data messages | the averaged bound in [Messages and frames](#messages-and-frames), and at most 20 per second in any second | 4004 |
+| Producer data messages | the averaged bound in [Messages and frames](#messages-and-frames) (messages with frames, with the exemptions and the window rule there), and at most 20 data messages, heartbeats included, in any second (B-12, B-14, B-15) | 4004 |
 | Producer silence | 15 s | 4003 |
 | Hello deadlines | 5 s each way | 4003 |
 | Producer upgrade attempts (**provisional**) | 1 per region per 5 s per address; rejected keys 10 per minute per address | HTTP 429 |
@@ -696,7 +740,9 @@ omitted, minimal varints. The vectors use it, and protobuf-net 3.4.40 produces
 it.
 
 On any close the producer reconnects with backoff (1 s, doubling to 60 s, with
-random jitter), including after 4001, 4005 and HTTP 409. A subscriber
+random jitter: each delay is drawn uniformly from 50% to 150% of the nominal one, B-20;
+the backoff restarts at 1 s after a session that stayed up for at least 60 s, and a
+`Retry-After` longer than the delay is honoured), including after 4001, 4005 and HTTP 409. A subscriber
 reconnects with similar backoff and subscribes again; the relay starts it with
 new streams.
 
@@ -710,7 +756,11 @@ estimate to measure, not a limit.
 ## Conformance
 
 [vectors/](vectors/) holds valid and invalid vectors for all of the above;
-[README.md](README.md#conformance-vectors) describes the files. A codec
+[README.md](README.md#conformance-vectors) describes the files. A wire vector whose `context` says "mid-session" is applied to a session already
+in the state its message implies (B-03): dots live in the message's epoch and layout,
+the previous frame one `frame_interval_ms` earlier (one second earlier for an aggregate
+frame), `message_seq` one less, the default control, and the entities its records
+move already live as avatars (`region-data-coarse-multi-frame`: index 3). A codec
 conforms when it decodes every accepted vector to the listed message,
 re-encodes canonical vectors byte for byte, and rejects every rejected vector
 with the listed error class. A relay conforms on the producer leg when it

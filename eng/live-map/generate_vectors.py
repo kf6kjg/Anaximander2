@@ -532,8 +532,9 @@ class Stream:
         self.forced = True            # the next snapshot must start a new epoch (start, layout, mode)
 
     def summary(self):
+        # Copy: the live entries are mutated by later frames, and a summary must keep the state after its own step (gap B-01).
         return {"epoch": self.epoch, "mode": self.mode, "last_frame_seq": self.frame_seq,
-                "live": {str(i): self.live[i] for i in sorted(self.live)}}
+                "live": {str(i): copy.deepcopy(self.live[i]) for i in sorted(self.live)}}
 
     def enter_params(self, params):
         if params.get("paused"):
@@ -1351,8 +1352,10 @@ def subscriber_sessions():
     welcome = {"message": {"welcome": {"minor_version": 0, "max_tiles": 64, "max_regions": 4096}}}
 
     def sub(zoom=1, kinds=0):
-        s = {"minor_version": 0, "zoom": zoom, "tile_x_min": 1000, "tile_y_min": 1000, "tile_x_max": 1000,
-             "tile_y_max": 1000}
+        # Tiles are named by their lowest grid coordinates, multiples of 2^(zoom-1): the tile holding region 1000,1000 (gap B-02).
+        lo = 1000 // (1 << (zoom - 1)) * (1 << (zoom - 1))
+        s = {"minor_version": 0, "zoom": zoom, "tile_x_min": lo, "tile_y_min": lo, "tile_x_max": lo,
+             "tile_y_max": lo}
         if kinds:
             s["kinds"] = kinds
         return {"message": {"subscribe": s}, "direction": "subscriber-to-relay"}

@@ -109,7 +109,11 @@ with "keep the latest":
 
 - `hidden` and `removed` are sent in the first frame in which they hold. Never
   delayed: a hide caused by an opt-out also ends the current batch, so that
-  message goes out at once. `hidden`: the entity became invisible, or an opt-out now covers it
+  message goes out at once (it counts toward the 20 per second bound only,
+  [protocol.md](protocol.md#messages-and-frames), B-12). When unsent messages are
+  discarded for it, the frame is the healing snapshot, which waits for the snapshot
+  spacing (B-12): behind a backed-up connection a hide can therefore be late by up to
+  `state_min_interval_ms`. `hidden`: the entity became invisible, or an opt-out now covers it
   (including at the moment it crosses into an opted-out parcel). `removed`: it
   was derezzed, left the region, stopped qualifying as a live entity (lost the
   physics flag without visible particles, became an attachment), or its kind
@@ -124,7 +128,8 @@ with "keep the latest":
   visible sooner. Flickering visibility costs at most one add and one hide per
   interval.
 - Snapshots carry the current state of every live entity. A same-epoch snapshot
-  neither counts for nor resets the `updated` interval; the `added` states of a
+  neither counts for nor resets the `updated` interval of an index that was live
+  before it (an index first seen in one starts its interval there, B-05); the `added` states of a
   new-epoch snapshot start it. Snapshots are at least `state_min_interval_ms`
   apart, except a session's first frame and the snapshots that a layout change or
   the end of aggregate or paused mode require, so snapshots cannot be used to
@@ -171,6 +176,12 @@ still loading shows nothing there.
   parcel owning that cell. The test uses the true sampled position; the
   quantized position always lies in the same cell
   ([protocol.md](protocol.md#motion-records)).
+- **Seated avatars and reasons** (B-10): an object is suppressed when any avatar
+  seated on it would be, tested at the object's sampled position and at the avatar's
+  own sampled position when that differs (a vehicle can span a parcel boundary). A land
+  cell that no parcel owns counts as a parcel whose flag is unknown. The `reason` of an
+  opt-out vector names the first applying opt-out in the order region, parcel, user; for
+  an object it is the seated avatar's reason prefixed `seated-`.
 - **Boundary crossing**: in the first frame whose sample lies inside an
   opted-out area the entity is `hidden`, with no record in that frame. Its last
   sent position is outside the parcel, up to one frame interval before the
@@ -236,11 +247,13 @@ cannot establish simulator cost.
   key in `Authorization` ([protocol.md](protocol.md#authentication-and-access)).
 - A new connection is a new session: new nonce, `t_ms` from 0, epoch 1, new
   indices, first frame a snapshot.
-- Send a message at least every 5 s: a heartbeat when no frames are due.
+- Send a message at least every 5 s: a heartbeat when no frames are due, also while a
+  batch is still filling and before the first batch is complete (B-04, B-17).
 - On region shutdown, close with 1001 so the relay ends the region at once. When
   the region is opted out with "all" while connected, close with 1000.
 - Wait at most 5 s for the relay's hello (otherwise close 4003).
-- Reconnect with backoff (1 s doubling to 60 s, random jitter) after any close,
+- Reconnect with backoff (1 s doubling to 60 s, jitter 50% to 150%, restarting after a
+  session of at least 60 s, [protocol.md](protocol.md#errors-and-close-codes), B-20) after any close,
   including 4001 (superseded after falling silent), 4005 and HTTP 409 (another
   live session holds the region). The producer never stops permanently; an
   operator revokes keys or disables the feature instead.
