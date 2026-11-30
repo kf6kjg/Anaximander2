@@ -11,9 +11,9 @@
 | A protocol and producer spec, conformance vectors | Brief 01 step 1 visibility contract (ADR 0024, 0038) | verified for scope (spec, ADR 0040, 5 vector files; generator `--check` ok; protobuf-net cross-check 288/288; reworked after review; commits `5b1ca01`, `f1be5e7`) | A worker (Opus, high) | self-contained versioned spec + vectors; fresh cold-read review |
 | A review | A | done (see Reviews) | fresh Opus, spec cold read | what would you have to guess |
 | B codec and stand-in producer | A reviewed | verified for scope (394 tests Debug+Release, 259 vector cases; 23 gaps found and written back into the spec; two vector defects fixed in the generator; no real relay, simulator or browser) | fresh Sonnet, spec only | executable conformance; gap list written back into the spec |
-| C relay project and ADR | B + corrected spec | implemented, review pending combined with D (`d1205fa`, `6b16da2`; build 0 warnings; LiveMap 395, Relay 80 incl. 4 process tests, full container-free suite exit 0; 17 spec gaps C-01..C-17 logged, C-12 fixed; ADR 0045; ADR 0040 accepted; release.py publishes the relay but release verification is NOT done) | Opus, streak with D | separate executable, bounded drop-stale fan-out, auth; wiring |
-| D quality ladder, control channel | C | running | same | ladder, hysteresis, overload tests; combined C+D fresh review |
-| E load measurement | D + stand-in | pending | Sonnet | numbers recorded in-tree; no claim about simulator cost |
+| C relay project and ADR | B + corrected spec | verified for scope except stage E numbers (reviews 02 and 03 fixed; see Reviews); previously: implemented (`d1205fa`, `6b16da2`; build 0 warnings; LiveMap 395, Relay 80 incl. 4 process tests, full container-free suite exit 0; 17 spec gaps C-01..C-17 logged, C-12 fixed; ADR 0045; ADR 0040 accepted; release.py publishes the relay but release verification is NOT done) | Opus, streak with D | separate executable, bounded drop-stale fan-out, auth; wiring |
+| D quality ladder, control channel | C | verified for scope (ADR 0046; provisional constants; no load numbers) | same | ladder, hysteresis, overload tests; combined C+D fresh review |
+| E load measurement | D + stand-in | ON HOLD until the owner gives the go-ahead (needs a quiet machine; the owner's other process is using the system) | Sonnet | numbers recorded in-tree; no claim about simulator cost |
 
 ## Contracts and decisions
 
@@ -28,5 +28,9 @@ Process: stage A spec cold-read review (fresh Opus) found blocker 1, high 9, med
 Stage C checkpoint 2026-11-29: relay and tests committed; packaging change is in `eng/release.py` (`publish_relay`, relay process tests under `--verify`), unverified as a release. Open owner-ish note C-17: resampling for zoomed-out subscribers can delay a hide by 1-2 s (dots at that zoom are sub-pixel); accepted as provisional.
 
 ## Reviews
+
+- Review 01 (spec cold read, fresh Opus): blocker 1, high 9, medium 12, low 12, nit 5; all fixed or dispositioned (`brief-03-review-01-findings.md`, README dispositions).
+- Review 02 (relay C+D adversarial, fresh Opus, `b96eae8`): 0 blocker, 2 high, 7 medium, 8 low, 6 nit (`brief-03-review-02-findings.md`); all fixed except nit N-4 (stage E); dispositions in `docs/live-map/stage-cd-review-dispositions.md`; commit `b3fd3b4`.
+- Review 03 (follow-up on the fixes, fresh Opus, `b3fd3b4`): 0 blocker, 0 high, 5 medium (four regressions caused by fixes), 4 low, 4 nit (`brief-03-review-03-findings.md`); all fixed with 16 regression tests that failed before; commit `dc1f6e2`. No fourth review; the worker's own list of what to probe if one more look is wanted is in the dispositions file.
 
 ## Handoff
