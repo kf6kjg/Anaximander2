@@ -23,12 +23,13 @@ namespace UnitTests.Rendering {
 		private const string GoldenPlain = "BA0FC6CE85D05E9871292C579BBDF410A0AA7FF779F105EA2F5A2905AA09A60A";
 		private const string GoldenOverlay = "0CDE5866B0F1D11F85CAFDDB8AE33E74EA20CC05A45559E452D9C09B484AD808";
 		/// <summary>
-		/// ADR 0043: the same scene through a default frame, which is now lit and shadowed like any other (hillshade of the island slopes, the
-		/// boxes' cast shadows) while its water keeps the configured palette. Recorded on this renderer after inspecting
-		/// `environment-water-default-lit.png` beside `environment-water-default.png`.
+		/// ADR 0049: the same scene through a default frame, drawn by the default environment's own values like any other frame: lit and
+		/// shadowed in absolute terms (no gain normalization), its water fogged by the default water settings (no ocean/beach palette, no
+		/// WaterOverlay) and the whole picture hazed by the default sky. Recorded on this renderer after inspecting
+		/// `environment-water-default-lit.png` beside `environment-water-default.png` and the ADR 0043 picture it replaces
+		/// (3445394C..., palette water, flat default ground at its old colour).
 		/// </summary>
-		private const string GoldenDefaultLit = "3445394CE7088CBE2FA56581F7AF9D970663C65B4210A6B0928E0350AFF46C84";
-		private const string GoldenDefaultLitOverlay = "E4E59EEE08A6CC408A8D7D1F5C43DD1D34261E9CAE5B38DCFC9BF32D556AAAF4";
+		private const string GoldenDefault = "F363A91DE37D5AB08180C59E3E8AEF165B81A0CCC5AF9523E9C8F754D46DBFD9";
 
 		private DirectoryInfo _folder;
 		[SetUp] public void CreateFolder() => _folder = Directory.CreateTempSubdirectory("anax-environment-");
@@ -64,7 +65,7 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task TheDefaultEnvironmentIsLitAndShadowedWhileItsWaterKeepsThePalette() {
+		public async Task TheDefaultEnvironmentIsDrawnByItsOwnValuesWaterIncluded() {
 			var explicitDefault = EnvironmentResolver.Resolve(new EnvironmentInputs(
 				TestNotation.Write(TestNotation.Cycle(HalcyonDefaultEnvironment.DayCycle)), null), message => Assert.Fail(message));
 			Assert.That(explicitDefault.IsDefault);
@@ -73,24 +74,113 @@ namespace UnitTests.Rendering {
 			foreach (var frame in new[] { EnvironmentFrame.Default, explicitDefault }) {
 				using var image = await RenderAsync(EnvironmentScene.Config(), frame);
 				if (frame == EnvironmentFrame.Default) Fixtures.Review("environment-water-default-lit.png", image.Bitmap);
-				Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(GoldenDefaultLit));
-				using var overlaid = await RenderAsync(EnvironmentScene.Config(overlay), frame);
-				Assert.That(EnvironmentScene.Hash(overlaid), Is.EqualTo(GoldenDefaultLitOverlay));
+				Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(GoldenDefault));
+				// The palette keys and the WaterOverlay apply only with environments disabled.
+				var recoloured = EnvironmentScene.Config(overlay);
+				recoloured.MapTileInfo.OceanColorRed = 250; recoloured.MapTileInfo.BeachColorGreen = 10;
+				using var overlaid = await RenderAsync(recoloured, frame);
+				Assert.That(EnvironmentScene.Hash(overlaid), Is.EqualTo(GoldenDefault));
 				Assert.That(EnvironmentScene.Hash(image), Is.Not.EqualTo(GoldenPlain));
-				if (frame == EnvironmentFrame.Default) {
-					// Hillshade changes sloping land, every pixel of deep water still shows the configured palette (here: far from any shadow),
-					// and no pixel was lit above its old colour by more than the slope's own gain.
-					int changed = 0;
-					for (int y = 0; y < 256; ++y)
-						for (int x = 0; x < 256; ++x) if (image.Bitmap.GetPixel(x, y) != plain.Bitmap.GetPixel(x, y)) ++changed;
-					Assert.That(changed, Is.GreaterThan(1000));
-				}
 			}
-			// Flat ground in the default sky keeps its colour exactly: with no relief and no structures the lit default is the old picture.
+			// Submerged pixels are the default water's fog over the lit bed, hazed by the default sky (E1 with the default settings, pinned
+			// exactly by TheDefaultWaterHasNoBeachItsShallowsAreTheBedThroughTheDefaultFog): none shows the palette.
+			var terrain = EnvironmentScene.Islands();
+			var look = new EnvironmentLook(EnvironmentFrame.Default, SceneLights.None);
+			using var standard = await RenderAsync(EnvironmentScene.Config(), EnvironmentFrame.Default, terrain, Array.Empty<Prim>());
+			using var unlit = await RenderAsync(EnvironmentScene.Config(), null, terrain, Array.Empty<Prim>());
+			int checkedWater = 0;
+			for (int x = 4; x < 256; x += 25)
+				for (int y = 4; y < 256; y += 25) {
+					double ground = terrain.GetBlendedHeight(x, y);
+					if (ground > EnvironmentScene.WaterHeight - 1) continue;
+					// Submerged terrain is drawn by the default water, never by the configured palette (the disabled render's colour).
+					var pixel = standard.Bitmap.GetPixel(x, 255 - y);
+					Assert.That(pixel, Is.Not.EqualTo(unlit.Bitmap.GetPixel(x, 255 - y)), $"water pixel {x},{y} kept the palette");
+					++checkedWater;
+				}
+			Assert.That(checkedWater, Is.GreaterThan(10));
+			// Flat dry ground in the default sky is lit by the default sun and ambient and hazed by the default sky: every pixel is the
+			// composed function of its unlit colour (the old picture), and none keeps that colour.
 			var flat = Fixtures.Terrain((_, _) => 30, water: 20);
 			using var flatPlain = await RenderAsync(EnvironmentScene.Config(), null, flat, Array.Empty<Prim>());
 			using var flatDefault = await RenderAsync(EnvironmentScene.Config(), EnvironmentFrame.Default, flat, Array.Empty<Prim>());
-			Assert.That(EnvironmentScene.Hash(flatDefault), Is.EqualTo(EnvironmentScene.Hash(flatPlain)));
+			for (int y = 0; y < 256; y += 17)
+				for (int x = 0; x < 256; x += 13) {
+					var before = flatPlain.Bitmap.GetPixel(x, y);
+					var expected = look.Compose(before, null, SurfacePoint.Flat(x + 0.5, 255.5 - y, 30));
+					Assert.That(flatDefault.Bitmap.GetPixel(x, y), Is.EqualTo(expected), $"flat {x},{y}");
+					Assert.That(expected, Is.Not.EqualTo(before));
+				}
+		}
+
+		[Test]
+		public async Task TheDefaultWaterHasNoBeachItsShallowsAreTheBedThroughTheDefaultFog() {
+			// A beach: a slope from 0 to 32 m under 20 m of water, one uniform bed colour, in the default environment.
+			var terrain = Fixtures.Terrain((x, y) => x / 8.0, water: 20);
+			var frame = EnvironmentFrame.Default;
+			var look = new EnvironmentLook(frame, SceneLights.None);
+			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>());
+			var bed = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
+			foreach (int x in new[] { 0, 10, 40, 80, 120, 159 }) {
+				double depth = 20 - terrain.GetBlendedHeight(x, 128);
+				var expected = look.Haze.Apply(EnvironmentResolverTests.ExpectedShade(Lit(frame, bed, terrain, x, 128), depth, frame.WaterFogColor,
+					frame.WaterFogDensity, frame.LightDirection.X));
+				Assert.That(image.Bitmap.GetPixel(x, 255 - 128), Is.EqualTo(expected), $"x {x}, depth {depth}");
+			}
+			// Shallower is closer to the bed's own lit colour; nothing on the slope is the configured beach or ocean colour.
+			var shore = image.Bitmap.GetPixel(159, 127); var offshore = image.Bitmap.GetPixel(0, 127);
+			var litBed = look.Haze.Apply(Lit(frame, bed, terrain, 159, 128));
+			int Distance(SKColor a, SKColor b) => Math.Abs(a.Red - b.Red) + Math.Abs(a.Green - b.Green) + Math.Abs(a.Blue - b.Blue);
+			Assert.That(Distance(shore, litBed), Is.LessThan(Distance(offshore, litBed)));
+			for (int x = 0; x < 256; ++x) {
+				var c = image.Bitmap.GetPixel(x, 127);
+				Assert.That(c, Is.Not.EqualTo(new SKColor(20, 60, 110)).And.Not.EqualTo(new SKColor(60, 150, 170)), $"x {x}");
+			}
+		}
+
+		[Test]
+		public async Task TheVoidOceanTileIsBottomlessDefaultWaterUnderTheDefaultSkyWhenEnabled() {
+			string overlay = EnvironmentScene.WriteOverlay(_folder.FullName);
+			var config = EnvironmentScene.Config();
+			config.MapTileInfo.OceanOverlay = overlay;
+			await using var cache = EmptyCache();
+			// Enabled: one colour, the default water's bottomless fog hazed by the default sky, through the same functions as a region's pixels.
+			using (var enabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(true)))
+			using (var tile = enabled.GenerateOceanTile()) {
+				var expected = EnvironmentLook.VoidOcean(EnvironmentFrame.Default);
+				Assert.That(expected, Is.EqualTo(new SKColor(11, 36, 58)));
+				for (int y = 0; y < tile.Height; y += 7)
+					for (int x = 0; x < tile.Width; x += 7) Assert.That(tile.Bitmap.GetPixel(x, y), Is.EqualTo(expected), $"{x},{y}");
+				Fixtures.Review("environment-void-ocean.png", tile.Bitmap);
+			}
+			// A region's bottomless default water is the same colour, so a default coast meets the void ocean without a seam in the water model.
+			var deepBasin = Fixtures.Terrain((_, _) => -4000, water: 20);
+			using (var region = await RenderAsync(config, EnvironmentFrame.Default, deepBasin, Array.Empty<Prim>()))
+				Assert.That(region.Bitmap.GetPixel(128, 128), Is.EqualTo(EnvironmentLook.VoidOcean(EnvironmentFrame.Default)));
+			// Disabled: exactly the configured colour and overlay, as before.
+			using (var disabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(false)))
+			using (var tile = disabled.GenerateOceanTile()) {
+				var flat = new FlatTileRenderer(config);
+				using var reference = flat.RenderToBitmap(new DirectBitmap(tile.Width, tile.Height), null);
+				Assert.That(tile.Bitmap.GetPixel(3, 3), Is.Not.EqualTo(reference.Bitmap.GetPixel(3, 3)), "the overlay is drawn");
+				Assert.That(tile.Bitmap.GetPixel(3, 3), Is.Not.EqualTo(EnvironmentLook.VoidOcean(EnvironmentFrame.Default)));
+			}
+			config.MapTileInfo.OceanOverlay = "";
+			using (var disabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(false)))
+			using (var tile = disabled.GenerateOceanTile())
+				Assert.That(tile.Bitmap.GetPixel(9, 9), Is.EqualTo(new SKColor(20, 60, 110)));
+		}
+
+		[Test]
+		public void TheClassicWaterKeysAreReportedAsIgnoredOnlyWhenEnabledAndSet() {
+			var tile = new Anaximander.Configuration.MapTileInfoOptions();
+			Assert.That(TileGenerator.ClassicWaterKeysSet(tile), Is.Empty);
+			Assert.That(TileGenerator.ClassicWaterKeysIgnoredMessage(tile, true), Is.Null);
+			tile.OceanColorBlue = 200; tile.BeachColorRed = 9; tile.WaterOverlay = "water.png"; tile.OceanOverlay = " ";
+			Assert.That(TileGenerator.ClassicWaterKeysSet(tile), Is.EqualTo(new[] { "OceanColorBlue", "BeachColorRed", "WaterOverlay" }));
+			Assert.That(TileGenerator.ClassicWaterKeysIgnoredMessage(tile, false), Is.Null);
+			string message = TileGenerator.ClassicWaterKeysIgnoredMessage(tile, true);
+			Assert.That(message, Does.Contain("OceanColorBlue, BeachColorRed, WaterOverlay").And.Contain("ignored").And.Not.Contain("water.png"));
 		}
 
 		[Test]
@@ -118,15 +208,16 @@ namespace UnitTests.Rendering {
 			// Uniform bed colour (texture 1 fallback below the elevation band) on a slope from 0 to 32 m under 20 m of water.
 			var terrain = Fixtures.Terrain((x, y) => x / 8.0, water: 20);
 			var frame = Frame(null, "overrides-murky-water.llsd");
+			var haze = new Haze(frame);
 			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>());
 			var bed = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
 			foreach (int x in new[] { 0, 10, 40, 80, 120, 159 }) {
 				double depth = 20 - terrain.GetBlendedHeight(x, 128);
-				// The frame's light grades the bed first (the default sun on a gentle slope), then the fog takes over.
-				var expected = EnvironmentResolverTests.ExpectedShade(Lit(frame, bed, terrain, x, 128), depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
+				// The frame's light grades the bed first (the default sun on a gentle slope), then the fog takes over, then the (default) haze.
+				var expected = haze.Apply(EnvironmentResolverTests.ExpectedShade(Lit(frame, bed, terrain, x, 128), depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X));
 				Assert.That(image.Bitmap.GetPixel(x, 255 - 128), Is.EqualTo(expected), $"x {x}, depth {depth}");
 			}
-			Assert.That(image.Bitmap.GetPixel(200, 127), Is.EqualTo(Lit(frame, bed, terrain, 200, 128))); // Dry land is only lit.
+			Assert.That(image.Bitmap.GetPixel(200, 127), Is.EqualTo(haze.Apply(Lit(frame, bed, terrain, 200, 128)))); // Dry land is lit and hazed.
 		}
 
 		[Test]
@@ -135,113 +226,49 @@ namespace UnitTests.Rendering {
 			var frame = Frame(null, "overrides-red-water.llsd");
 			var prims = new[] { EnvironmentScene.Box(64, 128, 10, new Color4(0f, 1f, 0f, 1f)), EnvironmentScene.Box(192, 128, 10, new Color4(0f, 1f, 0f, 0.5f)) };
 			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, prims);
-			var opaque = EnvironmentResolverTests.ExpectedShade(new SKColor(0, 255, 0), 9, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
-			Assert.That(image.Bitmap.GetPixel(64, 127), Is.EqualTo(opaque));
-			// Translucent: fogged fragment source-over the fogged bed.
-			var bed = EnvironmentResolverTests.ExpectedShade(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), 20, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
-			Assert.That(image.Bitmap.GetPixel(10, 10), Is.EqualTo(bed));
+			// Every surface is lit by the frame's (default) sun first, fogged, and the finished pixel is hazed (ADR 0049).
+			var grade = new LightGrade(frame, null);
+			var haze = new Haze(frame);
+			SKColor Fog(SKColor c, double depth) => EnvironmentResolverTests.ExpectedShade(c, depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
+			var opaque = Fog(grade.Shade(new SKColor(0, 255, 0), SurfacePoint.Flat(64.5, 128.5, 11)), 9);
+			Assert.That(image.Bitmap.GetPixel(64, 127), Is.EqualTo(haze.Apply(opaque)));
+			// Translucent: fogged fragment source-over the fogged bed, then the haze.
+			var bed = Fog(grade.Shade(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), SurfacePoint.Flat(10.5, 245.5, 0)), 20);
+			Assert.That(image.Bitmap.GetPixel(10, 10), Is.EqualTo(haze.Apply(bed)));
 			// The fragment's RGB is fogged like the opaque one; its alpha (half, quantized through the texture entry) is kept.
 			var blended = image.Bitmap.GetPixel(192, 127);
 			static SKColor Over(SKColor source, int alpha, SKColor destination) => new(
 				(byte)((source.Red * alpha + destination.Red * (255 - alpha) + 127) / 255),
 				(byte)((source.Green * alpha + destination.Green * (255 - alpha) + 127) / 255),
 				(byte)((source.Blue * alpha + destination.Blue * (255 - alpha) + 127) / 255));
-			Assert.That(blended, Is.EqualTo(Over(opaque, 127, bed)).Or.EqualTo(Over(opaque, 128, bed)));
+			Assert.That(blended, Is.EqualTo(haze.Apply(Over(opaque, 127, bed))).Or.EqualTo(haze.Apply(Over(opaque, 128, bed))));
 		}
 
 		[Test]
-		public async Task WaterOverlayIsCompositedOverCustomWater() {
-			var terrain = Fixtures.Terrain((_, _) => 5, water: 20);
-			var frame = Frame(null, "overrides-clear-water.llsd");
-			using var image = await RenderAsync(EnvironmentScene.Config(EnvironmentScene.WriteOverlay(_folder.FullName)), frame, terrain, Array.Empty<Prim>());
-			var water = EnvironmentResolverTests.ExpectedShade(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), 15, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
-			var pixel = image.Bitmap.GetPixel(100, 100);
-			Assert.That(pixel.Red, Is.EqualTo(128 + water.Red * 127 / 255));
-			Assert.That(pixel.Green, Is.EqualTo(128 + water.Green * 127 / 255));
-			Assert.That(pixel.Blue, Is.EqualTo(128 + water.Blue * 127 / 255));
-		}
-
-		// Premultiplied-white overlay at alpha 128 (EnvironmentScene.WriteOverlay), as OBBRenderer.OverlayWater computes it.
-		private static SKColor Overlaid(SKColor c, byte alpha = 255) =>
-			new((byte)(128 + c.Red * 127 / 255), (byte)(128 + c.Green * 127 / 255), (byte)(128 + c.Blue * 127 / 255), alpha);
-		private static SKColor Over(SKColor source, int alpha, SKColor destination) => new(
-			(byte)((source.Red * alpha + destination.Red * (255 - alpha) + 127) / 255),
-			(byte)((source.Green * alpha + destination.Green * (255 - alpha) + 127) / 255),
-			(byte)((source.Blue * alpha + destination.Blue * (255 - alpha) + 127) / 255));
-
-		[Test]
-		public async Task WaterOverlayShowsOverSubmergedOpaqueAndTranslucentPrims() {
-			var terrain = Fixtures.Terrain((_, _) => 0, water: 20);
-			var frame = Frame(null, "overrides-red-water.llsd");
-			var prims = new[] {
-				EnvironmentScene.Box(64, 128, 10, new Color4(0f, 1f, 0f, 1f)),        // Opaque, top 9 m under.
-				EnvironmentScene.Box(192, 128, 10, new Color4(0f, 1f, 0f, 0.5f)),     // Translucent over the bed.
-				EnvironmentScene.Box(128, 64, 5, new Color4(1f, 0f, 0f, 1f)),         // Opaque, top 14 m under, ...
-				EnvironmentScene.Box(128, 64, 10, new Color4(0f, 0f, 1f, 0.5f)),      // ... under a translucent one.
-			};
-			var config = EnvironmentScene.Config(EnvironmentScene.WriteOverlay(_folder.FullName));
-			using var image = await RenderAsync(config, frame, terrain, prims);
-			SKColor Shade(SKColor color, double depth) => EnvironmentResolverTests.ExpectedShade(color, depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
-			var bed = Overlaid(Shade(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), 20));
-			Assert.That(image.Bitmap.GetPixel(10, 10), Is.EqualTo(bed));
-
-			// Opaque: the fogged fragment carries the overlay (no hole in the water texture); nothing is left unoverlaid.
-			var opaque = Overlaid(Shade(new SKColor(0, 255, 0), 9));
-			Assert.That(image.Bitmap.GetPixel(64, 127), Is.EqualTo(opaque));
-			Assert.That(opaque.Red, Is.GreaterThanOrEqualTo(128));
-
-			// Translucent over the overlaid bed: overlaid fogged fragment source-over the overlaid bed.
-			var glass = Overlaid(Shade(new SKColor(0, 255, 0), 9));
-			var blended = image.Bitmap.GetPixel(192, 127);
-			Assert.That(blended, Is.EqualTo(Over(glass, 127, bed)).Or.EqualTo(Over(glass, 128, bed)));
-
-			// Translucent over a submerged opaque prim.
-			var red = Overlaid(Shade(new SKColor(255, 0, 0), 14));
-			var blue = Overlaid(Shade(new SKColor(0, 0, 255), 9));
-			var stacked = image.Bitmap.GetPixel(128, 191);
-			Assert.That(stacked, Is.EqualTo(Over(blue, 127, red)).Or.EqualTo(Over(blue, 128, red)));
-
-			// Without an overlay these pixels are the pure fog (the overlay is the only difference).
-			using var plain = await RenderAsync(EnvironmentScene.Config(), frame, terrain, prims);
-			Assert.That(plain.Bitmap.GetPixel(64, 127), Is.EqualTo(Shade(new SKColor(0, 255, 0), 9)));
-			Assert.That(image.Bitmap.GetPixel(64, 127), Is.Not.EqualTo(plain.Bitmap.GetPixel(64, 127)));
-		}
-
-		[Test]
-		public async Task EverySubmergedPixelCarriesTheOverlayInACustomRegion() {
+		public async Task TheWaterOverlayAndThePaletteKeysAreIgnoredWithEnvironments() {
+			// ADR 0049: OceanColor*, BeachColor* and WaterOverlay describe the classic water and apply only with environments disabled.
 			var terrain = EnvironmentScene.Islands();
-			var frame = Frame(null, "overrides-murky-water.llsd");
-			var config = EnvironmentScene.Config(EnvironmentScene.WriteOverlay(_folder.FullName));
-			using var overlaid = await RenderAsync(config, frame, terrain);
-			using var plain = await RenderAsync(EnvironmentScene.Config(), frame, terrain);
-			using var land = await RenderAsync(EnvironmentScene.Config(), EnvironmentFrame.Default, terrain);
-			int overlaidPixels = 0;
-			for (int y = 0; y < 256; ++y)
-				for (int x = 0; x < 256; ++x) {
-					var without = plain.Bitmap.GetPixel(x, y);
-					var with = overlaid.Bitmap.GetPixel(x, y);
-					if (with == without) {
-						// Not touched by the overlay: it must be dry (land or a dry prim, as in the default render), never fogged water.
-						Assert.That(without, Is.EqualTo(land.Bitmap.GetPixel(x, y)), $"pixel {x},{y} lost the overlay");
-						continue;
-					}
-					// Overlaying each fogged layer and then blending equals overlaying the blend, up to rounding.
-					var expected = Overlaid(without);
-					Assert.That(Math.Abs(with.Red - expected.Red) <= 2 && Math.Abs(with.Green - expected.Green) <= 2
-						&& Math.Abs(with.Blue - expected.Blue) <= 2, $"pixel {x},{y}: {with} vs {expected}");
-					++overlaidPixels;
-				}
-			Assert.That(overlaidPixels, Is.GreaterThan(20_000));
+			var recoloured = EnvironmentScene.Config(EnvironmentScene.WriteOverlay(_folder.FullName));
+			recoloured.MapTileInfo.OceanColorBlue = 3; recoloured.MapTileInfo.BeachColorRed = 240;
+			foreach (var frame in new[] { EnvironmentFrame.Default, Frame(null, "overrides-murky-water.llsd"), Frame(null, "overrides-red-water.llsd"),
+					EnvironmentShadowTests.SunAt(40, 90) }) {
+				using var configured = await RenderAsync(recoloured, frame, terrain);
+				using var plain = await RenderAsync(EnvironmentScene.Config(), frame, terrain);
+				Assert.That(EnvironmentScene.Hash(configured), Is.EqualTo(EnvironmentScene.Hash(plain)));
+			}
+			// Disabled, the same keys still draw the classic water.
+			using var classic = await RenderAsync(recoloured, null, terrain);
+			using var classicPlain = await RenderAsync(EnvironmentScene.Config(), null, terrain);
+			Assert.That(EnvironmentScene.Hash(classic), Is.Not.EqualTo(EnvironmentScene.Hash(classicPlain)));
 		}
 
 		/// <summary>
-		/// L1 of review 02. The overlay is indexed like the starting commit's terrain pass indexes it (the default path is the reference): the
-		/// pixel at image (x, row) shows file pixel (x, 255 - row). Every custom-water path, terrain (E1), graded terrain (E2/E4) and a submerged
-		/// prim's fogged fragment, must show the same texel at the same pixel. The overlay's own colour is recovered exactly as
-		/// <c>with - without * 127 / 255</c> (alpha 128: result = premultiplied texel + base * (255 - 128) / 255, in integers).
+		/// L1 of review 02, now for the one path that still draws the overlay (environments disabled, ADR 0049): the pixel at image (x, row)
+		/// shows file pixel (x, 255 - row), on terrain and on a submerged prim fogged toward the painted pixel. The overlay's own colour is
+		/// recovered exactly as <c>with - without * 127 / 255</c> (alpha 128: result = premultiplied texel + base * (255 - 128) / 255, in integers).
 		/// </summary>
 		[Test]
-		public async Task TheOverlayHasTheSameOrientationOnDefaultTerrainCustomTerrainAndSubmergedPrims() {
+		public async Task TheOverlayHasTheSameOrientationOnTerrainAndSubmergedPrimsWithEnvironmentsDisabled() {
 			var terrain = Fixtures.Terrain((_, _) => 5, water: 20);
 			var gradient = EnvironmentScene.WriteGradientOverlay(_folder.FullName);
 			var prims = new[] { EnvironmentScene.Box(128, 128, 10, new Color4(0f, 1f, 0f, 1f), size: 100) };   // x and rows 78..177, top 11 m: 9 m under.
@@ -255,36 +282,16 @@ namespace UnitTests.Rendering {
 					$"{what}: overlay {actual} but file pixel (x, 255 - row) gives {expected}");
 			}
 
-			// The default path: terrain pixels, and a prim fogged toward the painted pixel (so it inherits the terrain's overlay).
 			foreach (var scene in new[] { Array.Empty<Prim>(), prims }) {
 				using var overlaid = await RenderAsync(EnvironmentScene.Config(gradient), null, terrain, scene);
 				using var plain = await RenderAsync(EnvironmentScene.Config(), null, terrain, scene);
 				foreach (var (x, row) in new[] { (5, 5), (250, 5), (5, 250), (250, 250), (40, 200), (200, 40), (128, 20) })
-					AssertNear(Recover(overlaid.Bitmap.GetPixel(x, row), plain.Bitmap.GetPixel(x, row)), Texel(x, row), $"default terrain ({x},{row})");
+					AssertNear(Recover(overlaid.Bitmap.GetPixel(x, row), plain.Bitmap.GetPixel(x, row)), Texel(x, row), $"terrain ({x},{row})");
 			}
-
-			// Custom water through every path: E1 (water only) and a lit frame (graded terrain, graded fragments, shadows).
-			foreach (var frame in new[] { Frame(null, "overrides-murky-water.llsd"), EnvironmentShadowTests.SunAt(40, 90) }) {
-				using var terrainOnly = await RenderAsync(EnvironmentScene.Config(gradient), frame, terrain, Array.Empty<Prim>());
-				using var terrainOnlyPlain = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>());
-				using var withPrim = await RenderAsync(EnvironmentScene.Config(gradient), frame, terrain, prims);
-				using var withPrimPlain = await RenderAsync(EnvironmentScene.Config(), frame, terrain, prims);
-				var seen = new HashSet<(int, int, int)>();
-				int onPrim = 0;
-				for (int row = 0; row < 256; row += 9)
-					for (int x = 0; x < 256; x += 11) {
-						var onTerrain = Recover(terrainOnly.Bitmap.GetPixel(x, row), terrainOnlyPlain.Bitmap.GetPixel(x, row));
-						var here = Recover(withPrim.Bitmap.GetPixel(x, row), withPrimPlain.Bitmap.GetPixel(x, row));
-						// Every pixel here is submerged, so each carries the one texel of its own position.
-						bool prim = x is >= 80 and < 176 && row is >= 80 and < 176;
-						if (prim) { ++onPrim; Assert.That(withPrim.Bitmap.GetPixel(x, row), Is.Not.EqualTo(terrainOnly.Bitmap.GetPixel(x, row)), $"the prim is drawn at ({x},{row})"); }
-						AssertNear(here, Texel(x, row), $"{(prim ? "submerged prim" : "terrain")} ({x},{row})");
-						if (prim) AssertNear(here, onTerrain, $"prim vs the terrain pixel at ({x},{row})");
-						seen.Add(here);
-					}
-				Assert.That(onPrim, Is.GreaterThan(30));
-				Assert.That(seen.Count, Is.GreaterThan(300), "the overlay under the prim and around it is not uniform");
-			}
+			// With environments the same gradient changes nothing.
+			using var custom = await RenderAsync(EnvironmentScene.Config(gradient), Frame(null, "overrides-murky-water.llsd"), terrain, prims);
+			using var customPlain = await RenderAsync(EnvironmentScene.Config(), Frame(null, "overrides-murky-water.llsd"), terrain, prims);
+			Assert.That(EnvironmentScene.Hash(custom), Is.EqualTo(EnvironmentScene.Hash(customPlain)));
 		}
 
 		[Test]

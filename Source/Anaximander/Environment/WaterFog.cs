@@ -19,7 +19,8 @@ namespace Anaximander.Eep;
 /// vertical one; re-verified in source for this stage and followed as the viewer computes it.
 /// </para>
 /// The surface colour's sRGB bytes are converted to linear light and back with the standard sRGB transfer functions (the
-/// viewer's <c>srgb_to_linear</c>); the viewer's tonemapping and reflections are not modelled. Alpha is kept.
+/// viewer's <c>srgb_to_linear</c>); reflections are not modelled. Alpha is kept. Every frame, Halcyon's default included, fogs its water this
+/// way: there is no configured ocean or beach palette while environments are enabled (ADR 0049).
 /// </summary>
 internal static class WaterFog {
     internal const double Falloff = 0.98, MinThickness = 0.1, LightClamp = 0.3, InScatterExponent = 1 / 1.7;
@@ -38,6 +39,18 @@ internal static class WaterFog {
             Channel(surface.Green, fog.Y, transmittance, inScatter),
             Channel(surface.Blue, fog.Z, transmittance, inScatter),
             surface.Alpha);
+    }
+
+    /// <summary>
+    /// Water with no bottom in sight, such as the void ocean outside every region (ADR 0049): the limit of <see cref="Shade"/> as the depth grows,
+    /// where nothing of a surface is left (<c>D = 0</c>) and the in-scatter is <c>min(kd / (kd + ks), 1)^(1/1.7)</c>. Opaque.
+    /// </summary>
+    internal static SKColor Deep(EnvironmentFrame frame) {
+        double kd = frame.WaterFogDensity, ks = LightScatter(frame);
+        double inScatter = Math.Pow(Math.Min(kd / (kd + ks), 1), InScatterExponent);
+        var fog = frame.WaterFogColor;
+        return new SKColor(ToByte(LinearToSrgb(SrgbToLinear(fog.X) * inScatter)), ToByte(LinearToSrgb(SrgbToLinear(fog.Y) * inScatter)),
+            ToByte(LinearToSrgb(SrgbToLinear(fog.Z) * inScatter)), 255);
     }
 
     private static byte Channel(byte surface, double fog, double transmittance, double inScatter) =>

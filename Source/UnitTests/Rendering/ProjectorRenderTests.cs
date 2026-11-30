@@ -180,7 +180,7 @@ namespace UnitTests.Rendering {
 		}
 
 		/// <summary>Pixel hash of the left half of <c>projector-night.png</c>, recorded after the image was inspected (ADR 0047).</summary>
-		private const string ReviewGolden = "B961464BBFDB932EAC47690101652E88AA8AA2D0E0807118A7E389AF96AF6119";
+		private const string ReviewGolden = "B9A6541D1CD4541CCB314728B8BC9C9FAD320B3FE160FFD203A258A09EF5DFE4";
 
 		[Test]
 		public async Task TheProjectorsImageIsReadOnceThroughTheCacheAndALateReadAfterCancellationIsNeverPersisted() {

@@ -4,69 +4,105 @@ using SkiaSharp;
 namespace Anaximander.Eep;
 
 /// <summary>
-/// E2: what lights a surface in a frame. A pure function of the frame, written so that a browser shader can implement the same
-/// arithmetic and the server render stays its reference (Brief 04 "Following the day cycle"). Linear light throughout.
+/// E2: what lights a surface in a frame, in the viewer's own absolute terms (ADR 0049). A pure function of the frame, written so that a
+/// browser shader can implement the same arithmetic and the server render stays its reference (Brief 04 "Following the day cycle"). Linear
+/// light throughout. Every frame, Halcyon's default included, is lit by its own values: nothing is normalized to the default sky.
 /// <para>
-/// Irradiance on a surface with unit normal <c>n</c> is <c>ambient + direct * max(n . L, 0)</c> per channel, where <c>L</c> is the frame's
-/// light direction (sun if up, else moon if up, else straight down; ADR 0033). From the viewer (Firestorm 26.5.0
-/// <c>llsettingssky.cpp</c> <c>calculateLightSettings</c> and <c>atmosphericsFuncs.glsl</c> <c>calcAtmosphericVars</c>, read, not copied):
-/// the ambient is <c>ambient + (1 - ambient) * cloud_shadow * 0.5</c>; the direct light is the sunlight colour attenuated by
-/// <c>exp(-light_atten / L.z)</c> with <c>light_atten = (blue_density + 0.25 * haze_density) * density_multiplier * max_y</c> per channel
-/// (a low sun is dim and red); at night the moon replaces the sun, scaled by <c>moon_brightness</c> (0.001 while the moon is down),
-/// and nothing lights a surface from a body at or below the horizon. The cloud shadow does not dim direct light on surfaces in the
-/// viewer, only the haze, so it does not here either.
+/// Followed from Firestorm 26.5.0 (<c>e5a7184a</c>), read, not copied, for a legacy (non-PBR) diffuse surface in the deferred renderer with a sky
+/// whose <c>reflection_probe_ambiance</c> is 0, which is the value every sky of Halcyon's default day stores (ADR 0049):
 /// </para>
+/// <list type="bullet">
+/// <item><b>The light body's colour.</b> The sunlight colour scaled down so that its largest channel is at most 1, then clamped to 0..1
+/// (<c>pipeline.cpp</c> 6426-6440). The moon lights with the same colour (<c>LLSettingsSky::getMoonlightColor</c> returns the sunlight
+/// colour, <c>llsettingssky.cpp</c> 1686-1689); the deferred shaders never read <c>moon_brightness</c>. Neither body up: no light (6443-6449).</item>
+/// <item><b>Sunlit</b>: that colour times <c>exp(-light_atten / max(1e-6, L.z))</c> with <c>light_atten = (blue_density + 0.25 haze_density)
+/// density_multiplier max_y</c> (<c>atmosphericsFuncs.glsl</c> 66, 75-76), converted with <c>srgb_to_linear</c> and multiplied by
+/// <c>RenderHDRSkySunlightScale</c> (1.0, <c>settings.xml</c> 13370; <c>atmosphericsFuncs.glsl</c> 154-163).</item>
+/// <item><b>Amblit</b>: <c>pow(ambient + (1 - ambient) cloud_shadow 0.5, 0.9) * 0.57</c> times <c>1 - (0.5 min(|n . L|, 1))^2</c>, converted
+/// with <c>srgb_to_linear</c>, reduced to its luminance (0.2126, 0.7152, 0.0722) and multiplied by <c>RenderSkyAmbientScale</c> (1.0,
+/// <c>settings.xml</c> 13381) (<c>atmosphericsFuncs.glsl</c> 110-125, 137-164). With the probe ambiance 0 the reflection probes give back
+/// exactly this amblit (<c>reflectionProbeF.glsl</c> 569-571, <c>llreflectionmapmanager.cpp</c> 1142, 1220).</item>
+/// <item><b>The surface</b>: <c>albedo * (amblit + min(clamp(n . L, 0, 1), lit fraction) * sunlit)</c> plus the local lights
+/// (<c>class3/deferred/softenLightF.glsl</c> 157, 208-240 and 279-283 outside classic mode; <c>pointLightF.glsl</c>, <c>multiPointLightF.glsl</c>
+/// and <c>spotLightF.glsl</c> add linear light, unscaled outside classic mode).</item>
+/// </list>
+/// What happens to the result on its way to the screen (no exposure, no tonemap, the sky's legacy gamma) is <see cref="DisplayTransform"/>.
 /// </summary>
 internal sealed class SkyLight {
-    /// <summary>The viewer's floor of <c>1 / L.z</c> in the shader.</summary>
+    /// <summary>The viewer's floor of <c>L.z</c> in <c>1 / L.z</c> (<c>atmosphericsFuncs.glsl</c> 75).</summary>
     internal const double MinLightZ = 1e-6;
-    /// <summary>The moon brightness the viewer uses while the moon is below the horizon.</summary>
-    internal const double MoonDownBrightness = 0.001;
+    /// <summary>The shader's ambient exponent and scale (<c>atmosphericsFuncs.glsl</c> 125: <c>pow(tmpAmbient, 0.9) * 0.57</c>).</summary>
+    internal const double AmbientExponent = 0.9, AmbientScale = 0.57;
+    /// <summary>The viewer's defaults of <c>RenderHDRSkySunlightScale</c> and <c>RenderSkyAmbientScale</c> (<c>settings.xml</c> 13370, 13381).</summary>
+    internal const double SunlightSetting = 1.0, AmbientSetting = 1.0;
+    /// <summary>The luminance weights the shader reduces the ambient to (<c>atmosphericsFuncs.glsl</c> 157).</summary>
+    internal static readonly Vec3 LuminanceWeights = new(0.2126, 0.7152, 0.0722);
 
-    private static readonly Lazy<SkyLight> DefaultLight = new(() => new SkyLight(EnvironmentFrame.Default));
-    /// <summary>The calibration baseline: the shipped default frame.</summary>
-    internal static SkyLight Default => DefaultLight.Value;
-
-    /// <summary>Linear irradiance from the sky on any surface (before the surface's own colour).</summary>
+    /// <summary>The cloud-adjusted ambient, <c>ambient + (1 - ambient) * cloud_shadow * 0.5</c> (the haze uses it as it is).</summary>
     internal Vec3 Ambient { get; }
-    /// <summary>Linear irradiance of the light body on a surface facing it, brightness included; zero when the body is at or below the horizon.</summary>
-    internal Vec3 Direct { get; }
-    /// <summary>The light body's colour after the atmosphere, without the moon brightness (the haze shader uses this one).</summary>
+    /// <summary>The light body's colour as the deferred shaders receive it: largest channel at most 1, black when neither body is up.</summary>
+    internal Vec3 LightColor { get; }
+    /// <summary>The light body's colour after the atmosphere, <c>sunlit</c> before its conversion to linear light (the haze uses this one).</summary>
     internal Vec3 BodyColor { get; }
+    /// <summary>Linear irradiance of the light body on a surface facing it; zero when no body is up.</summary>
+    internal Vec3 Direct { get; }
     /// <summary>Unit vector towards the lighting body.</summary>
     internal Vec3 Direction { get; }
     internal EnvironmentFrame Frame { get; }
+    private readonly Vec3 _ambientBase;
 
     internal SkyLight(EnvironmentFrame frame) {
         Frame = frame;
         Direction = frame.LightDirection;
         var ambient = frame.Ambient;
         Ambient = ambient + (new Vec3(1, 1, 1) - ambient) * (frame.CloudShadow * 0.5);
-        double z = Direction.Z;
-        if (z > 0) {
-            var atten = (frame.BlueDensity + new Vec3(1, 1, 1) * (frame.HazeDensity * 0.25)) * (frame.DensityMultiplier * frame.MaxY);
-            double factor = 1 / Math.Max(z, MinLightZ);
-            BodyColor = frame.SunlightColor * new Vec3(Math.Exp(-atten.X * factor), Math.Exp(-atten.Y * factor), Math.Exp(-atten.Z * factor));
-        }
-        double brightness = frame.SunUp ? 1 : frame.MoonUp ? frame.MoonBrightness : MoonDownBrightness;
-        Direct = BodyColor * brightness;
+        _ambientBase = Ambient.Map(a => Math.Pow(Math.Max(a, 0), AmbientExponent) * AmbientScale);
+        LightColor = frame.SunUp || frame.MoonUp ? BodyLightColor(frame.SunlightColor) : default;
+        var atten = (frame.BlueDensity + new Vec3(1, 1, 1) * (frame.HazeDensity * 0.25)) * (frame.DensityMultiplier * frame.MaxY);
+        double factor = 1 / Math.Max(Direction.Z, MinLightZ);
+        BodyColor = LightColor * new Vec3(Math.Exp(-atten.X * factor), Math.Exp(-atten.Y * factor), Math.Exp(-atten.Z * factor));
+        Direct = BodyColor.Map(c => WaterFog.SrgbToLinear(c) * SunlightSetting);
     }
 
-    /// <summary>Linear irradiance on a surface with the given unit normal.</summary>
-    internal Vec3 Irradiance(Vec3 normal) => Ambient + Direct * Math.Max(normal.Dot(Direction), 0);
+    /// <summary>The viewer's light colour for the deferred shaders: scaled so the largest channel is at most 1, then clamped to 0..1.</summary>
+    internal static Vec3 BodyLightColor(Vec3 sunlight) {
+        double max = Math.Max(sunlight.X, Math.Max(sunlight.Y, sunlight.Z));
+        if (max > 1) sunlight *= 1 / max;
+        return sunlight.Clamp(0, 1);
+    }
+
+    /// <summary>The viewer's <c>ambientLighting</c>: a touch less ambient light on surfaces that face the light body or away from it.</summary>
+    internal double AmbientFacing(Vec3 normal) {
+        double facing = Math.Min(Math.Abs(normal.Dot(Direction)), 1) * 0.5;
+        return double.IsFinite(facing) ? 1 - facing * facing : 1;
+    }
+
+    /// <summary>Linear ambient irradiance on a surface with the given unit normal: grey, the luminance of the viewer's amblit.</summary>
+    internal double AmbientIrradiance(Vec3 normal) {
+        double facing = AmbientFacing(normal);
+        return (LuminanceWeights.X * WaterFog.SrgbToLinear(_ambientBase.X * facing)
+            + LuminanceWeights.Y * WaterFog.SrgbToLinear(_ambientBase.Y * facing)
+            + LuminanceWeights.Z * WaterFog.SrgbToLinear(_ambientBase.Z * facing)) * AmbientSetting;
+    }
+
+    /// <summary>Linear irradiance from the sky on an unshadowed surface with the given unit normal.</summary>
+    internal Vec3 Irradiance(Vec3 normal) => Irradiance(normal, 0);
 
     /// <summary>
-    /// Irradiance on a surface that the light body reaches only by the fraction <c>1 - shadow</c> (E4, ADR 0035): a cast shadow takes away the
-    /// direct term and nothing else, since the ambient is the sky light and does not come from the body. <c>shadow</c> is 0 (lit) to 1.
+    /// Irradiance on a surface that the light body reaches only by the fraction <c>1 - shadow</c> (E4, ADR 0035). As in the viewer, the direct
+    /// term is <c>min(n . L, 1 - shadow)</c> times the sunlit colour (<c>softenLightF.glsl</c> 236: <c>min(da, scol)</c>); the ambient is the sky's
+    /// and is not shadowed. <c>shadow</c> is 0 (lit) to 1.
     /// </summary>
-    internal Vec3 Irradiance(Vec3 normal, double shadow) =>
-        Ambient + Direct * (Math.Max(normal.Dot(Direction), 0) * (1 - Math.Clamp(double.IsNaN(shadow) ? 0 : shadow, 0, 1)));
+    internal Vec3 Irradiance(Vec3 normal, double shadow) {
+        double lit = 1 - Math.Clamp(double.IsNaN(shadow) ? 0 : shadow, 0, 1);
+        double facing = Math.Clamp(normal.Dot(Direction), 0, 1);
+        if (double.IsNaN(facing)) facing = 0;
+        double ambient = AmbientIrradiance(normal);
+        return new Vec3(ambient, ambient, ambient) + Direct * Math.Min(facing, lit);
+    }
 
     /// <summary>The light body is above the horizon and has colour, so a structure or a hill can shade a surface from it.</summary>
     internal bool CanCastShadows => Direction.Z > 0 && (Frame.SunUp || Frame.MoonUp) && (Direct.X > 0 || Direct.Y > 0 || Direct.Z > 0);
-
-    /// <summary>The irradiance of flat ground in the shipped default frame: the unit of the lighting gain (ADR 0034).</summary>
-    internal static Vec3 Reference => Default.Irradiance(new Vec3(0, 0, 1));
 }
 
 /// <summary>
@@ -80,19 +116,17 @@ internal readonly record struct SurfacePoint(double X, double Y, double Z, Vec3 
 }
 
 /// <summary>
-/// E2 as a per-surface function: <c>shade(surface colour, surface point, frame, lights) -> colour</c>.
+/// E2 as a per-surface function: <c>shade(surface colour, surface point, frame, lights) -> colour</c> (ADR 0049).
 /// <list type="bullet">
-/// <item><b>Gain.</b> <c>gain = (sky irradiance(n) + light irradiance) / reference</c> per channel, where the reference is the irradiance of
-/// <i>flat</i> ground under the shipped default frame (<see cref="SkyLight.Reference"/>). So flat ground in the default sky has gain 1, a frame
-/// differing from the default only in haze or water leaves flat, unshadowed ground alone, a dimmer sun darkens everything, a slope facing the
-/// sun is brighter than flat ground and one facing away is darker. The grade runs for every frame, the default included (ADR 0043); only the
-/// gain's normalization keeps flat default ground as it was.</item>
-/// <item><b>Colour.</b> The 8-bit sRGB colour is converted to linear light (the viewer's <c>srgb_to_linear</c>), multiplied by the gain,
-/// clamped to 0..1, passed through the soft clip <c>1 - (1 - c)^g</c> with <c>g = frame gamma / default gamma</c> (identity at the default;
-/// the viewer's CPU <c>gammaCorrect</c> has this shape and newer viewers tonemap instead, so the gamma is calibrated, not absolute), and converted back.</item>
-/// <item><b>Shadow</b> (E4): a surface whose <see cref="SurfacePoint.Shadow"/> is s gets <c>ambient + direct * max(n . L, 0) * (1 - s)</c>:
-/// the cast shadow removes the direct term only, never the sky's ambient light and never a prim light.</item>
-/// <item><b>Emissive</b> surfaces (a fullbright or glowing face) are returned unchanged: no darkening and no hillshade, no lights, no shadow.</item>
+/// <item><b>Absolute light.</b> The 8-bit sRGB colour is converted to linear light (the viewer's <c>srgb_to_linear</c>), multiplied per
+/// channel by the irradiance <c>sky(n, shadow) + lights</c> (<see cref="SkyLight"/>, <see cref="SceneLights"/>), clamped to 0..1 and
+/// converted back with <c>linear_to_srgb</c>. No gain, no reference frame: the default sky lights flat ground by its own sun and ambient
+/// like any other sky.</item>
+/// <item><b>Shadow</b> (E4): the direct term is <c>min(n . L, 1 - s)</c>, never the sky's ambient light and never a prim light.</item>
+/// <item><b>Emissive</b> surfaces (a fullbright or glowing face) are returned unchanged: no darkening, no hillshade, no lights, no shadow. A
+/// fullbright face is what the viewer draws (unlit, its texture colour in linear light); for glow see ADR 0049.</item>
+/// <item>The sky's gamma is not applied here: the viewer applies it once, to the finished picture (<see cref="DisplayTransform"/>, run by the
+/// final <see cref="Haze"/> stage).</item>
 /// <item>Alpha is kept.</item>
 /// </list>
 /// Immutable after construction; one instance serves any number of threads.
@@ -100,9 +134,7 @@ internal readonly record struct SurfacePoint(double X, double Y, double Z, Vec3 
 internal sealed class LightGrade {
     private readonly SkyLight _sky;
     private readonly SceneLights _lights;
-    private readonly Vec3 _inverseReference;
-    private readonly double _gammaRatio;
-    private readonly double[] _toLinear = new double[256];
+    private static readonly double[] ToLinear = BuildToLinear();
 
     internal SkyLight Sky => _sky;
     internal SceneLights Lights => _lights;
@@ -110,16 +142,17 @@ internal sealed class LightGrade {
     internal LightGrade(EnvironmentFrame frame, SceneLights lights) {
         _sky = new SkyLight(frame);
         _lights = lights ?? SceneLights.None;
-        var reference = SkyLight.Reference;
-        const double floor = 1e-6;
-        _inverseReference = new Vec3(1 / Math.Max(reference.X, floor), 1 / Math.Max(reference.Y, floor), 1 / Math.Max(reference.Z, floor));
-        _gammaRatio = Math.Max(frame.Gamma / SkyLight.Default.Frame.Gamma, 0);
-        for (int i = 0; i < 256; ++i) _toLinear[i] = WaterFog.SrgbToLinear(i / 255d);
     }
 
-    /// <summary>The per-channel gain at a surface point (see the class remarks); not clamped.</summary>
-    internal Vec3 Gain(in SurfacePoint point) =>
-        (_sky.Irradiance(point.Normal, point.Shadow) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal)) * _inverseReference;
+    private static double[] BuildToLinear() {
+        var table = new double[256];
+        for (int i = 0; i < 256; ++i) table[i] = WaterFog.SrgbToLinear(i / 255d);
+        return table;
+    }
+
+    /// <summary>The per-channel linear irradiance at a surface point (see the class remarks); not clamped.</summary>
+    internal Vec3 Irradiance(in SurfacePoint point) =>
+        _sky.Irradiance(point.Normal, point.Shadow) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal);
 
     /// <summary>E4 can change a pixel for this grade: a light body above the horizon shines. Every frame casts when it does, the default's
     /// included (ADR 0043, which replaces the neutral-frame skip of ADR 0035).</summary>
@@ -127,13 +160,13 @@ internal sealed class LightGrade {
 
     internal SKColor Shade(SKColor surface, in SurfacePoint point) {
         if (point.Emissive) return surface;
-        var gain = Gain(point);
-        return new SKColor(Channel(surface.Red, gain.X), Channel(surface.Green, gain.Y), Channel(surface.Blue, gain.Z), surface.Alpha);
+        var irradiance = Irradiance(point);
+        return new SKColor(Channel(surface.Red, irradiance.X), Channel(surface.Green, irradiance.Y), Channel(surface.Blue, irradiance.Z), surface.Alpha);
     }
 
-    private byte Channel(byte surface, double gain) {
-        double linear = Math.Clamp(_toLinear[surface] * gain, 0, 1);
-        if (_gammaRatio != 1) linear = 1 - Math.Pow(1 - linear, _gammaRatio);
-        return (byte)Math.Round(Math.Clamp(WaterFog.LinearToSrgb(linear), 0, 1) * 255, MidpointRounding.AwayFromZero);
+    private static byte Channel(byte surface, double irradiance) {
+        double linear = ToLinear[surface] * irradiance;
+        if (double.IsNaN(linear)) linear = 0;
+        return DisplayTransform.ToByte(WaterFog.LinearToSrgb(Math.Clamp(linear, 0, 1)));
     }
 }

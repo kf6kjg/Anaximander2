@@ -238,33 +238,42 @@ ground sky track (1) is sampled at 256 positions and the position with the highe
 is used (0.5 if the sun never rises or never moves), blending keyframes as the viewer
 does (linear values, shortest-arc slerp for the sun and moon).
 
-Calibration: a region whose frame equals Halcyon's default (row absent, NULL cycle, or
-the same values) keeps the configured water and beach palette, but is lit and shadowed like
-every other region ([ADR 0043](adr/0043-light-and-shadow-every-region.md), which replaced the
-earlier rule that it render exactly as with the setting off). Flat, unshadowed ground in the
-default sky keeps its colour exactly (the grade is normalized to it); slopes, faces, cast shadows
-and prim lights change. Only `Enabled = false` (or `"auto"` resolved to false) renders the old flat picture, which tests pin
-against pixel hashes of the starting renderer. The embedded default is provisional (transcribed from
-Halcyon `d881bc44`, not verified against a live Halcyon).
+The default environment follows EEP ([ADR 0049](adr/0049-the-default-environment-follows-eep.md)): a region whose frame equals
+Halcyon's default (row absent, NULL cycle, or the same values) is drawn by the default's own values exactly like any other frame.
+Nothing is calibrated to the default: its land is lit by its own sun and ambient (flat ground does not keep its texture colour), it
+is hazed by its own sky, and its water is fogged by the default water settings with no ocean or beach palette. When environments are
+enabled, EEP wins over the classic look with no exceptions; only `Enabled = false` (or `"auto"` resolved to false) renders the classic
+picture from the `[MapTileInfo]` water keys, which tests pin against pixel hashes of the starting renderer. Halcyon has no grid-level
+default environment to read: its default is the built-in default day, which the map embeds (provisional, transcribed from Halcyon
+`d881bc44` and unchanged in the values the map uses at `b8677802`, not verified against a live Halcyon).
 
-E1 water: in a region with any other frame, submerged terrain is drawn as its own terrain
-colour seen through the frame's water fog (Firestorm 26.5.0 straight-down form: linear
+E1 water: in every frame, the default's included, submerged terrain is drawn as its own terrain
+colour, lit, seen through the frame's water fog (Firestorm 26.5.0 straight-down form: linear
 light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, minimum
-0.1 m), then `WaterOverlay` is composited as before. Submerged prim fragments (opaque and
-translucent) use the same function and the same overlay composite, so a sunken prim does
-not punch a hole through the overlay. The overlay is oriented as the default path has always painted it (the pixel at image row `r` shows overlay row
-`H - 1 - r`), for terrain, graded terrain and submerged prims alike. The ocean tile and default regions keep the configured
-water palette (a default region's water surface is still lit flat and shadowed, with a shadow showing through the water as far as the
-prim fog's transmittance `0.98^(16 * depth)` lets it); seams between regions are hard. Parcel environments and cast shadows are described below.
+0.1 m). There is no beach colour: shallows are the bed seen through little water. Submerged prim fragments (opaque and
+translucent) use the same function. `OceanColor*`, `BeachColor*`, `WaterOverlay` and `OceanOverlay` apply only with environments disabled
+(where the overlay is oriented as it has always been painted: the pixel at image row `r` shows overlay row `H - 1 - r`); with
+environments enabled they are ignored, and startup logs one info line naming those set to non-default values. The **void ocean** tile
+(outside every region, also the placeholder of an offline region with no earlier tile) is bottomless water under the grid's default
+environment, drawn by the same functions as a region's pixels: the default water's fog with nothing beneath it, then the default sky's
+haze and display step, one colour (`#0B243A` for Halcyon's default). A default region's deep water tends to the same colour, so a
+default coast meets the ocean with no seam in the water model; a region with custom water meets it at a hard seam, as in-world. Zoomed-out
+tiles still fill an empty quadrant with the configured `OceanColor` (not yet changed: see ADR 0049, Consequences), and the void
+ocean tile is written at startup, so a server whose `"auto"` turns on at a later membership refresh keeps the classic ocean tile
+until it restarts. Parcel environments and cast shadows are described below.
 
-E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md)): every frame, the default's
-included (ADR 0043), lights its surfaces, and a non-default frame also thins them with air. Per pixel the order is surface colour, light, water fog
-(if submerged), haze: the viewer lights a surface before fogging it, and water keeps its fog colour at
-night. Irradiance is `ambient + direct * max(n . L, 0)` from the frame's sunlight, ambient, cloud
-shadow and atmosphere (the moon, scaled by `moon_brightness`, when the sun is down), divided by the
-irradiance of flat ground in the shipped default, so flat ground in the default sky is unchanged,
-slopes are hillshaded from the terrain normal (prim faces use their own normal), and a darker sun
-darkens everything with no floor. Fullbright and glowing faces skip the light grade; prim lights
+E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md), in the absolute terms of ADR 0049): every frame, the default's
+included, lights its surfaces and hazes the picture by its own values. Per pixel the order is surface colour, light, water fog
+(if submerged), haze, display: the viewer lights a surface before fogging it, and water keeps its fog colour at
+night. The light is the viewer's deferred chain for a legacy diffuse surface under a sky whose `reflection_probe_ambiance` is 0 (every
+sky of Halcyon's default day): linear albedo times `amblit + min(n . L, lit fraction) * sunlit` plus the prim lights, where `sunlit` is
+the sunlight colour (scaled to a maximum channel of 1) through the atmosphere, converted to linear, and `amblit` the luminance of
+`pow(cloud-adjusted ambient, 0.9) * 0.57`, slightly less on faces along the light's line, converted to linear. The moon lights with
+the same sunlight colour (the viewer's deferred shaders never read `moon_brightness`). No gain, no reference: Halcyon's default midday
+lights flat white ground to about `(233, 212, 185)`. Slopes are hillshaded from the terrain normal (prim faces use their own normal), and a darker sun
+darkens everything with no floor. The display step is the viewer's for such a sky: no exposure scale and no tonemap (the tonemap pass
+runs in its no-post mode, so neither `RenderExposure` nor auto-exposure applies), a clamp to 0..1, the sRGB encoding and the sky's
+legacy gamma `1 - (1 - c)^gamma` (the identity at Halcyon's gamma 1). Fullbright and glowing faces skip the light grade; prim lights
 (`ExtraParams` 0x20, colour bytes read as linear like the viewer, radius up to 20 m, at most 128 per
 render) add light with the viewer's radius and falloff. A light whose prim also carries a light-image parameter
 (`ExtraParams` 0x40) with a non-null texture is a **projector** ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)):
@@ -282,11 +291,10 @@ shadowed by its own surface (no sampling-mismatch acne); the depth map compares 
 no such acne either, at any FOV. The shadow removes the diffuse term only; ambiance and point lights are never shadowed. A per-tile
 budget (262 144 caster triangles, each counted once per projector that sees it, and 268 435 456 shadow-map texel tests) fails the
 tile when exceeded, as the rasterizer budget does, with a message naming the counts; every render with projectors logs its counts.
-E4's sun and moon shadows are unchanged: they still come from the height field, where terrain relief casts as before. Haze blends toward the
-frame's haze colour for a camera 256 m (or `max_y`) above every point, calibrated to the default, so dense
-fog greys the region out. The light grade runs for every frame; only a haze map equal to the default's is skipped,
-which is the identity by construction (the calibration ratios are exactly 1 and 0), so a water-only frame is the E1
-water over the default sky's lit land.
+E4's sun and moon shadows are unchanged: they still come from the height field, where terrain relief casts as before. Haze is the
+viewer's blend `surface * atten.r + srgb_to_linear(2 * haze colour)` for a camera 256 m (or `max_y`) above every point, absolute and the
+same for every sky (the default sky hazes too, a little: black ground shows as `(7, 10, 21)`), so dense fog greys the region out. A
+water-only frame is the default's light and haze over its own water.
 
 Shadows ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)): in every frame, the default's included,
 whose sun (else moon) is up, structures and terrain relief shade what lies away from the light. The rasterizer captures a
@@ -308,7 +316,7 @@ only when the region allows them (no `region_environment` row, or `allow_parcel_
 row is read at all). A parcel with no cycle, or an unusable one, shows the **region's** frame, not the default, and a script layer needs the
 parcel's own cycle (Halcyon discards it otherwise). Bitmaps that overlap give each contested cell to the lowest parcel id with a warning; cells no
 parcel claims show the region's frame. Frames are deduplicated by value in a table of at most 32, and each pixel takes the frame of its cell: a
-default-frame pixel renders as the default frame's own uniform render (lit, shadowed, palette water) even inside a custom region and the reverse, and every stage (water, light, haze, shadows) uses
+default-frame pixel renders as the default frame's own uniform render (lit, shadowed, hazed, default water) even inside a custom region and the reverse, and every stage (water, light, haze, shadows) uses
 the pixel's frame while the water height, terrain, prims and lamps stay region-wide. Cast shadows run one sweep per distinct light direction
 among the parcels' frames (at most 4; a frame beyond them is lit but casts none), each pixel using its own frame's sweep, so a tower can shade a
 neighbouring parcel in that parcel's sun direction. A region with no distinct parcel environment, `Enabled = false` or
@@ -343,5 +351,5 @@ through the texture cache like a face texture (its existing colour summary, no n
 projectors that survive the 128-light cap, which ranks a projector as the point light it would be.
 
 Fixtures are synthesized ([brief04](../tests/fixtures/brief04/README.md)). Review images
-are written as `environment-*.png` (water, default, default-lit (ADR 0043), noon, dusk, night, moonlit, fog, hillshade, water
-and fog strip, night-small-lamps) and `projector-night*.png` and `projector-shadows.png` (ADR 0047) when `ANAX_RENDER_REVIEW_DIR` is set.
+are written as `environment-*.png` (water, default, default-lit (ADR 0049: the default environment by its own values), void-ocean, noon,
+dusk, night, moonlit, fog, hillshade, water and fog strip, night-small-lamps) and `projector-night*.png` and `projector-shadows.png` (ADR 0047) when `ANAX_RENDER_REVIEW_DIR` is set.

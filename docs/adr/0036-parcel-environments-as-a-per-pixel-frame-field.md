@@ -6,7 +6,7 @@
 - Kind: Change
 - Implementation: Brief 04 stage E5; container-free unit and render tests, and read tests against disposable MySQL with schema-grounded fixtures; not exercised against a live Halcyon, a real parcel-split region or an operator grid; not compared with a viewer; the caps are provisional
 - Supersedes: None; extends [0033](0033-region-environment-frame-and-water.md), [0034](0034-environment-light-and-haze.md) and [0035](0035-environment-shadows-from-a-height-field.md), which stay accepted as written. Only 0033's sentence "Parcel environments (E5) are not read" is overtaken, by this record, while `[Environment] Enabled` is true
-- Superseded by: [0043](0043-light-and-shadow-every-region.md), only the default-frame pixel's untouched pipeline (the "Per pixel" default-frame bullet, the light-query gate and "Neutral and default behaviour"): a default-frame pixel is now lit and shadowed, while its water keeps the configured palette
+- Superseded by: [0043](0043-light-and-shadow-every-region.md), only the default-frame pixel's untouched pipeline (the "Per pixel" default-frame bullet, the light-query gate and "Neutral and default behaviour"): a default-frame pixel is now lit and shadowed, while its water keeps the configured palette; [0049](0049-the-default-environment-follows-eep.md), only that palette water, the last of the default-frame pixel's own pipeline: a default-frame pixel now fogs its water with the default water like any frame
 
 ## Context
 

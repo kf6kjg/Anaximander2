@@ -8,30 +8,90 @@ using SkiaSharp;
 
 namespace UnitTests.Eep;
 
-/// <summary>The pure E2 (light) and E3 (haze) functions of ADR 0034: calibration, neutrality, monotonicity, exemption and light accumulation.</summary>
+/// <summary>The pure E2 (light) and E3 (haze) functions of ADR 0034 in the absolute viewer terms of ADR 0049 (no calibration to the default sky), the
+/// display step, the default water and the void ocean: values, monotonicity, exemption and light accumulation.</summary>
 [TestFixture]
 public class LightAndHazeTests {
     private static readonly SurfacePoint Flat = SurfacePoint.Flat(128, 128, 30);
     private static double Luma(SKColor c) => 0.2126 * c.Red + 0.7152 * c.Green + 0.0722 * c.Blue;
     private static LightGrade Grade(EnvironmentFrame frame, params SceneLight[] lights) => new(frame, SceneLights.Create(lights));
 
-    // ---- calibration
+    // ---- the default sky is lit by its own values (ADR 0049)
+
+    /// <summary>The viewer's deferred chain for a legacy diffuse surface under a sky with probe ambiance 0, written out independently of
+    /// <see cref="SkyLight"/>: <c>amblit</c> = luminance(srgb_to_linear(pow(tmpAmbient, 0.9) * 0.57 * ambientLighting)), <c>sunlit</c> =
+    /// srgb_to_linear(normalized sunlight * exp(-light_atten / L.z)), irradiance = amblit + min(n . L, lit) * sunlit.</summary>
+    private static Vec3 ViewerIrradiance(EnvironmentFrame frame, Vec3 normal, double lit = 1) {
+        var light = frame.LightDirection;
+        var c = frame.SunlightColor;
+        double max = Math.Max(c.X, Math.Max(c.Y, c.Z));
+        if (max > 1) c = new Vec3(c.X / max, c.Y / max, c.Z / max);
+        if (!frame.SunUp && !frame.MoonUp) c = default;
+        double Atten(double blue) => (blue + 0.25 * frame.HazeDensity) * frame.DensityMultiplier * frame.MaxY;
+        double z = Math.Max(light.Z, 1e-6);
+        var sunlit = new Vec3(WaterFog.SrgbToLinear(c.X * Math.Exp(-Atten(frame.BlueDensity.X) / z)),
+            WaterFog.SrgbToLinear(c.Y * Math.Exp(-Atten(frame.BlueDensity.Y) / z)), WaterFog.SrgbToLinear(c.Z * Math.Exp(-Atten(frame.BlueDensity.Z) / z)));
+        double half = 0.5 * Math.Min(Math.Abs(normal.Dot(light)), 1), facing = 1 - half * half;
+        double Amb(double a) => WaterFog.SrgbToLinear(Math.Pow(a + (1 - a) * frame.CloudShadow * 0.5, 0.9) * 0.57 * facing);
+        double ambient = 0.2126 * Amb(frame.Ambient.X) + 0.7152 * Amb(frame.Ambient.Y) + 0.0722 * Amb(frame.Ambient.Z);
+        double direct = Math.Min(Math.Clamp(normal.Dot(light), 0, 1), lit);
+        return new Vec3(ambient + sunlit.X * direct, ambient + sunlit.Y * direct, ambient + sunlit.Z * direct);
+    }
 
     [Test]
-    public void FlatGroundInTheDefaultSkyHasGainOneExactly() {
-        var reference = SkyLight.Reference;
-        var flat = SkyLight.Default.Irradiance(SurfacePoint.Up);
-        Assert.That(flat.X / reference.X, Is.EqualTo(1).Within(1e-12));
-        Assert.That(flat.Y / reference.Y, Is.EqualTo(1).Within(1e-12));
-        Assert.That(flat.Z / reference.Z, Is.EqualTo(1).Within(1e-12));
-        Assert.That(reference.X, Is.GreaterThan(0.5));
-        // ADR 0043: the default frame's grade runs like any other (nothing is skipped); flat, unshadowed ground is its fixed point, and
-        // only the haze, being the identity by construction, is skipped.
+    public void TheDefaultSkyLightsFlatGroundByItsOwnSunAndAmbientWithNoNormalization() {
+        var flat = new SkyLight(EnvironmentFrame.Default).Irradiance(SurfacePoint.Up);
+        var expected = ViewerIrradiance(EnvironmentFrame.Default, SurfacePoint.Up);
+        Assert.That(flat.X, Is.EqualTo(expected.X).Within(1e-12));
+        Assert.That(flat.Y, Is.EqualTo(expected.Y).Within(1e-12));
+        Assert.That(flat.Z, Is.EqualTo(expected.Z).Within(1e-12));
+        // Halcyon's midday (sun 73.3 degrees, sunlight 0.95/0.94/0.9 through the default air): about 0.82, 0.66, 0.48 of a white surface's
+        // linear light, warm and below one. Pinned from an independent re-implementation of the same chain (ADR 0049).
+        Assert.That(flat.X, Is.EqualTo(0.8187).Within(5e-4));
+        Assert.That(flat.Y, Is.EqualTo(0.6569).Within(5e-4));
+        Assert.That(flat.Z, Is.EqualTo(0.4837).Within(5e-4));
         var grade = Grade(EnvironmentFrame.Default);
-        Assert.That(new Haze(EnvironmentFrame.Default).IsNeutral, Is.True);
-        foreach (var color in new[] { new SKColor(0, 0, 0), new SKColor(255, 255, 255), new SKColor(12, 200, 99, 77) })
-            Assert.That(grade.Shade(color, Flat), Is.EqualTo(color));
+        Assert.That(grade.Shade(new SKColor(255, 255, 255), Flat), Is.EqualTo(new SKColor(233, 212, 185)));
+        Assert.That(grade.Shade(new SKColor(128, 128, 128, 77), Flat), Is.EqualTo(new SKColor(117, 105, 91, 77)));
+        Assert.That(grade.Shade(new SKColor(0, 0, 0), Flat), Is.EqualTo(new SKColor(0, 0, 0)));
         Assert.That(grade.CastsShadows, Is.True);
+        // And the default sky hazes and displays like any other: black ground is lifted by the default haze, white is dimmed by its transmittance.
+        var haze = new Haze(EnvironmentFrame.Default);
+        Assert.That(haze.Apply(new SKColor(0, 0, 0)), Is.EqualTo(new SKColor(7, 10, 21)));
+        Assert.That(haze.Apply(new SKColor(233, 212, 185)), Is.EqualTo(new SKColor(229, 209, 183)));
+    }
+
+    [Test]
+    public void TheIrradianceIsTheViewersChainForAnyFrameNormalAndShadow() {
+        var frames = new[] {
+            EnvironmentFrame.Default, TestFrames.Moonlit(), TestFrames.PitchBlack(), TestFrames.DenseFog(),
+            TestFrames.Fixed(s => s with { SunRotation = TestFrames.Sun(8), SunlightColor = new Vec3(2.4, 1.2, 0.3), Ambient = new Vec3(3, 2, 0.1) }),
+            TestFrames.Fixed(s => s with { SunRotation = TestFrames.Body(35, 200), CloudShadow = 1, Ambient = default }),
+        };
+        var rng = new Random(5);
+        foreach (var frame in frames) {
+            var sky = new SkyLight(frame);
+            for (int i = 0; i < 50; ++i) {
+                var n = new Vec3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1).Normalized();
+                double shadow = rng.NextDouble();
+                var got = sky.Irradiance(n, shadow);
+                var want = ViewerIrradiance(frame, n, 1 - shadow);
+                Assert.That(got.X, Is.EqualTo(want.X).Within(1e-12));
+                Assert.That(got.Y, Is.EqualTo(want.Y).Within(1e-12));
+                Assert.That(got.Z, Is.EqualTo(want.Z).Within(1e-12));
+                Assert.That(got.IsFinite, Is.True);
+            }
+        }
+    }
+
+    [Test]
+    public void SunlightAboveOneIsScaledToAMaximumOfOneAsTheViewerHandsItToItsShaders() {
+        var bright = Grade(TestFrames.Fixed(s => s with { SunlightColor = new Vec3(3, 1.5, 0.75) }));
+        var unit = Grade(TestFrames.Fixed(s => s with { SunlightColor = new Vec3(1, 0.5, 0.25) }));
+        Assert.That(bright.Sky.LightColor, Is.EqualTo(new Vec3(1, 0.5, 0.25)));
+        var color = new SKColor(180, 160, 140);
+        Assert.That(bright.Shade(color, Flat), Is.EqualTo(unit.Shade(color, Flat)));
+        Assert.That(SkyLight.BodyLightColor(new Vec3(0.5, 0.2, 0.1)), Is.EqualTo(new Vec3(0.5, 0.2, 0.1)));
     }
 
     [Test]
@@ -40,31 +100,27 @@ public class LightAndHazeTests {
         var color = new SKColor(90, 120, 40);
         var light = EnvironmentFrame.Default.LightDirection;
         double horizontal = Math.Sqrt(light.X * light.X + light.Y * light.Y);
-        // A 30 degree slope that faces the sun is brighter than flat ground, one that faces away is darker, and a shadow darkens flat ground.
-        // The default sun is high (its flat-ground gain is the unit), so a slope tilted toward it gains a little and one tilted away loses.
-        double tilt = Math.Acos(light.Z); // the slope that faces the sun squarely
+        // A slope that faces the sun squarely is brighter than flat ground, one that faces away is darker, and a shadow darkens flat ground.
+        double tilt = Math.Acos(light.Z);
         var facing = new Vec3(light.X / horizontal * Math.Sin(tilt), light.Y / horizontal * Math.Sin(tilt), Math.Cos(tilt));
         var away = new Vec3(-facing.X, -facing.Y, facing.Z);
-        Assert.That(grade.Gain(new SurfacePoint(100, 100, 30, facing, false)).X, Is.GreaterThan(1));
-        Assert.That(grade.Gain(new SurfacePoint(100, 100, 30, away, false)).X, Is.LessThan(1));
-        Assert.That(Luma(grade.Shade(color, new SurfacePoint(100, 100, 30, away, false))), Is.LessThan(Luma(color)));
-        Assert.That(Luma(grade.Shade(color, new SurfacePoint(100, 100, 30, SurfacePoint.Up, false, 1))), Is.LessThan(Luma(color)));
+        var flat = grade.Irradiance(Flat);
+        Assert.That(grade.Irradiance(new SurfacePoint(100, 100, 30, facing, false)).X, Is.GreaterThan(flat.X));
+        Assert.That(grade.Irradiance(new SurfacePoint(100, 100, 30, away, false)).X, Is.LessThan(flat.X));
+        Assert.That(Luma(grade.Shade(color, new SurfacePoint(100, 100, 30, away, false))), Is.LessThan(Luma(grade.Shade(color, Flat))));
+        Assert.That(Luma(grade.Shade(color, new SurfacePoint(100, 100, 30, SurfacePoint.Up, false, 1))), Is.LessThan(Luma(grade.Shade(color, Flat))));
     }
 
     [Test]
-    public void FlatGroundAtTheDefaultSunElevationKeepsItsColourWhateverTheAzimuth() {
+    public void FlatGroundAtTheDefaultSunElevationIsLitAsInTheDefaultWhateverTheAzimuth() {
         var frame = TestFrames.DefaultElevationOtherAzimuth();
         Assert.That(frame.IsDefault, Is.False);
         var grade = Grade(frame);
-        // The sun is elsewhere; flat ground is the grade's fixed point.
-        for (int v = 0; v < 256; ++v) {
-            var color = new SKColor((byte)v, (byte)(255 - v), (byte)(v / 2), 200);
-            Assert.That(grade.Shade(color, Flat), Is.EqualTo(color), $"value {v}");
-        }
-        var gain = grade.Gain(Flat);
-        Assert.That(gain.X, Is.EqualTo(1).Within(1e-12));
-        Assert.That(gain.Y, Is.EqualTo(1).Within(1e-12));
-        Assert.That(gain.Z, Is.EqualTo(1).Within(1e-12));
+        var reference = Grade(EnvironmentFrame.Default);
+        var a = grade.Irradiance(Flat); var b = reference.Irradiance(Flat);
+        Assert.That(a.X, Is.EqualTo(b.X).Within(1e-9));
+        Assert.That(a.Y, Is.EqualTo(b.Y).Within(1e-9));
+        Assert.That(a.Z, Is.EqualTo(b.Z).Within(1e-9));
     }
 
     [Test]
@@ -79,31 +135,34 @@ public class LightAndHazeTests {
                 TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.5, 0.1, 0.1), 9)),
                 TestFrames.Edited(sky => sky with { HazeHorizon = 2.5, DistanceMultiplier = 40, BlueHorizon = new Vec3(0.9, 0.2, 0.2) }) }) {
             Assert.That(frame.IsDefault, Is.False);
-            // The lighting inputs are the default's, so the grade is the default's grade (ADR 0043: it runs, it is not skipped): flat ground is
-            // untouched, a hill is shaded and a lamp lights it, exactly as for the default frame.
+            // The lighting inputs are the default's, so the grade is the default's grade: flat ground, a hill and a lamp light exactly as there.
             var hill = new SurfacePoint(100, 100, 30, new Vec3(0.6, 0, 0.8), false);
             var surface = new SKColor(90, 120, 40);
-            Assert.That(Grade(frame).Shade(surface, Flat), Is.EqualTo(surface));
+            Assert.That(Grade(frame).Shade(surface, Flat), Is.EqualTo(Grade(EnvironmentFrame.Default).Shade(surface, Flat)));
             Assert.That(Grade(frame).Shade(surface, hill), Is.EqualTo(Grade(EnvironmentFrame.Default).Shade(surface, hill)));
             Assert.That(Grade(frame).Shade(surface, hill), Is.Not.EqualTo(surface));
             var lamp = new SceneLight(100, 100, 40, new Vec3(1, 1, 1), 20, 0.4);
             Assert.That(Grade(frame, lamp).Shade(surface, hill), Is.EqualTo(Grade(EnvironmentFrame.Default, lamp).Shade(surface, hill)));
             Assert.That(Luma(Grade(frame, lamp).Shade(surface, hill)), Is.GreaterThan(Luma(Grade(frame).Shade(surface, hill))));
         }
-        // Haze that differs and light that does not: E3 only.
-        var hazy = TestFrames.Edited(sky => sky with { HazeHorizon = 2.5, DistanceMultiplier = 40 });
-        Assert.That(new Haze(hazy).IsNeutral, Is.False);
-        // Water that differs and haze that does not: nothing for E3 to do.
-        Assert.That(new Haze(TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.5, 0.1, 0.1), 9))).IsNeutral, Is.True);
+        // Haze that differs and light that does not: a different haze.
+        var hazy = new Haze(TestFrames.Edited(sky => sky with { HazeHorizon = 2.5, DistanceMultiplier = 40 }));
+        var standard = new Haze(EnvironmentFrame.Default);
+        Assert.That(hazy.Scale != standard.Scale || hazy.Offset != standard.Offset, Is.True);
+        // Water that differs and haze that does not: the default's haze, exactly.
+        var water = new Haze(TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.5, 0.1, 0.1), 9)));
+        Assert.That(water.Scale, Is.EqualTo(standard.Scale));
+        Assert.That(water.Offset, Is.EqualTo(standard.Offset));
     }
 
     [Test]
     public void TheSunsAtmosphericPathAlsoCountsAsLighting() {
         // blue_density, haze_density, density_multiplier and max_y attenuate the sun in the viewer, so they are lighting inputs too.
+        var standard = Grade(EnvironmentFrame.Default).Irradiance(Flat);
         foreach (var frame in new[] {
                 TestFrames.Edited(sky => sky with { HazeDensity = 3 }), TestFrames.Edited(sky => sky with { DensityMultiplier = 0.01 }),
                 TestFrames.Edited(sky => sky with { MaxY = 800 }), TestFrames.Edited(sky => sky with { BlueDensity = new Vec3(1, 1, 1) }) })
-            Assert.That(Grade(frame).Gain(Flat).X != 1 || Grade(frame).Gain(Flat).Y != 1 || Grade(frame).Gain(Flat).Z != 1, Is.True);
+            Assert.That(Grade(frame).Irradiance(Flat), Is.Not.EqualTo(standard));
     }
 
     // ---- E2 light
@@ -121,12 +180,17 @@ public class LightAndHazeTests {
         Assert.That(facing, Is.GreaterThan(flat));
         Assert.That(flat, Is.GreaterThan(away));
         Assert.That(away, Is.GreaterThan(0)); // The ambient light is left.
-        // A face turned fully from the sun gets only the ambient light, the same on every such face.
-        Assert.That(grade.Shade(surface, Tilted(85, -1)), Is.EqualTo(grade.Shade(surface, Tilted(80, -1))));
+        // A face turned fully from the sun gets only the ambient light; the viewer's ambientLighting takes a little more of it the more squarely
+        // the face looks along the light's line, so it is not the same on every such face.
+        foreach (double degrees in new[] { 80, 85 }) {
+            var turned = Tilted(degrees, -1);
+            double ambient = grade.Sky.AmbientIrradiance(turned.Normal);
+            Assert.That(grade.Irradiance(turned), Is.EqualTo(new Vec3(ambient, ambient, ambient)));
+        }
     }
 
     [Test]
-    public void DarkeningIsMonotonicAsTheSunSinksAndTheMoonDims() {
+    public void DarkeningIsMonotonicAsTheSunSinksAndTheMoonLightsWithTheSunlightColour() {
         double previous = double.PositiveInfinity;
         foreach (double elevation in new[] { 85, 70, 55, 40, 25, 12, 6, 3, 1, 0.2, -5, -40 }) {
             var frame = TestFrames.Fixed(sky => sky with { SunRotation = TestFrames.Sun(elevation), MoonRotation = TestFrames.Sun(-60) });
@@ -134,18 +198,23 @@ public class LightAndHazeTests {
             Assert.That(luma, Is.LessThanOrEqualTo(previous + 1e-9), $"sun at {elevation}");
             previous = luma;
         }
-        double earlier = -1;
-        foreach (double brightness in new[] { 0, 0.1, 0.25, 0.5, 0.75, 1 }) {
-            double luma = Luma(Grade(TestFrames.Moonlit(brightness)).Shade(new SKColor(200, 200, 200), Flat));
-            Assert.That(luma, Is.GreaterThanOrEqualTo(earlier), $"moon {brightness}");
-            earlier = luma;
-        }
+        // The viewer's deferred shaders light by the moon with the sky's sunlight colour (getMoonlightColor returns it) and never read
+        // moon_brightness, so the moon brightness does not change a surface; a lower moon or a darker sunlight colour does.
+        var moonlit = Grade(TestFrames.Moonlit(0.5)).Shade(new SKColor(200, 200, 200), Flat);
+        foreach (double brightness in new[] { 0, 0.1, 0.25, 0.75, 1 })
+            Assert.That(Grade(TestFrames.Moonlit(brightness)).Shade(new SKColor(200, 200, 200), Flat), Is.EqualTo(moonlit), $"moon {brightness}");
+        Assert.That(Luma(moonlit), Is.GreaterThan(Luma(Grade(TestFrames.Fixed(sky => sky with { SunRotation = TestFrames.Sun(-40), MoonRotation = TestFrames.Sun(10),
+            SunlightColor = new Vec3(0.4, 0.45, 0.7), Ambient = new Vec3(0.02, 0.025, 0.05), CloudShadow = 0 })).Shade(new SKColor(200, 200, 200), Flat))));
         // Darker sunlight and darker ambient darken, brighter ones lighten.
         var dayColor = new SKColor(150, 150, 150);
         double Day(Func<SkySettings, SkySettings> sky) => Luma(Grade(TestFrames.Fixed(sky)).Shade(dayColor, Flat));
         Assert.That(Day(s => s with { SunlightColor = s.SunlightColor * 0.5 }), Is.LessThan(Day(s => s)));
         Assert.That(Day(s => s with { Ambient = s.Ambient * 0.5 }), Is.LessThan(Day(s => s)));
-        Assert.That(Day(s => s with { Gamma = 0.5 }), Is.LessThan(Day(s => s)));
+        // The sky's gamma is not a light: the viewer applies it to the finished picture (DisplayTransform).
+        Assert.That(Day(s => s with { Gamma = 0.5 }), Is.EqualTo(Day(s => s)));
+        var dim = new Haze(TestFrames.Fixed(s => s with { Gamma = 0.5 })).Apply(new SKColor(150, 150, 150));
+        var plain = new Haze(TestFrames.Fixed(s => s)).Apply(new SKColor(150, 150, 150));
+        Assert.That(Luma(dim), Is.LessThan(Luma(plain)));
     }
 
     [Test]
@@ -310,7 +379,6 @@ public class LightAndHazeTests {
     public void DenseFogGreysTheWholePictureOutToTheHazeColour() {
         var frame = TestFrames.DenseFog();
         var haze = new Haze(frame);
-        Assert.That(haze.IsNeutral, Is.False);
         Assert.That(haze.Scale, Is.LessThan(1e-6));
         var black = haze.Apply(new SKColor(0, 0, 0)); var white = haze.Apply(new SKColor(255, 255, 255)); var red = haze.Apply(new SKColor(255, 0, 0));
         Assert.That(black, Is.EqualTo(white));
@@ -335,15 +403,22 @@ public class LightAndHazeTests {
     }
 
     [Test]
-    public void HazeCalibrationIsContinuousAroundTheDefault() {
-        // A frame whose haze is a hair off the default changes a pixel by at most a unit, and less haze lifts the picture a little.
+    public void TheDefaultSkyHazesFromTheSameNominalCameraAsAnyOtherAndTheHazeIsContinuous() {
+        // ADR 0049: no calibration against the default and no identity for it. The default's haze is its own transmittance and colour.
+        var standard = new Haze(EnvironmentFrame.Default);
+        var (atten, color) = Haze.Terms(EnvironmentFrame.Default);
+        Assert.That(standard.Scale, Is.EqualTo(atten));
+        Assert.That(standard.Offset, Is.EqualTo(color));
+        Assert.That(standard.Scale, Is.LessThan(1).And.GreaterThan(0.9));
+        Assert.That(standard.Apply(new SKColor(0, 0, 0)), Is.Not.EqualTo(new SKColor(0, 0, 0)));
+        // A frame whose haze is a hair off the default's changes a hazed pixel by at most a unit or so; thinner air lets more through, never more than all.
         var near = new Haze(TestFrames.Edited(sky => sky with { HazeHorizon = EnvironmentFrame.Default.HazeHorizon + 0.002 }));
-        Assert.That(near.IsNeutral, Is.False);
-        foreach (var color in new[] { new SKColor(0, 0, 0), new SKColor(128, 128, 128), new SKColor(255, 255, 255), new SKColor(200, 30, 60) }) {
-            var shaded = near.Apply(color);
-            Assert.That(Math.Abs(shaded.Red - color.Red) + Math.Abs(shaded.Green - color.Green) + Math.Abs(shaded.Blue - color.Blue), Is.LessThanOrEqualTo(3));
+        foreach (var c in new[] { new SKColor(0, 0, 0), new SKColor(128, 128, 128), new SKColor(255, 255, 255), new SKColor(200, 30, 60) }) {
+            SKColor a = near.Apply(c), b = standard.Apply(c);
+            Assert.That(Math.Abs(a.Red - b.Red) + Math.Abs(a.Green - b.Green) + Math.Abs(a.Blue - b.Blue), Is.LessThanOrEqualTo(3));
         }
-        Assert.That(new Haze(TestFrames.Edited(sky => sky with { DensityMultiplier = 0.00001 })).Scale, Is.GreaterThan(1));
+        var thin = new Haze(TestFrames.Edited(sky => sky with { DensityMultiplier = 0.00001 }));
+        Assert.That(thin.Scale, Is.GreaterThan(standard.Scale).And.LessThanOrEqualTo(1));
     }
 
     [Test]
@@ -387,14 +462,118 @@ public class LightAndHazeTests {
     }
 
     [Test]
-    public void WaterOnlyFramesComposeToExactlyTheE1ColourOnFlatGround() {
+    public void WaterOnlyFramesComposeLikeTheDefaultOnDryGroundAndFogWithTheirOwnWater() {
         var frame = TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.3, 0.1, 0.1), 5));
         var look = new EnvironmentLook(frame, SceneLights.None);
-        Assert.That(look.Haze.IsNeutral, Is.True);
+        var standard = new EnvironmentLook(EnvironmentFrame.Default, SceneLights.None);
         var surface = new SKColor(120, 200, 50, 255);
-        Assert.That(look.Compose(surface, 6, Flat), Is.EqualTo(WaterFog.Shade(surface, 6, frame)));
-        Assert.That(look.Compose(surface, null, Flat), Is.EqualTo(surface));
+        Assert.That(look.Compose(surface, null, Flat), Is.EqualTo(standard.Compose(surface, null, Flat)));
+        Assert.That(look.Compose(surface, 6, Flat), Is.EqualTo(look.Haze.Apply(WaterFog.Shade(look.Light.Shade(surface, Flat), 6, frame))));
+        Assert.That(look.Compose(surface, 6, Flat), Is.Not.EqualTo(standard.Compose(surface, 6, Flat)));
     }
+
+    [Test]
+    public void TheDefaultWaterIsFoggedByTheDefaultWaterSettingsWithNoPalette() {
+        // ADR 0049: the default frame's water is E1's fog of its own (Halcyon calm water: colour 0.03/0.18/0.28, density 2), so a shallow bed
+        // shows through and deeper water tends to the bottomless colour; there is no beach colour.
+        var frame = EnvironmentFrame.Default;
+        Assert.That(frame.WaterFogColor, Is.EqualTo(new Vec3(0.03, 0.18, 0.28)));
+        Assert.That(frame.WaterFogDensity, Is.EqualTo(2));
+        var sand = new SKColor(200, 180, 130);
+        var shallow = WaterFog.Shade(sand, 0.5, frame);
+        var deeper = WaterFog.Shade(sand, 10, frame);
+        var deepest = WaterFog.Shade(sand, 2000, frame);
+        Assert.That(Luma(shallow), Is.GreaterThan(Luma(deeper)));
+        Assert.That(Luma(deeper), Is.GreaterThan(Luma(deepest)));
+        Assert.That(deepest, Is.EqualTo(WaterFog.Deep(frame)));
+        Assert.That(WaterFog.Deep(frame), Is.EqualTo(new SKColor(4, 33, 53)));
+        // Whatever lies beneath, deep enough water is the same colour.
+        Assert.That(WaterFog.Shade(new SKColor(0, 0, 0), 2000, frame), Is.EqualTo(WaterFog.Deep(frame)));
+        Assert.That(WaterFog.Shade(new SKColor(255, 255, 255), 2000, frame), Is.EqualTo(WaterFog.Deep(frame)));
+    }
+
+    [Test]
+    public void TheVoidOceanIsBottomlessDefaultWaterHazedAndDisplayedByTheDefaultSky() {
+        var frame = EnvironmentFrame.Default;
+        var ocean = EnvironmentLook.VoidOcean(frame);
+        Assert.That(ocean, Is.EqualTo(new Haze(frame).Apply(WaterFog.Deep(frame))));
+        Assert.That(ocean, Is.EqualTo(new EnvironmentLook(frame, SceneLights.None).Compose(new SKColor(255, 0, 0), 5000, SurfacePoint.Flat(1, 1, -4980))));
+        Assert.That(ocean, Is.EqualTo(new SKColor(11, 36, 58)));
+        Assert.That(ocean.Alpha, Is.EqualTo(255));
+        // Another environment's ocean differs: a custom region meets the void ocean at a hard seam.
+        Assert.That(EnvironmentLook.VoidOcean(TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.5, 0.1, 0.1), 9))), Is.Not.EqualTo(ocean));
+    }
+
+    // ---- the display step: no exposure, no tonemap, the sky's legacy gamma (ADR 0049)
+
+    [Test]
+    public void TheDisplayStepIsTheClampedSrgbEncodingAtGammaOne() {
+        Assert.That(DisplayTransform.Exposure, Is.EqualTo(1));
+        foreach (double linear in new[] { 0, 1e-6, 0.001, 0.0031308, 0.01, 0.18, 0.5, 0.9, 1 })
+            Assert.That(DisplayTransform.Display(linear, 1), Is.EqualTo(WaterFog.LinearToSrgb(linear)).Within(1e-15), $"{linear}");
+        // No tonemap: values above one clip to white rather than rolling off, and black stays black.
+        foreach (double bright in new[] { 1.0001, 2, 10, 1e6, double.PositiveInfinity }) {
+            Assert.That(DisplayTransform.Display(bright, 1), Is.EqualTo(DisplayTransform.Display(1, 1)));
+            Assert.That(DisplayTransform.DisplayByte(bright, 1), Is.EqualTo(255));
+        }
+        foreach (double dark in new[] { 0, -0.5, double.NegativeInfinity, double.NaN }) Assert.That(DisplayTransform.Display(dark, 1), Is.EqualTo(0));
+        for (int v = 0; v < 256; ++v) Assert.That(DisplayTransform.DisplayByte(WaterFog.SrgbToLinear(v / 255d), 1), Is.EqualTo(v));
+    }
+
+    [Test]
+    public void TheLegacyGammaIsMonotonicFiniteAndFollowsTheViewersFormula() {
+        foreach (double gamma in new[] { 0, 0.2, 0.5, 1, 1.7, 3, 20, double.NaN, double.PositiveInfinity }) {
+            double previous = -1;
+            for (int i = 0; i <= 200; ++i) {
+                double linear = i / 100d - 0.5;
+                double shown = DisplayTransform.Display(linear, gamma);
+                Assert.That(double.IsFinite(shown) && shown >= 0 && shown <= 1, Is.True, $"gamma {gamma} at {linear}");
+                Assert.That(shown, Is.GreaterThanOrEqualTo(previous), $"gamma {gamma} at {linear}");
+                previous = shown;
+            }
+        }
+        // 1 - (1 - c)^gamma on the encoded value: gamma below one darkens, above one brightens.
+        double c = WaterFog.LinearToSrgb(0.2);
+        Assert.That(DisplayTransform.Display(0.2, 0.5), Is.EqualTo(1 - Math.Pow(1 - c, 0.5)).Within(1e-15));
+        Assert.That(DisplayTransform.Display(0.2, 2), Is.EqualTo(1 - Math.Pow(1 - c, 2)).Within(1e-15));
+        Assert.That(DisplayTransform.Display(0.2, 0.5), Is.LessThan(c));
+        Assert.That(DisplayTransform.Display(0.2, 2), Is.GreaterThan(c));
+    }
+
+    [Test]
+    public void TheWholeChainIsMonotonicAndFiniteFromNightToVeryBrightSkies() {
+        var white = new SKColor(255, 255, 255);
+        // Brighter sunlight, brighter ambient and a higher sun never darken a surface, at any of several skies.
+        foreach (var ambient in new[] { 0, 0.1, 0.4, 1, 3 }) {
+            double previous = -1;
+            foreach (var sun in new[] { 0, 0.05, 0.2, 0.5, 0.8, 1, 2, 3 }) {
+                var frame = TestFrames.Fixed(s => s with { SunlightColor = new Vec3(sun, sun, sun), Ambient = new Vec3(ambient, ambient, ambient) });
+                var look = new EnvironmentLook(frame, SceneLights.None);
+                var shown = look.Compose(new SKColor(140, 120, 100), null, Flat);
+                Assert.That(Luma(shown), Is.GreaterThanOrEqualTo(previous - 1e-9), $"ambient {ambient} sun {sun}");
+                previous = Luma(shown);
+                Assert.That(look.Light.Irradiance(Flat).IsFinite, Is.True);
+            }
+        }
+        double last = -1;
+        foreach (var ambient in new[] { 0, 0.05, 0.2, 0.6, 1, 2, 3 }) {
+            var frame = TestFrames.Fixed(s => s with { Ambient = new Vec3(ambient, ambient, ambient) });
+            double luma = Luma(new LightGrade(frame, SceneLights.None).Shade(new SKColor(140, 120, 100), Flat));
+            Assert.That(luma, Is.GreaterThanOrEqualTo(last), $"ambient {ambient}");
+            last = luma;
+        }
+        // Very bright: a maximal sky clips white ground to white, not beyond, with no NaN anywhere.
+        var blinding = new EnvironmentLook(TestFrames.Fixed(s => s with { SunRotation = TestFrames.Sun(90), SunlightColor = new Vec3(3, 3, 3),
+            Ambient = new Vec3(3, 3, 3), BlueDensity = default, HazeDensity = 0, Gamma = 20 }), SceneLights.None);
+        Assert.That(blinding.Compose(white, null, Flat), Is.EqualTo(white));
+        // Night: the default day's own night keyframe lights ground dimly by its moon and ambient, and a pitch-black sky shows black ground as only its haze.
+        var night = TestFrames.Fixed(_ => HalcyonDefaultEnvironment.Night);
+        var nightShown = new LightGrade(night, SceneLights.None).Shade(white, Flat);
+        Assert.That(Luma(nightShown), Is.GreaterThan(0).And.LessThan(Luma(new LightGrade(EnvironmentFrame.Default, SceneLights.None).Shade(white, Flat)) / 3));
+        var black = new EnvironmentLook(TestFrames.PitchBlack(), SceneLights.None);
+        Assert.That(black.Light.Shade(white, Flat), Is.EqualTo(new SKColor(0, 0, 0)));
+    }
+
 
     [Test]
     public void TheFrameLightingFieldsNeverReadHazeColourFields() {

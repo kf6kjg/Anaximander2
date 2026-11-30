@@ -37,6 +37,8 @@ ProcessedDataPath = ""
 
 # PixelScale must be even, 2..4096; ImageFormat is JPEG or PNG.
 # Filename literals are supported; include exactly one each of {Z}, {X}, {Y}.
+# The Ocean*/Beach* colours and the two overlays are the classic water: they apply only when
+# [Environment] Enabled is false. When it is true they are ignored (water follows EEP).
 [MapTileInfo]
 PixelScale = 256
 ImageFormat = "JPEG"
@@ -84,11 +86,10 @@ MaxConcurrentTextureDecodes = 4
 # at least one region database that the current regions use has Halcyon's region_environment table (region database
 # upgrade 2). If no database can be asked at startup, auto is false for this run, with a warning, and the server asks
 # again at its next membership refresh. The log states the resolved value and why. An explicit true or false is never probed.
-# When on, every region is lit and shadowed from its resolved environment (EEP):
-# hillshade, prim faces, cast shadows, prim lights and the night grade, the default environment included
-# (flat ground in the default sky keeps its colour; slopes, faces and shadows change). A region with its own
-# environment also replaces the MapTileInfo water/beach color tuning and adds haze. A region on the default
-# environment keeps the configured water colors, and the open-ocean tile looks exactly as configured.
+# When on, every region is drawn by its resolved environment (EEP), the default environment included, by its
+# own values: light (hillshade, prim faces, cast shadows, prim lights, night), haze and water fog. EEP wins
+# over the classic look: the MapTileInfo ocean/beach colours and overlays are ignored, and the open-ocean
+# tile is deep water under the grid's default environment.
 # When off, tiles are exactly as the MapTileInfo tuning describes.
 [Environment]
 Enabled = "auto"

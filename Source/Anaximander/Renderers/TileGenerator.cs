@@ -24,6 +24,7 @@
 // THE SOFTWARE.
 
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using SkiaSharp;
 using System.Threading;
@@ -42,6 +43,8 @@ namespace Anaximander {
 
 		private SKBitmap _oceanOverlay;
 		private readonly TimeSpan _renderTimeout;
+		// The resolved [Environment] Enabled (ADR 0048), shared with the region renderer; read when the void ocean tile is drawn.
+		private readonly DataReader.EnvironmentSwitch _environment;
 
 		public TileGenerator(AppConfiguration config, TextureCache textures, DataReader.EnvironmentSwitch environment = null) {
 			var tileInfo = config.MapTileInfo;
@@ -49,7 +52,8 @@ namespace Anaximander {
 			if (_renderTimeout <= TimeSpan.Zero || _renderTimeout.TotalMilliseconds > uint.MaxValue - 1)
 				throw new ArgumentOutOfRangeException("RenderTimeoutSeconds");
 			_pixelSize = tileInfo.PixelScale;
-			_regionRenderer = new OBBRenderer(config, textures, environment);
+			_environment = environment ?? DataReader.EnvironmentSwitch.FromSetting(config.Environment.Enabled);
+			_regionRenderer = new OBBRenderer(config, textures, _environment);
 
 			_flatRenderer = new FlatTileRenderer(config);
 
@@ -68,10 +72,48 @@ namespace Anaximander {
 			}
 		}
 
+		/// <summary>
+		/// The void ocean tile, outside every region. With environments enabled it is bottomless water under the grid's default environment,
+		/// Halcyon's built-in default day (<see cref="Eep.EnvironmentFrame.Default"/>), drawn by the same functions as a region's water: its water
+		/// fog, then its haze and the viewer's display step (ADR 0049). The OceanColor keys and OceanOverlay apply only with environments
+		/// disabled, where the tile is exactly the configured colour and overlay.
+		/// </summary>
 		public DirectBitmap GenerateOceanTile() {
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
-			try { _flatRenderer.RenderToBitmap(bitmap, _oceanOverlay); return bitmap; }
+			try {
+				if (_environment.Enabled) bitmap.Bitmap.Erase(Eep.EnvironmentLook.VoidOcean(Eep.EnvironmentFrame.Default));
+				else _flatRenderer.RenderToBitmap(bitmap, _oceanOverlay);
+				return bitmap;
+			}
 			catch { bitmap.Dispose(); throw; }
+		}
+
+		/// <summary>
+		/// The MapTileInfo water keys set to something other than their defaults (OceanColor*, BeachColor*, OceanOverlay, WaterOverlay). They
+		/// describe the classic water and apply only while environments are disabled (ADR 0049).
+		/// </summary>
+		internal static IReadOnlyList<string> ClassicWaterKeysSet(Configuration.MapTileInfoOptions tileInfo) {
+			var defaults = new Configuration.MapTileInfoOptions();
+			var set = new List<string>();
+			void Check(string name, bool differs) { if (differs) set.Add(name); }
+			Check(nameof(tileInfo.OceanColorRed), tileInfo.OceanColorRed != defaults.OceanColorRed);
+			Check(nameof(tileInfo.OceanColorGreen), tileInfo.OceanColorGreen != defaults.OceanColorGreen);
+			Check(nameof(tileInfo.OceanColorBlue), tileInfo.OceanColorBlue != defaults.OceanColorBlue);
+			Check(nameof(tileInfo.BeachColorRed), tileInfo.BeachColorRed != defaults.BeachColorRed);
+			Check(nameof(tileInfo.BeachColorGreen), tileInfo.BeachColorGreen != defaults.BeachColorGreen);
+			Check(nameof(tileInfo.BeachColorBlue), tileInfo.BeachColorBlue != defaults.BeachColorBlue);
+			Check(nameof(tileInfo.OceanOverlay), !string.IsNullOrWhiteSpace(tileInfo.OceanOverlay));
+			Check(nameof(tileInfo.WaterOverlay), !string.IsNullOrWhiteSpace(tileInfo.WaterOverlay));
+			return set;
+		}
+
+		/// <summary>The startup info line for <see cref="ClassicWaterKeysSet"/> while environments are enabled, or null when there is nothing to say.</summary>
+		internal static string ClassicWaterKeysIgnoredMessage(Configuration.MapTileInfoOptions tileInfo, bool environmentEnabled) {
+			if (!environmentEnabled) return null;
+			var set = ClassicWaterKeysSet(tileInfo);
+			return set.Count == 0 ? null
+				: $"[MapTileInfo] {string.Join(", ", set)} {(set.Count == 1 ? "is" : "are")} set but ignored while [Environment] Enabled is true: "
+					+ "water, the void ocean included, follows the environment (EEP); these keys apply only when environments are disabled.";
 		}
 
 		public DirectBitmap GenerateConstantColorTile(Color color) {

@@ -179,7 +179,6 @@ namespace UnitTests.Rendering {
 			var frame = TestFrames.Fixed(s => s with { SunRotation = TestFrames.Body(20, 0), HazeDensity = 1.2, DensityMultiplier = 0.0015, HazeHorizon = 0.5 },
 				w => WaterSettings.Create(new Vec3(0.1, 0.3, 0.3), 2));
 			var look = new EnvironmentLook(frame, SceneLights.None);
-			Assert.That(look.Haze.IsNeutral, Is.False);
 			var point = new SurfacePoint(10.5, 10.5, 17, Up, false, 1);
 			var lit = look.Light.Shade(Ground, point);
 			Assert.That(look.Compose(Ground, 3, point), Is.EqualTo(look.Haze.Apply(WaterFog.Shade(lit, 3, frame))));
@@ -320,10 +319,13 @@ namespace UnitTests.Rendering {
 		[Test]
 		public async Task WithShadowsOffTheEarlierReviewScenesAreExactlyTheE2E3Pictures() {
 			var scenes = ReviewScenes();
+			var hashes = new Dictionary<string, string>();
 			foreach (var (name, frame) in scenes.Frames) {
 				using var image = await RenderAsync(frame, scenes.Terrain, scenes.Prims, shadows: false, lights: EnvironmentLightTests.LightsOf(scenes.Prims));
-				Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(EnvironmentLightTests.EarlierReviewHash(name)), name);
+				hashes[name] = EnvironmentScene.Hash(image);
 			}
+			foreach (var (name, hash) in hashes)
+				Assert.That(hash, Is.EqualTo(EnvironmentLightTests.EarlierReviewHash(name)), $"{name}; all hashes: {string.Join(' ', hashes.Select(h => h.Key + '=' + h.Value))}");
 		}
 
 		[Test]
@@ -405,10 +407,10 @@ namespace UnitTests.Rendering {
 
 		/// <summary>Pixel hashes of the review scenes, recorded only after the images were inspected: a tripwire, regenerated with a new look at the images.</summary>
 		private static readonly Dictionary<string, string> ReviewGoldens = new() {
-			["low-sun"] = "4E4079C927A7684144CDAC784D7749FED7BD591D3EF5D34508D8A5FFA71DCEC3",
-			["noon"] = "A7BD6EFBF490B87769842BAECDDF02C9DA6CFEF1D13063C3C96195D20E70BE87",
-			["dusk"] = "BDDB85E9C73E0BC796C55E3EEB000CD516E239129CDE93AE7BABC3A60C993600",
-			["hill"] = "7A831BA29826C703E778A6412FE8E8158B1A35FDB97A5928AC4448FDAB8A84F3",
+			["low-sun"] = "420AA11DED55E6BEB625F491C02BC0B6CE676E1EC9CEC37CAF5ADAA59AE6101C",
+			["noon"] = "11DE0DF4ABD1B859F081A80625B593FE3C29BA1BE2E96FECAD4233A387B4349A",
+			["dusk"] = "E493E26DEE805D1C8AEC847B3FD281A6CB6AC4F5AA7D1C626A944CD33D1086F2",
+			["hill"] = "D47304B4794ADA88404087291A7F9AC731C024BECF37C8BDA2E3975941FF1596",
 		};
 
 		[Test]

@@ -119,14 +119,21 @@ namespace UnitTests.Rendering {
 			using var plainNoLights = await RenderAsync(null, Flat(), NightPrims(), lights: Array.Empty<PrimLight>());
 			// Disabled: no frame, so no grade, lamps ignored.
 			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo(EnvironmentScene.Hash(plainNoLights)));
-			// ADR 0043: a default frame with no lamps and no shadows is that same picture on a scene of flat surfaces (flat ground and box tops are
-			// the grade's fixed point; fullbright and glow are exempt) ...
+			// ADR 0049: a default frame with no lamps and no shadows on a scene of flat surfaces is no longer that picture: every flat surface is
+			// lit by the default sun and ambient and hazed, and an emissive (fullbright or glowing) one is only hazed ...
 			using var flatLit = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), lights: Array.Empty<PrimLight>(), shadows: false);
-			Assert.That(EnvironmentScene.Hash(flatLit), Is.EqualTo(EnvironmentScene.Hash(plain)));
+			Assert.That(EnvironmentScene.Hash(flatLit), Is.Not.EqualTo(EnvironmentScene.Hash(plain)));
+			var look = new EnvironmentLook(EnvironmentFrame.Default, SceneLights.None);
+			for (int y = 0; y < 256; y += 3)
+				for (int x = 0; x < 256; x += 3) {
+					var before = At(plain, x, y);
+					Assert.That(At(flatLit, x, y), Is.EqualTo(look.Compose(before, null, SurfacePoint.Flat(x + 0.5, 255.5 - y, 30)))
+						.Or.EqualTo(look.Haze.Apply(before)), $"{x},{y}");
+				}
 			// ... a lamp now lights its surroundings in the default sky too (the frame's light is added to the sky's) ...
 			using var withLamp = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), shadows: false);
-			Assert.That(Luma(At(withLamp, 60, 160 - 5)), Is.GreaterThan(Luma(At(plain, 60, 160 - 5))));
-			Assert.That(At(withLamp, 230, 20), Is.EqualTo(At(plain, 230, 20)), "far from every lamp nothing changes");
+			Assert.That(Luma(At(withLamp, 60, 160 - 5)), Is.GreaterThan(Luma(At(flatLit, 60, 160 - 5))));
+			Assert.That(At(withLamp, 230, 20), Is.EqualTo(At(flatLit, 230, 20)), "far from every lamp nothing changes");
 			// ... and with shadows on, a structure shades the ground beside it and nothing is ever lit above what the sun alone gives.
 			var tower = new[] { EnvironmentShadowTests.Tower(128, 128, 30, 8, 8, 60, new Color4(0.7f, 0.7f, 0.7f, 1f)) };
 			using var shadowed = await RenderAsync(EnvironmentFrame.Default, Flat(), tower, lights: Array.Empty<PrimLight>());
@@ -285,7 +292,7 @@ namespace UnitTests.Rendering {
 			using var asDefault = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), lights: lamps, shadows: false);
 			using var asDefaultDark = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), lights: Array.Empty<PrimLight>(), shadows: false);
 			Assert.That(EnvironmentScene.Hash(withLights), Is.EqualTo(EnvironmentScene.Hash(plain)));
-			Assert.That(EnvironmentScene.Hash(asDefaultDark), Is.EqualTo(EnvironmentScene.Hash(plain)));
+			Assert.That(EnvironmentScene.Hash(asDefault), Is.Not.EqualTo(EnvironmentScene.Hash(asDefaultDark)));
 			Assert.That(EnvironmentScene.Hash(asDefault), Is.Not.EqualTo(EnvironmentScene.Hash(plain)));
 		}
 
@@ -353,7 +360,7 @@ namespace UnitTests.Rendering {
 		// ---- hillshade
 
 		[Test]
-		public async Task HillshadeLightsSlopesAgainstTheSunAndLeavesFlatGroundAtGainOne() {
+		public async Task HillshadeLightsSlopesAgainstTheSunAndFlatGroundAlike() {
 			// Flat at 40 m, an east-facing slope falling 0.6 m per metre, flat at 10 m, a west-facing slope rising back to 40 m.
 			static double Height(int x, int y) => x < 80 ? 40 : x < 130 ? 40 - (x - 80) * 0.6 : x < 180 ? 10 : x < 230 ? 10 + (x - 180) * 0.6 : 40;
 			var terrain = Fixtures.Terrain(Height, water: 0);
@@ -361,10 +368,13 @@ namespace UnitTests.Rendering {
 			var groundToday = At(today, 20, 128);
 			Assert.That(At(today, 100, 128), Is.EqualTo(groundToday)); // Today's look has no hillshade at all.
 
-			// The default's own sun elevation at another azimuth: flat ground is exactly as today, slopes are shaded.
+			// The default's own sun elevation at another azimuth: flat ground is lit exactly as in the default sky (no longer today's colour,
+			// ADR 0049), at any height, and slopes are shaded.
 			using var sameElevation = await RenderAsync(TestFrames.DefaultElevationOtherAzimuth(), terrain, Array.Empty<Prim>());
-			Assert.That(At(sameElevation, 20, 128), Is.EqualTo(groundToday));
-			Assert.That(At(sameElevation, 150, 128), Is.EqualTo(groundToday));
+			using var standard = await RenderAsync(EnvironmentFrame.Default, terrain, Array.Empty<Prim>());
+			Assert.That(At(sameElevation, 20, 128), Is.EqualTo(At(standard, 20, 128)));
+			Assert.That(At(sameElevation, 150, 128), Is.EqualTo(At(sameElevation, 20, 128)));
+			Assert.That(At(sameElevation, 20, 128), Is.Not.EqualTo(groundToday));
 
 			// A lower sun in the east: slopes facing it are brighter than flat ground, slopes facing away are darker.
 			using var low = await RenderAsync(TestFrames.Fixed(s => s with { SunRotation = TestFrames.Sun(35) }), terrain, Array.Empty<Prim>());
@@ -414,7 +424,6 @@ namespace UnitTests.Rendering {
 			}, w => WaterSettings.Create(new Vec3(0.1, 0.25, 0.3), 3));
 			using var image = await RenderAsync(frame, terrain, Array.Empty<Prim>());
 			var look = new EnvironmentLook(frame, SceneLights.None);
-			Assert.That(look.Haze.IsNeutral, Is.False);
 			var ground = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
 			foreach (var (x, y) in new[] { (10, 10), (60, 200), (100, 128) }) {
 				var expected = look.Compose(ground, 15, new SurfacePoint(x + 0.5, y + 0.5, 5, new Vec3(0, 0, 1), false));
@@ -436,15 +445,18 @@ namespace UnitTests.Rendering {
 		/// inspection, with the default sky's hillshade and shadows on land and the custom water as before. Land pixels must equal the
 		/// default frame's render, which is asserted beside the hash.
 		/// </summary>
-		[TestCase("overrides-murky-water.llsd", false, "D3C3AD95191FFC2F6326829EDD6F00F79EBFE2D0934CA6C536533D5D12CD49F5")]
-		[TestCase("overrides-murky-water.llsd", true, "B9FA52536313F83F1B69F928C16C68984D5FD7E08C8B9E098ADBC2EBFEC9E452")]
-		[TestCase("overrides-red-water.llsd", false, "7F6F50C880F0DAB83F3E279902ED400FBE9234673FB86422169E820413133D5F")]
-		[TestCase("overrides-clear-water.llsd", true, "3A61E48146002F72C020B5F9CD69C97E24CA91E2C9C4E01107BCF98BAD6BDDDA")]
+		[TestCase("overrides-murky-water.llsd", false, "064AA4AE0DDE42284172567488A83DF17199F15D8B6452A575A0FCEC1D5DACE7")]
+		[TestCase("overrides-murky-water.llsd", true, "064AA4AE0DDE42284172567488A83DF17199F15D8B6452A575A0FCEC1D5DACE7")]
+		[TestCase("overrides-red-water.llsd", false, "7D97A1DE2685453168C91DC048D5021F6420D51D685D5B1B08D91E0DEF00B218")]
+		[TestCase("overrides-clear-water.llsd", true, "CC77B29CCC8F65B09340E7D6F9D4C970ECD5AD7BB4505054720B00E9B6A4F84B")]
 		public async Task WaterOnlyFramesAreTheDefaultLitPictureOnLandAndGoldenOnWater(string overrides, bool withOverlay, string golden) {
 			var frame = EnvironmentResolver.Resolve(new EnvironmentInputs(null, LlsdNotationTests.Fixture(overrides)), message => Assert.Fail(message));
 			Assert.That(frame.IsDefault, Is.False);
+			// The frame's sky is the default's, so its haze is the default's (ADR 0049: the default hazes too, nothing is skipped).
 			var look = new EnvironmentLook(frame, SceneLights.None);
-			Assert.That(look.Haze.IsNeutral, Is.True);
+			var standard = new Haze(EnvironmentFrame.Default);
+			Assert.That(look.Haze.Scale, Is.EqualTo(standard.Scale));
+			Assert.That(look.Haze.Offset, Is.EqualTo(standard.Offset));
 			var folder = System.IO.Directory.CreateTempSubdirectory("anax-environment-golden-");
 			try {
 				string overlay = withOverlay ? EnvironmentScene.WriteOverlay(folder.FullName) : null;
@@ -456,6 +468,11 @@ namespace UnitTests.Rendering {
 						if (terrain.GetBlendedHeight(x, 255 - y) > EnvironmentScene.WaterHeight && terrain.GetBlendedHeight(Math.Min(255, x + 0.5), Math.Min(255, 255.5 - y)) > EnvironmentScene.WaterHeight)
 							Assert.That(image.Bitmap.GetPixel(x, y), Is.EqualTo(reference.Bitmap.GetPixel(x, y)), $"land {x},{y}");
 				Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(golden));
+				if (withOverlay) {
+					// ADR 0049: WaterOverlay applies only with environments disabled, so the overlaid render is the plain one.
+					using var plain = await RenderAsync(frame, EnvironmentScene.Islands(), EnvironmentScene.IslandPrims());
+					Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo(golden));
+				}
 			} finally { folder.Delete(true); }
 		}
 
@@ -464,30 +481,29 @@ namespace UnitTests.Rendering {
 		/// a tripwire for unintended change; an intended change to the effects regenerates them together with a fresh look at the images.
 		/// E4 (ADR 0035) regenerated noon, dusk, moonlit and the two lit-water strips, whose frames have a sun or moon up that structures
 		/// and terrain now shade; night and the dense fog are unchanged. ADR 0043 re-recorded the water-only strip (strip-a) after inspection: its frame has the default's lighting, which is now lit, so land shows the default sun's hillshade. The earlier values stay in
-		/// <see cref="ShadowlessReviewGoldens"/> as the shadows-off pictures.
+		/// <see cref="ShadowlessReviewGoldens"/> as the shadows-off pictures. ADR 0049 re-recorded every one after the before/after images were
+		/// inspected: the light is absolute (no normalization to the default sky), the default sky's haze applies, the moon lights with the
+		/// sunlight colour and the sky gamma is the display step's, so every scene is darker and warmer by day and the lamps relatively brighter.
 		/// </summary>
 		private static readonly Dictionary<string, string> ReviewGoldens = new() {
-			["noon"] = "BD33E181A2E5301D994B1F98B95E35B12A389CE720FCE2DE60BCD52C99C204C7",
-			["dusk"] = "E0DC8E202E6E1B51992982503FCC11D69D863E4A83C3498045EC6D684BC40FED",
-			["night"] = "34665EAFBB4F84D7E42C824F97A9BEEDBAC452A6DEBE26BE56D65CC0C88F27A8",
-			["moonlit"] = "0262C31833D8E299A9E360D0C8121E070EB86C3FE0959ACB94D62F83E3DF6A53",
-			["fog"] = "21577F1B00D86E896D9800811F2A90C3F34F33A84ABA0943DA179B8A51AED5B6",
-			["strip-a"] = "0B16B30C14AD3041B4E132B21027B99DB472FF9017C28839BB8BF25108B743A2",
-			["strip-b"] = "EED323F1C6108E748DE4521A44E1E7309CBE6E3496EAEF5DDA6772EA83F97B52",
-			["strip-c"] = "86B84D6CF293B4F033939DE81EB539BD77BB41984E59F2D405B0ED6D4DEF07F3",
+			["noon"] = "45184EB72E631849623685E20A7B848D723DEA1D91E7E604B972FF8013DD896C",
+			["dusk"] = "B970B75CE9064B6972DC1C774B27B32F9374E6FA5E31DD52B7846F07C30D681E",
+			["night"] = "0A6DACC33C4C7B77709CB8CBD3A48C6BA2F0CAC9319A0752E10C304C81010964",
+			["moonlit"] = "5D17CFAFF314233D74631AD72FA8F9408514F2F3EF6843386D9EFA1C2AE0BBA6",
+			["fog"] = "0D9368A789AEA1DFFA3F032298D94A7874AE8CB7871686B763C20175126694EA",
+			["strip-a"] = "B09B61891BAE8F95CEB1EDB1323D78A77387FCEE3FA7F0431061CA0EC2FD452B",
+			["strip-b"] = "82117B58FF49C8E210CF48423087E6F8F52F4277230B704FCFC440C6581EAF89",
+			["strip-c"] = "7644E8EF9401BB03D4F167985D7F5F2B0CED8662B1DC9EF4A1088C40BDD0B9C1",
 		};
 
-		/// <summary>The review hashes as recorded by ADR 0034 (E2 and E3), before E4's cast shadows existed: what these scenes render with shadows
-		/// switched off, and still what they render with them on whenever the frame has no up and bright light body.</summary>
+		/// <summary>What the review scenes render with E4's shadows switched off (first recorded by ADR 0034, before E4; re-recorded by ADR 0049 with
+		/// the absolute light), and still what they render with them on whenever the frame has no up and bright light body.</summary>
 		private static readonly Dictionary<string, string> ShadowlessReviewGoldens = new() {
-			["noon"] = "59CEB341838C3F99143AA6E522E4B03273ADF0F3063AA8C3C8CC85F43891F37A",
-			["dusk"] = "5A0BD7EB2A49EE879F9ABCCAE1E07D8B6C7E7AF6E8239E26C0C7AABD3D822E5A",
-			["night"] = "34665EAFBB4F84D7E42C824F97A9BEEDBAC452A6DEBE26BE56D65CC0C88F27A8",
-			["moonlit"] = "CD4B9ECD05DAD7529EFB3BE0D7C1674BBD190251E2325089140B5614B496A855",
-			["fog"] = "21577F1B00D86E896D9800811F2A90C3F34F33A84ABA0943DA179B8A51AED5B6",
-			["strip-a"] = "EFBD6E0EB8C8F1D39B280B51FBB9E6ACC4FE70BE05FC8CE2DF59D2866EE06E7B",
-			["strip-b"] = "02A80C219868F8503EFAE7D5FDF32546216B07286DBEEBF22D6D81A30405995E",
-			["strip-c"] = "91B26972B1658A6CA2316E58A63738179FACAEDD06D0D6BA5AABA6F3764465EA",
+			["noon"] = "3A9F6C5BF91C7E716E0B0BAA51CA773EB2FE7F1B91747C9915DD7399146F8DBF",
+			["dusk"] = "568470103DE44C75C8272C334BA82FA66D9B4FDA6B467719A1853E2046D5362D",
+			["night"] = "0A6DACC33C4C7B77709CB8CBD3A48C6BA2F0CAC9319A0752E10C304C81010964",
+			["moonlit"] = "7E35CB3A5B96393F16183E7BFCD395BCE9CAEFD6DCAE677FD62FB460BAF8E3B5",
+			["fog"] = "62DE15FF05076A4D0E3B764A54A5004D9A7E35A9C82674A2B798830CC623C9AD",
 		};
 
 		internal static string EarlierReviewHash(string name) => ShadowlessReviewGoldens[name];

@@ -492,9 +492,12 @@ public class HeightShadowTests {
         var lit = sky.Irradiance(up, 0);
         var shadowed = sky.Irradiance(up, 1);
         Assert.That(lit, Is.EqualTo(sky.Irradiance(up)), "no shadow is today's irradiance, bit for bit");
-        Assert.That(shadowed, Is.EqualTo(sky.Ambient), "a full shadow leaves the ambient and only the ambient");
+        double ambient = sky.AmbientIrradiance(up);
+        Assert.That(shadowed, Is.EqualTo(new Vec3(ambient, ambient, ambient)), "a full shadow leaves the ambient and only the ambient");
+        // The viewer's min(n . L, 1 - shadow) (ADR 0049): a half shadow caps the direct term at a half; the sun is 35 degrees up, n . L about 0.57.
         var half = sky.Irradiance(up, 0.5);
-        Assert.That(half.X, Is.EqualTo((lit.X + shadowed.X) / 2).Within(1e-12));
+        Assert.That(half.X, Is.EqualTo(ambient + sky.Direct.X * Math.Min(up.Dot(sky.Direction), 0.5)).Within(1e-12));
+        Assert.That(half.X, Is.GreaterThan(shadowed.X).And.LessThan(lit.X));
         // Out of range or broken shadows are clamped, never propagated.
         Assert.That(sky.Irradiance(up, 7), Is.EqualTo(shadowed));
         Assert.That(sky.Irradiance(up, -3), Is.EqualTo(lit));
@@ -511,15 +514,16 @@ public class HeightShadowTests {
         // A lamp's light is not a shadowed light: the shadowed pixel with the lamp is brighter than without it.
         var noLamp = new LightGrade(frame, null).Shade(new SkiaSharp.SKColor(120, 160, 90), flat with { Shadow = 1 });
         Assert.That(inShadow.Red + inShadow.Green + inShadow.Blue, Is.GreaterThan(noLamp.Red + noLamp.Green + noLamp.Blue));
-        // Emissive surfaces never change, shadowed or not. The default frame is not exempt from shadows (ADR 0043): flat ground in its sun
-        // keeps its colour, and the same ground in shadow loses the direct term.
+        // Emissive surfaces never change, shadowed or not. The default frame is not exempt from shadows (ADR 0043): flat ground in its sun is
+        // lit by its own values (ADR 0049: it no longer keeps its colour), and the same ground in shadow loses the direct term.
         var bright = new SurfacePoint(50, 50, 30, up, true, 1);
         Assert.That(grade.Shade(new SkiaSharp.SKColor(120, 160, 90), bright), Is.EqualTo(new SkiaSharp.SKColor(120, 160, 90)));
         var standard = new LightGrade(EnvironmentFrame.Default, null);
         Assert.That(standard.CastsShadows, Is.True);
-        Assert.That(standard.Shade(new SkiaSharp.SKColor(120, 160, 90), flat), Is.EqualTo(new SkiaSharp.SKColor(120, 160, 90)));
+        var sunlit = standard.Shade(new SkiaSharp.SKColor(120, 160, 90), flat);
+        Assert.That(sunlit, Is.Not.EqualTo(new SkiaSharp.SKColor(120, 160, 90)));
         var shaded = standard.Shade(new SkiaSharp.SKColor(120, 160, 90), flat with { Shadow = 1 });
-        Assert.That(shaded.Red + shaded.Green + shaded.Blue, Is.LessThan(120 + 160 + 90));
+        Assert.That(shaded.Red + shaded.Green + shaded.Blue, Is.LessThan(sunlit.Red + sunlit.Green + sunlit.Blue));
     }
 
     [Test]

@@ -6,7 +6,7 @@
 - Kind: Change
 - Implementation: Brief 04 stage E4; container-free unit and render tests with reviewed synthetic scenes; not compared with a viewer, not exercised against a live Halcyon or an operator grid; the edge softness, reach and the direct-term-only reading are provisional
 - Supersedes: None; extends [0034](0034-environment-light-and-haze.md) (the E2 light grade), which stays accepted as written
-- Superseded by: [0043](0043-light-and-shadow-every-region.md), only its "Neutral skipping" rule that the default frame, and any frame whose lighting equals the default's, cast no shadows and skip the height field; extended, not superseded, by [0047](0047-projectors-as-textured-frustum-lights.md) (projector lights; their shadows, Brief 04 stage P2, are not this record's height field)
+- Superseded by: [0043](0043-light-and-shadow-every-region.md), only its "Neutral skipping" rule that the default frame, and any frame whose lighting equals the default's, cast no shadows and skip the height field; extended, not superseded, by [0047](0047-projectors-as-textured-frustum-lights.md) (projector lights; their shadows, Brief 04 stage P2, are not this record's height field); [0049](0049-the-default-environment-follows-eep.md), only the shadowed direct term `max(n . L, 0) * (1 - shadow)` (now the viewer's `min(n . L, 1 - shadow)`) and "The gain normalization ... is unchanged" (there is no normalization now)
 
 ## Context
 

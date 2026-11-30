@@ -171,6 +171,9 @@ namespace Anaximander {
                 _environment = new EnvironmentSwitch(configSource.Environment.Enabled,
                     ct => _rdbMap.ProbeEnvironmentSchemaAsync(schemaProbe, ct), message => LOG.Info(message), message => LOG.Warn(message));
                 await _environment.ResolveAsync(_renderStop.Token).ConfigureAwait(false);
+                // ADR 0049: with environments on, the classic water keys (ocean/beach colours, ocean and water overlays) do not apply.
+                if (TileGenerator.ClassicWaterKeysIgnoredMessage(configSource.MapTileInfo, _environment.Enabled) is string ignoredWaterKeys)
+                    LOG.Info(ignoredWaterKeys);
 
                 LOG.Debug("Initializing writer and generator.");
                 _tileWriter = new TileImageWriter(configSource);

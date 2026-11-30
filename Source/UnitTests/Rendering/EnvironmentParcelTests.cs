@@ -116,10 +116,10 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task ADefaultParcelInsideACustomRegionKeepsThePalettePipelineAndIsLit() {
+		public async Task ADefaultParcelInsideACustomRegionIsDrawnByTheDefaultsOwnValues() {
 			// The region is murky; a parcel in the middle shows the default (a day cycle that stores the default's own values): its pixels are the
-			// default frame's own render, palette water and all (ADR 0043: lit and shadowed, but not fogged by the region's water), even though
-			// everything around them is fogged by the region's water.
+			// default frame's own render (ADR 0049: lit, shadowed and hazed by the default sky and its water fogged by the default water, never by
+			// the region's), even though everything around them is fogged by the region's water. The WaterOverlay changes neither.
 			var explicitDefault = EnvironmentResolver.Resolve(new EnvironmentInputs(
 				TestNotation.Write(TestNotation.Cycle(HalcyonDefaultEnvironment.DayCycle)), null), message => Assert.Fail(message));
 			Assert.That(explicitDefault.IsDefault);

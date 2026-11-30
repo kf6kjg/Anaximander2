@@ -62,7 +62,7 @@ namespace UnitTests.Rendering {
 
 		[Test]
 		public async Task DifferingScenesRenderedAtOnceThroughOneRendererEqualTheirOwnSoloRenders() {
-			// A non-uniform overlay is in the configuration, so water, fog, light, shadows and parcels all meet the shared overlay array too.
+			// A non-uniform overlay is in the configuration; with environments it is ignored (ADR 0049), so it must not leak into any scene either.
 			var config = EnvironmentScene.Config(EnvironmentScene.WriteGradientOverlay(_folder.FullName));
 			var scenes = Scenes();
 			var solo = new List<string>();

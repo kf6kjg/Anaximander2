@@ -8,8 +8,8 @@ namespace Anaximander.Eep;
 /// An <see cref="EnvironmentField"/> laid over one render's tile (ADR 0036): for each image pixel (row 0 north) the frame it shows and,
 /// per frame, what the stages need. A pixel finds its frame through the 4 m cell holding its centre, so the lookup costs two small arrays
 /// of the tile's width and height plus the 4096-cell table; nothing is allocated per pixel. Every frame has a look and, when its light body is up,
-/// a shadow (ADR 0043). A frame whose <see cref="EnvironmentFrame.IsDefault"/> is set has no water frame: its water keeps the configured palette,
-/// whatever surrounds it, but its land, prims and water surface are lit and shadowed like any other frame's.
+/// a shadow (ADR 0043), and every frame fogs its own water, the default's included (ADR 0049): no pixel of an environment render keeps the
+/// configured ocean/beach palette.
 /// Hard seams: no pixel mixes two frames.
 /// <para>
 /// Built in three steps by the renderer: the map and water frames (before the terrain pass), the looks (after the prims, which fix the lights)
@@ -20,7 +20,6 @@ internal sealed class PixelEnvironment {
     private readonly byte[] _cellFrame;
     private readonly int[] _column;
     private readonly int[] _rowBase;
-    private readonly EnvironmentFrame[] _water;
     private readonly EnvironmentLook[] _looks;
     private readonly HeightShadow[] _shadows;
 
@@ -32,10 +31,8 @@ internal sealed class PixelEnvironment {
         if (width < 1 || height < 1) throw new ArgumentOutOfRangeException(nameof(width));
         Field = field; Width = width; Height = height;
         int count = field.Frames.Count;
-        _water = new EnvironmentFrame[count];
         _looks = new EnvironmentLook[count];
         _shadows = new HeightShadow[count];
-        for (int i = 0; i < count; ++i) if (!field.Frames[i].IsDefault) _water[i] = field.Frames[i];
         if (field.IsUniform) return;
         var cells = new byte[ParcelBitmap.CellCount];
         for (int y = 0; y < ParcelBitmap.CellsPerSide; ++y)
@@ -54,8 +51,8 @@ internal sealed class PixelEnvironment {
     /// <summary>The table index of the frame at image pixel (x, y).</summary>
     internal int IndexAt(int x, int y) => _cellFrame == null ? 0 : _cellFrame[_rowBase[y] + _column[x]];
 
-    /// <summary>The frame whose water palette and fog apply at a pixel, or null when that pixel's frame is the default's (the configured palette).</summary>
-    internal EnvironmentFrame WaterAt(int x, int y) => _water[IndexAt(x, y)];
+    /// <summary>The frame whose water fog applies at a pixel: the pixel's own frame, whichever it is (ADR 0049).</summary>
+    internal EnvironmentFrame WaterAt(int x, int y) => Field.Frames[IndexAt(x, y)];
     /// <summary>The look at a pixel (null before <see cref="BuildLooks"/>).</summary>
     internal EnvironmentLook LookAt(int x, int y) => _looks[IndexAt(x, y)];
     /// <summary>The light grade at a pixel (null before <see cref="BuildLooks"/>).</summary>
@@ -87,14 +84,14 @@ internal sealed class PixelEnvironment {
             if (Field.ShadowGroupOf(i) == group && _looks[i]?.Light.CastsShadows == true) _shadows[i] = shadow;
     }
 
-    /// <summary>E3 for every pixel, each with its own frame's haze. A single-frame environment runs the whole-tile pass it always did.</summary>
+    /// <summary>E3 and the display step for every pixel, each with its own frame's. A single-frame environment runs one whole-tile pass.</summary>
     internal void ApplyHaze(SKBitmap bitmap, CancellationToken cancellationToken) {
         if (_cellFrame == null) { _looks[0]?.Haze.Apply(bitmap, cancellationToken); return; }
         for (int y = 0; y < bitmap.Height; ++y) {
             cancellationToken.ThrowIfCancellationRequested();
             for (int x = 0; x < bitmap.Width; ++x) {
                 var look = _looks[IndexAt(x, y)];
-                if (look == null || look.Haze.IsNeutral) continue;
+                if (look == null) continue;
                 bitmap.SetPixel(x, y, look.Haze.Apply(bitmap.GetPixel(x, y)));
             }
         }

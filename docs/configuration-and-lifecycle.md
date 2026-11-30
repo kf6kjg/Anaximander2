@@ -192,11 +192,14 @@ text containing a multi-line string is left as serialized because whitespace is 
 ([ADR 0048](adr/0048-environment-auto-detects-eep.md); it replaces the earlier default of `false`). It switches
 environment-driven rendering (Brief 04). Off, no environment row is read and tiles are exactly as configured. On,
 each render reads the region's `region_environment` row from its region database and
-resolves one midday frame and lights and shadows the region from it: hillshade, prim faces,
-cast shadows and prim lights, on Halcyon's default environment too ([ADR 0043](adr/0043-light-and-shadow-every-region.md);
-flat ground in the default sky keeps its colour). A region on the default environment, and the open
-ocean tile, still use the `MapTileInfo` water colours, while a region with its own environment
-replaces the ocean and beach palette inside that region with its water settings. A
+resolves one midday frame and draws the region by it: hillshade, prim faces,
+cast shadows, prim lights, haze and water fog, on Halcyon's default environment too, by the default's own values with no
+calibration to it ([ADR 0043](adr/0043-light-and-shadow-every-region.md), [ADR 0049](adr/0049-the-default-environment-follows-eep.md)).
+EEP wins over the classic look with no exceptions: the `MapTileInfo` ocean and beach colours and the `OceanOverlay` and
+`WaterOverlay` images apply only while environments are off, and the void ocean tile is bottomless water under the grid's default
+environment (Halcyon's built-in default day; Halcyon stores no grid-level default to read). When environments resolve to on and any of
+those keys is set to a non-default value, startup logs one info line saying they are ignored. The ocean tile is written once at
+startup with the value resolved then. A
 region database without the table (Halcyon upgrade 2 not run) renders the default with
 one warning; unusable stored text falls back to the default with a warning and never
 fails a tile; a database read failure fails the tile like terrain and prim reads. Every

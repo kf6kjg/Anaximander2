@@ -65,13 +65,21 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Upstreams.NAME | ContainerPrefix | string | `""` |
 
 `Environment.Enabled` controls region environments (EEP); see
-[region environments](configuration-and-lifecycle.md#region-environments). With it on every region is lit and shadowed,
-the default environment included ([ADR 0043](adr/0043-light-and-shadow-every-region.md)); with it off tiles are as
-`MapTileInfo` describes. It takes `true`, `false` or the string `"auto"` (any case), and its default, also an absent
+[region environments](configuration-and-lifecycle.md#region-environments). With it on every region, the default
+environment included, is lit, shadowed, hazed and its water fogged by its own environment, and the void ocean tile is the
+grid's default water and sky ([ADR 0043](adr/0043-light-and-shadow-every-region.md), [ADR 0049](adr/0049-the-default-environment-follows-eep.md));
+with it off tiles are as `MapTileInfo` describes. It takes `true`, `false` or the string `"auto"` (any case), and its default, also an absent
 key, is `"auto"`: on when the grid is set up for EEP, that is when at least one region database the current regions use has
 Halcyon's `region_environment` table, off otherwise ([ADR 0048](adr/0048-environment-auto-detects-eep.md)). An explicit
 `true` or `false` is never probed. Other values are rejected. The environment variable and command line forms
 (`ANAX__Environment__Enabled=auto`, `--Environment.Enabled=false`) take the same three values, and the boolean aliases for the two booleans.
+
+The `MapTileInfo` water keys `OceanColorRed`, `OceanColorGreen`, `OceanColorBlue`, `BeachColorRed`, `BeachColorGreen`,
+`BeachColorBlue`, `OceanOverlay` and `WaterOverlay` describe the classic water and apply **only when `Environment.Enabled` is false**
+(explicit, or `"auto"` resolved to false). When it is true they are ignored: region water, beaches and the void ocean tile follow
+the environment (EEP) instead ([ADR 0049](adr/0049-the-default-environment-follows-eep.md)), and startup logs one info line naming
+the keys that are set to something other than their defaults. They stay valid settings and are not converted or removed. Zoomed-out
+tiles still use the `OceanColor` keys for empty quadrants in both modes (a known gap, ADR 0049).
 
 `Server.EnvironmentRenderDelaySeconds` (0..86400, server mode) is the fixed window after which
 an `Environment`-only change notification re-renders its region; further such notifications in

@@ -115,7 +115,7 @@ namespace UnitTests.Rendering {
 		}
 
 		/// <summary>Pixel hash of the left half of <c>projector-shadows.png</c>, recorded after the image was inspected (ADR 0047, P2).</summary>
-		private const string ReviewGolden = "678C0EAE4AA509A8709AFCC9861444871915D55B3FF15C937F6962ABEBC5B975";
+		private const string ReviewGolden = "1901BF283CEA4CFDE6D2AB50DEC26329A03A71BCE3EF11E903772B826F2156B3";
 
 		[Test]
 		public async Task TheResultDoesNotDependOnPrimOrLightOrder() {

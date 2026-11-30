@@ -16,7 +16,8 @@ namespace Anaximander {
 		private const int MaxTranslucentLayers = 16;
 		private const double DefaultWaterFogDensity = 16;
 
-		/// <summary>The configured-palette water's transmittance of a surface at the given depth below the water (the viewer's default fog).</summary>
+		/// <summary>The configured-palette water's transmittance of a surface at the given depth below the water (the viewer's default fog). Used
+		/// only with environments disabled, the one path that still paints the palette (ADR 0049).</summary>
 		internal static double DefaultTransmission(double depth) => Math.Pow(0.98, Math.Max(depth, 0.1) * DefaultWaterFogDensity);
 
 		/// <summary>The painted water colour with <paramref name="lit"/> showing through it, to the degree the default fog lets a surface at <paramref name="depth"/> show.</summary>
@@ -127,11 +128,11 @@ namespace Anaximander {
 		/// <summary>Composites the configured WaterOverlay over one fogged, submerged colour at pixel (x, y); alpha is kept.</summary>
 		internal delegate SKColor WaterOverlay(int x, int y, SKColor fogged);
 
-		// A pixel with no environment frame water (a null environment, or one whose frame at that pixel is the default's) keeps the
-		// configured-palette fog below, which fogs toward the painted (already overlaid) water; a custom frame (E1) fogs submerged fragments
-		// with its water settings and then, like the terrain, composites the overlay over them. Every frame, the default's included
-		// (ADR 0043), grades each fragment's own colour from its face normal and cast shadow before any water fog, the viewer's order: lit
-		// surface, then fog (ADR 0034). Each pixel asks the environment for its own frame, light and shadow, so seams between parcels are hard (ADR 0036).
+		// Without environments (a null environment) a submerged fragment keeps the configured-palette fog below, which fogs toward the painted
+		// (already overlaid) water. With environments every frame, the default's included (ADR 0049), fogs submerged fragments with its own
+		// water settings (E1); the renderer passes no overlay then. Every frame grades each fragment's own colour from its face normal and cast
+		// shadow before any water fog, the viewer's order: lit surface, then fog (ADR 0034, 0043). Each pixel asks the environment for its own
+		// frame, light and shadow, so seams between parcels are hard (ADR 0036).
 		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken, WaterOverlay overlay = null,
 				PixelEnvironment environment = null) {
 			cancellationToken.ThrowIfCancellationRequested();

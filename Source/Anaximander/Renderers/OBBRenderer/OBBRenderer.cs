@@ -283,8 +283,8 @@ namespace Anaximander {
 		}
 
 		// The same production render path is used by synthetic pixel/geometry fixtures without DB I/O. A null environment frame takes
-		// exactly the configured MapTileInfo path; a non-default frame also replaces the water colors, and every frame, the default's
-		// included, lights and shadows the land and the prims (ADR 0043).
+		// exactly the configured MapTileInfo path (palette water, WaterOverlay); every frame, the default's included, lights and shadows the
+		// land and the prims (ADR 0043) and fogs its own water with no palette and no overlay (ADR 0049).
 		// Prim lights are taken only from `lights` (the light query), never from `prims`: a lamp that draws nothing still lights the map, and
 		// a lamp that draws is not counted twice.
 		internal Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
@@ -292,7 +292,7 @@ namespace Anaximander {
 			RenderAsync(terrain, location, prims, bitmap, cancellationToken, EnvironmentField.Uniform(environment), lights);
 
 		// The same, for a field of frames (ADR 0036): each pixel takes the frame of its 4 m cell. Only a null field takes exactly the configured
-		// MapTileInfo path; a field of default frames keeps its palette water but is lit and shadowed (ADR 0043).
+		// MapTileInfo path; a field of default frames is drawn by its own values like any other (ADR 0049).
 		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
 				DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentField environment, IEnumerable<PrimLight> lights = null) {
 			var pixels = environment == null ? null : new PixelEnvironment(environment, bitmap.Width, bitmap.Height);
@@ -304,7 +304,7 @@ namespace Anaximander {
 			return bitmap;
 		}
 
-		// HSV terrain palette for one pixel: shared by land and, with a custom environment, the bed under the water.
+		// HSV terrain palette for one pixel: shared by land and, with environments enabled, the bed under the water.
 		// HSV.InterpolateHSV may move its receiver's hue by 360 degrees, and the land path has always let that persist in the
 		// render's four palette locals, so they are passed by reference; the water path passes copies (see the caller).
 		private static HSV TerrainHsv(double hmod, double low, double high, ref HSV hsv1, ref HSV hsv2, ref HSV hsv3, ref HSV hsv4) {
@@ -401,7 +401,7 @@ namespace Anaximander {
 					}
 
 					Color result;
-					// The frame of this pixel (null: its frame is the default's, so the configured palette, as without environments).
+					// The frame of this pixel (null only without environments: then the configured palette).
 					var water = environment?.WaterAt(x, yr);
 					if (heightvalue > terrain.WaterHeight) {
 						// Above water
@@ -409,16 +409,17 @@ namespace Anaximander {
 						if (terrainColors != null) terrainColors[yr * mapbmp.Width + x] = result.ToSkia();
 					}
 					else if (water != null) {
-						// Under water, custom environment (E1): the bed's own terrain color seen through the frame's water fog
-						// replaces the configured ocean/beach palette. Palette copies keep the land pixels' hue state untouched.
+						// Under water with environments (E1, every frame, the default's included: ADR 0049): the bed's own terrain color seen
+						// through the frame's water fog; no ocean/beach palette and no WaterOverlay. Palette copies keep the land pixels' hue
+						// state untouched. GradeTerrain then replaces this pixel with the lit bed, fogged.
 						HSV bed1 = hsv1, bed2 = hsv2, bed3 = hsv3, bed4 = hsv4;
 						var bed = TerrainHsv(hmod, low, high, ref bed1, ref bed2, ref bed3, ref bed4).ToColor();
 						if (terrainColors != null) terrainColors[yr * mapbmp.Width + x] = bed.ToSkia();
 						var fogged = WaterFog.Shade(bed.ToSkia(), terrain.WaterHeight - heightvalue, water);
-						result = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
+						result = Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue);
 					}
 					else {
-						// Under water.
+						// Under water, environments disabled: the configured palette.
 						var deepwater = new HSV(_waterColor);
 						var beachwater = new HSV(_beachColor);
 
@@ -667,10 +668,11 @@ namespace Anaximander {
 			}
 			Volatile.Write(ref _lastShadowMilliseconds, shadowMilliseconds);
 			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, cancellationToken);
-			// The overlay is indexed as the terrain pass has always indexed it (and so as the default path paints it): by the south-up row, the
-			// loop's `y`, while the rasterizer speaks image rows (row 0 north). Both must read the same overlay texel at the same image pixel.
+			// The overlay is indexed as the terrain pass has always indexed it: by the south-up row, the loop's `y`, while the rasterizer speaks
+			// image rows (row 0 north). Both must read the same overlay texel at the same image pixel. With environments there is no overlay
+			// (ADR 0049): the water is the frame's.
 			int lastRow = mapbmp.Height - 1;
-			rasterizer.Draw(terrain, mapbmp, cancellationToken, _waterOverlay == null ? null : (x, row, fogged) => {
+			rasterizer.Draw(terrain, mapbmp, cancellationToken, _waterOverlay == null || environment != null ? null : (x, row, fogged) => {
 				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, lastRow - row);
 				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
 			}, environment);
@@ -779,7 +781,7 @@ namespace Anaximander {
 		}
 
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,
-		// then water fog and the configured overlay for submerged pixels. The viewer lights a surface first and fogs it afterwards.
+		// then the frame's water fog for submerged pixels, every frame alike (ADR 0049). The viewer lights a surface first and fogs it afterwards.
 		// E4: a terrain pixel is shadowed by the caster field at the water-clamped height of the same terrain sample the field used.
 		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, CancellationToken cancellationToken) {
 			int width = mapbmp.Width, height = mapbmp.Height;
@@ -798,19 +800,10 @@ namespace Anaximander {
 					if (!double.IsFinite(ground)) ground = 0;
 					double shaded = shadow == null ? 0 : shadow.Occlusion(x, yr, Math.Max(SurfaceRasterizer.TerrainDepthAt(terrain, x, yr, width, height), terrain.WaterHeight));
 					var point = new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
-					if (ground <= terrain.WaterHeight && environment.WaterAt(x, yr) == null) {
-						// A default frame keeps the configured water palette (ADR 0033), already painted: the water surface is lit flat and shadowed
-						// like any other, and the light reaches the colour through the water as far as the prim fog's own transmittance says.
-						var painted = mapbmp.Bitmap.GetPixel(x, yr);
-						var water = look.Light.Shade(painted, new SurfacePoint(point.X, point.Y, terrain.WaterHeight, SurfacePoint.Up, false, shaded));
-						mapbmp.Bitmap.SetPixel(x, yr, SurfaceRasterizer.Reveal(painted, water, terrain.WaterHeight - ground));
-						continue;
-					}
 					var lit = look.Light.Shade(terrainColors[yr * width + x], point);
 					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, lit); continue; }
 					var fogged = WaterFog.Shade(lit, terrain.WaterHeight - ground, look.Frame);
-					var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, y);
-					mapbmp.Bitmap.SetPixel(x, yr, new SKColor(overlaid.R, overlaid.G, overlaid.B, lit.Alpha));
+					mapbmp.Bitmap.SetPixel(x, yr, new SKColor(fogged.Red, fogged.Green, fogged.Blue, lit.Alpha));
 				}
 			}
 		}
