@@ -223,9 +223,10 @@ species' library UUID, in single-species renders with a morning sun and a mixed 
 hashes after inspection (exact on the recording platform only, like the environment goldens). Grass has `plants-grass-flat.png` (a patch of every species, at 8 px per metre), `plants-grass-slope.png`
 (a steep plane) and `plants-grass-grove-morning.png` (a grove with a scattered meadow, with `-noshadow` beside it).
 
-## Region environments (opt-in)
+## Region environments
 
-With `[Environment] Enabled = true`, each region's EEP environment is resolved to one
+With `[Environment] Enabled` on (`true`, or `"auto"` on a grid whose region databases have the `region_environment` table; `"auto"` is the
+default, [ADR 0048](adr/0048-environment-auto-detects-eep.md)), each region's EEP environment is resolved to one
 still frame ([ADR 0033](adr/0033-region-environment-frame-and-water.md)). The day cycle
 is read inline from `region_environment.day_cycle` (NULL is Halcyon's shipped default)
 with the llSetEnvironment layer from `script_overrides`; no settings asset is fetched. A database
@@ -242,7 +243,7 @@ the same values) keeps the configured water and beach palette, but is lit and sh
 every other region ([ADR 0043](adr/0043-light-and-shadow-every-region.md), which replaced the
 earlier rule that it render exactly as with the setting off). Flat, unshadowed ground in the
 default sky keeps its colour exactly (the grade is normalized to it); slopes, faces, cast shadows
-and prim lights change. Only `Enabled = false` renders the old flat picture, which tests pin
+and prim lights change. Only `Enabled = false` (or `"auto"` resolved to false) renders the old flat picture, which tests pin
 against pixel hashes of the starting renderer. The embedded default is provisional (transcribed from
 Halcyon `d881bc44`, not verified against a live Halcyon).
 

@@ -92,8 +92,12 @@ public sealed class AssetsReadOptions {
 }
 
 public sealed class EnvironmentOptions {
-    /// <summary>Opt in to environment-driven rendering (Brief 04). Off keeps rendering exactly as the MapTileInfo tuning describes.</summary>
-    public bool Enabled { get; set; } = false;
+    /// <summary>
+    /// Environment-driven rendering (Brief 04). <c>false</c> keeps rendering exactly as the MapTileInfo tuning describes, <c>true</c> turns it on,
+    /// and <c>"auto"</c> (the default, also an absent key) turns it on when the grid is set up for EEP, that is when a region database has the
+    /// <c>region_environment</c> table (ADR 0048). Consumers use the resolved value (<c>DataReader.EnvironmentSwitch</c>), never this one.
+    /// </summary>
+    public AutoBool Enabled { get; set; } = AutoBool.Auto;
 }
 
 public sealed class UpstreamOptions {

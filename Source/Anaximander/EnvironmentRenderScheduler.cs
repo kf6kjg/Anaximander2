@@ -24,7 +24,7 @@ internal sealed class EnvironmentRenderScheduler : IAsyncDisposable {
     }
 
     private readonly TimeSpan _delay;
-    private readonly bool _environmentEnabled;
+    private readonly Func<bool> _environmentEnabled;
     private readonly Func<Guid, bool> _isKnown;
     private readonly Func<Guid, CancellationToken, Task> _render;
     private readonly CancellationToken _shutdown;
@@ -37,10 +37,16 @@ internal sealed class EnvironmentRenderScheduler : IAsyncDisposable {
 
     public EnvironmentRenderScheduler(TimeSpan delay, bool environmentEnabled, Func<Guid, bool> isKnown,
         Func<Guid, CancellationToken, Task> render, CancellationToken shutdown, TimeProvider clock = null,
+        Action<string, Exception> logError = null)
+        : this(delay, () => environmentEnabled, isKnown, render, shutdown, clock, logError) { }
+
+    /// <param name="environmentEnabled">The resolved [Environment] Enabled (ADR 0048), read on each notification: an <c>auto</c> setting can resolve later.</param>
+    public EnvironmentRenderScheduler(TimeSpan delay, Func<bool> environmentEnabled, Func<Guid, bool> isKnown,
+        Func<Guid, CancellationToken, Task> render, CancellationToken shutdown, TimeProvider clock = null,
         Action<string, Exception> logError = null) {
         if (delay < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(delay));
         _delay = delay;
-        _environmentEnabled = environmentEnabled;
+        _environmentEnabled = environmentEnabled ?? throw new ArgumentNullException(nameof(environmentEnabled));
         _isKnown = isKnown ?? throw new ArgumentNullException(nameof(isKnown));
         _render = render ?? throw new ArgumentNullException(nameof(render));
         _shutdown = shutdown;
@@ -61,7 +67,7 @@ internal sealed class EnvironmentRenderScheduler : IAsyncDisposable {
         bool environmentOnly = changes.Count > 0 && changes.All(c => c == ChangeCategory.Environment);
         if (environmentOnly && _delay > TimeSpan.Zero) {
             // With environment rendering off the picture cannot change; accept without rendering.
-            if (!_environmentEnabled) return;
+            if (!_environmentEnabled()) return;
             // An unknown id keeps the existing path, which refreshes membership and either renders a new
             // region or fails; it must not create a timer.
             if (_isKnown(id)) { Schedule(id); return; }

@@ -154,7 +154,7 @@ public static class ConfigurationLoader {
             section = property?.GetValue(config);
         } else section = null;
         var target = section?.GetType().GetProperty(parts[^1], BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-        if (target == null || target.PropertyType != typeof(string) && target.PropertyType != typeof(int) && target.PropertyType != typeof(bool)) {
+        if (target == null || target.PropertyType != typeof(string) && target.PropertyType != typeof(int) && target.PropertyType != typeof(bool) && target.PropertyType != typeof(AutoBool)) {
             if (IsRemoved(key, out string advice))
                 throw new ConfigurationException($"{location}: {key} was removed; {advice}");
             throw new ConfigurationException($"{location}: unknown configuration setting (expected Section.Key or Upstreams.Name.Key).");
@@ -163,10 +163,18 @@ public static class ConfigurationLoader {
             object converted;
             if (target.PropertyType == typeof(string)) converted = value is string s ? s : throw new FormatException();
             else if (target.PropertyType == typeof(bool)) converted = value is bool b ? b : !strict ? ParseBoolean((string)value) : throw new FormatException();
+            else if (target.PropertyType == typeof(AutoBool)) {
+                // A TOML file takes the native booleans or the string "auto" in any case; the environment and the command line take
+                // text, so they also accept the INI boolean aliases. Any other string is rejected.
+                if (value is bool flag) converted = (AutoBool)flag;
+                else if (value is string text && (!strict || text.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase)) && AutoBool.TryParse(text, out var parsed)) converted = parsed;
+                else throw new FormatException();
+            }
             else converted = value is long number ? checked((int)number) : !strict ? int.Parse((string)value, CultureInfo.InvariantCulture) : throw new FormatException();
             target.SetValue(section, converted);
         } catch (Exception error) when (error is FormatException or OverflowException or InvalidCastException) {
-            throw new ConfigurationException($"{location}: invalid value for {target.Name}; expected {target.PropertyType.Name}.");
+            throw new ConfigurationException($"{location}: invalid value for {target.Name}; expected " +
+                (target.PropertyType == typeof(AutoBool) ? "true, false or \"auto\"." : $"{target.PropertyType.Name}."));
         }
     }
 

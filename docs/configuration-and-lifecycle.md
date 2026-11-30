@@ -188,8 +188,9 @@ text containing a multi-line string is left as serialized because whitespace is 
 
 ## Region environments
 
-`[Environment] Enabled` (default `false`) opts in to environment-driven rendering
-(Brief 04). Off, no environment row is read and tiles are exactly as configured. On,
+`[Environment] Enabled` is `true`, `false` or `"auto"`, and the default (also an absent key) is `"auto"`
+([ADR 0048](adr/0048-environment-auto-detects-eep.md); it replaces the earlier default of `false`). It switches
+environment-driven rendering (Brief 04). Off, no environment row is read and tiles are exactly as configured. On,
 each render reads the region's `region_environment` row from its region database and
 resolves one midday frame and lights and shadows the region from it: hillshade, prim faces,
 cast shadows and prim lights, on Halcyon's default environment too ([ADR 0043](adr/0043-light-and-shadow-every-region.md);
@@ -201,16 +202,32 @@ one warning; unusable stored text falls back to the default with a warning and n
 fails a tile; a database read failure fails the tile like terrain and prim reads. Every
 render reads the current row, so an `Environment` notification, or any other update of
 that region, shows a changed environment; the region's parcels' rows are re-read the same way (and not at all when the
-region's `allow_parcel_override` switch hides them). See [rendering](rendering.md#region-environments-opt-in)
+region's `allow_parcel_override` switch hides them). See [rendering](rendering.md#region-environments)
 and [ADR 0033](adr/0033-region-environment-frame-and-water.md).
+
+**Auto.** An explicit `true` or `false` is used as written and never probes. `"auto"` is on when the grid is set up for EEP:
+after membership discovery the application asks each **distinct** region database the current regions use (the same
+`RDBConnectionStringPartial`/`RdbHosts` routes the renderer reads through; the table lives in the region databases, never in the core
+database) whether Halcyon's `region_environment` table exists (rdb upgrade 2), read-only (see
+[database compatibility](database-compatibility.md#environment-schema-probe)). It is on if **at least one** of them has the table. On a
+mixed grid, where only some region databases were upgraded, the setting is therefore on, and a region whose database lacks
+the table is still drawn with the default environment and the existing one-per-region warning. The result is resolved once and
+the renderer and the update scheduler both read that one value; neither probes. The log carries one line, for example
+`[Environment] Enabled resolved to true (auto: region database has region_environment).`, or `... false (auto: no EEP schema found).`, or
+`... (explicit).`. If no database could be asked (an outage, a refused connection, a missing grant on the table, the command timeout), auto
+is **false for that run**, one warning names the sanitized cause (an error code, never a connection string), and the question is asked
+again at the next membership refresh in server mode (every update notification, and an `Environment` notification that
+finds auto still off asks first); a batch run resolves once. A table found stays found while a member uses that database; one not
+found, or an unreachable one, is asked again at each refresh, so upgrading a database while the server runs is noticed. When
+the value changes after startup, tiles already written keep their picture until their region renders again.
 
 In server mode an `Environment`-only notification is not rendered at once. The first one for a
 region opens a fixed window of `[Server] EnvironmentRenderDelaySeconds` (default 600, 0 to 86400;
 0 renders immediately) and any more during it join the same render rather than extending it, so
 a script or slider that changes the environment continuously still refreshes the map every window.
 The request is answered 204 when it is scheduled. A notification with another category renders
-immediately and cancels the pending window. With `[Environment] Enabled = false` the notification
-is accepted and schedules nothing. Windows are held in memory, one per member region, and are
+immediately and cancels the pending window. With `[Environment] Enabled` false (explicit or resolved) the notification
+is accepted and schedules nothing (that is also what `auto` does while it has resolved to false). Windows are held in memory, one per member region, and are
 cancelled and awaited at shutdown before the renderer and output lease are released. A failed
 window render is logged and the next notification starts a new window. See
 [ADR 0037](adr/0037-delayed-environment-renders.md).

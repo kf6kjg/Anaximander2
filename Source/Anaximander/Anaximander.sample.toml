@@ -80,14 +80,18 @@ ReadTimeoutSeconds = 60
 ReadGroupTimeoutSeconds = 30
 MaxConcurrentTextureDecodes = 4
 
-# Opt-in, off by default. When true, every region is lit and shadowed from its resolved environment (EEP):
+# true, false or "auto" (the default; leave the key out for auto). "auto" turns this on when the grid is set up for EEP:
+# at least one region database that the current regions use has Halcyon's region_environment table (region database
+# upgrade 2). If no database can be asked at startup, auto is false for this run, with a warning, and the server asks
+# again at its next membership refresh. The log states the resolved value and why. An explicit true or false is never probed.
+# When on, every region is lit and shadowed from its resolved environment (EEP):
 # hillshade, prim faces, cast shadows, prim lights and the night grade, the default environment included
 # (flat ground in the default sky keeps its colour; slopes, faces and shadows change). A region with its own
 # environment also replaces the MapTileInfo water/beach color tuning and adds haze. A region on the default
 # environment keeps the configured water colors, and the open-ocean tile looks exactly as configured.
-# When false, tiles are exactly as the MapTileInfo tuning describes.
+# When off, tiles are exactly as the MapTileInfo tuning describes.
 [Environment]
-Enabled = false
+Enabled = "auto"
 
 # Inactive until named in AssetsRead.Servers. Replace host and password before use.
 [Upstreams.WHIPExample]

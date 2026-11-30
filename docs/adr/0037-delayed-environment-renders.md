@@ -6,7 +6,7 @@
 - Kind: Change
 - Implementation: Brief 04; `EnvironmentRenderScheduler`, `[Server] EnvironmentRenderDelaySeconds`, a gate in `MapUpdateCoordinator`; container-free unit and HTTP contract tests with a manual clock; not exercised in a live server process, against Halcyon, or over a real ten-minute window
 - Supersedes: None; extends [0032](0032-environment-change-notification.md) and makes a scoped exception to the completion rule of [0012](0012-kestrel-http-contract-and-bounded-updates.md) and [0018](0018-update-queue-and-output-lease.md) (a 204 means the callback finished) for one kind of notification
-- Superseded by: None
+- Superseded by: None; amended by [0048](0048-environment-auto-detects-eep.md), only the default of `[Environment] Enabled` (now `"auto"`), whose resolved value this record's gate reads
 
 ## Context
 

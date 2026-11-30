@@ -12,7 +12,7 @@ namespace Anaximander;
 // The bounded HTTP scheduler owns this coordinator. Commit discovery only after
 // rendering, zoom and cleanup complete, so retries retain the original coordinates.
 internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer,
-    Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null) {
+    Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null, Func<CancellationToken, Task> membershipRefreshed = null) {
     // Replaced wholesale and never mutated in place, so IsKnown may be read from any thread.
     private volatile Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
     private readonly HashSet<Vector2> _pending = new();
@@ -33,6 +33,8 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
 
     private async Task UpdateSerializedAsync(Guid id, CancellationToken ct) {
         await map.UpdateMapAsync(ct).ConfigureAwait(false);
+        // The members' region databases may have changed: an [Environment] Enabled = auto that could not resolve asks again (ADR 0048).
+        if (membershipRefreshed != null) await membershipRefreshed(ct).ConfigureAwait(false);
         var current = Capture(map);
         if (!current.ContainsKey(id) && !_committed.ContainsKey(id)) throw new InvalidOperationException("Unknown region notification.");
         // Incomplete coordinates must never erase a possibly still occupied quadrant.

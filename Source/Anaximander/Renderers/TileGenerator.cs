@@ -43,13 +43,13 @@ namespace Anaximander {
 		private SKBitmap _oceanOverlay;
 		private readonly TimeSpan _renderTimeout;
 
-		public TileGenerator(AppConfiguration config, TextureCache textures) {
+		public TileGenerator(AppConfiguration config, TextureCache textures, DataReader.EnvironmentSwitch environment = null) {
 			var tileInfo = config.MapTileInfo;
 			_renderTimeout = TimeSpan.FromSeconds(tileInfo.RenderTimeoutSeconds);
 			if (_renderTimeout <= TimeSpan.Zero || _renderTimeout.TotalMilliseconds > uint.MaxValue - 1)
 				throw new ArgumentOutOfRangeException("RenderTimeoutSeconds");
 			_pixelSize = tileInfo.PixelScale;
-			_regionRenderer = new OBBRenderer(config, textures);
+			_regionRenderer = new OBBRenderer(config, textures, environment);
 
 			_flatRenderer = new FlatTileRenderer(config);
 

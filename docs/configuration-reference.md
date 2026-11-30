@@ -53,7 +53,7 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | AssetsRead | ReadTimeoutSeconds | int | `60` |
 | AssetsRead | ReadGroupTimeoutSeconds | int | `30` |
 | AssetsRead | MaxConcurrentTextureDecodes | int | `4` |
-| Environment | Enabled | bool | `false` |
+| Environment | Enabled | `true`, `false` or `"auto"` | `"auto"` |
 | Upstreams.NAME | Type | string | `"WHIP"` |
 | Upstreams.NAME | Host | string | `""` |
 | Upstreams.NAME | Port | int | `32700` |
@@ -64,10 +64,14 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Upstreams.NAME | DefaultRegion | string | `""` |
 | Upstreams.NAME | ContainerPrefix | string | `""` |
 
-`Environment.Enabled` opts in to region environments (EEP); see
+`Environment.Enabled` controls region environments (EEP); see
 [region environments](configuration-and-lifecycle.md#region-environments). With it on every region is lit and shadowed,
 the default environment included ([ADR 0043](adr/0043-light-and-shadow-every-region.md)); with it off tiles are as
-`MapTileInfo` describes. Its default stays `false`.
+`MapTileInfo` describes. It takes `true`, `false` or the string `"auto"` (any case), and its default, also an absent
+key, is `"auto"`: on when the grid is set up for EEP, that is when at least one region database the current regions use has
+Halcyon's `region_environment` table, off otherwise ([ADR 0048](adr/0048-environment-auto-detects-eep.md)). An explicit
+`true` or `false` is never probed. Other values are rejected. The environment variable and command line forms
+(`ANAX__Environment__Enabled=auto`, `--Environment.Enabled=false`) take the same three values, and the boolean aliases for the two booleans.
 
 `Server.EnvironmentRenderDelaySeconds` (0..86400, server mode) is the fixed window after which
 an `Environment`-only change notification re-renders its region; further such notifications in

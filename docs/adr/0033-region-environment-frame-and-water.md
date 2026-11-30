@@ -6,7 +6,7 @@
 - Kind: Change
 - Implementation: Brief 04 stages R and E1; container-free unit/render tests and a narrow MySQL read check; not exercised against a live Halcyon, a real viewer-made cycle or an operator grid
 - Supersedes: None; refines the water behavior of [0024](0024-top-down-visibility.md) only while `[Environment] Enabled` is true and a region's frame is not the default, and adds one read to the [0002](0002-read-core-and-region-databases-directly.md)/[0011](0011-database-compatibility-and-authoritative-snapshots.md) boundary
-- Superseded by: [0043](0043-light-and-shadow-every-region.md), only its calibration rule that a region whose frame equals the default's renders exactly as with the setting off, as far as lighting goes (hillshade, face shading, cast shadows, prim lights); the default frame still keeps the configured water and beach palette and the void ocean tile still keeps the configured colors
+- Superseded by: [0048](0048-environment-auto-detects-eep.md), only the default of `[Environment] Enabled` ("default false" below: now `"auto"`); [0043](0043-light-and-shadow-every-region.md), only its calibration rule that a region whose frame equals the default's renders exactly as with the setting off, as far as lighting goes (hillshade, face shading, cast shadows, prim lights); the default frame still keeps the configured water and beach palette and the void ocean tile still keeps the configured colors
 
 ## Context
 

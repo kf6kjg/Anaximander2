@@ -49,8 +49,8 @@ What the callback does with it depends on the other categories in the request an
   other update, returns 204 only after the render, and also satisfies and cancels a pending
   window for that region, since the render reads the current environment.
 - With `EnvironmentRenderDelaySeconds = 0` every request renders immediately, as before.
-- With `[Environment] Enabled = false` (and a positive delay) an Environment-only request is
-  accepted with 204 and nothing is scheduled or rendered, because the picture cannot change.
+- With `[Environment] Enabled` false (explicit `false`, or `"auto"` resolved to false, ADR 0048; and a positive delay) an Environment-only request is
+  accepted with 204 and nothing is scheduled or rendered, because the picture cannot change. An `auto` that is still false asks the region databases once more before deciding.
 - A region id that is not a current member takes the immediate path (refresh membership, then
   render or fail), so unknown ids cannot create windows.
 

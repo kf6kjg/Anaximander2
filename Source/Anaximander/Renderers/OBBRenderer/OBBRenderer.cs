@@ -45,8 +45,9 @@ namespace Anaximander {
 		private readonly Color _beachColor;
 		private readonly Color[,] _waterOverlay;
 
-		// [Environment] Enabled (Brief 04, ADR 0033). Off: no environment row is read and every pixel is as before.
-		private readonly bool _environmentEnabled;
+		// [Environment] Enabled (Brief 04, ADR 0033), resolved (ADR 0048): true, false, or auto as the grid's EEP schema decides, shared with the
+		// update scheduler so that neither probes. Off: no environment row is read and every pixel is as before. Read once per render.
+		private readonly EnvironmentSwitch _environment;
 		/// <summary>Test seam: where the region's environment row comes from. Production reads the region database on every render,
 		/// so an Environment notification (or any re-render) always sees the current row; nothing is cached between renders.</summary>
 		internal Func<Region, CancellationToken, Task<EnvironmentRow>> EnvironmentSource { get; set; } = (region, ct) => region.GetEnvironmentAsync(ct);
@@ -104,12 +105,13 @@ namespace Anaximander {
 		private readonly ParametricMesher _mesher = new();
 		private readonly AssetGeometryCache _assetGeometry;
 
-		public OBBRenderer(AppConfiguration config, TextureCache textures) {
+		/// <param name="environment">The resolved [Environment] Enabled. Null takes the configured value, where <c>auto</c> stays off because nothing resolved it.</param>
+		public OBBRenderer(AppConfiguration config, TextureCache textures, EnvironmentSwitch environment = null) {
 			_textures = textures;
 			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct),
 				(id, detail, ct) => _textures.GetMeshAsync(id, detail, ct), scope: () => _textures.CurrentScope);
 			var tileInfo = config.MapTileInfo;
-			_environmentEnabled = config.Environment.Enabled;
+			_environment = environment ?? EnvironmentSwitch.FromSetting(config.Environment.Enabled);
 
 			_waterColor = Color.FromArgb(
 				tileInfo.OceanColorRed,
@@ -187,7 +189,7 @@ namespace Anaximander {
 		// The region row to the region's frame, and whether parcel environments may be shown at all (Halcyon EnvironmentState: a region with no
 		// row allows them; a row's allow_parcel_override switch hides every parcel's when 0; a database Halcyon cannot load shows none).
 		private async Task<RegionEnvironment> ResolveRegionEnvironmentAsync(Region region, CancellationToken cancellationToken) {
-			if (!_environmentEnabled) return null;
+			if (!_environment.Enabled) return null;
 			var row = await EnvironmentSource(region, cancellationToken).ConfigureAwait(false) ?? EnvironmentRow.NoRow;
 			cancellationToken.ThrowIfCancellationRequested();
 			if (row.Status is EnvironmentRowStatus.NoTable or EnvironmentRowStatus.NoOverridesColumn) {

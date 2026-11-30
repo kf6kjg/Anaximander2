@@ -55,6 +55,8 @@ namespace Anaximander {
         private static TileImageWriter _tileWriter;
         private static MapUpdateCoordinator _updates;
         private static EnvironmentRenderScheduler _environmentRenders;
+        // The one resolved [Environment] Enabled (ADR 0048): the renderer and the scheduler read it, only this process resolves it.
+        private static EnvironmentSwitch _environment;
 
         public static async Task<int> Main(string[] args) {
             // Standalone probe: no config, DB, rendering, output lease or logging initialization.
@@ -162,9 +164,17 @@ namespace Anaximander {
             watch.Restart();
 
             {
+                // Decide [Environment] Enabled once, from the region databases just discovered, before anything renders. An explicit
+                // true or false is only logged. A database that cannot be asked leaves auto false for now and is asked again at the
+                // next membership refresh in server mode (MapUpdateCoordinator); a batch run resolves once.
+                var schemaProbe = new EnvironmentSchema(configSource.Database.CommandTimeoutSeconds);
+                _environment = new EnvironmentSwitch(configSource.Environment.Enabled,
+                    ct => _rdbMap.ProbeEnvironmentSchemaAsync(schemaProbe, ct), message => LOG.Info(message), message => LOG.Warn(message));
+                await _environment.ResolveAsync(_renderStop.Token).ConfigureAwait(false);
+
                 LOG.Debug("Initializing writer and generator.");
                 _tileWriter = new TileImageWriter(configSource);
-                _tileGenerator = new TileGenerator(configSource, _textures);
+                _tileGenerator = new TileGenerator(configSource, _textures, _environment);
 
                 LOG.Debug("Writing ocean tile.");
                 // Generate & replace ocean tile
@@ -197,9 +207,9 @@ namespace Anaximander {
                 var liveNodes = superGen.AllNodesById.ToArray();
                 superGen.GeneratePreloadedTree(_renderStop.Token);
                 CleanupTiles(liveNodes);
-                _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData);
+                _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData, _environment.ResolveAsync);
                 _environmentRenders = new EnvironmentRenderScheduler(
-                    TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), configSource.Environment.Enabled,
+                    TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), () => _environment.Enabled,
                     _updates.IsKnown, _updates.UpdateAsync, _renderStop.Token);
 
                 watch.Stop();
@@ -253,7 +263,12 @@ namespace Anaximander {
         }
 
         // An Environment-only notification returns once it is scheduled; anything else returns after its render (ADR 0037).
-        private static Task UpdateRegionAsync(Guid id, RestApi.ChangeInfo changes, CancellationToken ct) => _environmentRenders.NotifyAsync(id, changes.Changes, ct);
+        private static async Task UpdateRegionAsync(Guid id, RestApi.ChangeInfo changes, CancellationToken ct) {
+            // An Environment notification from a grid not yet recognized as EEP (auto, schema absent or unreachable at the last look) is itself
+            // a reason to look again before the scheduler decides that nothing can change (ADR 0048).
+            if (!_environment.Enabled && changes.Changes.Contains(RestApi.ChangeCategory.Environment)) await _environment.ResolveAsync(ct).ConfigureAwait(false);
+            await _environmentRenders.NotifyAsync(id, changes.Changes, ct).ConfigureAwait(false);
+        }
 
         private static void CleanupTiles(IEnumerable<string> nodes) {
             if (!_rdbMap.CanAuthorizeCleanup) {

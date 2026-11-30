@@ -115,6 +115,26 @@ region row; a missing `land` table, any other error, cancellation or the deadlin
 text are untrusted: nothing fails a tile or is echoed in a warning. The fixtures are `region-environment.sql` and `land.sql` (the base dump's statement),
 with the Halcyon sources and hashes in `provenance.json`.
 
+## Environment schema probe
+
+`[Environment] Enabled = "auto"` (the default, [ADR 0048](adr/0048-environment-auto-detects-eep.md)) needs to know whether the grid is set
+up for EEP. `DataReader.EnvironmentSchema` answers it read-only: for each **distinct region database endpoint** (server, port and schema)
+that the current members' routes use, the same routes the renderer reads through (`RDBConnectionStringPartial` and `RdbHosts`, or the core
+connection when the partial is empty; the table is created by the region database upgrades 0002 and 0003, never in the core database), it
+runs `SELECT 1 FROM region_environment LIMIT 0` on a connection owned for that call. That reads no row and writes nothing, and takes the
+account's existing SELECT privilege on the table, the one the environment read of that region needs anyway, so no extra grant is
+required. Error 1146 (no such table) means absent. Every other error, a missing grant (1142) included, is a failure and never "absent". It
+deliberately does not read `information_schema`, which lists only the objects the account holds a privilege on, so a table the account cannot read
+would look absent there. A sanitized cause is logged, such as `MySQL operation failed (code 1142)`, never a connection string. The check obeys
+`Database.CommandTimeoutSeconds` as a deadline per endpoint and the caller's cancellation.
+
+Endpoints are asked in a fixed order and the probe stops at the first that has the table, so a grid is EEP when **any** region database has it
+(a mixed grid, where only some databases ran upgrade 2, is on; a region of an older database keeps the existing per-region default-environment
+warning). A table found is remembered per endpoint for the life of the process while a current member uses that endpoint; a table not found, or
+an endpoint that failed, is asked again at the next membership refresh in server mode. If no endpoint answered, the setting resolves to false for that run with
+one warning. The tests are `EnvironmentSwitchTests` (container-free, a fake per-endpoint answer) and `DatabaseTests.EnvironmentSchema*` against the
+disposable MySQL fixtures, which also show the 1142 versus `information_schema` difference, the unreachable-database message and that the probe writes nothing.
+
 ## Checks
 
 ```sh

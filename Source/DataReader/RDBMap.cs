@@ -173,6 +173,13 @@ namespace DataReader {
             return new Snapshot(regions, coordinates);
         }
 
+        /// <summary>
+        /// Asks <paramref name="schema"/> whether any distinct region database the current members use has the EEP schema (ADR 0048).
+        /// The routes are the ones the renderer reads through; they never leave this class.
+        /// </summary>
+        public Task<EnvironmentSchemaResult> ProbeEnvironmentSchemaAsync(EnvironmentSchema schema, CancellationToken cancellationToken = default) =>
+            schema.ProbeAsync(Volatile.Read(ref _snapshot).Regions.Values.Select(region => region.ConnectionString).ToArray(), cancellationToken);
+
         public void UpdateMap() => UpdateMapAsync().GetAwaiter().GetResult();
         public void DeleteOldMapEntries() => UpdateMap(); // Authoritative discovery includes membership/removal together.
         public int GetRegionCount() => Volatile.Read(ref _snapshot).Regions.Count;
