@@ -20,6 +20,7 @@ reports and test-run logs are available through [Git history](history.md).
 | --- | --- |
 | [Building](building.md) | Install prerequisites, build, test and publish locally |
 | [Developing](developing.md) | Run with hot reload or watched containers against a local grid |
+| [Map demo](map-demo.md) | Explore public 2D tiles with the independent read-only Leaflet viewer |
 | [Halcyon libraries](halcyon-libraries.md) | Capture, import and verify the independent library snapshot |
 | [Integration tests](integration-tests.md) | Verify published processes against disposable MySQL/WHIP services |
 | [Delivery](delivery.md) | Package verified archives and run the GitHub Actions workflow |

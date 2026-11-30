@@ -76,3 +76,15 @@ run = "python3 eng/dev.py down"
 [tasks."dev:logs"]
 description = "Follow the dev container's console logs"
 run = "python3 eng/dev.py logs"
+
+[tasks.demo]
+description = "Explore public 2D map tiles in a local, read-only Leaflet viewer"
+run = "python3 eng/demo.py"
+
+[tasks."test:demo"]
+description = "Check demo HTTP isolation and grid-coordinate contracts (no .NET or Docker)"
+run = ["python3 eng/test-demo.py", "node --experimental-default-type=module --test eng/map-demo/coordinates.test.js"]
+
+[tasks."test:demo:database"]
+description = "Verify demo labels against an owned disposable MySQL container"
+run = "python3 eng/test-demo-database.py"

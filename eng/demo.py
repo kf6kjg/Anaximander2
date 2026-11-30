@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Read-only, loopback-only Leaflet demo. No application or simulator dependencies."""
+
+import argparse
+import functools
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import sys
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlsplit
+import zlib
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB = Path(__file__).resolve().parent / "map-demo"
+DEFAULT_PATTERN = "map-{Z}-{X}-{Y}-objects"
+STATIC = {"index.html", "app.js", "coordinates.js", "labels.js", "style.css"}
+STATIC.update("vendor/leaflet/" + name for name in (
+    "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
+    "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
+    "images/marker-icon-2x.png", "images/marker-shadow.png"))
+
+
+def tile_pattern(pattern):
+    """Mirror the configured public filename tokens; never interpret directories."""
+    if not pattern or any(c in pattern for c in "/\\\x00"):
+        raise ValueError("Tile name must be a filename without directories.")
+    for token in ("{Z}", "{X}", "{Y}"):
+        if pattern.count(token) != 1:
+            raise ValueError("Tile name needs exactly one each of {Z}, {X}, {Y}.")
+    rest = re.sub(r"\{[ZXY]\}", "", pattern)
+    if "{" in rest or "}" in rest or pattern.startswith("."):
+        raise ValueError("Invalid tile name.")
+    regex = re.escape(pattern)
+    for axis in "ZXY":
+        regex = regex.replace(re.escape("{" + axis + "}"), rf"(?P<{axis}>[0-9]+)")
+    return re.compile(regex + r"\.(?P<ext>jpg|jpeg|png)\Z", re.IGNORECASE)
+
+
+def tile_coordinates(match):
+    z, x, y = (int(match[k]) for k in "ZXY")
+    if not 1 <= z <= 8 or max(x, y) > 0xFFFFFFFF:
+        return None
+    span = 1 << (z - 1)
+    return (z, x, y) if x % span == 0 and y % span == 0 else None
+
+
+def open_public(root, relative):
+    """Open below root without following symlinks, including during replacement."""
+    parts = relative.split("/")
+    if any(p in ("", ".", "..") or p.startswith(".") or "\\" in p or "\x00" in p for p in parts):
+        raise FileNotFoundError()
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for i, part in enumerate(parts):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            if i < len(parts) - 1:
+                flags |= os.O_DIRECTORY
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise FileNotFoundError()
+        result = os.fdopen(fd, "rb")
+        fd = -1
+        return result
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+class MetadataReader:
+    """The HTTP server shares only a short-lived, public projection of MySQL data."""
+    WARNING = "Region details unavailable. Check database configuration and refresh."
+
+    def __init__(self, config):
+        self.config = config
+        self.dll = None
+        self.lock = threading.Lock()
+        self.expires = 0
+        self.snapshot = {"regions": [], "warning": self.WARNING}
+        output = ROOT / "artifacts/demo-metadata"
+        try:
+            print("Preparing read-only MySQL region details…", flush=True)
+            subprocess.run(["dotnet", "build", str(WEB / "backend/DemoMetadata.csproj"), "-c", "Release",
+                            "--nologo", "-v", "quiet", f"-p:ArtifactsPath={output}"],
+                           check=True, capture_output=True, timeout=120)
+            self.dll = output / "bin/DemoMetadata/release/DemoMetadata.dll"
+        except (OSError, subprocess.SubprocessError):
+            print("Region details unavailable: the .NET metadata helper could not be built.", flush=True)
+
+    def read(self):
+        with self.lock:
+            if self.dll is not None and time.monotonic() >= self.expires:
+                try:
+                    result = subprocess.run(["dotnet", str(self.dll), str(self.config)],
+                                            capture_output=True, text=True, timeout=15, check=True)
+                    self.snapshot = json.loads(result.stdout)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    self.snapshot = {"regions": [], "warning": self.WARNING}
+                self.expires = time.monotonic() + 5
+            return self.snapshot
+
+
+class MapSource:
+    def __init__(self, root=None, pattern=DEFAULT_PATTERN, ocean="ocean", metadata=None):
+        self.root = root
+        self.metadata = metadata
+        self.pattern = tile_pattern(pattern)
+        if not ocean or ocean.startswith(".") or any(c in ocean for c in "/\\\x00{}"):
+            raise ValueError("Ocean name must be a plain filename without extension.")
+        self.ocean_names = {ocean + ext for ext in (".jpg", ".jpeg", ".png")}
+
+    def catalog(self):
+        tiles = []
+        ocean = None
+        if self.root is None:
+            for z in range(1, 4):
+                span = 1 << (z - 1)
+                for x in range(1000, 1004, span):
+                    for y in range(1000, 1004, span):
+                        tiles.append(dict(z=z, x=x, y=y, file=f"map-{z}-{x}-{y}-objects.png"))
+        else:
+            with os.scandir(self.root) as entries:
+                for entry in entries:
+                    if entry.name in self.ocean_names and entry.is_file(follow_symlinks=False):
+                        ocean = min(ocean, entry.name) if ocean else entry.name
+                    match = self.pattern.fullmatch(entry.name)
+                    coords = tile_coordinates(match) if match else None
+                    if coords and entry.is_file(follow_symlinks=False):
+                        z, x, y = coords
+                        tiles.append(dict(z=z, x=x, y=y, file=entry.name))
+        tiles.sort(key=lambda t: (t["z"], t["x"], t["y"], t["file"]))
+        base = [t for t in tiles if t["z"] == 1]
+        warning = None
+        if self.root is None:
+            for region in base:
+                region.update(name=f"Pelican {region['x'] - 999}-{region['y'] - 999}",
+                              online=(region["x"], region["y"]) != (1000, 1000), users=0, rating="PG")
+        elif self.metadata is not None:
+            details = self.metadata.read()
+            warning = details.get("warning")
+            by_coordinate = {(r["x"], r["y"]): r for r in details["regions"]}
+            for region in base:
+                detail = by_coordinate.get((region["x"], region["y"]), {})
+                # Explicit projection: never serialize connection settings or agent records.
+                for key in ("name", "online", "users", "rating"):
+                    region[key] = detail.get(key)
+        return dict(sample=self.root is None, title="Pelican Islands" if self.root is None else "Local grid",
+                    tiles=tiles, regions=base, ocean=ocean, metadataWarning=warning)
+
+    def image(self, filename):
+        if self.root is not None and filename in self.ocean_names:
+            return open_public(self.root, filename)
+        pattern = tile_pattern(DEFAULT_PATTERN) if self.root is None else self.pattern
+        match = pattern.fullmatch(filename)
+        coords = tile_coordinates(match) if match else None
+        if not coords:
+            raise FileNotFoundError()
+        if self.root is not None:
+            return open_public(self.root, filename)
+        z, x, y = coords
+        span = 1 << (z - 1)
+        if z > 3 or not (1000 <= x < 1004 and 1000 <= y < 1004) or match["ext"] != "png":
+            raise FileNotFoundError()
+        return sample_tile(z, x, y)
+
+
+@functools.lru_cache(maxsize=32)
+def sample_tile(z, x, y):
+    """Deterministic synthetic map, generated in memory; never writes map output."""
+    span = 1 << (z - 1)
+    pixels = bytearray()
+    for row in range(256):
+        pixels.append(0)  # PNG filter: none
+        for col in range(256):
+            wx = (x - 1000) * 256 + (col + .5) * span
+            wy = (y - 1000) * 256 + (255.5 - row) * span
+            u, v = (wx - 512) / 440, (wy - 512) / 440
+            height = 1 - u*u - v*v + .19*math.sin(wx/63)*math.cos(wy/77)
+            height -= .8*math.exp(-((wx - 530 - 65*math.sin(wy/90))/38)**2)
+            if height < 0:
+                color = (37, 73, 80) if height < -.13 else (51, 99, 103)
+            elif height < .08:
+                color = (193, 185, 142)
+            else:
+                shade = int(12*math.sin(wx/17)*math.cos(wy/23) + 23*height)
+                color = (83+shade, 111+shade, 80+shade)
+                # Small settlements, roads and roof footprints, all synthetic.
+                if abs((wx+30*math.sin(wy/100)) % 160 - 80) < 4 or abs(wy % 180 - 90) < 4:
+                    color = (179, 170, 143)
+                elif 12 < wx % 40 < 28 and 12 < wy % 42 < 29 and height < .7:
+                    color = (204, 190, 163) if int(wx/40 + wy/42) % 3 else (132, 148, 149)
+            pixels.extend(color)
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+class DemoServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, source):
+        self.source = source
+        super().__init__(address, DemoHandler)
+
+
+class DemoHandler(BaseHTTPRequestHandler):
+    server_version = "AnaxDemo/1"
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        try:
+            path = unquote(urlsplit(self.path).path, errors="strict")
+            if path == "/api/map":
+                self.respond(json.dumps(self.server.source.catalog()).encode(), "application/json")
+            elif path == "/api/regions":
+                catalog = self.server.source.catalog()
+                self.respond(json.dumps({"regions": catalog["regions"], "metadataWarning": catalog["metadataWarning"]}).encode(), "application/json")
+            elif path.startswith("/tiles/"):
+                filename = path[len("/tiles/"):]
+                result = self.server.source.image(filename)
+                mime = "image/png" if filename.lower().endswith(".png") else "image/jpeg"
+                if isinstance(result, bytes):
+                    self.respond(result, mime)
+                else:
+                    with result:
+                        self.respond_file(result, mime)
+            else:
+                relative = path.lstrip("/") if path != "/" else "index.html"
+                if relative not in STATIC:
+                    raise FileNotFoundError()
+                mime = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                        ".css": "text/css; charset=utf-8", ".png": "image/png",
+                        ".map": "application/json"}.get(Path(relative).suffix, "text/plain; charset=utf-8")
+                with open_public(WEB, relative) as stream:
+                    self.respond_file(stream, mime)
+        except (OSError, ValueError, UnicodeError):
+            self.respond(b"Not found\n", "text/plain", 404)
+
+    def send_headers(self, length, mime, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers()
+
+    def respond(self, data, mime, status=200):
+        self.send_headers(len(data), mime, status)
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def respond_file(self, stream, mime):
+        self.send_headers(os.fstat(stream.fileno()).st_size, mime)
+        if self.command != "HEAD":
+            while data := stream.read(64 * 1024):
+                self.wfile.write(data)
+
+    def log_message(self, fmt, *args):
+        # Only errors; avoid a line of terminal noise for every tile.
+        if args[1] != "200":
+            super().log_message(fmt, *args)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--maps", type=Path, default=os.environ.get("ANAX_DEMO_MAP_ROOT"), help="Public MapTilePath (read only)")
+    parser.add_argument("--sample", action="store_true", help="Use the built-in synthetic map")
+    parser.add_argument("--config", type=Path, help="Private Anaximander TOML/INI for read-only MySQL labels")
+    parser.add_argument("--no-database", action="store_true", help="Serve image tiles without MySQL details")
+    parser.add_argument("--tile-name", default=DEFAULT_PATTERN, help="TileNameFormat without extension")
+    parser.add_argument("--ocean-name", default="ocean", help="OceanTileName without extension")
+    parser.add_argument("--port", type=int, default=8765, help="Loopback port; 0 chooses a free port")
+    args = parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error("Port must be 0..65535.")
+    maps = args.maps
+    dev_root = Path(os.environ.get("ANAX_DEV_ROOT", ROOT / "artifacts/dev"))
+    if not args.sample and maps is None:
+        maps = next((p for p in (ROOT / "maptiles", dev_root / "host/maps", dev_root / "host/maptiles")
+                     if p.is_dir()), None)
+    if args.sample:
+        maps = None
+    if maps is not None:
+        maps = maps.expanduser().absolute()
+        if not maps.is_dir() or maps.is_symlink():
+            parser.error("Map directory must exist and must not be a symlink.")
+    try:
+        config = args.config or os.environ.get("ANAX_CONFIG")
+        if config is None and args.maps is None and (dev_root / "config/Anaximander.toml").is_file():
+            config = dev_root / "config/Anaximander.toml"
+        metadata = MetadataReader(Path(config).expanduser().absolute()) if maps is not None and config and not args.no_database else None
+        source = MapSource(maps, args.tile_name, args.ocean_name, metadata)
+        with DemoServer(("127.0.0.1", args.port), source) as server:
+            print(f"Map demo: http://127.0.0.1:{server.server_port}", flush=True)
+            print(f"Read-only tiles: {maps}" if maps else "Built-in synthetic sample; no map output selected.", flush=True)
+            print("Press Ctrl+C to stop.", flush=True)
+            server.serve_forever()
+    except (OSError, ValueError) as error:
+        sys.exit(f"Demo could not start: {error}")
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

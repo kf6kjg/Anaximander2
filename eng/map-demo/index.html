@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A local, read-only map viewer for Anaximander grid tiles.">
+  <title>Anaximander · Map explorer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/" aria-label="Anaximander map explorer"><span class="brand-icon" aria-hidden="true">a</span><span>Anaximander<small>MAP EXPLORER</small></span></a>
+    <span class="header-note">Local grid cartography.</span>
+    <span class="demo-tag">2D DEMO <span>·</span> LEAFLET</span>
+  </header>
+  <main>
+    <aside aria-label="Map tools">
+      <div class="eyebrow"><span class="status-dot"></span> LOCAL MAP OUTPUT</div>
+      <h1>Explore the grid.</h1>
+      <p class="intro">Browse rendered regions.<br>Find your place in the world.</p>
+      <div class="source-line"><span id="source">Connecting…</span><span id="source-badge" class="badge">READ ONLY</span></div>
+      <div class="section-heading"><h2>Regions <span id="region-count">0</span></h2><button id="refresh" class="text-button" title="Rescan map output">Refresh ↻</button></div>
+      <form id="search-form" role="search"><label class="sr-only" for="search">Find region by name or X, Y coordinates</label><span aria-hidden="true">⌕</span><input id="search" placeholder="Find a region name or X, Y" autocomplete="off"><button type="submit" aria-label="Go to region">↵</button></form>
+      <p id="search-status" role="status"></p>
+      <div id="regions" role="list" aria-label="Available regions"></div>
+      <div class="layers">
+        <h2>Map layers</h2>
+        <label class="toggle-row"><span><strong>Region boundaries</strong><small>The 256 × 256 meter grid</small></span><input id="grid-toggle" type="checkbox" role="switch" checked></label>
+        <label class="toggle-row"><span><strong>Region labels</strong><small>Name, users, rating and coordinates</small></span><input id="labels-toggle" type="checkbox" role="switch" checked></label>
+      </div>
+      <div class="sidebar-bottom"><span class="north-small">↑ N</span><p>Local grid coordinates. North up.<br>256 meters per region.</p></div>
+    </aside>
+    <section class="map-shell" aria-label="Interactive map">
+      <div id="map" tabindex="0" aria-label="Grid map. Use arrow keys to pan and plus or minus to zoom."></div>
+      <div class="map-top"><div class="map-title"><span class="map-icon" aria-hidden="true">⌘</span><div><strong id="map-title">Your grid</strong><small id="map-subtitle">Loading map tiles…</small></div></div><button id="fit" class="fit-button">⌗ <span>Fit all regions</span></button></div>
+      <div class="map-buttons"><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button><span class="compass" aria-label="North is up">N<br>↑</span></div>
+      <div id="notice" role="status" hidden></div>
+      <div id="selection" class="selection-card" hidden><div><span class="eyebrow">SELECTED REGION</span><strong id="selection-title"></strong><small id="selection-detail"></small></div><button id="close-selection" aria-label="Clear selected region">×</button></div>
+      <footer class="map-footer"><span><span class="status-dot"></span> <span id="tile-state">Preparing tiles</span></span><span id="position">Move over the map to inspect coordinates</span><span id="scale"></span></footer>
+    </section>
+  </main>
+  <noscript>This map needs JavaScript enabled. Map output remains read only.</noscript>
+</body>
+</html>

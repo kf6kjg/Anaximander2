@@ -68,6 +68,26 @@ Focused tasks are `test-foundation` (geometry), `test-rendering`, `test-http` an
 including its fresh publish. The [rendering guide](rendering.md) also describes
 the standalone native-rendering smoke and visual review commands.
 
+## Preview 2D map output
+
+```sh
+mise run demo
+# Explicit output, or a built-in synthetic sample:
+mise run demo -- --maps /absolute/path/to/public/maptiles
+mise run demo -- --sample
+```
+
+Open the printed loopback URL. This independent, read-only Leaflet demo has
+bundled browser assets and needs no application build. It selects
+existing local/dev output or falls back to a labeled sample. See the
+[map demo guide](map-demo.md) for filename overrides, controls and isolation.
+The sample and `--no-database` need only Python. For real region names, user
+counts, ratings and registration status, the launcher uses `--config`,
+`ANAX_CONFIG` or the default dev configuration and automatically builds an
+isolated .NET MySQL reader; no Halcyon snapshot is needed. Run
+`mise run test:demo` for Python/Node checks, or `mise run test:demo:database`
+for its owned Docker-backed MySQL fixture.
+
 ## Publish locally
 
 With the snapshot environment variables still set:
