@@ -79,7 +79,7 @@ an explicit join. Truncated/oversized/non-finite heightfields fail without repla
 existing data. Bilinear interpolation accepts finite coordinates in [0,255] and
 handles the last row/column correctly. No Thoosa/protobuf terrain decoder is used.
 
-The prim query retains scale >1 on all axes and a nonempty texture for every PCode but the Linden plants, exclusion of moving prims (Physics, TemporaryOnRez and Temporary, 0x60000001, on the prim or its root; ADR 0038, replacing the earlier 0x40000/0x20000 test),
+The prim query retains prims whose largest axis exceeds 1 m (`GREATEST(ScaleX, ScaleY, ScaleZ) > 1.0`; until ADR 0044 all three axes had to, which dropped flat plates and thin poles) and a nonempty texture for every PCode but the Linden plants, exclusion of moving prims (Physics, TemporaryOnRez and Temporary, 0x60000001, on the prim or its root; ADR 0038, replacing the earlier 0x40000/0x20000 test),
 a non-NULL PCode and GroupPositionZ <766. Linden plants (PCode 255 Tree, 111 NewTree and 95 Grass; Brief 05, ADR 0039) are selected
 whatever their scale and texture entry: the viewer ignores a plant's texture entry and sizes it from its species, so the renderer (not the SQL) tests
 a tree's rendered size, and an empty or NULL `Texture` of a plant reads as an empty entry instead of failing the region read. The moving-prim flags, GroupPositionZ and

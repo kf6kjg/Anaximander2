@@ -7,6 +7,13 @@ combined alpha, terrain occlusion and default water fog. Unsupported or uncertai
 geometry is omitted. System.Drawing Color/Point value types remain, without a
 System.Drawing.Common runtime dependency.
 
+Which prims are drawn is decided first by the geometry query (see [database compatibility](database-compatibility.md)): since
+[ADR 0044](adr/0044-keep-prims-with-any-large-axis.md) a prim is kept when its **largest** axis exceeds 1 m and it has a texture entry, so a
+10 x 10 x 0.1 m plate or a 0.1 x 0.1 x 5 m pole shows, and only a prim no larger than 1 m on every axis is dropped. The renderer then
+adds no size test of its own for ordinary prims (it omits non-positive scales and prims wholly off the tile); a prim's top-down footprint only
+chooses sculpt and mesh detail, never whether it is drawn. A thin face that covers no pixel centre of a coarse tile can still draw nothing: the
+rasterizer samples pixel centres, so a 0.1 m pole at 2 px per metre is hit only by chance.
+
 ## Ownership, failures and deadlines
 
 The renderer consumes only average texture colors. TextureCache shares one
@@ -173,8 +180,8 @@ texture entry, scale axes and materials are not used. Grass (PCode 95) is descri
   Consequence: a plant's picture no longer fades with distance but steps. Foliage whose texture covers more than half of its area becomes solid and shades fully when small; foliage that
   covers less than half (a sparse leaf or a thin blade) disappears when small, because every cell it fills is under the cutoff. Edges of larger plants are crisp, and canopy shadows are one
   connected mass instead of streaks.
-- **Scale filter.** The geometry query's `scale > 1` test on each axis cannot judge a plant by its prim scale (a tree's size comes from |scale| alone), so plants skip it in SQL and the
-  renderer tests, per axis, `max(prim scale, rendered extent) > 1 m` where the rendered extent is the species' template bounds at unit radius (in its own rotated frame) times
+- **Scale filter.** The geometry query's size test (its largest axis above 1 m, ADR 0044; earlier, every axis) cannot judge a plant by its prim scale (a tree's size comes from |scale| alone), so plants skip it in SQL and the
+  renderer tests, per axis, `max(prim scale, rendered extent) > 1 m` (unchanged by ADR 0044: a plant's own rule stays all three axes) where the rendered extent is the species' template bounds at unit radius (in its own rotated frame) times
   the radius. A 0.6 m prim of a large species stays; a tree that is small in both is omitted without reading its texture.
 - **Budgets.** A render's trees may use at most a quarter of the rasterizer's triangle budget (65,536 of 262,144; sculpts and meshes keep their own half, so parametric prims
   keep at least the other quarter) and a quarter of its pixel-test budget (a very large tree's cards could otherwise abort the tile). Triangles are counted as the rasterizer

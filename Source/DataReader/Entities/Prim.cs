@@ -51,8 +51,11 @@ namespace DataReader {
 
         /// <summary>
         /// The geometry query (Brief 05, ADR 0039). Linden plants (PCode 255, 111 and 95) are selected; the viewer ignores their texture entry
-        /// and draws them at a size that depends on the species and not on the prim scale, so the nonempty-texture and scale &gt; 1 tests, which
-        /// every other PCode still has to pass exactly as before, do not apply to them: the renderer tests a plant's rendered size instead.
+        /// and draws them at a size that depends on the species and not on the prim scale, so the nonempty-texture and size tests, which
+        /// every other PCode still has to pass, do not apply to them: the renderer tests a plant's rendered size instead.
+        /// Size rule for everything else (ADR 0044): a prim is kept when its largest axis exceeds 1 m, so a large flat plate or a tall thin pole
+        /// is drawn and only a prim no larger than 1 m on every axis is dropped; until ADR 0044 every axis had to exceed 1 m. A NULL scale
+        /// column makes GREATEST NULL, which excludes the row as the earlier comparison did.
         /// Moving prims, GroupPositionZ and the region bounds apply to plants as to everything else. A NULL PCode stays excluded, as it was by NOT IN.
         /// </summary>
         internal const string Query = @"SELECT pr.UUID, pr.SceneGroupID, pr.LinkNumber, pr.Name, pr.ObjectFlags, ps.State,
@@ -67,7 +70,7 @@ namespace DataReader {
             WHERE pr.GroupPositionZ < 766
             AND (pr.ObjectFlags & 1610612737) = 0 AND (COALESCE(root.ObjectFlags,0) & 1610612737) = 0
             AND ps.PCode IS NOT NULL
-            AND (ps.PCode IN (255,111,95) OR (LENGTH(ps.Texture) > 0 AND ps.ScaleX > 1.0 AND ps.ScaleY > 1.0 AND ps.ScaleZ > 1.0))
+            AND (ps.PCode IN (255,111,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0))
             AND pr.RegionUUID=@region_id
             ORDER BY pr.GroupPositionZ,pr.PositionZ,pr.UUID";
 

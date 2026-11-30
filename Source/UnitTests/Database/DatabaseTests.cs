@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.IO;
 using System.Linq;
@@ -242,15 +243,44 @@ namespace UnitTests.Database {
         }
 
         [Test]
+        public async Task PrimsAreKeptWhenTheirLargestAxisExceedsOneMetreSoPlatesAndPolesShow() {
+            // ADR 0044: the geometry query keeps GREATEST(ScaleX, ScaleY, ScaleZ) > 1.0, no longer requiring every axis above 1. Large flat
+            // plates and tall thin poles are drawn; only a prim no larger than 1 m on every axis, or one without a texture entry, is dropped.
+            var cases = new (string Name, string Axes, bool Kept)[] {
+                ("plate 10 x 10 x 0.1", "ScaleX=10,ScaleY=10,ScaleZ=0.1", true),
+                ("pole 0.1 x 0.1 x 5", "ScaleX=0.1,ScaleY=0.1,ScaleZ=5", true),
+                ("wall 0.1 x 8 x 3", "ScaleX=0.1,ScaleY=8,ScaleZ=3", true),
+                ("plank 1 x 1 x 1.01", "ScaleX=1,ScaleY=1,ScaleZ=1.01", true),
+                ("cube 2 x 2 x 2", "ScaleX=2,ScaleY=2,ScaleZ=2", true),
+                ("cube 1 x 1 x 1", "ScaleX=1,ScaleY=1,ScaleZ=1", false),
+                ("pebble 0.5 x 1 x 0.3", "ScaleX=0.5,ScaleY=1,ScaleZ=0.3", false),
+                ("zero thickness 0 x 0 x 0", "ScaleX=0,ScaleY=0,ScaleZ=0", false),
+            };
+            var ids = new Dictionary<Guid, (string Name, bool Kept)>();
+            foreach (var (name, axes, kept) in cases) {
+                Guid id = Guid.NewGuid(); ids[id] = (name, kept);
+                await AddPrim(id, id, 1, 2);
+                await Execute(_local, "UPDATE primshapes SET " + axes + " WHERE UUID=@id", ("id", id.ToString()));
+            }
+            Guid noTexture = Guid.NewGuid(); await AddPrim(noTexture, noTexture, 1, 10, texture: Array.Empty<byte>());
+            var read = (await new RDBMap(_config).GetRegionByUUID(_localId).GetPrimsAsync()).Select(p => p.Id).ToHashSet();
+            foreach (var (id, (name, kept)) in ids) Assert.That(read.Contains(id), Is.EqualTo(kept), name);
+            Assert.That(read, Does.Not.Contain(noTexture), "the nonempty-texture test is unchanged");
+            Assert.That(Prim.Query, Does.Contain("GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0").And.Not.Contain("ps.ScaleX > 1.0"));
+        }
+
+        [Test]
         public async Task PrimFiltersPreserveChildOfFilteredRootAndLegacyTextureOverrides() {
             Guid root=Guid.NewGuid(), child=Guid.NewGuid();
             await AddPrim(root,root,1,0.5); await AddPrim(child,root,2,4,child:true);
             foreach (var filter in new[] { (0x1,9,2d,30d),(0x20000000,9,2d,30d),(0x40000000,9,2d,30d),(0x60000001,9,2d,30d),(0,9,1d,30d),(0,9,2d,766d) }) {
                 Guid id=Guid.NewGuid(); await AddPrim(id,id,1,filter.Item3,filter.Item1,filter.Item2,filter.Item4);
             }
-            foreach (string axis in new[] { "ScaleX", "ScaleY", "ScaleZ" }) {
+            // ADR 0044: one axis at 1 m no longer drops a prim whose largest axis is bigger; the next test covers it. A prim that is 1 m or less on
+            // every axis is still dropped, whichever axis is the largest.
+            foreach (string axes in new[] { "ScaleX=1,ScaleY=1,ScaleZ=1", "ScaleX=1,ScaleY=0.2,ScaleZ=0.05", "ScaleX=0.05,ScaleY=0.05,ScaleZ=1" }) {
                 Guid small=Guid.NewGuid(); await AddPrim(small,small,1,2);
-                await Execute(_local,"UPDATE primshapes SET " + axis + "=1 WHERE UUID=@id",("id",small.ToString()));
+                await Execute(_local,"UPDATE primshapes SET " + axes + " WHERE UUID=@id",("id",small.ToString()));
             }
             Guid empty=Guid.NewGuid(); await AddPrim(empty,empty,1,2,texture:Array.Empty<byte>());
             var map=new RDBMap(_config); var prims=await map.GetRegionByUUID(_localId).GetPrimsAsync();

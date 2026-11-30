@@ -16,7 +16,7 @@
 - Supersedes: None; applies [0024](0024-top-down-visibility.md), [0026](0026-coarse-prim-meshes-and-depth.md),
   [0030](0030-meshes-materials-and-processed-geometry.md), [0034](0034-environment-light-and-haze.md) and
   [0035](0035-environment-shadows-from-a-height-field.md) to Linden plants
-- Superseded by: None
+- Superseded by: [0044](0044-keep-prims-with-any-large-axis.md), only the "scale > 1 on each axis" test that every non-plant PCode still passed in the geometry query (now: largest axis above 1 m); the plant rules, including the renderer's all-axes scale filter for plants, stand
 
 ## Context
 

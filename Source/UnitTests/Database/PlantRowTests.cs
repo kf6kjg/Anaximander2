@@ -42,7 +42,7 @@ public class PlantRowTests {
     public void TheGeometryQueryExemptsOnlyPlantsFromTheScaleAndTextureTestsAndKeepsEveryOtherFilter() {
         string query = Prim.Query;
         Assert.That(query, Does.Not.Contain("NOT IN (255,111,95)"));
-        Assert.That(query, Does.Contain("ps.PCode IN (255,111,95) OR (LENGTH(ps.Texture) > 0 AND ps.ScaleX > 1.0 AND ps.ScaleY > 1.0 AND ps.ScaleZ > 1.0)"));
+        Assert.That(query, Does.Contain("ps.PCode IN (255,111,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0)"));
         Assert.That(query, Does.Contain("ps.PCode IS NOT NULL"));
         Assert.That(query, Does.Contain("pr.GroupPositionZ < 766"));
         Assert.That(query, Does.Contain("(pr.ObjectFlags & " + Prim.MovingPrimFlags + ") = 0"));
