@@ -20,9 +20,13 @@ internal static class HalcyonDefaultEnvironment {
 
     private static SkySettings Sky(Quat sun, Quat moon, double moonBrightness, Vec3 sunlight, Vec3 ambient, Vec3 blueDensity,
             Vec3 blueHorizon, double hazeDensity, double hazeHorizon) =>
-        // Shared by all four frames: density_multiplier 0.0002, distance_multiplier 0.8, max_y 1500, gamma 1, cloud_shadow 0.2699.
+        // Shared by all four frames: density_multiplier 0.0002, distance_multiplier 0.8, max_y 1500, gamma 1, cloud_shadow 0.2699, glow (4, 0.002, -0.45), reflection_probe_ambiance 0.
         SkySettings.Create(sun, moon, sunlight, moonBrightness, ambient, blueDensity, blueHorizon, hazeDensity, hazeHorizon,
-            0.0002, 0.8, 1500, 1, 0.2699);
+            0.0002, 0.8, 1500, 1, 0.2699) with { ProbeAmbiance = 0, ProbePresent = true, Glow = HalcyonGlow };
+
+    /// <summary>Every sky of the default day stores <c>glow</c> (4, 0.002, -0.45) and <c>reflection_probe_ambiance</c> 0 (Halcyon
+    /// <c>DefaultEnvironments.cs</c> 328 and 342, <c>halcyon-day.llsd</c>).</summary>
+    internal static readonly Vec3 HalcyonGlow = new(4, 0.002, -0.45);
 
     internal static readonly SkySettings Sunrise = Sky(new(0, -0.045681, 0.173574, 0.983761), new(0, 0.25038, -0.951365, 0.179484), 0.2,
         new(1.45, 0.95, 0.6), new(0.55, 0.45, 0.45), new(0.3, 0.38, 0.62), new(0.7, 0.52, 0.45), 0.8, 0.3);

@@ -14,17 +14,19 @@ namespace Anaximander;
 //
 // The resolved [Environment] Enabled can change at a membership refresh (auto, ADR 0048). The void ocean (the ocean tile and the empty
 // space of zoom ancestors) follows it (ADR 0049): when the value differs from the one the current output was drawn with, this update also
-// redraws the ocean tile (environmentChanged) and every live zoom ancestor, inside the same serialized section as every other write.
+// redraws the ocean tile (environmentChanged) and every live zoom ancestor, inside the same serialized section as every other write. The
+// bookkeeping is VoidOceanFollower's. With environments enabled the zoom fill is the void ocean colour (voidOcean, the wave field's mean,
+// ADR 0050 amendment), the same colour as the ocean tile.
 internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer,
     Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null, Func<CancellationToken, Task> membershipRefreshed = null,
-    EnvironmentSwitch environment = null, Action<bool, CancellationToken> environmentChanged = null) {
+    EnvironmentSwitch environment = null, Func<bool, CancellationToken, Task> environmentChanged = null,
+    Func<CancellationToken, Task<SkiaSharp.SKColor>> voidOcean = null) {
     // Replaced wholesale and never mutated in place, so IsKnown may be read from any thread.
     private volatile Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
     private readonly HashSet<Vector2> _pending = new();
     // Both the HTTP worker and delayed environment renders (ADR 0037) enter UpdateAsync; one runs at a time.
     private readonly SemaphoreSlim _serial = new(1, 1);
-    // The environment value the published ocean tile and zoom ancestors were drawn with; null without a switch (the configured value).
-    private bool? _drawnEnvironment = environment?.Enabled;
+    private readonly VoidOceanFollower _ocean = new(environment?.Enabled, environmentChanged);
 
     /// <summary>True when the region was a member at the last committed update. Reads no database and takes no lock.</summary>
     public bool IsKnown(Guid id) => _committed.ContainsKey(id);
@@ -68,17 +70,49 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
             .Select(pair => pair.Key).ToArray();
         foreach (var member in affected) await render(member, ct).ConfigureAwait(false);
         bool? enabled = environment?.Enabled;
-        var (flipped, redrawn) = VoidOceanRedraw(_drawnEnvironment, enabled, current.Values.Select(value => value.Location));
+        // A flip redraws the void ocean: the ocean tile now, and every live ancestor bottom-up (each level is rebuilt before the next reads it).
+        var redrawn = await _ocean.PrepareAsync(enabled, current.Values.Select(value => value.Location), ct).ConfigureAwait(false);
         var coordinates = _pending.Concat(affected.Select(member => current[member].Location.Value)).Concat(redrawn).Distinct().ToArray();
-        // A flip redraws the void ocean: the ocean tile, and every live ancestor bottom-up (each level is rebuilt before the next reads it).
-        if (flipped && enabled is bool resolved) environmentChanged?.Invoke(resolved, ct);
-        using var zoom = new SuperTileGenerator(config, map, enabled);
+        SkiaSharp.SKColor? fill = enabled == true && voidOcean != null ? await voidOcean(ct).ConfigureAwait(false) : null;
+        using var zoom = new SuperTileGenerator(config, map, enabled, fill);
         zoom.RegenerateAncestors(coordinates, ct);
         ct.ThrowIfCancellationRequested();
         writer.RemoveDeadTiles(map, zoom.LiveNodeIds(), ct);
         cleanupProcessed?.Invoke(ct);
         _committed = current;
-        _drawnEnvironment = enabled;
+        _ocean.Commit(enabled);
         _pending.Clear();
     }
+}
+
+/// <summary>
+/// Which environment value the published void ocean (the ocean tile and the zoom fill) was drawn with, and what a change of it requires (ADR 0049,
+/// review 04 L1 and L2). An update calls <see cref="PrepareAsync"/> after its membership refresh and its renders and before any zoom output, then
+/// <see cref="Commit"/> after every write succeeded. On a change the drawn value becomes unknown <i>before</i> the ocean tile is redrawn, so an
+/// update that fails anywhere after that leaves the next update to redraw everything again, whichever value it then sees.
+/// </summary>
+internal sealed class VoidOceanFollower(bool? drawn, Func<bool, CancellationToken, Task> redrawOceanTile) {
+    private bool? _drawn = drawn;
+    private bool _unknown;
+
+    /// <summary>The value the published output was drawn with; null without a switch or while a redraw is unfinished (see <see cref="Unknown"/>).</summary>
+    internal bool? Drawn => _unknown ? null : _drawn;
+    /// <summary>A redraw began and has not been committed.</summary>
+    internal bool Unknown => _unknown;
+
+    /// <summary>
+    /// The coordinates whose zoom ancestors must be regenerated because of the environment value (every located member when it changed or an
+    /// earlier redraw did not finish; none otherwise), after redrawing the ocean tile with <paramref name="now"/>.
+    /// </summary>
+    internal async Task<Vector2[]> PrepareAsync(bool? now, IEnumerable<Vector2?> locations, CancellationToken ct) {
+        var (flipped, redraw) = MapUpdateCoordinator.VoidOceanRedraw(_unknown ? null : _drawn, now, locations);
+        if (_unknown && now != null) (flipped, redraw) = (true, locations.Where(l => l.HasValue).Select(l => l.Value).Distinct().ToArray());
+        if (!flipped) return Array.Empty<Vector2>();
+        _unknown = true;
+        if (now is bool value && redrawOceanTile != null) await redrawOceanTile(value, ct).ConfigureAwait(false);
+        return redraw;
+    }
+
+    /// <summary>Every write of the update succeeded: the output now shows <paramref name="now"/>.</summary>
+    internal void Commit(bool? now) { _drawn = now; _unknown = false; }
 }

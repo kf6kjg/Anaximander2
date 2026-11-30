@@ -28,7 +28,7 @@ public class EnvironmentResolverTests {
     }
 
     [Test]
-    public void ExplicitDefaultContentIsCalibratedAsDefault() {
+    public void ExplicitDefaultContentIsRecognisedAsTheDefault() {
         var frame = Resolve(DefaultCycleText());
         Assert.That(frame.IsDefault, Is.True);
         Assert.That(frame.SourceHash, Is.Not.EqualTo(EnvironmentFrame.Default.SourceHash));
@@ -210,7 +210,7 @@ public class EnvironmentResolverTests {
         byte[] Changed(Action<byte[]> change) { var copy = (byte[])good.Clone(); change(copy); return copy; }
         void Double(byte[] bytes, int index, double value) => BitConverter.TryWriteBytes(bytes.AsSpan(13 + index * 8), value);
         var corrupt = new[] {
-            good[..^1], good.Concat(new byte[1]).ToArray(), Changed(b => b[0] = (byte)'X'), Changed(b => b[4] = 99), Changed(b => b[8] |= 0x10),
+            good[..^1], good.Concat(new byte[1]).ToArray(), Changed(b => b[0] = (byte)'X'), Changed(b => b[4] = 99), Changed(b => b[8] |= 0x20),
             Changed(b => b[8] ^= 2), Changed(b => b[9] = 2), Changed(b => Double(b, 0, double.NaN)), Changed(b => Double(b, 0, 1.5)),
             Changed(b => Double(b, 1, 2)), Changed(b => Double(b, 33, 0)), Changed(b => Double(b, 30, 1.5)),
         };
@@ -237,6 +237,17 @@ public class EnvironmentResolverTests {
         double D = Math.Pow(0.98, l * density);
         byte C(byte s, double f) => (byte)Math.Round(Math.Clamp(ToSrgb(ToLinear(s / 255d) * D + ToLinear(f) * L), 0, 1) * 255, MidpointRounding.AwayFromZero);
         return new SKColor(C(surface.Red, fog.X), C(surface.Green, fog.Y), C(surface.Blue, fog.Z), surface.Alpha);
+    }
+
+    /// <summary>The same for a lit surface handed over in linear light, unclamped (ADR 0049 amendment, L4).</summary>
+    internal static SKColor ExpectedShadeLinear(Vec3 surface, double depth, Vec3 fog, double density, double lightEast, byte alpha = 255) {
+        static double ToLinear(double c) => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        static double ToSrgb(double c) => c <= 0.0031308 ? 12.92 * c : 1.055 * Math.Pow(c, 1 / 2.4) - 0.055;
+        double l = Math.Max(depth, 0.1), ks = 1 / Math.Max(lightEast, 0.3);
+        double L = Math.Pow(Math.Min(density / (density + ks) * (1 - Math.Pow(0.98, (density + ks) * l)), 1), 1 / 1.7);
+        double D = Math.Pow(0.98, l * density);
+        byte C(double s, double f) => (byte)Math.Round(ToSrgb(Math.Clamp(s * D + ToLinear(f) * L, 0, 1)) * 255, MidpointRounding.AwayFromZero);
+        return new SKColor(C(surface.X, fog.X), C(surface.Y, fog.Y), C(surface.Z, fog.Z), alpha);
     }
 
     [Test]

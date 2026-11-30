@@ -27,6 +27,16 @@ namespace Anaximander.Eep;
 /// and <c>spotLightF.glsl</c> add linear light, unscaled outside classic mode).</item>
 /// </list>
 /// What happens to the result on its way to the screen (no exposure, no tonemap, the sky's legacy gamma) is <see cref="DisplayTransform"/>.
+/// <para>
+/// <b>Other skies</b> (ADR 0049 amendment, <see cref="LightingPath"/>). A sky <b>without</b> <c>reflection_probe_ambiance</c> takes the viewer's
+/// classic mode (<c>llsettingsvo.cpp</c> 810): the ambient stays coloured and in its sRGB-like scale (no <c>srgb_to_linear</c>, no luminance,
+/// <c>atmosphericsFuncs.glsl</c> 154-159), the sunlit colour is neither linearized nor anything but scaled by 1.35 (<c>softenLightF.glsl</c>
+/// 159-160), the legacy branch is <c>srgb_to_linear(amblit * 0.9 + linear_to_srgb(min(pow(da, 1.2), scol)) * sunlit * 0.7)</c> (226-233),
+/// times the albedo and the classic <c>final_scale</c> 1.1 (279-283); local lights are scaled by 0.9 (<c>pointLightF.glsl</c> 153-156,
+/// <c>multiPointLightF.glsl</c> 173-176, <c>spotLightF.glsl</c> 271-275). A sky with the key above 0 takes the HDR path: its surfaces
+/// are lit as here (the reflection-probe ambient that the viewer mixes in by the ambiance, <c>reflectionProbeF.glsl</c> 569-571, needs a
+/// probe capture of the scene and is not modelled), and its haze, sky and display differ (<see cref="Haze"/>, <see cref="DisplayTransform"/>).
+/// </para>
 /// </summary>
 internal sealed class SkyLight {
     /// <summary>The viewer's floor of <c>L.z</c> in <c>1 / L.z</c> (<c>atmosphericsFuncs.glsl</c> 75).</summary>
@@ -49,10 +59,23 @@ internal sealed class SkyLight {
     /// <summary>Unit vector towards the lighting body.</summary>
     internal Vec3 Direction { get; }
     internal EnvironmentFrame Frame { get; }
+    /// <summary>The viewer path of the frame's sky.</summary>
+    internal LightingPath Path { get; }
+    /// <summary>The viewer's <c>sky_hdr_scale</c>: <c>sqrt(gamma) * 2</c> on the HDR path (<c>llsettingsvo.cpp</c> 831-834), else 1 (856).</summary>
+    internal double HdrScale { get; }
+    /// <summary>The scale of local (prim) lights: 0.9 in classic mode, else 1.</summary>
+    internal double LightScale => Path == LightingPath.Classic ? 0.9 : 1;
+    /// <summary>The water shader's <c>sunlit</c> (<c>waterF.glsl</c> 217, 256): <see cref="Direct"/>, but in classic mode not linearized
+    /// (<c>atmosphericsFuncs.glsl</c> 154-163).</summary>
+    internal Vec3 WaterSunlit => Path == LightingPath.Classic ? BodyColor * SunlightSetting : Direct;
+    /// <summary>Classic mode's sunlit multiplier and combine weights (<c>softenLightF.glsl</c> 159-160, 226-233) and its final scale (279-283).</summary>
+    internal const double ClassicSunlit = 1.35, ClassicAmbientWeight = 0.9, ClassicSunWeight = 0.7, ClassicSunExponent = 1.2, ClassicFinalScale = 1.1;
     private readonly Vec3 _ambientBase;
 
     internal SkyLight(EnvironmentFrame frame) {
         Frame = frame;
+        Path = frame.Path;
+        HdrScale = Path == LightingPath.Hdr ? Math.Sqrt(Math.Max(frame.Gamma, 0)) * 2 : 1;
         Direction = frame.LightDirection;
         var ambient = frame.Ambient;
         Ambient = ambient + (new Vec3(1, 1, 1) - ambient) * (frame.CloudShadow * 0.5);
@@ -97,8 +120,23 @@ internal sealed class SkyLight {
         double lit = 1 - Math.Clamp(double.IsNaN(shadow) ? 0 : shadow, 0, 1);
         double facing = Math.Clamp(normal.Dot(Direction), 0, 1);
         if (double.IsNaN(facing)) facing = 0;
+        if (Path == LightingPath.Classic) return ClassicIrradiance(normal, facing, lit);
         double ambient = AmbientIrradiance(normal);
         return new Vec3(ambient, ambient, ambient) + Direct * Math.Min(facing, lit);
+    }
+
+    /// <summary>
+    /// Classic mode's per-channel factor of the linear albedo: <c>1.1 * srgb_to_linear(amblit * 0.9 + linear_to_srgb(min(da^1.2, lit)) * sunlit
+    /// * 1.35 * 0.7)</c>, with <c>amblit</c> the coloured <c>pow(tmpAmbient, 0.9) * 0.57 * ambientLighting</c> and <c>sunlit</c> the attenuated
+    /// light colour, neither linearized.
+    /// </summary>
+    private Vec3 ClassicIrradiance(Vec3 normal, double facing, double lit) {
+        double ambientFacing = AmbientFacing(normal);
+        double sun = WaterFog.LinearToSrgb(Math.Clamp(Math.Min(Math.Pow(facing, ClassicSunExponent), lit), 0, 1));
+        double Channel(double ambientBase, double body) =>
+            ClassicFinalScale * WaterFog.SrgbToLinear(ambientBase * ambientFacing * AmbientSetting * ClassicAmbientWeight
+                + sun * body * SunlightSetting * ClassicSunlit * ClassicSunWeight);
+        return new Vec3(Channel(_ambientBase.X, BodyColor.X), Channel(_ambientBase.Y, BodyColor.Y), Channel(_ambientBase.Z, BodyColor.Z));
     }
 
     /// <summary>The light body is above the horizon and has colour, so a structure or a hill can shade a surface from it.</summary>
@@ -152,11 +190,22 @@ internal sealed class LightGrade {
 
     /// <summary>The per-channel linear irradiance at a surface point (see the class remarks); not clamped.</summary>
     internal Vec3 Irradiance(in SurfacePoint point) =>
-        _sky.Irradiance(point.Normal, point.Shadow) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal);
+        _sky.Irradiance(point.Normal, point.Shadow) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal) * _sky.LightScale;
 
     /// <summary>E4 can change a pixel for this grade: a light body above the horizon shines. Every frame casts when it does, the default's
     /// included (ADR 0043, which replaces the neutral-frame skip of ADR 0035).</summary>
     internal bool CastsShadows => _sky.CanCastShadows;
+
+    /// <summary>
+    /// The lit surface in linear light, not clamped (ADR 0049 amendment, L4): what the viewer hands to its water fog. An emissive surface is
+    /// its own colour in linear light.
+    /// </summary>
+    internal Vec3 ShadeLinear(SKColor surface, in SurfacePoint point) {
+        var albedo = new Vec3(ToLinear[surface.Red], ToLinear[surface.Green], ToLinear[surface.Blue]);
+        if (point.Emissive) return albedo;
+        var lit = albedo * Irradiance(point);
+        return new Vec3(double.IsNaN(lit.X) ? 0 : lit.X, double.IsNaN(lit.Y) ? 0 : lit.Y, double.IsNaN(lit.Z) ? 0 : lit.Z);
+    }
 
     internal SKColor Shade(SKColor surface, in SurfacePoint point) {
         if (point.Emissive) return surface;

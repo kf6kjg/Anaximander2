@@ -29,6 +29,17 @@ internal sealed class WaterNormalMap {
 
     private static float Channel(byte value) => value / 255f * 2 - 1;
 
+    private string _fingerprint;
+    /// <summary>A digest of the map's size and texels ("grey" for the viewer's default image): what the void ocean's cache is keyed on.</summary>
+    internal string Fingerprint => _fingerprint ??= IsGrey ? "grey" : Digest();
+    private string Digest() {
+        var bytes = new byte[8 + _x.Length * 12];
+        BitConverter.TryWriteBytes(bytes.AsSpan(0), _width); BitConverter.TryWriteBytes(bytes.AsSpan(4), _height);
+        Buffer.BlockCopy(_x, 0, bytes, 8, _x.Length * 4); Buffer.BlockCopy(_y, 0, bytes, 8 + _x.Length * 4, _y.Length * 4);
+        Buffer.BlockCopy(_z, 0, bytes, 8 + _x.Length * 8, _z.Length * 4);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+    }
+
     /// <summary>The finest kept level of a cached texture (its alpha is not read: the shader reads <c>.xyz</c>).</summary>
     internal static WaterNormalMap From(Texture texture) {
         ArgumentNullException.ThrowIfNull(texture);
@@ -141,7 +152,7 @@ internal sealed class WaterSurface {
         _refraction = RefractionMetres(waves.ScaleAbove);
         var sky = new SkyLight(frame);
         _light = frame.LightDirection;
-        _sunlit = sky.Direct;
+        _sunlit = sky.WaterSunlit; // classic mode does not linearize it (waterF.glsl 217, 256; ADR 0049 amendment)
         var half = _light + Up;
         _half = half.Length > 1e-12 ? half.Normalized() : Up; // no body up: the light points straight down (and there is no light)
         _vDotH = Math.Clamp(_half.Z, 0, 1);
@@ -275,16 +286,18 @@ internal sealed class WaterSurface {
 /// The viewer's legacy sky colour in a direction (Firestorm 26.5.0 <c>class1/deferred/skyF.glsl</c> 107-208, read, not copied), as the water's
 /// reflection probe captures it: the colour doubled and clamped to 0..5, then <c>srgb_to_linear</c> times <c>sky_hdr_scale</c> 1
 /// (<c>softenLightF.glsl</c> 195-204; probe ambiance 0, ADR 0049). The dome's 50 m offset is left out; rainbow and halo are 0 (the frame carries
-/// no moisture or ice); the glow is the viewer's default, as in E3. Reflected directions of upward normals come from a 65 x 65 table, bilinear.
+/// no moisture or ice); the glow is the frame's own, as in E3; on the HDR path the radiance is multiplied by <c>sky_hdr_scale</c> (<c>softenLightF.glsl</c> 195-204). Reflected directions of upward normals come from a 65 x 65 table, bilinear.
 /// </summary>
 internal sealed class SkyRadiance {
     private const int Grid = 65;
     private readonly EnvironmentFrame _frame;
     private readonly Vec3 _lightNorm;
     private readonly Vec3[] _table = new Vec3[Grid * Grid];
+    private readonly double _hdrScale;
 
     internal SkyRadiance(EnvironmentFrame frame) {
         _frame = frame;
+        _hdrScale = new SkyLight(frame).HdrScale;
         var l = frame.LightDirection;
         _lightNorm = new Vec3(l.X, l.Y, Math.Max(l.Z, -0.1)); // LLEnvironment::getClampedLightNorm (llenvironment.cpp 1724-1732)
         for (int j = 0; j < Grid; ++j)
@@ -316,7 +329,7 @@ internal sealed class SkyRadiance {
     }
 
     /// <summary>The linear radiance of the sky in a unit direction (region axes, z up).</summary>
-    internal Vec3 Linear(Vec3 direction) => Color(direction).Map(c => WaterFog.SrgbToLinear(c));
+    internal Vec3 Linear(Vec3 direction) => Color(direction).Map(c => WaterFog.SrgbToLinear(c) * _hdrScale);
 
     /// <summary>skyF's colour (after the doubling and clamp) in a unit direction.</summary>
     internal Vec3 Color(Vec3 d) {
@@ -335,7 +348,7 @@ internal sealed class SkyRadiance {
         double densityDistance = length * f.DensityMultiplier;
         var haze = combined.Map(c => Math.Exp(-c * densityDistance));
         double glowFactor = f.SunUp ? 1 : f.MoonUp ? f.MoonBrightness * 0.25 : 0;
-        double glow = Math.Pow(Math.Max(1 - dotLight, 0.001) * Haze.GlowSize, Haze.GlowFocus);
+        double glow = Math.Pow(Math.Max(1 - dotLight, 0.001) * f.Glow.X, f.Glow.Z);
         glow = glowFactor < 1 ? 0 : glowFactor * (glow + 0.25);
         var ambient = f.Ambient;
         Vec3 Mix(Vec3 sun, Vec3 amb) => f.BlueHorizon * blueWeight * (sun + amb) + hazeWeight * f.HazeHorizon * (sun * glow + amb);

@@ -65,7 +65,7 @@ namespace UnitTests.Rendering {
 				Assert.That(terrain.Bitmap.GetPixel(30, 30), Is.EqualTo(Texture.TERRAIN_TEXTURE_4_COLOR.ToSkia()));
 				Assert.That(terrain.Bitmap.GetPixel(30, 220), Is.EqualTo(new SKColor(128, 0, 127)));
 				using var generator = new TileGenerator(config, cache);
-				using var ocean = generator.GenerateOceanTile();
+				using var ocean = await generator.GenerateOceanTileAsync();
 				Assert.That(ocean.Bitmap.GetPixel(30, 220), Is.EqualTo(new SKColor(128, 0, 127)));
 				using var flat = generator.GenerateConstantColorTile(Color.FromArgb(11, 22, 33));
 				Assert.That(flat.Bitmap.GetPixel(255, 255), Is.EqualTo(new SKColor(11, 22, 33)));

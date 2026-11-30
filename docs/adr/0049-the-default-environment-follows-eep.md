@@ -5,7 +5,7 @@
 - Recorded: 2026-11-30
 - Kind: Change
 - Historical evidence: Not applicable
-- Implementation: Brief 04 stage E6 (owner direction 2026-11-30): `SkyLight`, `LightGrade`, `DisplayTransform`, `Haze`, `WaterFog.Deep`, `EnvironmentLook.VoidOcean`, `PixelEnvironment`, `OBBRenderer`, `SurfaceRasterizer`, `TileGenerator`, `SuperTileGenerator.OceanFill`, `MapUpdateCoordinator.VoidOceanRedraw` and its wiring in `Program`; container-free unit and render tests with goldens re-recorded after image review; a before/after render of the development grid at 512 px (Evidence); not compared with a running viewer, not run on an operator grid
+- Implementation: amended 2026-11-30 after review 04 ([below](#amendment-2026-11-30-review-04-every-sky-path-and-the-flip-bookkeeping)); Brief 04 stage E6 (owner direction 2026-11-30): `SkyLight`, `LightGrade`, `DisplayTransform`, `Haze`, `WaterFog.Deep`, `EnvironmentLook.VoidOcean`, `PixelEnvironment`, `OBBRenderer`, `SurfaceRasterizer`, `TileGenerator`, `SuperTileGenerator.OceanFill`, `MapUpdateCoordinator.VoidOceanRedraw` and its wiring in `Program`; container-free unit and render tests with goldens re-recorded after image review; a before/after render of the development grid at 512 px (Evidence); not compared with a running viewer, not run on an operator grid
 - Supersedes: [0033](0033-region-environment-frame-and-water.md), only that a frame replaces the MapTileInfo palette "inside that region" while the default frame and the void ocean tile keep the configured colours, and that the configured `WaterOverlay` is composited over fogged water while environments are enabled; [0034](0034-environment-light-and-haze.md), only its normalization (the gain relative to flat ground under the default frame and the gamma ratio relative to the default's), its E3 calibration relative to the default (`a = atten.r / atten.r(default)`, `b = haze colour - haze colour(default) * a`) and the haze skip that came with it, its moon light scaled by `moon_brightness`, its unscaled sunlight colour and plain ambient (the viewer's `pow(ambient, 0.9) * 0.57`, luminance and sunlight scaling are now modelled), its "sky gamma as a soft clip inside the light grade", and the `WaterOverlay` composite in the water step while enabled; [0035](0035-environment-shadows-from-a-height-field.md), only the shadowed direct term `max(n . L, 0) * (1 - shadow)` (now the viewer's `min(n . L, 1 - shadow)`) and "The gain normalization ... is unchanged"; [0036](0036-parcel-environments-as-a-per-pixel-frame-field.md), only what [0043](0043-light-and-shadow-every-region.md) left of the default-frame pixel's own pipeline, its palette water; [0043](0043-light-and-shadow-every-region.md), only its "What is kept" bullets on the gain normalization, the default frame's palette water, the default-haze skip and the void ocean tile's configured colours, and the Consequences' "only flat unshadowed ground in the default sky is" the old picture. Everything else in those records stands; [0048](0048-environment-auto-detects-eep.md) says nothing this record contradicts and is not superseded
 - Superseded by: [0050](0050-water-surface-wavelets.md), only that the void ocean "has no position, so it is one colour" without waves and its value `(11, 36, 58)`: it stays one colour, now bottomless water under a flat water surface with the viewer's surface terms. Water everywhere else gains E7's surface; everything else here stands
 
@@ -152,3 +152,74 @@ included, are not redrawn when the resolved value changes (0048); the ocean tile
 - Not verified: no viewer was run, so nothing was compared with a viewer picture; the reading of which viewer path applies rests on source alone. Not run
   against a live Halcyon or an operator grid.
 - Supersedes only the parts named in the header; their reasoning is unchanged and stays where it was written.
+
+## Amendment 2026-11-30: review 04, every sky path and the flip bookkeeping
+
+Review 04 ([findings](../execution/brief-04-review-04-findings.md)) and the owner's dispositions ("EEP wins, no exceptions"). The decision above
+stands except where this section says otherwise; its reasoning stays as written.
+
+**Every sky path (M1).** The frame (schema 3) carries the sky's `reflection_probe_ambiance` (its value, 0..10, and whether the key is present)
+and its `glow`, read from frames and from script overrides (a script's `SKY_REFLECTION_PROBE_AMBIANCE` writes the key); blending lerps the value
+and takes the later keyframe's presence, as `LLSettingsSky::blend` does (`llsettingssky.cpp` 611-617). The viewer's path follows from it:
+
+- **Key absent: classic mode** (`canAutoAdjust`, `llsettingssky.cpp` 1177-1185; `classic_mode`, `llsettingsvo.cpp` 810, with the default
+  `RenderSkyAutoAdjustLegacy` 0). The viewer erases the key when it saves a sky it can auto-adjust (1267-1269), so every sky converted from
+  Windlight and re-saved has none. Followed deterministically: the ambient stays coloured and unlinearized (`atmosphericsFuncs.glsl` 154-159),
+  `sunlit *= 1.35` (`softenLightF.glsl` 159-160), the surface is `albedo * 1.1 * srgb_to_linear(amblit * 0.9 + linear_to_srgb(min(da^1.2, lit))
+  * sunlit * 0.7)` (226-233, 279-283), local lights are scaled by 0.9 (`pointLightF.glsl` 153-156, `multiPointLightF.glsl` 173-176,
+  `spotLightF.glsl` 271-275), the water's glitter takes the unlinearized `sunlit` (`waterF.glsl` 217, 256), and the display is the legacy one
+  (the probe ambiance reads 0, so `NO_POST` and `LEGACY_GAMMA`). Tested against an oracle written from the shaders.
+- **Key 0: the legacy path** of the decision above (Halcyon's default skies).
+- **Key above 0: the HDR path.** Followed where it is deterministic: the haze's colour and the sky radiance the water reflects are multiplied by
+  `sky_hdr_scale = sqrt(gamma) * 2` (`llsettingsvo.cpp` 831-834; `hazeF.glsl` 89-91), and the display is `toneMap` (`tonemapUtilF.glsl`
+  121-150) with the ACES fit (`RenderTonemapType` 1, 37-90) mixed with the exposed colour by `RenderTonemapMix` 0.7 (`settings.xml` 14106;
+  `llsettingsvo.cpp` 812-815), then `linear_to_srgb` without the legacy gamma. **Exposure 1**: `RenderExposure` 1.0 times the exposure map,
+  which starts at 1 (cleared to 1, `pipeline.cpp` 1699-1704); the viewer's auto-exposure measures its own screen and settles between
+  `1 / hdr_scale` and `hdr_scale` (`pipeline.cpp` 7858-7869; 0.5 to 2 at gamma 1), which a map cannot measure. **Residual, not modelled:** that
+  settled exposure (up to a factor 2 either way in linear light) and the reflection-probe ambient that the viewer mixes in by the ambiance
+  (`reflectionProbeF.glsl` 569-571), which needs a probe capture of the scene; surfaces are lit with the legacy amblit.
+
+A region whose sky (or a parcel's) takes the classic or HDR path is named in one info line per renderer, region and path, so a tile that differs
+from the default skies' path is never silent. E3's glow term now uses the sky's own `glow` (Halcyon's default day stores (4, 0.002, -0.45); the
+viewer's default (5, 0.001, -0.4799) is the fallback for a hand-written frame without it), which also moves the default frame's haze by at most a
+level (N2). The probe claim above holds for automatic probes and probe prims of ambiance 0: a reflection-probe prim with its own ambiance raises
+the ambient locally (`llreflectionmapmanager.cpp` 1220), and the viewer's SSAO (`softenLightF.glsl` 109-117) is not modelled either (N4).
+
+**The flip bookkeeping (L1, L2).** `VoidOceanFollower` holds the value the published void ocean was drawn with. On a change it becomes unknown
+**before** the ocean tile is redrawn, and is committed only after every write of the update succeeded, so an update that fails anywhere after a
+redraw began leaves the next update to redraw the ocean tile and every live ancestor again, whatever value it then sees (a flip that failed and
+flipped back no longer leaves the abandoned style). Its order (the membership refresh, the renders, the ocean tile, the zoom, the cleanup, the
+commit), the retry after a failure and the commit are tested through it.
+
+**The seam claim (L3).** "A default coast shows no seam in the water model" above is too strong. Bottomless default water matches the void ocean
+(now the wave field's mean, [0050](0050-water-surface-wavelets.md) amendment); a sea bed that still shows through the water, which with the
+default fog density of 2 lets 45 % of the bed through at 20 m, meets the void ocean at a visible step, as in the viewer, whose void water has
+nothing beneath it. The zoom test no longer paints the region tiles with the void colour it then finds.
+
+**Linear light between the light and the water fog (L4).** A submerged surface's lit colour reaches E1 in linear light, unclamped, and the fogged
+colour is clamped once when it is stored, as the viewer does; the review's case (a hot sky lighting a white bed to 1.19, under 5 m of water) now
+matches the viewer chain within a level (it was 18 levels short). The stored stages remain 8-bit, so a dry surface lit above white is clamped
+before the haze: in that hot sky white ground is at most 12 levels (summed over the channels) from the viewer chain, measured in the test; a
+sky gamma far from 1 still amplifies the 8-bit step (N3). Carrying linear values through the whole tile would need a float buffer per pixel and
+was not done.
+
+**Cost (L5).** Measured once at 4096 px in Release (`EnvironmentCostTests`, explicit) on a shared machine whose load
+average was 25 to 48 during the run, so only the large figures mean anything: a land scene (60 towers) rendered in 32.8 s disabled and 67.8 s
+enabled, a scene of about 85 % water in 37.7 s and 77.1 s; the shadow field and sweep took 0.43 to 0.48 s, and the water surface pass was within
+the noise (5.8 s on land, not resolved on the water scene). On their own, over 4096 x 4096 pixels: the haze and display pass 0.1 s, now that it
+maps the tile's pixels through its tables in place (the review measured 22.7 s through per-pixel accessors in a Debug build), and the light grade
+2.6 s with varying normals (three powers for the grey ambient and three for the encoding per pixel; a table over `|n . L|` would remove the first
+three at the cost of exactness and was not done). The rest of the enabled cost is the terrain grade's per-pixel normal (four height samples) and
+the rasterizer's second pass for the caster field, as ADR 0043 measured. The void ocean's mean takes 0.24 s at 256 px per region and 0.77 s at
+32 px, once per process, water and map.
+
+Evidence: [LightingPathTests](../../Source/UnitTests/Environment/LightingPathTests.cs) (the path from the key; parsing, blending and overrides;
+the codec; classic mode against its oracle, brighter than the legacy path, prim lights x 0.9; the HDR haze and its display against an ACES oracle;
+one note per region and path; the hot white bed), [VoidOceanZoomTests](../../Source/UnitTests/Rendering/VoidOceanZoomTests.cs) (the follower),
+[EnvironmentCostTests](../../Source/UnitTests/Rendering/EnvironmentCostTests.cs) (explicit). Goldens re-recorded after the before (E7 commit, exported with `git archive`) and after review images were compared: the haze's glow term
+and the linear carry move most enabled pixels by at most one level (`EnvironmentLightTests` review and shadowless hashes, `EnvironmentShadowTests`
+review hashes, the four water-only cases, `EnvironmentWaterTests.GoldenDefault`, `WaterSurfaceRenderTests.GoldenDefault` and its E1 picture,
+nine `PlantReviewTests` hashes); the brief04 fixtures `murky-water.llsd`, `clear-water.llsd` and `night-only.llsd` store no
+`reflection_probe_ambiance`, so their skies are now classic (up to 17 levels: brighter, coloured ambient, stronger glints in
+`WaterSurfaceRenderTests.GoldenCustom`); the projector goldens and the disabled hashes are unchanged.
+

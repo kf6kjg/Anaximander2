@@ -37,7 +37,7 @@ namespace Anaximander {
 
 		private readonly int _pixelSize;
 
-		private readonly IRegionRenderer _regionRenderer;
+		private readonly OBBRenderer _regionRenderer;
 
 		private readonly FlatTileRenderer _flatRenderer;
 
@@ -73,23 +73,30 @@ namespace Anaximander {
 		}
 
 		/// <summary>
-		/// The void ocean tile, outside every region. With environments enabled it is bottomless water under the grid's default environment,
-		/// Halcyon's built-in default day (<see cref="Eep.EnvironmentFrame.Default"/>), drawn by the same functions as a region's water: its water
-		/// fog, then its haze and the viewer's display step (ADR 0049). The OceanColor keys and OceanOverlay apply only with environments
-		/// disabled, where the tile is exactly the configured colour and overlay.
+		/// The void ocean tile, outside every region (also the placeholder of an offline region with no earlier tile). With environments enabled it
+		/// is bottomless water under the grid's default environment, Halcyon's built-in default day (<see cref="Eep.EnvironmentFrame.Default"/>): the
+		/// mean of its wave field with its own normal map (<see cref="VoidOceanColorAsync"/>, ADR 0049, 0050 amendment), one colour. The OceanColor
+		/// keys and OceanOverlay apply only with environments disabled, where the tile is exactly the configured colour and overlay.
 		/// </summary>
-		public DirectBitmap GenerateOceanTile() => GenerateOceanTile(_environment.Enabled);
+		public Task<DirectBitmap> GenerateOceanTileAsync(CancellationToken cancellationToken = default) => GenerateOceanTileAsync(_environment.Enabled, cancellationToken);
 
-		/// <summary>The void ocean tile for a given resolved value of [Environment] Enabled (as <see cref="GenerateOceanTile()"/>).</summary>
-		public DirectBitmap GenerateOceanTile(bool environmentEnabled) {
+		/// <summary>The void ocean tile for a given resolved value of [Environment] Enabled (as <see cref="GenerateOceanTileAsync(CancellationToken)"/>).</summary>
+		public async Task<DirectBitmap> GenerateOceanTileAsync(bool environmentEnabled, CancellationToken cancellationToken = default) {
+			SKColor? ocean = environmentEnabled ? await VoidOceanColorAsync(cancellationToken).ConfigureAwait(false) : null;
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
 			try {
-				if (environmentEnabled) bitmap.Bitmap.Erase(Eep.EnvironmentLook.VoidOcean(Eep.EnvironmentFrame.Default));
+				if (ocean is SKColor color) bitmap.Bitmap.Erase(color);
 				else _flatRenderer.RenderToBitmap(bitmap, _oceanOverlay);
 				return bitmap;
 			}
 			catch { bitmap.Dispose(); throw; }
 		}
+
+		/// <summary>The void ocean colour of the grid's default environment at the configured pixel scale: the mean displayed pixel of its
+		/// bottomless water with its wavelets, its normal map read through the texture cache (a missing one is the viewer's grey), cached per
+		/// water, map and scale (ADR 0050 amendment).</summary>
+		public Task<SKColor> VoidOceanColorAsync(CancellationToken cancellationToken = default) =>
+			_regionRenderer.VoidOceanColorAsync(Eep.EnvironmentFrame.Default, _pixelSize, cancellationToken);
 
 		/// <summary>
 		/// The MapTileInfo water keys set to something other than their defaults (OceanColor*, BeachColor*, OceanOverlay, WaterOverlay). They

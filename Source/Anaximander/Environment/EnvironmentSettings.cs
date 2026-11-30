@@ -24,6 +24,22 @@ internal sealed record SkySettings(
     internal static readonly Vec3 DefaultBlueHorizon = new(0.4954, 0.4954, 0.6399);
     internal const double DefaultHazeDensity = 0.7, DefaultHazeHorizon = 0.19, DefaultDensityMultiplier = 0.0001,
         DefaultDistanceMultiplier = 0.8, DefaultMoonBrightness = 0.5;
+    /// <summary>The viewer's default <c>glow</c> (<c>LLSettingsSky::defaults</c>, <c>llsettingssky.cpp</c> 914): size, unused, focus.</summary>
+    internal static readonly Vec3 DefaultGlow = new(5, 0.001, -0.4799);
+
+    /// <summary>
+    /// <c>reflection_probe_ambiance</c> (0..10, <c>llsettingssky.cpp</c> 815-816), or 0 when the key is absent. Whether it is present
+    /// (<see cref="ProbePresent"/>) decides the viewer's path (ADR 0049 amendment): absent is its classic mode, 0 the legacy path, above 0 HDR.
+    /// </summary>
+    internal double ProbeAmbiance { get; init; }
+    /// <summary>The sky stores <c>reflection_probe_ambiance</c> (<c>llsettingssky.cpp</c> 1177-1185: a sky without it can be auto-adjusted).</summary>
+    internal bool ProbePresent { get; init; } = true;
+    /// <summary>The sky's <c>glow</c>: size (x, 0.2..40) and focus (z, -10..10) as the validator clamps them (<c>llsettingssky.cpp</c> 769-772).</summary>
+    internal Vec3 Glow { get; init; } = DefaultGlow;
+
+    /// <summary>The keys outside the positional set (probe ambiance, glow) of <paramref name="from"/> on this value.</summary>
+    internal SkySettings WithExtras(SkySettings from) => this with { ProbeAmbiance = from.ProbeAmbiance, ProbePresent = from.ProbePresent, Glow = from.Glow };
+    internal static Vec3 ClampGlow(Vec3 glow) => new(Math.Clamp(glow.X, 0.2, 40), glow.Y, Math.Clamp(glow.Z, -10, 10));
 
     /// <summary>Builds a validated value from raw numbers, applying the same clamps and normalisation as parsing.</summary>
     internal static SkySettings Create(Quat sunRotation, Quat moonRotation, Vec3 sunlightColor, double moonBrightness,
@@ -40,7 +56,11 @@ internal sealed record SkySettings(
         Vec3.Lerp(a.Ambient, b.Ambient, t), Vec3.Lerp(a.BlueDensity, b.BlueDensity, t), Vec3.Lerp(a.BlueHorizon, b.BlueHorizon, t),
         Lerp(a.HazeDensity, b.HazeDensity, t), Lerp(a.HazeHorizon, b.HazeHorizon, t),
         Lerp(a.DensityMultiplier, b.DensityMultiplier, t), Lerp(a.DistanceMultiplier, b.DistanceMultiplier, t),
-        Lerp(a.MaxY, b.MaxY, t), Lerp(a.Gamma, b.Gamma, t), Lerp(a.CloudShadow, b.CloudShadow, t));
+        Lerp(a.MaxY, b.MaxY, t), Lerp(a.Gamma, b.Gamma, t), Lerp(a.CloudShadow, b.CloudShadow, t)) {
+        // LLSettingsSky::blend (llsettingssky.cpp 611-617): the probe ambiance is lerped (an absent key reads 0) and whether it can be
+        // auto-adjusted (the key absent) is the later keyframe's; the glow is lerped.
+        ProbeAmbiance = Lerp(a.ProbeAmbiance, b.ProbeAmbiance, t), ProbePresent = b.ProbePresent, Glow = Vec3.Lerp(a.Glow, b.Glow, t),
+    };
 
     internal static double Lerp(double a, double b, double t) => a + (b - a) * t;
     internal static double Clamp(double value, double min, double max) => Math.Clamp(value, min, max);
@@ -183,6 +203,7 @@ internal sealed record DayCycle(IReadOnlyList<Keyframe<WaterSettings>> Water, IR
         var hazeMap = haze as LlsdMap;
         // Haze keys: legacy_haze first, then the top level, then the viewer fallback.
         LlsdValue Haze(string key) => hazeMap?[key] ?? frame[key];
+        var probe = frame["reflection_probe_ambiance"];
         return SkySettings.Create(
             Rotation(Required(frame, "sun_rotation")), Rotation(Required(frame, "moon_rotation")),
             Color(Required(frame, "sunlight_color")), OptionalReal(frame["moon_brightness"], SkySettings.DefaultMoonBrightness),
@@ -191,7 +212,11 @@ internal sealed record DayCycle(IReadOnlyList<Keyframe<WaterSettings>> Water, IR
             OptionalReal(Haze("haze_density"), SkySettings.DefaultHazeDensity), OptionalReal(Haze("haze_horizon"), SkySettings.DefaultHazeHorizon),
             OptionalReal(Haze("density_multiplier"), SkySettings.DefaultDensityMultiplier),
             OptionalReal(Haze("distance_multiplier"), SkySettings.DefaultDistanceMultiplier),
-            Real(Required(frame, "max_y")), Real(Required(frame, "gamma")), Real(Required(frame, "cloud_shadow")));
+            Real(Required(frame, "max_y")), Real(Required(frame, "gamma")), Real(Required(frame, "cloud_shadow"))) with {
+            ProbePresent = probe != null, ProbeAmbiance = probe == null ? 0 : Math.Clamp(Real(probe), 0, 10),
+            // The viewer requires glow; a hand-written frame without it takes the viewer's default (as for the optional haze keys).
+            Glow = SkySettings.ClampGlow(OptionalColor(frame["glow"], SkySettings.DefaultGlow)),
+        };
     }
 
     /// <summary>
@@ -255,7 +280,8 @@ internal sealed record DayCycle(IReadOnlyList<Keyframe<WaterSettings>> Water, IR
 /// <summary>A partial sky or water layer from <c>script_overrides</c>: null fields leave the frame's value.</summary>
 internal sealed record SkyOverlay(Quat? SunRotation = null, Quat? MoonRotation = null, Vec3? SunlightColor = null, double? MoonBrightness = null,
         Vec3? Ambient = null, Vec3? BlueDensity = null, Vec3? BlueHorizon = null, double? HazeDensity = null, double? HazeHorizon = null,
-        double? DensityMultiplier = null, double? DistanceMultiplier = null, double? MaxY = null, double? Gamma = null, double? CloudShadow = null) {
+        double? DensityMultiplier = null, double? DistanceMultiplier = null, double? MaxY = null, double? Gamma = null, double? CloudShadow = null,
+        double? ProbeAmbiance = null, Vec3? Glow = null) {
     internal bool IsEmpty => this == new SkyOverlay();
 
     /// <summary>This layer with <paramref name="top"/>'s keys on top (Halcyon merges <c>all</c>, then the track's own slot).</summary>
@@ -263,13 +289,18 @@ internal sealed record SkyOverlay(Quat? SunRotation = null, Quat? MoonRotation =
         top.SunlightColor ?? SunlightColor, top.MoonBrightness ?? MoonBrightness, top.Ambient ?? Ambient, top.BlueDensity ?? BlueDensity,
         top.BlueHorizon ?? BlueHorizon, top.HazeDensity ?? HazeDensity, top.HazeHorizon ?? HazeHorizon,
         top.DensityMultiplier ?? DensityMultiplier, top.DistanceMultiplier ?? DistanceMultiplier, top.MaxY ?? MaxY,
-        top.Gamma ?? Gamma, top.CloudShadow ?? CloudShadow);
+        top.Gamma ?? Gamma, top.CloudShadow ?? CloudShadow, top.ProbeAmbiance ?? ProbeAmbiance, top.Glow ?? Glow);
 
     internal SkySettings ApplyTo(SkySettings frame) => IsEmpty ? frame : SkySettings.Create(SunRotation ?? frame.SunRotation, MoonRotation ?? frame.MoonRotation,
         SunlightColor ?? frame.SunlightColor, MoonBrightness ?? frame.MoonBrightness, Ambient ?? frame.Ambient, BlueDensity ?? frame.BlueDensity,
         BlueHorizon ?? frame.BlueHorizon, HazeDensity ?? frame.HazeDensity, HazeHorizon ?? frame.HazeHorizon,
         DensityMultiplier ?? frame.DensityMultiplier, DistanceMultiplier ?? frame.DistanceMultiplier, MaxY ?? frame.MaxY,
-        Gamma ?? frame.Gamma, CloudShadow ?? frame.CloudShadow);
+        Gamma ?? frame.Gamma, CloudShadow ?? frame.CloudShadow) with {
+        // A script's SKY_REFLECTION_PROBE_AMBIANCE writes the key (Halcyon ScriptEnvironment 140), so the sky has it from then on.
+        ProbeAmbiance = ProbeAmbiance is double probe ? Math.Clamp(probe, 0, 10) : frame.ProbeAmbiance,
+        ProbePresent = ProbeAmbiance != null || frame.ProbePresent,
+        Glow = Glow is Vec3 glow ? SkySettings.ClampGlow(glow) : frame.Glow,
+    };
 }
 
 internal sealed record WaterOverlay(Vec3? FogColor = null, double? FogDensity = null, Guid? NormalMap = null, Vec3? Wave1 = null,
@@ -347,6 +378,6 @@ internal sealed record ScriptOverrides(SkyOverlay Ground, WaterOverlay Water) {
         return new SkyOverlay(Rotation("sun_rotation"), Rotation("moon_rotation"), Color(values, "sunlight_color"), Real(values, "moon_brightness"),
             Color(hazeMap, "ambient"), Color(hazeMap, "blue_density"), Color(hazeMap, "blue_horizon"),
             Real(hazeMap, "haze_density"), Real(hazeMap, "haze_horizon"), Real(hazeMap, "density_multiplier"), Real(hazeMap, "distance_multiplier"),
-            Real(values, "max_y"), Real(values, "gamma"), Real(values, "cloud_shadow"));
+            Real(values, "max_y"), Real(values, "gamma"), Real(values, "cloud_shadow"), Real(values, "reflection_probe_ambiance"), Color(values, "glow"));
     }
 }

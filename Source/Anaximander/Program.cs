@@ -181,7 +181,7 @@ namespace Anaximander {
 
                 LOG.Debug("Writing ocean tile.");
                 // Generate & replace ocean tile
-                using (var ocean_tile = _tileGenerator.GenerateOceanTile()) {
+                using (var ocean_tile = await _tileGenerator.GenerateOceanTileAsync(_renderStop.Token).ConfigureAwait(false)) {
                     _tileWriter.WriteOceanTile(ocean_tile.Bitmap, _renderStop.Token);
                 }
 
@@ -198,7 +198,9 @@ namespace Anaximander {
                 // Generate zoom level tiles.
                 // Just quickly build the tile tree so that lookups of the super tiles can be done.
 
-                using var superGen = new SuperTileGenerator(configSource, _rdbMap, _environment.Enabled);
+                bool zoomEnabled = _environment.Enabled;
+                SkiaSharp.SKColor? zoomOcean = zoomEnabled ? await _tileGenerator.VoidOceanColorAsync(_renderStop.Token).ConfigureAwait(false) : null;
+                using var superGen = new SuperTileGenerator(configSource, _rdbMap, zoomEnabled, zoomOcean);
 
                 superGen.PreloadTileTrees(_rdbMap.GetRegionUUIDs(), rebuildAll: true);
 
@@ -211,13 +213,13 @@ namespace Anaximander {
                 superGen.GeneratePreloadedTree(_renderStop.Token);
                 CleanupTiles(liveNodes);
                 _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData, _environment.ResolveAsync,
-                    _environment, (enabled, ct) => {
+                    _environment, async (enabled, ct) => {
                         // The resolved value flipped since the void ocean was drawn (ADR 0049): redraw the ocean tile with it.
                         LOG.Info($"[Environment] Enabled is now {(enabled ? "true" : "false")}: redrawing the ocean tile and every zoom tile.");
                         if (TileGenerator.ClassicWaterKeysIgnoredMessage(configSource.MapTileInfo, enabled) is string ignored) LOG.Info(ignored);
-                        using var ocean = _tileGenerator.GenerateOceanTile(enabled);
+                        using var ocean = await _tileGenerator.GenerateOceanTileAsync(enabled, ct).ConfigureAwait(false);
                         _tileWriter.WriteOceanTile(ocean.Bitmap, ct);
-                    });
+                    }, ct => _tileGenerator.VoidOceanColorAsync(ct));
                 _environmentRenders = new EnvironmentRenderScheduler(
                     TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), () => _environment.Enabled,
                     _updates.IsKnown, _updates.UpdateAsync, _renderStop.Token);
@@ -319,7 +321,7 @@ namespace Anaximander {
                 _tileWriter.WriteTile(x, y, 1, regionId, tile.Bitmap, ct);
             } else if (_tileWriter.GetTileModDate(x, y, 1) == null) {
                 // No previous image exists for this offline member: keep its coordinate with an ocean placeholder.
-                using var tile = _tileGenerator.GenerateOceanTile();
+                using var tile = await _tileGenerator.GenerateOceanTileAsync(ct).ConfigureAwait(false);
                 _tileWriter.WriteTile(x, y, 1, regionId, tile.Bitmap, ct);
             }
         }

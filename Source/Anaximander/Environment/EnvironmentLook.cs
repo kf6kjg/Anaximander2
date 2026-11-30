@@ -35,8 +35,10 @@ internal sealed class EnvironmentLook {
     internal static SKColor VoidOcean(EnvironmentFrame frame) => new Haze(frame).Apply(WaterSurface.FlatOver(WaterFog.Deep(frame), frame));
 
     /// <summary>E2, E1 and E3 for one surface. <paramref name="waterDepth"/> is the water above it in metres, or null for a dry surface.</summary>
+    /// <remarks>Under water the lit colour reaches the fog in linear light, unclamped (ADR 0049 amendment, L4); the fogged colour is then stored as
+    /// bytes for the haze, as the renderer stores it.</remarks>
     internal SKColor Compose(SKColor surface, double? waterDepth, in SurfacePoint point) {
-        var lit = Light.Shade(surface, point);
-        return Haze.Apply(waterDepth is double depth ? WaterFog.Shade(lit, depth, Frame) : lit);
+        if (waterDepth is double depth) return Haze.Apply(WaterFog.Encode(WaterFog.ShadeLinear(Light.ShadeLinear(surface, point), depth, Frame), surface.Alpha));
+        return Haze.Apply(Light.Shade(surface, point));
     }
 }

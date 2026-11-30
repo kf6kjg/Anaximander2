@@ -15,14 +15,15 @@ namespace Anaximander.Eep;
 internal sealed class EnvironmentFrame {
     /// <summary>Version of this contract: the fields, their meaning and the resolution rules (midday, overrides, defaults).</summary>
     /// <para>2: the water surface keys (E7, ADR 0050) joined the frame.</para>
-    internal const int SchemaVersion = 2;
+    /// <para>3: the sky's <c>reflection_probe_ambiance</c> (value and presence) and <c>glow</c> joined the frame (ADR 0049 amendment).</para>
+    internal const int SchemaVersion = 3;
     /// <summary>Two frames whose every value differs by no more than this render the same.</summary>
     internal const double ValueTolerance = 1e-6;
 
     /// <summary>SHA-256 of the inputs (<see cref="EnvironmentInputs.Hash"/>); identifies what the frame was resolved from. Copied on
     /// construction and immutable, so the shared <see cref="Default"/> frame cannot be changed through it.</summary>
     internal ImmutableArray<byte> SourceHash { get; init; }
-    /// <summary>The frame equals Halcyon's shipped default (or nothing was set): render exactly as without environments.</summary>
+    /// <summary>The frame equals Halcyon's shipped default (or nothing was set). Diagnostic only: it changes no pixel (ADR 0049).</summary>
     internal bool IsDefault { get; init; }
     internal Vec3 SunDirection { get; init; }
     internal Vec3 MoonDirection { get; init; }
@@ -46,6 +47,13 @@ internal sealed class EnvironmentFrame {
     internal double WaterFogDensity { get; init; }
     /// <summary>The water surface keys at midday (E7, ADR 0050), the normal maps' blend included.</summary>
     internal WaterWaves WaterWaves { get; init; } = WaterWaves.HalcyonCalm;
+    /// <summary>The sky's <c>reflection_probe_ambiance</c> at midday (0 when absent) and whether the sky stores the key.</summary>
+    internal double ProbeAmbiance { get; init; }
+    internal bool ProbePresent { get; init; } = true;
+    /// <summary>The sky's <c>glow</c> (size, unused, focus).</summary>
+    internal Vec3 Glow { get; init; } = SkySettings.DefaultGlow;
+    /// <summary>Which of the viewer's lighting and display paths this sky takes (ADR 0049 amendment).</summary>
+    internal LightingPath Path => !ProbePresent ? LightingPath.Classic : ProbeAmbiance > 0 ? LightingPath.Hdr : LightingPath.Legacy;
     /// <summary>Diagnostic: the day-cycle position used.</summary>
     internal double DayPosition { get; init; }
     /// <summary>Diagnostic: always 1, the ground track.</summary>
@@ -75,6 +83,7 @@ internal sealed class EnvironmentFrame {
             CloudShadow = sky.CloudShadow, BlueDensity = sky.BlueDensity, BlueHorizon = sky.BlueHorizon, HazeDensity = sky.HazeDensity,
             HazeHorizon = sky.HazeHorizon, DensityMultiplier = sky.DensityMultiplier, DistanceMultiplier = sky.DistanceMultiplier,
             MaxY = sky.MaxY, WaterFogColor = water.FogColor, WaterFogDensity = water.FogDensity, WaterWaves = water.Waves, DayPosition = position,
+            ProbeAmbiance = sky.ProbeAmbiance, ProbePresent = sky.ProbePresent, Glow = sky.Glow,
             OverridesApplied = overridesApplied,
         };
         return frame;
@@ -86,6 +95,7 @@ internal sealed class EnvironmentFrame {
         Gamma = Gamma, CloudShadow = CloudShadow, BlueDensity = BlueDensity, BlueHorizon = BlueHorizon, HazeDensity = HazeDensity,
         HazeHorizon = HazeHorizon, DensityMultiplier = DensityMultiplier, DistanceMultiplier = DistanceMultiplier, MaxY = MaxY,
         WaterFogColor = WaterFogColor, WaterFogDensity = WaterFogDensity, WaterWaves = WaterWaves, DayPosition = DayPosition, SkyTrack = SkyTrack,
+        ProbeAmbiance = ProbeAmbiance, ProbePresent = ProbePresent, Glow = Glow,
         OverridesApplied = OverridesApplied,
     };
 
@@ -101,7 +111,8 @@ internal sealed class EnvironmentFrame {
             && Near(HazeDensity, other.HazeDensity) && Near(HazeHorizon, other.HazeHorizon)
             && Near(DensityMultiplier, other.DensityMultiplier) && Near(DistanceMultiplier, other.DistanceMultiplier)
             && Near(MaxY, other.MaxY) && WaterFogColor.Near(other.WaterFogColor, e) && Near(WaterFogDensity, other.WaterFogDensity)
-            && WaterWaves.Near(other.WaterWaves, e);
+            && WaterWaves.Near(other.WaterWaves, e) && Near(ProbeAmbiance, other.ProbeAmbiance) && ProbePresent == other.ProbePresent
+            && Glow.Near(other.Glow, e);
     }
 }
 
@@ -139,18 +150,19 @@ internal sealed record EnvironmentInputs(string DayCycle, string ScriptOverrides
 
 /// <summary>
 /// Fixed-layout binary form of a frame, for a cache or published metadata: magic <c>AXEF</c>, schema version, flags, sky
-/// track, 34 little-endian doubles, the water surface (two 16-byte map ids and 14 doubles) and the 32-byte source hash. Decoding validates length, version, finiteness, unit
+/// track, 34 little-endian doubles, the water surface (two 16-byte map ids and 14 doubles), the probe ambiance and glow (4 doubles; flag 16 is
+/// the probe key's presence) and the 32-byte source hash. Decoding validates length, version, finiteness, unit
 /// directions, derived flags and ranges; anything else is <see cref="InvalidDataException"/>.
 /// </summary>
 internal static class EnvironmentFrameCodec {
-    internal const int EncodedBytes = 4 + 4 + 1 + 4 + 34 * 8 + 2 * 16 + 14 * 8 + 32;
+    internal const int EncodedBytes = 4 + 4 + 1 + 4 + 34 * 8 + 2 * 16 + 14 * 8 + 4 * 8 + 32;
     private static ReadOnlySpan<byte> Magic => "AXEF"u8;
 
     internal static byte[] Encode(EnvironmentFrame frame) {
         var bytes = new byte[EncodedBytes];
         Magic.CopyTo(bytes);
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4), EnvironmentFrame.SchemaVersion);
-        bytes[8] = (byte)((frame.IsDefault ? 1 : 0) | (frame.SunUp ? 2 : 0) | (frame.MoonUp ? 4 : 0) | (frame.OverridesApplied ? 8 : 0));
+        bytes[8] = (byte)((frame.IsDefault ? 1 : 0) | (frame.SunUp ? 2 : 0) | (frame.MoonUp ? 4 : 0) | (frame.OverridesApplied ? 8 : 0) | (frame.ProbePresent ? 16 : 0));
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(9), frame.SkyTrack);
         int offset = 13;
         void Put(double value) { BinaryPrimitives.WriteDoubleLittleEndian(bytes.AsSpan(offset), value); offset += 8; }
@@ -164,6 +176,7 @@ internal static class EnvironmentFrameCodec {
         w.NextNormalMap.TryWriteBytes(bytes.AsSpan(offset)); offset += 16;
         Put(w.NormalBlend); Put(w.Wave1.X); Put(w.Wave1.Y); Put(w.Wave2.X); Put(w.Wave2.Y); Put3(w.NormalScale);
         Put(w.FresnelScale); Put(w.FresnelOffset); Put(w.ScaleAbove); Put(w.BlurMultiplier);
+        Put(frame.ProbeAmbiance); Put3(frame.Glow);
         if (frame.SourceHash.IsDefault || frame.SourceHash.Length != 32) throw new InvalidDataException("A frame needs a 32-byte source hash.");
         frame.SourceHash.AsSpan().CopyTo(bytes.AsSpan(offset));
         return bytes;
@@ -173,7 +186,7 @@ internal static class EnvironmentFrameCodec {
         if (bytes.Length != EncodedBytes || !bytes[..4].SequenceEqual(Magic)) throw new InvalidDataException("Not an environment frame.");
         if (BinaryPrimitives.ReadInt32LittleEndian(bytes[4..]) != EnvironmentFrame.SchemaVersion) throw new InvalidDataException("Unknown environment frame version.");
         byte flags = bytes[8];
-        if ((flags & ~0x0f) != 0) throw new InvalidDataException("Unknown environment frame flags.");
+        if ((flags & ~0x1f) != 0) throw new InvalidDataException("Unknown environment frame flags.");
         if (BinaryPrimitives.ReadInt32LittleEndian(bytes[9..]) != 1) throw new InvalidDataException("Unsupported environment sky track.");
         int offset = 13;
         byte[] data = bytes.ToArray();
@@ -208,7 +221,9 @@ internal static class EnvironmentFrameCodec {
             CloudShadow = Range(Get(), 0, 1), BlueDensity = Color(Get3(), 3), BlueHorizon = Color(Get3(), 3), HazeDensity = Range(Get(), 0, 5),
             HazeHorizon = Range(Get(), 0, 5), DensityMultiplier = Range(Get(), 0.0000001, 2), DistanceMultiplier = Range(Get(), 0.0001, 1000),
             MaxY = Range(Get(), 0, 10000), WaterFogColor = Color(Get3(), 1), WaterFogDensity = Range(Get(), 0.001, 100),
-            WaterWaves = Waves(), SourceHash = ImmutableArray.Create(data, offset, 32),
+            WaterWaves = Waves(), ProbePresent = (flags & 16) != 0, ProbeAmbiance = Range(Get(), 0, 10),
+            Glow = new Vec3(Range(Get(), 0.2, 40), Get(), Range(Get(), -10, 10)),
+            SourceHash = ImmutableArray.Create(data, offset, 32),
         };
         var expectedLight = frame.SunUp ? frame.SunDirection : frame.MoonUp ? frame.MoonDirection : new Vec3(0, 0, -1);
         if (frame.SunUp != frame.SunDirection.Z >= 0 || frame.MoonUp != frame.MoonDirection.Z >= 0 || frame.LightDirection != expectedLight)
@@ -216,3 +231,10 @@ internal static class EnvironmentFrameCodec {
         return frame;
     }
 }
+
+/// <summary>
+/// The viewer's path for a sky (ADR 0049 amendment), chosen by its <c>reflection_probe_ambiance</c>: <see cref="Classic"/> when the key is absent
+/// (<c>canAutoAdjust</c>, <c>llsettingssky.cpp</c> 1177-1185; with the default <c>RenderSkyAutoAdjustLegacy</c> 0 that is classic mode,
+/// <c>llsettingsvo.cpp</c> 810), <see cref="Legacy"/> when it is 0 (Halcyon's default skies), <see cref="Hdr"/> above 0.
+/// </summary>
+internal enum LightingPath { Legacy, Classic, Hdr }

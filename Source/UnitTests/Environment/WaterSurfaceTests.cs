@@ -381,7 +381,7 @@ public class WaterSurfaceTests {
         int fresnel = 13 + 34 * 8 + 32 + 8 * 8;
         BitConverter.TryWriteBytes(bytes.AsSpan(fresnel), 5.0);
         Assert.Throws<System.IO.InvalidDataException>(() => EnvironmentFrameCodec.Decode(bytes));
-        Assert.That(EnvironmentFrame.SchemaVersion, Is.EqualTo(2));
+        Assert.That(EnvironmentFrame.SchemaVersion, Is.EqualTo(3));
     }
 
     [Test]

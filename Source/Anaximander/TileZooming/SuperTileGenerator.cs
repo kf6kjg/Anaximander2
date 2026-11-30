@@ -55,7 +55,9 @@ namespace Anaximander {
 
 		/// <param name="environmentEnabled">The resolved [Environment] Enabled the tiles are drawn under (ADR 0048). Empty space is then the void
 		/// ocean (ADR 0049); null takes the configured value, where <c>auto</c> is off because nothing resolved it.</param>
-		public SuperTileGenerator(AppConfiguration config, RDBMap rdbmap, bool? environmentEnabled = null) {
+		/// <param name="voidOcean">The void ocean colour when enabled: the wave field's mean (<c>TileGenerator.VoidOceanColorAsync</c>, ADR 0050
+		/// amendment), which production always passes so the zoom fill equals the ocean tile; without it the flat surface's colour is used.</param>
+		public SuperTileGenerator(AppConfiguration config, RDBMap rdbmap, bool? environmentEnabled = null, SKColor? voidOcean = null) {
 			var tileInfo = config.MapTileInfo;
 			_tilePixelSize = tileInfo.PixelScale;
 
@@ -68,18 +70,18 @@ namespace Anaximander {
 
 			var _tileInfo = config.MapTileInfo;
 
-			_oceanColor = OceanFill(_tileInfo, environmentEnabled ?? config.Environment.Enabled.Explicit == true);
+			_oceanColor = OceanFill(_tileInfo, environmentEnabled ?? config.Environment.Enabled.Explicit == true, voidOcean);
 
 			_serverMode = config.Startup.ServerMode;
 		}
 
         /// <summary>
-        /// What an ancestor tile shows where no region is: with environments enabled the void ocean of the grid's default environment, exactly
-        /// the colour of the void ocean tile (<see cref="Eep.EnvironmentLook.VoidOcean"/>, ADR 0049); disabled, the configured OceanColor.
+        /// What an ancestor tile shows where no region is: with environments enabled the void ocean of the grid's default environment, the colour
+        /// of the void ocean tile (passed in; ADR 0049, 0050 amendment); disabled, the configured OceanColor.
         /// </summary>
-        internal static Color OceanFill(MapTileInfoOptions tileInfo, bool environmentEnabled) {
+        internal static Color OceanFill(MapTileInfoOptions tileInfo, bool environmentEnabled, SKColor? voidOcean = null) {
             if (!environmentEnabled) return Color.FromArgb(tileInfo.OceanColorRed, tileInfo.OceanColorGreen, tileInfo.OceanColorBlue);
-            var ocean = Eep.EnvironmentLook.VoidOcean(Eep.EnvironmentFrame.Default);
+            var ocean = voidOcean ?? Eep.EnvironmentLook.VoidOcean(Eep.EnvironmentFrame.Default);
             return Color.FromArgb(ocean.Red, ocean.Green, ocean.Blue);
         }
 

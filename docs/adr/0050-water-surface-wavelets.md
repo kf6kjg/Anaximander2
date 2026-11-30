@@ -7,7 +7,7 @@
 - Historical evidence: Not applicable
 - Implementation: Brief 04 stage E7 (owner direction 2026-11-30): `WaterWaves` and the water keys in `EnvironmentSettings` (frames and script overrides), `HalcyonDefaultEnvironment.CalmWater`, `EnvironmentFrame` (schema 2) and its codec, `WaterNormalMap`, `WaterSurface`, `SkyRadiance`, `WaterSurfaceMask` and `WaterSurfacePass`, `PixelEnvironment.BuildWaterSurfaces`, `EnvironmentLook.VoidOcean`, `SurfaceRasterizer.Draw` and `OBBRenderer` (water mask, normal map binding, the pass); container-free unit and render tests with a synthetic normal map, goldens recorded after image review; a before/after render of the development grid at 512 px (Evidence); not compared with a running viewer, not run on an operator grid
 - Supersedes: [0049](0049-the-default-environment-follows-eep.md), only that the void ocean "has no position, so it is one colour" without waves: it is still one colour, now flat water under the viewer's surface terms (below), and only the void ocean value `(11, 36, 58)`. Extends [0033](0033-region-environment-frame-and-water.md): the frame gains the water surface keys and E1's fogged water gains a surface. Everything else in both records stands
-- Superseded by: None
+- Superseded by: None; amended 2026-11-30 ([below](#amendment-2026-11-30-the-void-ocean-is-the-wave-fields-mean-and-what-shades-the-glint)): the void ocean is the mean displayed pixel of the wave field, not flat water; "What shades the glint" added
 
 ## Context
 
@@ -167,3 +167,49 @@ fill are produced on an asynchronous path that can read the normal map (Program 
   `ScriptEnvironment.cs`, `WaterTextures.cs`.
 - Not verified: no viewer was run, so nothing was compared with a viewer picture (the glints' density, the wobble's size at the nominal camera and the
   missing-map look rest on source alone). Not run against an operator grid. The tests use a synthetic normal map, not Halcyon's.
+
+## Amendment 2026-11-30: the void ocean is the wave field's mean, and what shades the glint
+
+Owner direction, 2026-11-30: wavelets on all water, the void ocean included. The flat void ocean of the decision above ("**The void ocean**")
+left a coast step: deep default water inside a region averages brighter than flat water because of its glints. Its reason (no normal map on the
+synchronous ocean-tile and zoom-fill paths) is gone: those paths now read the map asynchronously (`TileGenerator.GenerateOceanTileAsync`,
+`VoidOceanColorAsync`; `Program`, `MapUpdateCoordinator` and `SuperTileGenerator` take the colour). The paragraph above stands as the record
+of that first decision; this replaces it.
+
+**The void ocean** (`VoidOcean`) is one colour: the **mean displayed pixel** of bottomless water under the grid's default environment with its
+wavelets, at the configured pixel scale. 256 x 256 virtual pixels spread over a 1256.6 m square (four periods of the warp's `sin(0.02 y)`,
+sixteen of its `cos(0.08 x)`, about 50 of the largest layer), each snapped to its scale's pixel grid and computed exactly as the surface pass
+computes a pixel of bottomless water: the same footprint samples, jitter and global index (`WaterSurfacePass.FootprintMean`), the refracted
+colour E1's bottomless fog as the bytes a region pixel holds, the sun unshadowed (open ocean), the footprint's linear mean stored as bytes, then
+hazed and displayed. The pixels are averaged **as bytes**, because that is how a tile's pixels are averaged into its zoom ancestors (the tile
+resampling works on stored values), so the zoom fill and zoomed-out region water agree. The byte average depends on the scale (sparse bright
+glints pull it below the linear mean): with the tests' synthetic map, (42, 54, 68) at 1024 px and (45, 56, 70) at 512 px, against (67, 70, 76)
+for the linear mean, which is why the colour is computed for the configured scale. The standard error of the mean is reported (0.11 to 0.18
+levels at 512 px with that map) and a brute-force contiguous block of 1024 x 1024 pixels agrees within four standard errors. The map is read
+through the texture cache like any water map; a missing or undecodable one is the viewer's grey, consistently. The result is cached per frame
+values, map texels (a digest) and scale, so a changed default water or map is recomputed. The ocean tile, the placeholder of an offline region
+with no earlier tile (which E6 and E7 draw as the ocean tile) and the zoom fill use it alike; the operator's offline and crashed colours and
+images are untouched. The flip redraw of [0049](0049-the-default-environment-follows-eep.md) carries on with the same colour.
+
+The match holds where nothing shows beneath the water: bottomless default water in a region averages to the void colour within a level at 512
+and 1024 px (tested). A sea bed still visible through the water meets the void ocean at a step, as in the viewer.
+
+**What shades the glint.** The glitter is multiplied by E4's lit share at the water surface, as the viewer multiplies it by its sun shadow map
+(`class3/environment/waterF.glsl` 248-253, 323), on every water pixel whatever its frame (the default, custom water, a parcel's own frame).
+Structures, plants and terrain above the water shade it with E4's soft edge; a submerged object casts no glint shadow (E4's caster field is
+clamped to the water surface); refraction and reflection are not shadowed, as in the viewer. At night the moon is the light body, so its glints
+follow the moon's direction and the same shadow. The viewer's `sunlit` carries no cloud term (`atmosphericsFuncs.glsl` 119-124: the cloud shadow
+reaches only the ambient and the haze), so the cloud shadow does not dim the glitter here either. The water shader has no local lights, so prim
+lights and projectors add no specular to water. The void ocean's mean is for open, unshadowed water.
+
+Evidence: [VoidOcean](../../Source/Anaximander/Environment/VoidOcean.cs), [the async paths](../../Source/Anaximander/Renderers/TileGenerator.cs);
+[VoidOceanZoomTests](../../Source/UnitTests/Rendering/VoidOceanZoomTests.cs) (the mean against a brute-force block; the coast test at 512 and
+1024 px; the ocean tile for either value; the zoom fill; the flip), [WaterGlintShadowTests](../../Source/UnitTests/Rendering/WaterGlintShadowTests.cs)
+(an 80 m tower's shadow across deep water removes exactly the glitter in its umbra, the same pixels glint without it, the edge lies between; a
+submerged pillar casts none; the glitter is linear in the lit share; moonlight glints; the cloud shadow changes nothing); the development grid (512 px, read-only, Release, the E7 commit exported with `git archive` against this change, `[Environment] Enabled`
+resolved true, Halcyon's normal map read without a warning): the ocean tile and the offline placeholder went from the flat `(28, 42, 60)` to the
+wave field's mean `(38, 50, 65)`, and zoom ancestors fill empty space with it; every region tile changed by at most one level (the review 04
+amendment of [0049](0049-the-default-environment-follows-eep.md)) and no region's sky took the classic or HDR path. The grid's regions meet the
+void ocean with land at their edges (their water is inland ponds and one shallow test region), so the grid shows no water-to-water coast to
+compare; the coast match rests on the synthetic test above.
+

@@ -22,10 +22,10 @@ namespace UnitTests.Rendering {
 	public class WaterSurfaceRenderTests {
 		/// <summary>The default environment over <see cref="EnvironmentScene"/> with the synthetic map, recorded after inspecting
 		/// `water-surface-default.png` beside `water-surface-default-e1.png` (the same render without the surface, E1 alone).</summary>
-		private const string GoldenDefault = "88370437128EBDB6CCECA5B2BB24E699650B246A3944AF9D661A1AB5EBEE60CB";
+		private const string GoldenDefault = "A2FA86AFC528CF856758279FEF5E1C7EECBB360AD60CE0E1139BE348C837B29C";
 		/// <summary>The murky custom water (fixture <c>murky-water.llsd</c>, surface keys from Halcyon's default water) with a stronger refraction
 		/// and broader glitter by override, recorded after inspecting `water-surface-custom.png`.</summary>
-		private const string GoldenCustom = "36B8AAE6C7065B6AA828F95FC09DACA10B53DD07AE089CC2484C58482FE2D7C8";
+		private const string GoldenCustom = "BC2B445BB5FC273391A21EE8B7E0E189E49EAE49CFD3BB916032D5311850DCC6";
 
 		private static TextureCache Missing(List<Guid> requested = null) => new((id, _) => {
 			if (requested != null) lock (requested) requested.Add(id);
@@ -64,8 +64,9 @@ namespace UnitTests.Rendering {
 			Assert.That(EnvironmentScene.Hash(again), Is.EqualTo(EnvironmentScene.Hash(image)), "fixed phase: the same picture every time");
 			TestContext.Out.WriteLine($"default {EnvironmentScene.Hash(image)}");
 			Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(GoldenDefault));
-			// Without the surface the picture is exactly E6's (ADR 0049's GoldenDefault of EnvironmentWaterTests before E7).
-			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo("F363A91DE37D5AB08180C59E3E8AEF165B81A0CCC5AF9523E9C8F754D46DBFD9"));
+			// Without the surface the picture is E6's: ADR 0049's E1 to E5 picture (F363A91D... at E6; re-recorded after its review 04 amendment, which
+			// gave the default sky its own glow and carried the lit bed into the water fog in linear light, after the images were compared).
+			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo("F1A84F971189468B831A9607B57768303C66C8B164DB139EB798278FD3E255DA"));
 			// Only water pixels change: dry land and the dry box are the E1 picture.
 			var terrain = EnvironmentScene.Islands();
 			int changed = 0, water = 0;

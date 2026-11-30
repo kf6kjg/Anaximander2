@@ -28,6 +28,24 @@ internal static class WaterFog {
     /// <summary>The viewer's <c>waterFogKS</c> for a frame (see the class remarks for which component it reads).</summary>
     internal static double LightScatter(EnvironmentFrame frame) => 1 / Math.Max(frame.LightDirection.X, LightClamp);
 
+    /// <summary>
+    /// E1 on a linear, unclamped surface colour (ADR 0049 amendment, L4): what the viewer does with the lit colour it hands to its fog, with no
+    /// 8-bit step and no clamp in between. The result is linear and not clamped.
+    /// </summary>
+    internal static Vec3 ShadeLinear(Vec3 surface, double depth, EnvironmentFrame frame) {
+        double l = Math.Max(double.IsFinite(depth) ? depth : MinThickness, MinThickness);
+        double kd = frame.WaterFogDensity, ks = LightScatter(frame);
+        double inScatter = Math.Pow(Math.Min(kd / (kd + ks) * (1 - Math.Pow(Falloff, (kd + ks) * l)), 1), InScatterExponent);
+        double transmittance = Math.Pow(Falloff, l * kd);
+        var fog = frame.WaterFogColor;
+        return surface * transmittance + new Vec3(SrgbToLinear(fog.X), SrgbToLinear(fog.Y), SrgbToLinear(fog.Z)) * inScatter;
+    }
+
+    /// <summary>A linear colour clamped to 0..1 and encoded as sRGB bytes.</summary>
+    internal static SKColor Encode(Vec3 linear, byte alpha) =>
+        new(ToByte(LinearToSrgb(Math.Clamp(double.IsNaN(linear.X) ? 0 : linear.X, 0, 1))), ToByte(LinearToSrgb(Math.Clamp(double.IsNaN(linear.Y) ? 0 : linear.Y, 0, 1))),
+            ToByte(LinearToSrgb(Math.Clamp(double.IsNaN(linear.Z) ? 0 : linear.Z, 0, 1))), alpha);
+
     internal static SKColor Shade(SKColor surface, double depth, EnvironmentFrame frame) {
         double l = Math.Max(double.IsFinite(depth) ? depth : MinThickness, MinThickness);
         double kd = frame.WaterFogDensity, ks = LightScatter(frame);

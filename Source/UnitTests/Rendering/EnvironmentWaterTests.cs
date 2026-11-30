@@ -31,7 +31,7 @@ namespace UnitTests.Rendering {
 		/// `water-surface-default.png` with `water-surface-default-e1.png` (E6's F363A91D...): only water pixels changed, which now carry the
 		/// default water's surface over the synthetic normal map these tests serve (glints, the wobble of the bed, 3 % sky reflection).
 		/// </summary>
-		private const string GoldenDefault = "88370437128EBDB6CCECA5B2BB24E699650B246A3944AF9D661A1AB5EBEE60CB";
+		private const string GoldenDefault = "A2FA86AFC528CF856758279FEF5E1C7EECBB360AD60CE0E1139BE348C837B29C";
 
 		private DirectoryInfo _folder;
 		[SetUp] public void CreateFolder() => _folder = Directory.CreateTempSubdirectory("anax-environment-");
@@ -127,7 +127,7 @@ namespace UnitTests.Rendering {
 			var bed = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
 			foreach (int x in new[] { 0, 10, 40, 80, 120, 159 }) {
 				double depth = 20 - terrain.GetBlendedHeight(x, 128);
-				var expected = look.Haze.Apply(EnvironmentResolverTests.ExpectedShade(Lit(frame, bed, terrain, x, 128), depth, frame.WaterFogColor,
+				var expected = look.Haze.Apply(EnvironmentResolverTests.ExpectedShadeLinear(LitLinear(frame, bed, terrain, x, 128), depth, frame.WaterFogColor,
 					frame.WaterFogDensity, frame.LightDirection.X));
 				Assert.That(image.Bitmap.GetPixel(x, 255 - 128), Is.EqualTo(expected), $"x {x}, depth {depth}");
 			}
@@ -148,46 +148,30 @@ namespace UnitTests.Rendering {
 			var config = EnvironmentScene.Config();
 			config.MapTileInfo.OceanOverlay = overlay;
 			await using var cache = EmptyCache();
-			// Enabled: one colour, the default water's bottomless fog hazed by the default sky, through the same functions as a region's pixels.
+			// Enabled: one colour, the mean of the default water's wave field (ADR 0050 amendment); this cache has no normal map, so the viewer's grey.
 			using (var enabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(true)))
-			using (var tile = enabled.GenerateOceanTile()) {
-				var expected = EnvironmentLook.VoidOcean(EnvironmentFrame.Default);
-				Assert.That(expected, Is.EqualTo(new SKColor(28, 42, 60)));
+			using (var tile = await enabled.GenerateOceanTileAsync()) {
+				// The colour of whatever this cache serves for the default map (a missing map is the viewer's grey; the decoded-texture memory is
+				// process-wide, so an earlier test's map may be served): the generator's own mean.
+				var expected = await enabled.VoidOceanColorAsync();
 				for (int y = 0; y < tile.Height; y += 7)
 					for (int x = 0; x < tile.Width; x += 7) Assert.That(tile.Bitmap.GetPixel(x, y), Is.EqualTo(expected), $"{x},{y}");
 				Fixtures.Review("environment-void-ocean.png", tile.Bitmap);
 			}
-			// A region's bottomless default water has the same fog, fresnel and sky as the void ocean; its wavelets add glints the void ocean,
-			// one tile for every position, cannot place (ADR 0050). Without its surface it is E1's deep fog, hazed.
+			// Without its surface a region's bottomless default water is E1's deep fog, hazed (the surface's mean is VoidOceanZoomTests' coast test).
 			var deepBasin = Fixtures.Terrain((_, _) => -4000, water: 20);
 			using (var region = await RenderAsync(config, EnvironmentFrame.Default, deepBasin, Array.Empty<Prim>(), surface: false))
 				Assert.That(region.Bitmap.GetPixel(128, 128), Is.EqualTo(new Haze(EnvironmentFrame.Default).Apply(WaterFog.Deep(EnvironmentFrame.Default))));
-			using (var region = await RenderAsync(config, EnvironmentFrame.Default, deepBasin, Array.Empty<Prim>())) {
-				double r = 0, g = 0, b = 0;
-				int darker = 0;
-				var ocean = EnvironmentLook.VoidOcean(EnvironmentFrame.Default);
-				for (int y = 0; y < 256; ++y)
-					for (int x = 0; x < 256; ++x) {
-						var c = region.Bitmap.GetPixel(x, y);
-						r += c.Red; g += c.Green; b += c.Blue;
-						if (c.Red <= ocean.Red && c.Green <= ocean.Green && c.Blue <= ocean.Blue) ++darker;
-					}
-				TestContext.Out.WriteLine($"void ocean {ocean}; deep default region water mean ({r / 65536:F1}, {g / 65536:F1}, {b / 65536:F1}), {darker} of 65536 pixels no brighter");
-				Fixtures.Review("environment-deep-default-water.png", region.Bitmap);
-				// Glints only add light: most pixels are within a level or two of the flat void ocean.
-				Assert.That(darker, Is.GreaterThan(0));
-			}
 			// Disabled: exactly the configured colour and overlay, as before.
 			using (var disabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(false)))
-			using (var tile = disabled.GenerateOceanTile()) {
+			using (var tile = await disabled.GenerateOceanTileAsync()) {
 				var flat = new FlatTileRenderer(config);
 				using var reference = flat.RenderToBitmap(new DirectBitmap(tile.Width, tile.Height), null);
 				Assert.That(tile.Bitmap.GetPixel(3, 3), Is.Not.EqualTo(reference.Bitmap.GetPixel(3, 3)), "the overlay is drawn");
-				Assert.That(tile.Bitmap.GetPixel(3, 3), Is.Not.EqualTo(EnvironmentLook.VoidOcean(EnvironmentFrame.Default)));
 			}
 			config.MapTileInfo.OceanOverlay = "";
 			using (var disabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(false)))
-			using (var tile = disabled.GenerateOceanTile())
+			using (var tile = await disabled.GenerateOceanTileAsync())
 				Assert.That(tile.Bitmap.GetPixel(9, 9), Is.EqualTo(new SKColor(20, 60, 110)));
 		}
 
@@ -220,6 +204,9 @@ namespace UnitTests.Rendering {
 		}
 
 		/// <summary>The terrain pass's own grade of a colour at terrain sample (x, y) of a 256-pixel tile: the default's lighting, no shadow.</summary>
+		private static Vec3 LitLinear(EnvironmentFrame frame, SKColor colour, Terrain terrain, int x, int y) =>
+			new LightGrade(frame, null).ShadeLinear(colour, new SurfacePoint(x + 0.5, y + 0.5, terrain.GetBlendedHeight(x, y), OBBRenderer.TerrainNormal(terrain, x, y), false));
+
 		private static SKColor Lit(EnvironmentFrame frame, SKColor colour, Terrain terrain, int x, int y) =>
 			new LightGrade(frame, null).Shade(colour, new SurfacePoint(x + 0.5, y + 0.5, terrain.GetBlendedHeight(x, y), OBBRenderer.TerrainNormal(terrain, x, y), false));
 
@@ -234,7 +221,7 @@ namespace UnitTests.Rendering {
 			foreach (int x in new[] { 0, 10, 40, 80, 120, 159 }) {
 				double depth = 20 - terrain.GetBlendedHeight(x, 128);
 				// The frame's light grades the bed first (the default sun on a gentle slope), then the fog takes over, then the (default) haze.
-				var expected = haze.Apply(EnvironmentResolverTests.ExpectedShade(Lit(frame, bed, terrain, x, 128), depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X));
+				var expected = haze.Apply(EnvironmentResolverTests.ExpectedShadeLinear(LitLinear(frame, bed, terrain, x, 128), depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X));
 				Assert.That(image.Bitmap.GetPixel(x, 255 - 128), Is.EqualTo(expected), $"x {x}, depth {depth}");
 			}
 			Assert.That(image.Bitmap.GetPixel(200, 127), Is.EqualTo(haze.Apply(Lit(frame, bed, terrain, 200, 128)))); // Dry land is lit and hazed.
@@ -249,11 +236,12 @@ namespace UnitTests.Rendering {
 			// Every surface is lit by the frame's (default) sun first, fogged, and the finished pixel is hazed (ADR 0049).
 			var grade = new LightGrade(frame, null);
 			var haze = new Haze(frame);
-			SKColor Fog(SKColor c, double depth) => EnvironmentResolverTests.ExpectedShade(c, depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
-			var opaque = Fog(grade.Shade(new SKColor(0, 255, 0), SurfacePoint.Flat(64.5, 128.5, 11)), 9);
+			// The lit colour reaches the fog in linear light, unclamped (ADR 0049 amendment, L4).
+			SKColor Fog(Vec3 c, double depth) => EnvironmentResolverTests.ExpectedShadeLinear(c, depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
+			var opaque = Fog(grade.ShadeLinear(new SKColor(0, 255, 0), SurfacePoint.Flat(64.5, 128.5, 11)), 9);
 			Assert.That(image.Bitmap.GetPixel(64, 127), Is.EqualTo(haze.Apply(opaque)));
 			// Translucent: fogged fragment source-over the fogged bed, then the haze.
-			var bed = Fog(grade.Shade(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), SurfacePoint.Flat(10.5, 245.5, 0)), 20);
+			var bed = Fog(grade.ShadeLinear(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), SurfacePoint.Flat(10.5, 245.5, 0)), 20);
 			Assert.That(image.Bitmap.GetPixel(10, 10), Is.EqualTo(haze.Apply(bed)));
 			// The fragment's RGB is fogged like the opaque one; its alpha (half, quantized through the texture entry) is kept.
 			var blended = image.Bitmap.GetPixel(192, 127);

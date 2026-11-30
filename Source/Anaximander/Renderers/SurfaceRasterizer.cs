@@ -317,17 +317,26 @@ namespace Anaximander {
 			return light.Shade(fragment.Color, point);
 		}
 
+		// E2 then E1 for a submerged fragment in linear light, with no clamp in between (ADR 0049 amendment, L4).
+		private SKColor GradeAndFog(Fragment fragment, LightGrade light, HeightShadow shadow, double waterHeight, EnvironmentFrame frame, int x, int y) {
+			if (light == null || fragment.Index < 0) return WaterFog.Shade(fragment.Color, waterHeight - fragment.Depth, frame);
+			ref readonly var triangle = ref CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
+			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
+			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
+				triangle.Normal, triangle.Emissive, shaded);
+			return WaterFog.Encode(WaterFog.ShadeLinear(light.ShadeLinear(fragment.Color, point), waterHeight - fragment.Depth, frame), fragment.Color.Alpha);
+		}
+
 		private SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight, EnvironmentFrame frame,
 				WaterOverlay overlay, LightGrade light, HeightShadow shadow, int x, int y) {
-			var color = Grade(fragment, light, shadow, waterHeight, x, y);
-			if (fragment.Depth >= waterHeight) return color;
+			if (fragment.Depth >= waterHeight) return Grade(fragment, light, shadow, waterHeight, x, y);
 			if (frame != null) {
-				// The frame's fog does not tend to the painted background, so the overlay is composited over the fogged fragment as it
-				// is over the fogged bed. The overlay is affine in the colour underneath, so overlaying each fogged layer and then
-				// blending equals overlaying the blend.
-				var fogged = WaterFog.Shade(color, waterHeight - fragment.Depth, frame);
+				// With environments every frame fogs its own water and the renderer passes no overlay (ADR 0049); the delegate stays for
+				// direct callers.
+				var fogged = GradeAndFog(fragment, light, shadow, waterHeight, frame, x, y);
 				return overlay == null ? fogged : overlay(x, y, fogged);
 			}
+			var color = Grade(fragment, light, shadow, waterHeight, x, y);
 
 			// Top-down water path length and viewer default fog density, using the painted water as the fog color.
 			return Reveal(water, color, waterHeight - fragment.Depth);

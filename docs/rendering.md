@@ -255,11 +255,14 @@ translucent) use the same function. `OceanColor*`, `BeachColor*`, `WaterOverlay`
 (where the overlay is oriented as it has always been painted: the pixel at image row `r` shows overlay row `H - 1 - r`); with
 environments enabled they are ignored, and startup logs one info line naming those set to non-default values. The **void ocean** tile
 (outside every region, also the placeholder of an offline region with no earlier tile) is bottomless water under the grid's default
-environment, drawn by the same functions as a region's pixels: the default water's fog with nothing beneath it, under a flat water
-surface (E7, below), then the default sky's haze and display step, one colour (`#1C2A3C` for Halcyon's default). A default region's deep
-water tends to the same fog, fresnel and sky, so a default coast meets the ocean with no seam in the water model except the glints that
-only region water has (the one ocean tile has no position for waves, [ADR 0050](adr/0050-water-surface-wavelets.md)); a region with custom
-water meets it at a hard seam, as in-world. Zoomed-out
+environment, drawn by the same functions as a region's pixels and averaged ([ADR 0050](adr/0050-water-surface-wavelets.md) amendment): one
+colour, the mean displayed pixel of the default water's bottomless fog under its wavelets at the configured pixel scale (65,536 virtual pixels
+over a 1257 m square, each computed as the surface pass computes a pixel; the default normal map read through the texture cache, the viewer's
+grey when missing; cached per water, map and scale). The pixels are averaged as bytes, as a tile's pixels are averaged into its zoom ancestors,
+so the void tile equals what bottomless default water inside a region averages to at that scale (tested within a level at 512 and 1024 px).
+That match holds only where nothing shows beneath the water: a sea bed still visible through the default water (its fog density 2 lets 45 %
+of the bed through at 20 m) meets the void ocean at a visible step, which the viewer shows too, since its void water has nothing beneath it. A
+region with custom water meets it at a hard seam, as in-world. Zoomed-out
 tiles fill empty grid space with the same void ocean colour (the configured `OceanColor` only when disabled). When `"auto"` resolves
 to a different value at a membership refresh, that update also redraws the ocean tile and every live zoom tile with the new value,
 inside the same serialized update as every other write (region tiles take the new picture when they next render, ADR 0048). Parcel environments and cast shadows are described below.
@@ -271,7 +274,14 @@ region edges where the settings agree; seams between different water stay hard).
 warped position, the viewer's fresnel `df2` (flat water seen straight down: 0.03 and 0.1), the refracted picture under the water moved by the
 wobble for E3's nominal camera (256 m up, 60-degree view: `110.85 * scale_above` metres per unit of wave slope), the sky above the reflected
 normal (the viewer's legacy sky colour, no scene reflection) and the sun glitter (`pbrPunctual`, metallic 1, roughness `2 * blur_multiplier`,
-times the sunlight and E4's shadow); prim lights and projectors add no specular. The shaded colour is averaged over the pixel's footprint
+times the sunlight and E4's shadow); prim lights and projectors add no specular.
+
+What shades the glint: the glitter is multiplied by E4's lit share at the water surface, as the viewer multiplies it by its sun shadow map
+(`waterF.glsl` 248-253, 323), for every pixel whose top surface is water, whatever its frame (default, custom water, a parcel's own frame).
+Structures, plants and terrain above the water shade it with E4's soft edge; a submerged object casts no glint shadow (the caster field is
+clamped to the water surface). At night the moon is the light body, so its glints follow the moon's direction and the same shadow. The cloud
+shadow does not dim the glitter (the viewer's `sunlit` carries no cloud term), and prim lights and projectors add no specular (the water shader
+has no local lights). The void ocean's mean is for open, unshadowed water. The shaded colour is averaged over the pixel's footprint
 (`n x n` jittered samples, `n = clamp(ceil(4 * pixel metres), 1, 8)`), then translucent fragments above the water are composited over it and
 the haze and display step follow. Normal maps come through the texture cache (finest kept level, bilinear, wrapped); a missing or undecodable
 map is the viewer's grey default image (water that is mostly sky reflection, no glitter) with one warning per map. Disabled environments draw
@@ -280,7 +290,8 @@ no surface. Measured cost at 4096 px on a synthetic scene about 85 % water: the 
 E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md), in the absolute terms of ADR 0049): every frame, the default's
 included, lights its surfaces and hazes the picture by its own values. Per pixel the order is surface colour, light, water fog
 (if submerged), haze, display: the viewer lights a surface before fogging it, and water keeps its fog colour at
-night. The light is the viewer's deferred chain for a legacy diffuse surface under a sky whose `reflection_probe_ambiance` is 0 (every
+night. A submerged surface's lit colour reaches the water fog in linear light, unclamped, as in the viewer; the stored stages are 8-bit, so a
+dry surface lit above white is clamped before the haze (a few levels in very bright skies, ADR 0049 amendment). The light is the viewer's deferred chain for a legacy diffuse surface under a sky whose `reflection_probe_ambiance` is 0 (every
 sky of Halcyon's default day): linear albedo times `amblit + min(n . L, lit fraction) * sunlit` plus the prim lights, where `sunlit` is
 the sunlight colour (scaled to a maximum channel of 1) through the atmosphere, converted to linear, and `amblit` the luminance of
 `pow(cloud-adjusted ambient, 0.9) * 0.57`, slightly less on faces along the light's line, converted to linear. The moon lights with
@@ -288,7 +299,12 @@ the same sunlight colour (the viewer's deferred shaders never read `moon_brightn
 lights flat white ground to about `(233, 212, 185)`. Slopes are hillshaded from the terrain normal (prim faces use their own normal), and a darker sun
 darkens everything with no floor. The display step is the viewer's for such a sky: no exposure scale and no tonemap (the tonemap pass
 runs in its no-post mode, so neither `RenderExposure` nor auto-exposure applies), a clamp to 0..1, the sRGB encoding and the sky's
-legacy gamma `1 - (1 - c)^gamma` (the identity at Halcyon's gamma 1). Fullbright and glowing faces skip the light grade; prim lights
+legacy gamma `1 - (1 - c)^gamma` (the identity at Halcyon's gamma 1). Other skies take the viewer's other paths, chosen by
+`reflection_probe_ambiance` (ADR 0049 amendment): a sky **without** the key (the viewer erases it when it saves a sky converted from Windlight)
+is drawn in the viewer's classic mode (coloured ambient, `sunlit * 1.35`, the classic combine, final scale 1.1, prim lights x 0.9, the same
+display); a sky **above 0** takes the HDR path (haze and sky radiance x `sqrt(gamma) * 2`, the ACES tonemap mixed 0.7 at exposure 1, no legacy
+gamma; its auto-exposure and reflection-probe ambient are not modelled). Each region with such a sky is named once per renderer in the log.
+The haze's glow term uses the sky's own `glow`. Fullbright and glowing faces skip the light grade; prim lights
 (`ExtraParams` 0x20, colour bytes read as linear like the viewer, radius up to 20 m, at most 128 per
 render) add light with the viewer's radius and falloff. A light whose prim also carries a light-image parameter
 (`ExtraParams` 0x40) with a non-null texture is a **projector** ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)):
@@ -308,7 +324,7 @@ budget (262 144 caster triangles, each counted once per projector that sees it, 
 tile when exceeded, as the rasterizer budget does, with a message naming the counts; every render with projectors logs its counts.
 E4's sun and moon shadows are unchanged: they still come from the height field, where terrain relief casts as before. Haze is the
 viewer's blend `surface * atten.r + srgb_to_linear(2 * haze colour)` for a camera 256 m (or `max_y`) above every point, absolute and the
-same for every sky (the default sky hazes too, a little: black ground shows as `(7, 10, 21)`), so dense fog greys the region out. A
+same for every sky (the default sky hazes too, a little: black ground shows as `(7, 11, 21)`), so dense fog greys the region out. A
 water-only frame is the default's light and haze over its own water.
 
 Shadows ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)): in every frame, the default's included,

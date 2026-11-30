@@ -51,15 +51,20 @@ internal static class TestNotation {
     internal static object[] Vector(Vec3 v, bool alpha = false) => alpha ? new object[] { v.X, v.Y, v.Z, 0d } : new object[] { v.X, v.Y, v.Z };
     internal static object[] Rotation(Quat q) => new object[] { q.X, q.Y, q.Z, q.W };
 
-    internal static Map Sky(string name, SkySettings sky) => new() {
-        { "type", "sky" }, { "name", name }, { "sun_rotation", Rotation(sky.SunRotation) }, { "moon_rotation", Rotation(sky.MoonRotation) },
-        { "moon_brightness", sky.MoonBrightness }, { "sunlight_color", Vector(sky.SunlightColor, alpha: true) },
-        { "gamma", sky.Gamma }, { "max_y", sky.MaxY }, { "cloud_shadow", sky.CloudShadow },
-        { "legacy_haze", new Map {
-            { "ambient", Vector(sky.Ambient) }, { "blue_density", Vector(sky.BlueDensity) }, { "blue_horizon", Vector(sky.BlueHorizon) },
-            { "density_multiplier", sky.DensityMultiplier }, { "distance_multiplier", sky.DistanceMultiplier },
-            { "haze_density", sky.HazeDensity }, { "haze_horizon", sky.HazeHorizon } } },
-    };
+    internal static Map Sky(string name, SkySettings sky) {
+        var map = new Map {
+            { "type", "sky" }, { "name", name }, { "sun_rotation", Rotation(sky.SunRotation) }, { "moon_rotation", Rotation(sky.MoonRotation) },
+            { "moon_brightness", sky.MoonBrightness }, { "sunlight_color", Vector(sky.SunlightColor, alpha: true) },
+            { "gamma", sky.Gamma }, { "max_y", sky.MaxY }, { "cloud_shadow", sky.CloudShadow }, { "glow", Vector(sky.Glow, alpha: true) },
+            { "legacy_haze", new Map {
+                { "ambient", Vector(sky.Ambient) }, { "blue_density", Vector(sky.BlueDensity) }, { "blue_horizon", Vector(sky.BlueHorizon) },
+                { "density_multiplier", sky.DensityMultiplier }, { "distance_multiplier", sky.DistanceMultiplier },
+                { "haze_density", sky.HazeDensity }, { "haze_horizon", sky.HazeHorizon } } },
+        };
+        // The viewer erases the key from a sky it can auto-adjust (llsettingssky.cpp 1267-1269): written only when the sky has it.
+        if (sky.ProbePresent) map.Add("reflection_probe_ambiance", sky.ProbeAmbiance);
+        return map;
+    }
 
     internal static Map Water(string name, WaterSettings water) => new() {
         { "type", "water" }, { "name", name }, { "water_fog_color", Vector(water.FogColor) }, { "water_fog_density", water.FogDensity },

@@ -63,6 +63,10 @@ namespace Anaximander {
 		private readonly ConcurrentDictionary<Guid, string> _parcelWarned = new();
 		// E7: water normal maps already warned about (missing or undecodable), so a grid without one warns once per renderer, not per render.
 		private readonly ConcurrentDictionary<Guid, bool> _waterMapWarned = new();
+		// A region whose sky takes a viewer path other than Halcyon's default skies' (ADR 0049 amendment) is named once per renderer and path.
+		private readonly ConcurrentDictionary<(Guid, LightingPath), bool> _pathNoted = new();
+		/// <summary>Test seam: receives the lighting-path notes that would be logged at info level.</summary>
+		internal Action<string> PathNote { get; set; }
 		/// <summary>Test seam: where a region's parcel environments (the parcels with a day cycle of their own, with their land bitmaps) come from.
 		/// Production reads them from the region database on every render, and only when environments are enabled and the region allows
 		/// parcel overrides; a disabled or disallowing region never calls it (ADR 0036).</summary>
@@ -172,8 +176,26 @@ namespace Anaximander {
 			cancellationToken.ThrowIfCancellationRequested();
 			var environment = await ResolveEnvironmentFieldAsync(region, cancellationToken).ConfigureAwait(false);
 			cancellationToken.ThrowIfCancellationRequested();
+			NotePaths(region.Id, environment);
 			var lights = await ResolveFieldLightsAsync(region, environment, cancellationToken).ConfigureAwait(false);
 			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken, environment, lights).ConfigureAwait(false);
+		}
+
+		/// <summary>
+		/// Names, once per renderer, region and path, a region whose sky (or a parcel's) takes the viewer's classic mode (no
+		/// <c>reflection_probe_ambiance</c>) or its HDR path (above 0), so a tile that differs from Halcyon's default skies' path is never silent
+		/// (ADR 0049 amendment).
+		/// </summary>
+		internal void NotePaths(Guid region, EnvironmentField environment) {
+			if (environment == null) return;
+			foreach (var frame in environment.Frames) {
+				var path = frame.Path;
+				if (path == LightingPath.Legacy || !_pathNoted.TryAdd((region, path), true)) continue;
+				string message = path == LightingPath.Classic
+					? $"Region {region}: a sky without reflection_probe_ambiance is drawn in the viewer's classic mode (coloured ambient, sunlit x 1.35, final scale 1.1)."
+					: $"Region {region}: a sky with reflection_probe_ambiance {frame.ProbeAmbiance:0.###} is drawn on the viewer's HDR path (haze x sqrt(gamma) x 2, ACES mixed 0.7 at exposure 1); its auto-exposure and reflection-probe ambient are not modelled.";
+				if (PathNote != null) PathNote(message); else LOG.Info(message);
+			}
 		}
 
 		/// <summary>
@@ -819,19 +841,7 @@ namespace Anaximander {
 			var maps = new Dictionary<Guid, WaterNormalMap>();
 			async Task<WaterNormalMap> Map(Guid id) {
 				if (maps.TryGetValue(id, out var known)) return known;
-				cancellationToken.ThrowIfCancellationRequested();
-				WaterNormalMap map;
-				try {
-					var texture = await _textures.GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false);
-					if (texture == null && _waterMapWarned.TryAdd(id, true))
-						WarnEnvironment($"Water normal map {id} is missing; drawing its water with the viewer's default grey image as the viewer does (no glitter, mostly sky reflection).");
-					map = texture == null ? WaterNormalMap.Grey : WaterNormalMap.From(texture);
-				}
-				catch (TextureDecodeException error) {
-					if (_waterMapWarned.TryAdd(id, true))
-						LOG.Warn($"Cannot decode water normal map {id}; drawing its water with the viewer's default grey image without caching the failure.", error);
-					map = WaterNormalMap.Grey;
-				}
+				var map = await ReadWaterNormalMapAsync(id, cancellationToken).ConfigureAwait(false);
 				maps[id] = map;
 				return map;
 			}
@@ -845,6 +855,37 @@ namespace Anaximander {
 			}
 			cancellationToken.ThrowIfCancellationRequested();
 			environment.BuildWaterSurfaces(frame => surfaces[frame]);
+		}
+
+		/// <summary>
+		/// One water normal map through the texture cache (ADR 0050): a missing map, one that does not decode and an asset that is not a texture are
+		/// the viewer's default grey image, each id warned about once per renderer; other read failures (the cache's deadline) propagate.
+		/// </summary>
+		internal async Task<WaterNormalMap> ReadWaterNormalMapAsync(Guid id, CancellationToken cancellationToken) {
+			cancellationToken.ThrowIfCancellationRequested();
+			try {
+				var texture = await _textures.GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false);
+				if (texture == null && _waterMapWarned.TryAdd(id, true))
+					WarnEnvironment($"Water normal map {id} is missing; drawing its water with the viewer's default grey image as the viewer does (no glitter, mostly sky reflection).");
+				return texture == null ? WaterNormalMap.Grey : WaterNormalMap.From(texture);
+			}
+			catch (TextureDecodeException error) {
+				if (_waterMapWarned.TryAdd(id, true))
+					LOG.Warn($"Cannot decode water normal map {id}; drawing its water with the viewer's default grey image without caching the failure.", error);
+				return WaterNormalMap.Grey;
+			}
+		}
+
+		/// <summary>
+		/// The void ocean colour under a frame (ADR 0050 amendment): the mean of its bottomless water's wave field with the frame's own normal
+		/// map(s), read like any water map (a missing or undecodable one is the viewer's grey, consistently), at a pixel scale, cached by values, texels and scale.
+		/// </summary>
+		internal async Task<SKColor> VoidOceanColorAsync(EnvironmentFrame frame, int pixelScale, CancellationToken cancellationToken) {
+			var (first, second) = WaterNormalMapIds(frame.WaterWaves);
+			var map = await ReadWaterNormalMapAsync(first, cancellationToken).ConfigureAwait(false);
+			var next = second == first ? map : await ReadWaterNormalMapAsync(second, cancellationToken).ConfigureAwait(false);
+			cancellationToken.ThrowIfCancellationRequested();
+			return VoidOcean.Color(frame, map, next, pixelScale);
 		}
 
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,
@@ -868,11 +909,11 @@ namespace Anaximander {
 					if (!double.IsFinite(ground)) ground = 0;
 					double shaded = shadow == null ? 0 : shadow.Occlusion(x, yr, Math.Max(SurfaceRasterizer.TerrainDepthAt(terrain, x, yr, width, height), terrain.WaterHeight));
 					var point = new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
-					var lit = look.Light.Shade(terrainColors[yr * width + x], point);
-					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, lit); continue; }
+					var bed = terrainColors[yr * width + x];
+					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, look.Light.Shade(bed, point)); continue; }
 					if (surface != null) surface.Water[yr * width + x] = true;
-					var fogged = WaterFog.Shade(lit, terrain.WaterHeight - ground, look.Frame);
-					mapbmp.Bitmap.SetPixel(x, yr, new SKColor(fogged.Red, fogged.Green, fogged.Blue, lit.Alpha));
+					// The lit bed reaches the fog in linear light, unclamped, as in the viewer (ADR 0049 amendment, L4).
+					mapbmp.Bitmap.SetPixel(x, yr, WaterFog.Encode(WaterFog.ShadeLinear(look.Light.ShadeLinear(bed, point), terrain.WaterHeight - ground, look.Frame), bed.Alpha));
 				}
 			}
 		}

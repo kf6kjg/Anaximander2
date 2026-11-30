@@ -57,7 +57,7 @@ public class LightAndHazeTests {
         Assert.That(grade.CastsShadows, Is.True);
         // And the default sky hazes and displays like any other: black ground is lifted by the default haze, white is dimmed by its transmittance.
         var haze = new Haze(EnvironmentFrame.Default);
-        Assert.That(haze.Apply(new SKColor(0, 0, 0)), Is.EqualTo(new SKColor(7, 10, 21)));
+        Assert.That(haze.Apply(new SKColor(0, 0, 0)), Is.EqualTo(new SKColor(7, 11, 21)));
         Assert.That(haze.Apply(new SKColor(233, 212, 185)), Is.EqualTo(new SKColor(229, 209, 183)));
     }
 
@@ -468,7 +468,7 @@ public class LightAndHazeTests {
         var standard = new EnvironmentLook(EnvironmentFrame.Default, SceneLights.None);
         var surface = new SKColor(120, 200, 50, 255);
         Assert.That(look.Compose(surface, null, Flat), Is.EqualTo(standard.Compose(surface, null, Flat)));
-        Assert.That(look.Compose(surface, 6, Flat), Is.EqualTo(look.Haze.Apply(WaterFog.Shade(look.Light.Shade(surface, Flat), 6, frame))));
+        Assert.That(look.Compose(surface, 6, Flat), Is.EqualTo(look.Haze.Apply(WaterFog.Encode(WaterFog.ShadeLinear(look.Light.ShadeLinear(surface, Flat), 6, frame), 255))));
         Assert.That(look.Compose(surface, 6, Flat), Is.Not.EqualTo(standard.Compose(surface, 6, Flat)));
     }
 
