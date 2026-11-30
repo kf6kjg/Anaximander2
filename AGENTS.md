@@ -20,7 +20,8 @@ Build with `mise run build` and `mise run build-release`. `mise run test` is
 container-free; `mise run test:integration` requires Linux x64/Docker and a fresh
 publish. Select HalcyonLibraryRoot and independently trusted HalcyonSnapshotId
 explicitly; see docs/halcyon-libraries.md. Never add simulator refs.
-Projects: Source/Anaximander, Configuration, DataReader, RestApi and UnitTests.
+Projects: Source/Anaximander, Configuration, DataReader, RestApi, UnitTests, and the live-map
+codec (LiveMap), its simulator-free stand-in producer (LiveMap.StandIn) and LiveMap.Tests.
 Keep serialized notification ownership, per-file atomic replacement and the
 output lease through resource draining. Dispose Skia images deterministically;
 caller cancellation must not give late asset reads persistence authority.

@@ -9,5 +9,8 @@
     <Project Path="Source/RestApi/RestApi.csproj" />
     <Project Path="Source/UnitTests/IntegrationTests.csproj" />
     <Project Path="Source/Configuration/Configuration.csproj" />
+    <Project Path="Source/LiveMap/LiveMap.csproj" />
+    <Project Path="Source/LiveMap.StandIn/LiveMap.StandIn.csproj" />
+    <Project Path="Source/LiveMap.Tests/LiveMap.Tests.csproj" />
   </Folder>
 </Solution>

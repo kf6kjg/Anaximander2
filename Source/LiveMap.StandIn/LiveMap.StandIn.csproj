@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveMap.StandIn</AssemblyName>
+    <RootNamespace>Anaximander.LiveMap.StandIn</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Description>A simulator-free live map producer: synthetic entities, the producer leg of the wire protocol, snapshots, healing, reconnect.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LiveMap/LiveMap.csproj" />
+  </ItemGroup>
+</Project>

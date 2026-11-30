@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveMap</AssemblyName>
+    <RootNamespace>Anaximander.LiveMap</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Description>Anaximander live map wire protocol: schema, codec and the shared normative rules. No simulator dependency.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="protobuf-net" />
+  </ItemGroup>
+</Project>
