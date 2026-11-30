@@ -203,9 +203,11 @@ namespace UnitTests.Rendering {
 			config.MapTileInfo.PixelScale = pixels;
 			await using var cache = WaterTestMaps.Cache();
 			using var generator = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(true));
+			// The ocean tile is the far tile (ADR 0051), whose mean is this colour within a level (OceanRingTests).
 			using var oceanTile = await generator.GenerateOceanTileAsync(true);
-			var ocean = oceanTile.Bitmap.GetPixel(3, 3);
-			Assert.That(ocean, Is.EqualTo(await generator.VoidOceanColorAsync()));
+			var far = OceanTiles.Far(EnvironmentFrame.Default, WaterTestMaps.Ripples(), null, pixels);
+			Assert.That(oceanTile.Bitmap.GetPixel(3, 3), Is.EqualTo(far[3 * pixels + 3]));
+			var ocean = await generator.VoidOceanColorAsync();
 			Assert.That(ocean, Is.EqualTo(VoidOcean.Color(EnvironmentFrame.Default, WaterTestMaps.Ripples(), pixelScale: pixels)));
 			using var region = new DirectBitmap(pixels, pixels);
 			await new OBBRenderer(config, cache).RenderAsync(Fixtures.Terrain((_, _) => -4000, water: 20), new Vector2(1000, 1000), Array.Empty<Prim>(),

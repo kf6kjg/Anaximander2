@@ -53,6 +53,7 @@ namespace Anaximander {
         private static FileStream _instanceLease;
 
         private static TileImageWriter _tileWriter;
+        private static OceanRingOutput _oceanRing;
         private static MapUpdateCoordinator _updates;
         private static EnvironmentRenderScheduler _environmentRenders;
         // The one resolved [Environment] Enabled (ADR 0048): the renderer and the scheduler read it, only this process resolves it.
@@ -178,6 +179,10 @@ namespace Anaximander {
                 LOG.Debug("Initializing writer and generator.");
                 _tileWriter = new TileImageWriter(configSource);
                 _tileGenerator = new TileGenerator(configSource, _textures, _environment);
+                // ADR 0051: where this application last wrote each region's tile, read before the renders rewrite the lookups, so that a tile a
+                // region left behind at what is now an ocean ring position is recognized as ours; and the ring's own manifest.
+                var formerRegions = _tileWriter.RegionLookupPositions();
+                _oceanRing = new OceanRingOutput(_tileWriter, (tile, near, ct) => _tileGenerator.RenderRingTileAsync(tile, near, ct), startupConfig.MaxParallelism);
 
                 LOG.Debug("Writing ocean tile.");
                 // Generate & replace ocean tile
@@ -199,8 +204,16 @@ namespace Anaximander {
                 // Just quickly build the tile tree so that lookups of the super tiles can be done.
 
                 bool zoomEnabled = _environment.Enabled;
+                // The ocean ring (ADR 0051): with environments enabled, the empty positions next to a region; the whole ring at startup.
+                var regionPositions = _rdbMap.GetRegionUUIDs().Select(id => _rdbMap.GetRegionByUUID(id)?.Location).Where(l => l.HasValue)
+                    .Select(l => ((int)l.Value.X, (int)l.Value.Y)).ToHashSet();
+                var ring = await _oceanRing.UpdateAsync(zoomEnabled, regionPositions, formerRegions, null, _renderStop.Token).ConfigureAwait(false);
+                watch.Stop();
+                LOG.Info($"Wrote {ring.Changed.Count} ocean ring tile change(s) for {ring.Ring.Count} ring position(s) in {watch.ElapsedMilliseconds} ms.");
+                watch.Restart();
                 SkiaSharp.SKColor? zoomOcean = zoomEnabled ? await _tileGenerator.VoidOceanColorAsync(_renderStop.Token).ConfigureAwait(false) : null;
-                using var superGen = new SuperTileGenerator(configSource, _rdbMap, zoomEnabled, zoomOcean);
+                using var farOcean = zoomEnabled ? await _tileGenerator.GenerateOceanTileAsync(true, _renderStop.Token).ConfigureAwait(false) : null;
+                using var superGen = new SuperTileGenerator(configSource, _rdbMap, zoomEnabled, zoomOcean, farOcean?.Bitmap, ring.Live);
 
                 superGen.PreloadTileTrees(_rdbMap.GetRegionUUIDs(), rebuildAll: true);
 
@@ -211,7 +224,7 @@ namespace Anaximander {
                 // Keep the live set before generation disposes the temporary tree.
                 var liveNodes = superGen.AllNodesById.ToArray();
                 superGen.GeneratePreloadedTree(_renderStop.Token);
-                CleanupTiles(liveNodes);
+                CleanupTiles(liveNodes, ring.Ring);
                 _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData, _environment.ResolveAsync,
                     _environment, async (enabled, ct) => {
                         // The resolved value flipped since the void ocean was drawn (ADR 0049): redraw the ocean tile with it.
@@ -219,7 +232,7 @@ namespace Anaximander {
                         if (TileGenerator.ClassicWaterKeysIgnoredMessage(configSource.MapTileInfo, enabled) is string ignored) LOG.Info(ignored);
                         using var ocean = await _tileGenerator.GenerateOceanTileAsync(enabled, ct).ConfigureAwait(false);
                         _tileWriter.WriteOceanTile(ocean.Bitmap, ct);
-                    }, ct => _tileGenerator.VoidOceanColorAsync(ct));
+                    }, ct => _tileGenerator.VoidOceanColorAsync(ct), _oceanRing, ct => _tileGenerator.GenerateOceanTileAsync(true, ct));
                 _environmentRenders = new EnvironmentRenderScheduler(
                     TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), () => _environment.Enabled,
                     _updates.IsKnown, _updates.UpdateAsync, _renderStop.Token);
@@ -282,12 +295,12 @@ namespace Anaximander {
             await _environmentRenders.NotifyAsync(id, changes.Changes, ct).ConfigureAwait(false);
         }
 
-        private static void CleanupTiles(IEnumerable<string> nodes) {
+        private static void CleanupTiles(IEnumerable<string> nodes, IReadOnlySet<(int X, int Y)> ring) {
             if (!_rdbMap.CanAuthorizeCleanup) {
                 LOG.Warn("Tile cleanup withheld: the database snapshot or member coordinates are incomplete.");
                 return;
             }
-            _tileWriter.RemoveDeadTiles(_rdbMap, nodes, _renderStop.Token);
+            _tileWriter.RemoveDeadTiles(_rdbMap, nodes, _renderStop.Token, ring);
             CleanupProcessedData(_renderStop.Token);
         }
 
@@ -319,8 +332,9 @@ namespace Anaximander {
                     : Color.FromArgb(defaults.OfflineRegionRed, defaults.OfflineRegionGreen, defaults.OfflineRegionBlue);
                 using var tile = _tileGenerator.GenerateConstantColorTile(color);
                 _tileWriter.WriteTile(x, y, 1, regionId, tile.Bitmap, ct);
-            } else if (_tileWriter.GetTileModDate(x, y, 1) == null) {
-                // No previous image exists for this offline member: keep its coordinate with an ocean placeholder.
+            } else if (_tileWriter.GetTileModDate(x, y, 1) == null || _oceanRing.IsOwnedTile(x, y)) {
+                // No previous image exists for this offline member (an ocean ring tile of ours is not one, ADR 0051): keep its coordinate with an
+                // ocean placeholder.
                 using var tile = await _tileGenerator.GenerateOceanTileAsync(ct).ConfigureAwait(false);
                 _tileWriter.WriteTile(x, y, 1, regionId, tile.Bitmap, ct);
             }

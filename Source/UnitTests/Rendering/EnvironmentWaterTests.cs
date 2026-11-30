@@ -148,14 +148,19 @@ namespace UnitTests.Rendering {
 			var config = EnvironmentScene.Config();
 			config.MapTileInfo.OceanOverlay = overlay;
 			await using var cache = EmptyCache();
-			// Enabled: one colour, the mean of the default water's wave field (ADR 0050 amendment); this cache has no normal map, so the viewer's grey.
+			// Enabled: the far ocean tile (ADR 0051), the default water's wavelets on the periodic lattice, whose mean is the void ocean colour of the
+			// ADR 0050 amendment within a level; this cache has no normal map, so the viewer's grey (the decoded-texture memory is process-wide, so an
+			// earlier test's map may be served: the generator's own colour is the reference).
 			using (var enabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(true)))
 			using (var tile = await enabled.GenerateOceanTileAsync()) {
-				// The colour of whatever this cache serves for the default map (a missing map is the viewer's grey; the decoded-texture memory is
-				// process-wide, so an earlier test's map may be served): the generator's own mean.
 				var expected = await enabled.VoidOceanColorAsync();
-				for (int y = 0; y < tile.Height; y += 7)
-					for (int x = 0; x < tile.Width; x += 7) Assert.That(tile.Bitmap.GetPixel(x, y), Is.EqualTo(expected), $"{x},{y}");
+				double r = 0, g = 0, b = 0;
+				for (int y = 0; y < tile.Height; ++y)
+					for (int x = 0; x < tile.Width; ++x) { var c = tile.Bitmap.GetPixel(x, y); r += c.Red; g += c.Green; b += c.Blue; }
+				double n = tile.Width * (double)tile.Height;
+				Assert.That(Math.Abs(r / n - expected.Red), Is.LessThanOrEqualTo(1));
+				Assert.That(Math.Abs(g / n - expected.Green), Is.LessThanOrEqualTo(1));
+				Assert.That(Math.Abs(b / n - expected.Blue), Is.LessThanOrEqualTo(1));
 				Fixtures.Review("environment-void-ocean.png", tile.Bitmap);
 			}
 			// Without its surface a region's bottomless default water is E1's deep fog, hazed (the surface's mean is VoidOceanZoomTests' coast test).

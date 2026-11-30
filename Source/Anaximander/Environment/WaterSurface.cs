@@ -121,6 +121,7 @@ internal sealed class WaterSurface {
     internal const double MinRoughness = 8.0 / 255.0, PunctualClamp = 10;
 
     private readonly WaterNormalMap _map, _next;
+    private readonly WaveLattice _lattice;
     private readonly double _blend;
     private readonly double _fresnelScale, _fresnelOffset;
     private readonly Vec3 _normalScale;
@@ -141,9 +142,12 @@ internal sealed class WaterSurface {
 
     /// <param name="map">The frame's normal map, <see cref="WaterNormalMap.Grey"/> when the viewer would bind its default image.</param>
     /// <param name="next">The blend's next map, or null (or the same object) when there is one map: the factor is then 0, as in the viewer.</param>
-    internal WaterSurface(EnvironmentFrame frame, WaterNormalMap map, WaterNormalMap next = null) {
+    /// <param name="lattice">The wave layers' scales and the warp: the viewer's (<see cref="WaveLattice.Viewer"/>, the default) or the far ocean
+    /// tile's periodic one (<see cref="WaveLattice.Periodic"/>, ADR 0051).</param>
+    internal WaterSurface(EnvironmentFrame frame, WaterNormalMap map, WaterNormalMap next = null, WaveLattice lattice = null) {
         ArgumentNullException.ThrowIfNull(frame);
         Frame = frame;
+        _lattice = lattice ?? WaveLattice.Viewer;
         _map = map ?? throw new ArgumentNullException(nameof(map));
         _next = next ?? map;
         _blend = ReferenceEquals(_map, _next) ? 0 : Math.Clamp(frame.WaterWaves.NormalBlend, 0, 1);
@@ -196,14 +200,15 @@ internal sealed class WaterSurface {
 
     /// <summary>The three layers' normals (not normalized, as the shader reads them) at global grid position (<paramref name="x"/>, <paramref name="y"/>) metres.</summary>
     internal (Vec3 W1, Vec3 W2, Vec3 W3) Normals(double x, double y) {
-        var (vx, vy) = WarpedPosition(x, y);
-        var w1 = _map.Sample(vx * BigScale, vy * BigScale);
-        var w2 = _map.Sample(vx * SmallScaleX, vy * SmallScaleY);
-        var w3 = _map.Sample(vx * MediumScaleX, vy * MediumScaleY);
+        var l = _lattice;
+        var (vx, vy) = l.Warp(x, y);
+        var w1 = _map.Sample(vx * l.BigX, vy * l.BigY);
+        var w2 = _map.Sample(vx * l.SmallX, vy * l.SmallY);
+        var w3 = _map.Sample(vx * l.MediumX, vy * l.MediumY);
         if (_blend > 0) {
-            w1 = Vec3.Lerp(w1, _next.Sample(vx * BigScale, vy * BigScale), _blend);
-            w2 = Vec3.Lerp(w2, _next.Sample(vx * SmallScaleX, vy * SmallScaleY), _blend);
-            w3 = Vec3.Lerp(w3, _next.Sample(vx * MediumScaleX, vy * MediumScaleY), _blend);
+            w1 = Vec3.Lerp(w1, _next.Sample(vx * l.BigX, vy * l.BigY), _blend);
+            w2 = Vec3.Lerp(w2, _next.Sample(vx * l.SmallX, vy * l.SmallY), _blend);
+            w3 = Vec3.Lerp(w3, _next.Sample(vx * l.MediumX, vy * l.MediumY), _blend);
         }
         return (w1, w2, w3);
     }

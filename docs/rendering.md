@@ -253,19 +253,31 @@ light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, min
 0.1 m). There is no beach colour: shallows are the bed seen through little water. Submerged prim fragments (opaque and
 translucent) use the same function. `OceanColor*`, `BeachColor*`, `WaterOverlay` and `OceanOverlay` apply only with environments disabled
 (where the overlay is oriented as it has always been painted: the pixel at image row `r` shows overlay row `H - 1 - r`); with
-environments enabled they are ignored, and startup logs one info line naming those set to non-default values. The **void ocean** tile
-(outside every region, also the placeholder of an offline region with no earlier tile) is bottomless water under the grid's default
-environment, drawn by the same functions as a region's pixels and averaged ([ADR 0050](adr/0050-water-surface-wavelets.md) amendment): one
-colour, the mean displayed pixel of the default water's bottomless fog under its wavelets at the configured pixel scale (65,536 virtual pixels
-over a 1257 m square, each computed as the surface pass computes a pixel; the default normal map read through the texture cache, the viewer's
-grey when missing; cached per water, map and scale). The pixels are averaged as bytes, as a tile's pixels are averaged into its zoom ancestors,
-so the void tile equals what bottomless default water inside a region averages to at that scale (tested within a level at 512 and 1024 px).
+environments enabled they are ignored, and startup logs one info line naming those set to non-default values. The **void ocean**
+(outside every region) is bottomless water under the grid's default environment, drawn by the same functions as a region's pixels. Its
+reference colour ([ADR 0050](adr/0050-water-surface-wavelets.md) amendment) is the mean displayed pixel of the default water's bottomless fog
+under its wavelets at the configured pixel scale (65,536 virtual pixels over a 1257 m square, each computed as the surface pass computes a pixel;
+the default normal map read through the texture cache, the viewer's grey when missing; cached per water, map and scale), averaged as bytes, as a
+tile's pixels are averaged into its zoom ancestors, so it equals what bottomless default water inside a region averages to at that scale (tested
+within a level at 512 and 1024 px). Since [ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md) the void ocean is drawn,
+not flat: the **ocean tile** (`OceanTileName`, also the placeholder of an offline region with no earlier tile) is the *far tile*, the same water
+with its wavelets on a periodic lattice (every wave layer stretched to a whole number of periods per 256 m: 25.6 m, 2.226 x 1.113 m, 9.85 x
+4.92 m; the sweep warp with 3 and 1 cycles per 256 m), so it repeats seamlessly in both axes; its mean is the reference colour within a level
+(tested). Every empty position next to a region, diagonals included (one tile, a fixed constant, not a key), holds a real **ring tile** in the
+tile naming scheme: that water at the tile's global grid coordinates, so the waves carry on out of a neighbouring region's water, crossfaded
+into the far tile by `smoothstep(0, 256 m, d)` of each pixel's distance `d` from the nearest region, so it meets the far tile beyond it without
+a seam. Ring tiles are zoom leaves; zoom tiles fill other empty space with the far tile, reduced as a tree of far tiles would be. Which ring
+tiles are this application's is recorded in `.anaximander.ocean-ring` in the tile folder; a file at a ring position that is not listed there
+(and was not a region's tile of ours) is left alone with a warning. A grid of `N` ring positions costs `N` tile renders (about 0.35 s each at
+512 px and 0.7 s at 1024 px, Release, on the development machine) and `N` more public files of textured water (the development grid: 64 ring
+tiles, 150 files instead of 45, 56 MB at 512 px and 204 MB at 1024 px instead of a few MB of flat ocean).
 That match holds only where nothing shows beneath the water: a sea bed still visible through the default water (its fog density 2 lets 45 %
 of the bed through at 20 m) meets the void ocean at a visible step, which the viewer shows too, since its void water has nothing beneath it. A
 region with custom water meets it at a hard seam, as in-world. Zoomed-out
-tiles fill empty grid space with the same void ocean colour (the configured `OceanColor` only when disabled). When `"auto"` resolves
-to a different value at a membership refresh, that update also redraws the ocean tile and every live zoom tile with the new value,
-inside the same serialized update as every other write (region tiles take the new picture when they next render, ADR 0048). Parcel environments and cast shadows are described below.
+tiles fill empty grid space with the far tile (the configured `OceanColor` only when disabled). When `"auto"` resolves
+to a different value at a membership refresh, that update also redraws the ocean tile, adds or removes the whole ocean ring and redraws every
+live zoom tile with the new value, inside the same serialized update as every other write (region tiles take the new picture when they next
+render, ADR 0048). A region appearing, leaving or moving redraws only the ring tiles within one tile of the positions whose occupancy changed. Parcel environments and cast shadows are described below.
 
 E7 water surface ([ADR 0050](adr/0050-water-surface-wavelets.md)): with environments enabled every pixel whose top surface is the water
 (terrain or an opaque fragment below the water level) gets the viewer's wavelets (Firestorm 26.5.0 `waterV.glsl`/`waterF.glsl`) at a fixed
@@ -384,4 +396,5 @@ projectors that survive the 128-light cap, which ranks a projector as the point 
 Fixtures are synthesized ([brief04](../tests/fixtures/brief04/README.md)). Review images
 are written as `environment-*.png` (water, default, default-lit (ADR 0049: the default environment by its own values), void-ocean, noon,
 dusk, night, moonlit, fog, hillshade, water and fog strip, night-small-lamps, deep-default-water), `water-surface-*.png` (ADR 0050: default and
-custom water with and without the surface, the missing map) and `projector-night*.png` and `projector-shadows.png` (ADR 0047) when `ANAX_RENDER_REVIEW_DIR` is set.
+custom water with and without the surface, the missing map), `ocean-ring-*.png` (ADR 0051: a bottomless default region, the ring tile east of
+it and the far tile) and `projector-night*.png` and `projector-shadows.png` (ADR 0047) when `ANAX_RENDER_REVIEW_DIR` is set.

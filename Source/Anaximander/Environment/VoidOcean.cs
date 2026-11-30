@@ -109,7 +109,7 @@ internal static class VoidOcean {
         return color;
     }
 
-    private static string Key(EnvironmentFrame frame, WaterNormalMap map, WaterNormalMap next) {
+    internal static string Key(EnvironmentFrame frame, WaterNormalMap map, WaterNormalMap next) {
         // The frame's resolved values (the codec holds every one) and the maps' texels: a changed default water or map is a new key.
         var encoded = EnvironmentFrameCodec.Encode(frame);
         var builder = new StringBuilder(Convert.ToHexString(SHA256.HashData(encoded.AsSpan(0, encoded.Length - 32))));

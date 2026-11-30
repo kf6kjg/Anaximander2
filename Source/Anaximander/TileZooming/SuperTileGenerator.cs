@@ -53,11 +53,20 @@ namespace Anaximander {
 		private readonly bool _serverMode;
 		private bool _rebuildAll;
 
+		// ADR 0051: the base positions holding a ring tile of ours (leaves like regions), and the far ocean tile's fill per level (index 1: one
+		// tile; index k: 2^(k-1) tiles a side reduced to one tile), or null for the one-colour fill.
+		private readonly HashSet<(int X, int Y)> _ring;
+		private readonly List<SKBitmap> _fills;
+
 		/// <param name="environmentEnabled">The resolved [Environment] Enabled the tiles are drawn under (ADR 0048). Empty space is then the void
 		/// ocean (ADR 0049); null takes the configured value, where <c>auto</c> is off because nothing resolved it.</param>
 		/// <param name="voidOcean">The void ocean colour when enabled: the wave field's mean (<c>TileGenerator.VoidOceanColorAsync</c>, ADR 0050
 		/// amendment), which production always passes so the zoom fill equals the ocean tile; without it the flat surface's colour is used.</param>
-		public SuperTileGenerator(AppConfiguration config, RDBMap rdbmap, bool? environmentEnabled = null, SKColor? voidOcean = null) {
+		/// <param name="farOcean">With environments enabled, the far ocean tile (ADR 0051): empty space is then that tile repeated at every level,
+		/// as a tree of far tiles would reduce, instead of one colour. Copied; the caller keeps ownership.</param>
+		/// <param name="ringTiles">The positions holding a ring tile of ours (ADR 0051): zoom leaves like regions.</param>
+		public SuperTileGenerator(AppConfiguration config, RDBMap rdbmap, bool? environmentEnabled = null, SKColor? voidOcean = null,
+				SKBitmap farOcean = null, IEnumerable<(int X, int Y)> ringTiles = null) {
 			var tileInfo = config.MapTileInfo;
 			_tilePixelSize = tileInfo.PixelScale;
 
@@ -70,9 +79,35 @@ namespace Anaximander {
 
 			var _tileInfo = config.MapTileInfo;
 
-			_oceanColor = OceanFill(_tileInfo, environmentEnabled ?? config.Environment.Enabled.Explicit == true, voidOcean);
+			bool enabled = environmentEnabled ?? config.Environment.Enabled.Explicit == true;
+			_oceanColor = OceanFill(_tileInfo, enabled, voidOcean);
 
 			_serverMode = config.Startup.ServerMode;
+			_ring = enabled && ringTiles != null ? ringTiles.ToHashSet() : new HashSet<(int X, int Y)>();
+			if (enabled && farOcean != null) {
+				_fills = new List<SKBitmap> { null, Imaging.Resize(farOcean, _tilePixelSize, _tilePixelSize) };
+				for (int level = 2; level < _maxZoomLevel; ++level) {
+					using var square = new SKBitmap(new SKImageInfo(_tilePixelSize * 2, _tilePixelSize * 2, SKColorType.Bgra8888, SKAlphaType.Premul));
+					FillQuadrants(square, _fills[level - 1]);
+					_fills.Add(Imaging.Resize(square, _tilePixelSize, _tilePixelSize));
+				}
+			}
+		}
+
+		/// <summary>The base positions of the ring tiles this generator treats as leaves.</summary>
+		internal IReadOnlySet<(int X, int Y)> RingTiles => _ring;
+
+		private void FillQuadrants(SKBitmap canvas, SKBitmap fill) {
+			for (int dx = 0; dx < 2; dx++)
+				for (int dy = 0; dy < 2; dy++)
+					Imaging.Composite(canvas, fill, new SKRect(dx * _tilePixelSize, dy * _tilePixelSize, (dx + 1) * _tilePixelSize, (dy + 1) * _tilePixelSize), SKBlendMode.Src);
+		}
+
+		/// <summary>Empty space of a parent at <paramref name="zoom"/> (its canvas twice the tile size): the far ocean pattern of its children's
+		/// level, or the one colour.</summary>
+		private void FillEmpty(SKBitmap canvas, int zoom) {
+			if (_fills == null) { canvas.Erase(_oceanColor.ToSkia()); return; }
+			FillQuadrants(canvas, _fills[zoom - 1]);
 		}
 
         /// <summary>
@@ -95,6 +130,8 @@ namespace Anaximander {
                 for (int z = 1; z <= _maxZoomLevel; z++)
                     live.Add(TileTreeNode.MakeId(((int)location.Value.X >> (z - 1)) << (z - 1), ((int)location.Value.Y >> (z - 1)) << (z - 1), z));
             }
+            foreach (var (x, y) in _ring)
+                for (int z = 1; z <= _maxZoomLevel; z++) live.Add(TileTreeNode.MakeId((x >> (z - 1)) << (z - 1), (y >> (z - 1)) << (z - 1), z));
             return live;
         }
 
@@ -107,7 +144,7 @@ namespace Anaximander {
                     ct.ThrowIfCancellationRequested();
                     if (!live.Contains(TileTreeNode.MakeId(parent.X, parent.Y, z))) continue; // Removed by authoritative cleanup after all renders succeed.
                     using var image = new SKBitmap(_tilePixelSize * 2, _tilePixelSize * 2);
-                    image.Erase(_oceanColor.ToSkia());
+                    FillEmpty(image, z);
                     int step = 1 << (z - 2);
                     for (int dx = 0; dx < 2; dx++)
                     for (int dy = 0; dy < 2; dy++) {
@@ -217,6 +254,12 @@ namespace Anaximander {
 						// Don't care.
 					}
 				}
+			}
+
+			// The ring tiles of ours are leaves too (ADR 0051).
+			foreach (var (x, y) in _ring.Order()) {
+				var node = new TileTreeNode(x, y, 1);
+				if (_allNodesById.TryAdd(node.Id, node)) _rootNodeIds.Add(node.Id);
 			}
 
 			// Generate tree of tiles using a bottom-up breadth-first algorithm.
@@ -330,6 +373,7 @@ namespace Anaximander {
 										throw new InvalidDataException($"Raw cache disappeared during partial update: {parent.Id}. Retry to rebuild all zoom trees.");
 									// Full rebuilds visit every known child; empty grid quadrants remain ocean.
 									parent.CreateImage(_tilePixelSize * 2, _tilePixelSize * 2, _oceanColor);
+									if (_fills != null) FillEmpty(parent.Image, parent.Zoom);
 								}
 							}
 
@@ -363,6 +407,8 @@ namespace Anaximander {
 		public void Dispose() {
 			foreach (var node in _allNodesById.Values) node.Dispose();
 			_allNodesById.Clear(); _rootNodeIds.Clear();
+			if (_fills != null) foreach (var fill in _fills) fill?.Dispose();
+			_fills?.Clear();
 		}
 
 	}

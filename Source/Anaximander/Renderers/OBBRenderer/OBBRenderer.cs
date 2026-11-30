@@ -881,11 +881,31 @@ namespace Anaximander {
 		/// map(s), read like any water map (a missing or undecodable one is the viewer's grey, consistently), at a pixel scale, cached by values, texels and scale.
 		/// </summary>
 		internal async Task<SKColor> VoidOceanColorAsync(EnvironmentFrame frame, int pixelScale, CancellationToken cancellationToken) {
+			var (map, next) = await WaterNormalMapsAsync(frame, cancellationToken).ConfigureAwait(false);
+			return VoidOcean.Color(frame, map, next, pixelScale);
+		}
+
+		/// <summary>A frame's two water normal maps, read like any water map (ADR 0050).</summary>
+		internal async Task<(WaterNormalMap Map, WaterNormalMap Next)> WaterNormalMapsAsync(EnvironmentFrame frame, CancellationToken cancellationToken) {
 			var (first, second) = WaterNormalMapIds(frame.WaterWaves);
 			var map = await ReadWaterNormalMapAsync(first, cancellationToken).ConfigureAwait(false);
 			var next = second == first ? map : await ReadWaterNormalMapAsync(second, cancellationToken).ConfigureAwait(false);
 			cancellationToken.ThrowIfCancellationRequested();
-			return VoidOcean.Color(frame, map, next, pixelScale);
+			return (map, next);
+		}
+
+		/// <summary>The far ocean tile's pixels under a frame (ADR 0051): its bottomless water on the periodic lattice, cached per values, texels and scale.</summary>
+		internal async Task<SKColor[]> FarOceanAsync(EnvironmentFrame frame, int pixelScale, CancellationToken cancellationToken) {
+			var (map, next) = await WaterNormalMapsAsync(frame, cancellationToken).ConfigureAwait(false);
+			return OceanTiles.Far(frame, map, next, pixelScale, cancellationToken);
+		}
+
+		/// <summary>The ring tile at a grid position next to <paramref name="regions"/> under a frame (ADR 0051).</summary>
+		internal async Task<SKColor[]> RingOceanAsync(EnvironmentFrame frame, int pixelScale, (int X, int Y) tile, IReadOnlyCollection<(int X, int Y)> regions,
+				CancellationToken cancellationToken) {
+			var (map, next) = await WaterNormalMapsAsync(frame, cancellationToken).ConfigureAwait(false);
+			var far = OceanTiles.Far(frame, map, next, pixelScale, cancellationToken);
+			return OceanTiles.Ring(frame, map, next, pixelScale, tile, regions, far, cancellationToken);
 		}
 
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,

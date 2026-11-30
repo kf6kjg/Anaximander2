@@ -74,21 +74,33 @@ namespace Anaximander {
 
 		/// <summary>
 		/// The void ocean tile, outside every region (also the placeholder of an offline region with no earlier tile). With environments enabled it
-		/// is bottomless water under the grid's default environment, Halcyon's built-in default day (<see cref="Eep.EnvironmentFrame.Default"/>): the
-		/// mean of its wave field with its own normal map (<see cref="VoidOceanColorAsync"/>, ADR 0049, 0050 amendment), one colour. The OceanColor
-		/// keys and OceanOverlay apply only with environments disabled, where the tile is exactly the configured colour and overlay.
+		/// is bottomless water under the grid's default environment, Halcyon's built-in default day (<see cref="Eep.EnvironmentFrame.Default"/>), with its
+		/// wavelets on the periodic lattice, so that it repeats seamlessly (the far ocean tile, ADR 0051; its mean is the void ocean colour of the ADR 0050
+		/// amendment within a level). The OceanColor keys and OceanOverlay apply only with environments disabled, where the tile is exactly the
+		/// configured colour and overlay.
 		/// </summary>
 		public Task<DirectBitmap> GenerateOceanTileAsync(CancellationToken cancellationToken = default) => GenerateOceanTileAsync(_environment.Enabled, cancellationToken);
 
 		/// <summary>The void ocean tile for a given resolved value of [Environment] Enabled (as <see cref="GenerateOceanTileAsync(CancellationToken)"/>).</summary>
 		public async Task<DirectBitmap> GenerateOceanTileAsync(bool environmentEnabled, CancellationToken cancellationToken = default) {
-			SKColor? ocean = environmentEnabled ? await VoidOceanColorAsync(cancellationToken).ConfigureAwait(false) : null;
+			var far = environmentEnabled ? await _regionRenderer.FarOceanAsync(Eep.EnvironmentFrame.Default, _pixelSize, cancellationToken).ConfigureAwait(false) : null;
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
 			try {
-				if (ocean is SKColor color) bitmap.Bitmap.Erase(color);
+				if (far != null) Eep.OceanTiles.CopyTo(far, bitmap.Bitmap);
 				else _flatRenderer.RenderToBitmap(bitmap, _oceanOverlay);
 				return bitmap;
 			}
+			catch { bitmap.Dispose(); throw; }
+		}
+
+		/// <summary>
+		/// The ocean ring tile at grid <paramref name="tile"/> next to <paramref name="regions"/> (its neighbouring region positions; ADR 0051): bottomless
+		/// default water at its global grid coordinates crossfaded into the far ocean tile by distance from the nearest region. Environments enabled only.
+		/// </summary>
+		internal async Task<DirectBitmap> RenderRingTileAsync((int X, int Y) tile, IReadOnlyCollection<(int X, int Y)> regions, CancellationToken cancellationToken = default) {
+			var pixels = await _regionRenderer.RingOceanAsync(Eep.EnvironmentFrame.Default, _pixelSize, tile, regions, cancellationToken).ConfigureAwait(false);
+			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
+			try { Eep.OceanTiles.CopyTo(pixels, bitmap.Bitmap); return bitmap; }
 			catch { bitmap.Dispose(); throw; }
 		}
 

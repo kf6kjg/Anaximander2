@@ -61,6 +61,36 @@ namespace Anaximander {
 
 		}
 
+		/// <summary>The output folder (MapTilePath), full path.</summary>
+		internal string TileFolder => _tileFolder.FullName;
+
+		/// <summary>The public file name (no folder) of a tile in the configured naming scheme and format.</summary>
+		internal string TileFileName(int x, int y, int zoom) => PrepareTileFilename(x, y, zoom);
+
+		/// <summary>The public file name of the ocean tile.</summary>
+		internal string OceanTileFileName => PrepareTileFilename(_oceanTileName);
+
+		/// <summary>
+		/// The coordinates the reverse lookups (<c>by_uuid</c>) name: where this application last wrote each region's base tile. Read before a
+		/// startup renders, they tell which base tiles at positions no region holds any more were region tiles of ours (ADR 0051). Files that are
+		/// not a GUID name holding exactly <c>X,Y</c> within the grid are ignored.
+		/// </summary>
+		internal HashSet<(int X, int Y)> RegionLookupPositions() {
+			var positions = new HashSet<(int X, int Y)>();
+			foreach (string path in Directory.EnumerateFiles(_reverseLookupFolder.FullName)) {
+				if (!Guid.TryParseExact(Path.GetFileName(path), "D", out _)) continue;
+				string text;
+				try { text = File.ReadAllText(path, Encoding.UTF8); }
+				catch (IOException) { continue; }
+				catch (UnauthorizedAccessException) { continue; }
+				var parts = text.Trim().Split(',');
+				if (parts.Length == 2 && int.TryParse(parts[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int x)
+					&& int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int y)
+					&& x <= Eep.OceanRing.MaxCoordinate && y <= Eep.OceanRing.MaxCoordinate) positions.Add((x, y));
+			}
+			return positions;
+		}
+
 		public DateTimeOffset? GetTileModDate(int x, int y, int zoom) {
 			var path = TilePath(x, y, zoom);
 			return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
@@ -132,7 +162,10 @@ namespace Anaximander {
 			throw new InvalidDataException($"Raw cache dimensions differ: {path}");
 		}
 
-        public void RemoveDeadTiles(DataReader.RDBMap map, IEnumerable<string> superTiles, CancellationToken cancellationToken = default) {
+        /// <param name="keepBase">Base (zoom 1) positions that are not regions but must be kept: the ocean ring's positions while environments
+        /// are enabled (ADR 0051), whose files the ring's own ownership rules manage, ours or an operator's.</param>
+        public void RemoveDeadTiles(DataReader.RDBMap map, IEnumerable<string> superTiles, CancellationToken cancellationToken = default,
+                IReadOnlySet<(int X, int Y)> keepBase = null) {
             cancellationToken.ThrowIfCancellationRequested();
             using var authoritative = map.AcquireCleanupLease();
             var live = new HashSet<string>(superTiles);
@@ -144,7 +177,7 @@ namespace Anaximander {
                 var match = names.Match(Path.GetFileName(path));
                 if (!match.Success || !int.TryParse(match.Groups["X"].Value, out int x)
                     || !int.TryParse(match.Groups["Y"].Value, out int y) || !int.TryParse(match.Groups["Z"].Value, out int z)) continue;
-                if (z == 1 ? map.GetRegionByLocation(x, y) == null : z > 1 && !live.Contains(TileTreeNode.MakeId(x, y, z))) File.Delete(path);
+                if (z == 1 ? map.GetRegionByLocation(x, y) == null && keepBase?.Contains((x, y)) != true : z > 1 && !live.Contains(TileTreeNode.MakeId(x, y, z))) File.Delete(path);
             }
             foreach (string path in Directory.EnumerateFiles(_reverseLookupFolder.FullName)) {
                 cancellationToken.ThrowIfCancellationRequested();
