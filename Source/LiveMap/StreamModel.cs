@@ -137,7 +137,7 @@ namespace Anaximander.LiveMap
 
             Violation v = f.Kind switch
             {
-                FrameKind.Aggregate => ApplyAggregate(f, e),
+                FrameKind.Aggregate => ApplyAggregate(f, e, ctx),
                 FrameKind.Snapshot => ApplySnapshot(f, e, ctx),
                 _ => ApplyDelta(f, e, ctx),
             };
@@ -172,7 +172,7 @@ namespace Anaximander.LiveMap
             return null;
         }
 
-        private Violation ApplyAggregate(Frame f, Params e)
+        private Violation ApplyAggregate(Frame f, Params e, FrameContext ctx)
         {
             if (e.AggregateCellM == 0)
             {
@@ -195,9 +195,11 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("aggregate-length", "aggregate length must be 4 * n * n");
             }
 
-            if (!AggregateCells.DroppedKindsAreZero(f.Aggregate, e.AggregateCellM, e.Kinds))
+            // Kinds outside Params.kinds, and on the subscriber leg outside the subscriber's own kinds, count 0 (step 4; gap C-12:
+            // the check used Params.kinds alone, so a subscriber's own filter was not enforced on aggregates).
+            if (!AggregateCells.DroppedKindsAreZero(f.Aggregate, e.AggregateCellM, ctx.AllowedKinds))
             {
-                return Violation.Semantic("aggregate-dropped-kind", "kinds not in Params.kinds count 0");
+                return Violation.Semantic("aggregate-dropped-kind", "kinds not in Params.kinds (or the subscriber's own kinds) count 0");
             }
 
             Live.Clear();

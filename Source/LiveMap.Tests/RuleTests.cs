@@ -214,6 +214,37 @@ namespace Anaximander.LiveMap.Tests
             Assert.That(rl.OnResync(1500, 1, 1, false), Is.Null, "outside the subscription: ignored");
             Assert.That(rl.OnResync(1000, 1, 1, true), Is.Null);
         }
+
+        [Test]
+        public void SubscriberAggregateCountsOutsideItsOwnKindsAreAViolation()
+        {
+            // Regression for stage C gap C-12: protocol.md step 4 makes a nonzero count for a kind outside the subscriber's own kinds a
+            // violation on the subscriber leg; the model used to check Params.kinds only.
+            RegionUpdate Agg(byte[] counts) => new RegionUpdate
+            {
+                GridX = 1, GridY = 1, Stream = 1, Level = 5,
+                Params = new Params { FrameIntervalMs = 2000, FramesPerMessage = 1, Layout = 2, Kinds = 15, AggregateCellM = 32 },
+                Frames = { new Frame { FrameSeq = 1, TMs = 0, Kind = FrameKind.Aggregate, Epoch = 1, Aggregate = counts } },
+            };
+
+            var avatarCount = new byte[4 * 8 * 8];
+            avatarCount[0] = 3; // one avatar block cell
+            var vehicleCount = new byte[4 * 8 * 8];
+            vehicleCount[2 * 64] = 3; // one vehicle block cell
+
+            var m = new SubscriberModel();
+            Assert.That(m.OnRelayMessage(new RelayToSubscriber { Welcome = new SubscriberWelcome { MaxTiles = 64, MaxRegions = 10 } }, out _), Is.Null);
+            m.OnSubscribeSent(new Subscribe { Zoom = 1, TileXMin = 1, TileYMin = 1, TileXMax = 1, TileYMax = 1, Kinds = 4 });
+            Assert.That(m.OnRelayMessage(new RelayToSubscriber { Regions = { Agg(avatarCount) } }, out var resync), Is.Null);
+            Assert.That(resync, Is.EqualTo(new List<(uint, uint)> { (1, 1) }), "avatars counted for a vehicles-only subscriber");
+            Assert.That(m.LastRegionViolations.Single().Violation.Rule, Is.EqualTo("aggregate-dropped-kind"));
+
+            var ok = new SubscriberModel();
+            ok.OnRelayMessage(new RelayToSubscriber { Welcome = new SubscriberWelcome { MaxTiles = 64, MaxRegions = 10 } }, out _);
+            ok.OnSubscribeSent(new Subscribe { Zoom = 1, TileXMin = 1, TileYMin = 1, TileXMax = 1, TileYMax = 1, Kinds = 4 });
+            Assert.That(ok.OnRelayMessage(new RelayToSubscriber { Regions = { Agg(vehicleCount) } }, out var none), Is.Null);
+            Assert.That(none, Is.Empty);
+        }
     }
 }
 
