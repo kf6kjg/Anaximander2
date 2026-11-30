@@ -75,8 +75,10 @@ namespace Anaximander.LiveMap.Relay
         public int Port { get; set; } = 6480;
         /// <summary>Prefix of the live endpoints, for example /anax (endpoints are then /anax/live/v1/...). Empty for none.</summary>
         public string PathBase { get; set; } = "";
-        /// <summary>Comma-separated proxy addresses whose X-Forwarded-For names the client for per-address limits.</summary>
+        /// <summary>Comma-separated proxy addresses whose forwarding header names the client for per-address limits.</summary>
         public string TrustedProxies { get; set; } = "";
+        /// <summary>The one forwarding header the trusted proxies set: X-Forwarded-For (default) or Forwarded (RFC 7239); the other is ignored.</summary>
+        public string ForwardedHeader { get; set; } = "X-Forwarded-For";
     }
 
     public sealed class ProducerSettings
@@ -143,6 +145,7 @@ namespace Anaximander.LiveMap.Relay
         public int Port { get; init; } = 6480;
         public string PathBase { get; init; } = "";
         public IReadOnlyList<IPAddress> TrustedProxies { get; init; } = Array.Empty<IPAddress>();
+        public string ForwardedHeader { get; init; } = ClientAddress.XForwardedFor;
         public IReadOnlyList<byte[]> KeyDigests { get; init; } = Array.Empty<byte[]>();
         public IReadOnlySet<Guid> AllowedRegions { get; init; }
         public int MaxProducerConnections { get; init; } = 4096;
@@ -218,6 +221,11 @@ namespace Anaximander.LiveMap.Relay
             {
                 proxies.Add(IPAddress.TryParse(p, out var pa) ? pa : throw new RelayConfigurationException("Listener.TrustedProxies must list IP addresses."));
             }
+
+            string forwardedHeader = (l.ForwardedHeader ?? "").Trim();
+            if (forwardedHeader.Equals(ClientAddress.XForwardedFor, StringComparison.OrdinalIgnoreCase)) { forwardedHeader = ClientAddress.XForwardedFor; }
+            else if (forwardedHeader.Equals(ClientAddress.Forwarded, StringComparison.OrdinalIgnoreCase)) { forwardedHeader = ClientAddress.Forwarded; }
+            else { throw new RelayConfigurationException("Listener.ForwardedHeader must be X-Forwarded-For or Forwarded."); }
 
             var keys = Split(s.Producers.APIKeys).Distinct(StringComparer.Ordinal).ToList();
             if (keys.Count == 0)
@@ -325,6 +333,7 @@ namespace Anaximander.LiveMap.Relay
                 Port = l.Port,
                 PathBase = pathBase,
                 TrustedProxies = proxies,
+                ForwardedHeader = forwardedHeader,
                 KeyDigests = keys.Select(Digest).ToList(),
                 AllowedRegions = allowed,
                 MaxProducerConnections = s.Producers.MaxConnections,

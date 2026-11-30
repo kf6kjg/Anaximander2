@@ -39,7 +39,8 @@ value. The [sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists ever
 | `Listener.ListenAddress` | `127.0.0.1` | IP address or `localhost` to bind |
 | `Listener.Port` | 6480 | Plain HTTP/1.1 port (0 binds an ephemeral port; the bound address is logged) |
 | `Listener.PathBase` | empty | Prefix of the live endpoints, for example `/anax` |
-| `Listener.TrustedProxies` | empty | Proxy IPs whose `X-Forwarded-For` (rightmost entry) names the client for per-address limits |
+| `Listener.TrustedProxies` | empty | Proxy IPs whose forwarding header names the client for per-address limits |
+| `Listener.ForwardedHeader` | `X-Forwarded-For` | The one header those proxies set: `X-Forwarded-For` or `Forwarded` (RFC 7239). The other is ignored entirely, so a header a client sends and the proxy passes through never chooses its address. Set it to what the proxy writes |
 | `Producers.APIKeys` | required | Comma-separated raw keys, the same model as the tile server's `/updateregion`. In the file or `ANAX_RELAY__Producers__APIKeys` only: refused on the command line (the process list shows it). Behind a reverse proxy also set `Listener.TrustedProxies`, or every producer shares the proxy's address for the failed-key limit |
 | `Producers.AllowedRegions` | empty (any) | Comma-separated region UUIDs allowed to publish (others get 403) |
 | `Producers.MaxConnections` | 4096 | Producer connections, including handshakes |
@@ -117,7 +118,7 @@ reserved bit closes 1002).
   one is closed 4001. A hello claiming another region's grid coordinates is closed 4005.
 - **Feed.** Per region the relay keeps the current live set (or last aggregate), the messages its delay holds, and a short
   window of recent published frames only until every subscriber of the region has been sent them (at most 64 frames and
-  1 MiB). No history beyond that. Streams are built from an immutable view of the region, without its lock, so a producer is
+  1 MiB, counting the deltas shared between subscribers). No history beyond that. Streams are built from an immutable view of the region, without its lock, so a producer is
   never held up by its subscribers; the window is trimmed once per 100 ms tick. A session that ends or is superseded loses its delayed messages; stale and gone count
   from the disconnect. A producer that ends without a clean close leaves its region stale (status 1) for the grace period,
   then `RegionGone` reason 1; a clean close (1000 or 1001 started by the producer) ends it at once. Before any stream shows
@@ -129,8 +130,9 @@ reserved bit closes 1002).
   software strings never reach subscribers, and `hidden` is sent as `removed`. The zoom floor (zoom 3 and 4: 1 s coarse;
   zoom 5 and above: 32 m aggregates every 2 s) and the per-tile dot cap are applied per field; a kinds filter is not a
   quality reduction. Resync starts a higher stream; a new kinds filter starts every stream again, within the per-connection
-  stream-start budget. With several frames per update the relay sends batches on its own cadence, so a producer's early-ended
-  batch (an opt-out hide) is never visible as such (decision R2-4).
+  stream-start budget; while a restart waits, the stream the subscriber still shows keeps getting hides and removals. With
+  several frames per update the relay sends batches on its own cadence and clock (each batch about one span after its end in
+  producer time), so a producer's early-ended batch (an opt-out hide) is visible neither in shape nor in timing (decision R2-4).
 - **Slow subscribers.** Nothing is queued for a subscriber. One message is in flight at a time; while it is, regions only
   mark themselves changed, and the next message is built from the current state: a coalesced delta relative to what that
   subscriber last received, or, when that cannot be expressed, a snapshot with the next epoch or an aggregate. A slow
@@ -156,8 +158,9 @@ rows. Every round the relay computes, per region with a live session:
   of the load-limited regions one step up, the most watched first, each region at most once per `UpIntervalSeconds`.
   Between `ClearPercent` and the budget nothing moves.
 - **Subscriber load**: when the outbound budget is exceeded, or CPU without inbound evidence, every subscriber address (IPv4,
-  or IPv6 /64) sending at least its fair share of the outbound budget gets one step coarser per round; once clear for
-  `UpClearSeconds` each recovers one step per `UpIntervalSeconds`. Producers are not stepped down for subscriber load; a
+  or IPv6 per /56) sending at least the lower of its fair share of the outbound budget and the measured mean gets one step
+  coarser per round, so the heaviest are always answered first, up to pause; once clear for `UpClearSeconds` each recovers one
+  step per `UpIntervalSeconds`. An address keeps its step across reconnects. Producers are not stepped down for subscriber load; a
   region's need follows only what its (coarser) subscribers can use.
 - The region's step is the poorer of the two; its control is that step's parameters with the `[Control]` values.
 
@@ -180,9 +183,12 @@ epoch with a snapshot. The budget close (1008 after `SlowCloseSeconds`) remains 
   `wss://` (TLS at a reverse proxy, as for the tile server) whenever the path from a simulator is not private, because the
   key travels in the upgrade request. Behind a reverse proxy set `TrustedProxies`: otherwise every producer and subscriber
   shares the proxy's address for the per-address limits; the relay logs a warning once when forwarding headers arrive from a
-  peer it does not trust. Forwarding chains (`Forwarded` or `X-Forwarded-For`) are walked from the right over trusted proxies.
+  peer it does not trust. The chain in the configured header (`Listener.ForwardedHeader`) is walked from the right over trusted
+  proxies; the other forwarding header is never read.
 - Producer message bounds are token buckets with a 10 s burst allowance (a stalled network delivering a backlog is not a
-  violation), and producer time may not run ahead of the relay's clock (decision R2-2).
+  violation), and producer time may not run ahead of the relay's clock by more than 5 s plus 0.1% of the session's age; a
+  relay that did not run (a suspended host, a stall over 2 s) credits every producer with the pause and logs a warning
+  (decision R2-2, review 03).
 - The relay logs region UUIDs and grid coordinates of producer sessions, their close codes and rules, and the sanitized
   `software` string; refused keys at most once per 10 s, without the value. It never logs subscriber or producer addresses,
   keys, or entity data.

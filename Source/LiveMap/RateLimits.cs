@@ -63,8 +63,9 @@ namespace Anaximander.LiveMap
     /// <item>Messages with frames that carry neither a hide nor a snapshot (B-12): 10 000 / (frame_interval_ms x frames_per_message) per 10 s
     /// plus 2, as a rate, with the same burst allowance; the rate of each message's own parameters refills the bucket.</item>
     /// <item>Producer time may not run ahead of the relay's clock: a frame's t_ms minus the session's first t_ms is at most the time since
-    /// the hello arrived plus <see cref="AheadToleranceMs"/>. Frames are spaced by t_ms, so this bounds frames (and hide-only messages) per
-    /// wall second.</item>
+    /// the hello arrived plus <see cref="AheadToleranceMs"/> plus <see cref="DriftPpm"/> of that time (review 03 M-5: two unsynchronised
+    /// monotonic clocks differ in rate), plus any relay pause the relay reports (<see cref="Forgive"/>). Frames are spaced by t_ms, so
+    /// this bounds frames (and hide-only messages) per wall second to about 1.001 times the control's.</item>
     /// </list>
     /// Violations close with 4004.
     /// </summary>
@@ -72,6 +73,9 @@ namespace Anaximander.LiveMap
     {
         public const int BurstSeconds = 10;
         public const int AheadToleranceMs = 5_000;
+        /// <summary>Clock-rate tolerance for the producer-time rule: 1,000 ppm (0.1%), twenty times a typical 50 ppm crystal.</summary>
+        public const double DriftPpm = 1_000;
+        private long _pauseCredit;
 
         private double _all = Limits.MaxDataMessagesPerSecond * BurstSeconds;
         private double _withFrames = double.NaN;
@@ -80,13 +84,41 @@ namespace Anaximander.LiveMap
         private bool _hasT;
         private ulong _firstT;
 
+        /// <summary>Producer time allowed after <paramref name="elapsedMs"/> of relay time: 5 s, plus 0.1% of the elapsed time, plus reported pauses.</summary>
+        public double Allowed(long elapsedMs)
+        {
+            double elapsed = Math.Max(0, elapsedMs) + _pauseCredit;
+            return elapsed + AheadToleranceMs + elapsed * DriftPpm / 1_000_000;
+        }
+
+        /// <summary>
+        /// The relay did not run for <paramref name="pauseMs"/> (its clock stopped while the host was suspended, or it stalled): producer time
+        /// that ran meanwhile is allowed, and the messages a compliant producer queued meanwhile are credited to both buckets.
+        /// </summary>
+        public void Forgive(long pauseMs)
+        {
+            if (pauseMs <= 0)
+            {
+                return;
+            }
+
+            _pauseCredit += pauseMs;
+            _all += pauseMs * Limits.MaxDataMessagesPerSecond / 1000.0;
+            if (!double.IsNaN(_withFrames))
+            {
+                _withFrames += pauseMs / 1000.0 * 10; // up to ten messages with frames per second (the fastest the ranges allow)
+            }
+        }
+
         /// <param name="nowMs">The relay's monotonic clock.</param>
         /// <param name="helloAtMs">When the session's hello arrived (on the same clock).</param>
         public Violation OnDataMessage(long nowMs, long helloAtMs, RegionData d)
         {
             if (_allAt != long.MinValue)
             {
-                _all = Math.Min(Limits.MaxDataMessagesPerSecond * BurstSeconds, _all + (nowMs - _allAt) * Limits.MaxDataMessagesPerSecond / 1000.0);
+                // A balance above capacity (a pause credit) is kept until spent; refilling never goes past capacity.
+                double cap = Limits.MaxDataMessagesPerSecond * BurstSeconds;
+                _all = Math.Min(Math.Max(cap, _all), _all + (nowMs - _allAt) * Limits.MaxDataMessagesPerSecond / 1000.0);
             }
 
             _allAt = nowMs;
@@ -104,7 +136,7 @@ namespace Anaximander.LiveMap
                     _hasT = true;
                     _firstT = f.TMs;
                 }
-                else if (f.TMs > _firstT && (double)(f.TMs - _firstT) > Math.Max(0, nowMs - helloAtMs) + AheadToleranceMs)
+                else if (f.TMs > _firstT && (double)(f.TMs - _firstT) > Allowed(nowMs - helloAtMs))
                 {
                     return Violation.RateLimit("t-ms-ahead", "producer time runs ahead of the relay's clock");
                 }
@@ -133,7 +165,7 @@ namespace Anaximander.LiveMap
             }
             else
             {
-                _withFrames = Math.Min(capacity, _withFrames + (nowMs - _framesAt) * perMs);
+                _withFrames = Math.Min(Math.Max(capacity, _withFrames), _withFrames + (nowMs - _framesAt) * perMs);
             }
 
             _framesAt = nowMs;

@@ -105,6 +105,8 @@ namespace Anaximander.LiveMap.Relay
                         // Limits, then the session model.
                         if (msg.Data != null)
                         {
+                            long pause = Interlocked.Exchange(ref _pendingPause, 0);
+                            if (pause > 0) { _rate.Forgive(pause); }
                             v = _rate.OnDataMessage(now, _helloAt == 0 ? now : _helloAt, msg.Data);
                             if (v != null)
                             {
@@ -234,6 +236,10 @@ namespace Anaximander.LiveMap.Relay
         }
 
         private long _lastControlAt;
+        private long _pendingPause;
+
+        /// <summary>The relay did not run for this long (suspend or stall): credited to this session's rate budget at its next message (R3 M-5).</summary>
+        public void ReportPause(long pauseMs) => Interlocked.Add(ref _pendingPause, pauseMs);
 
         /// <summary>When the newest control (or the hello) was sent, on the relay's clock.</summary>
         public long LastControlAt => Interlocked.Read(ref _lastControlAt);

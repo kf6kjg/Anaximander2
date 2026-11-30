@@ -154,3 +154,19 @@ mechanisms, without changing its direction:
 
 Evidence: `Source/LiveMap.Relay.Tests/ReviewRegressionTests.cs` and `Source/LiveMap.Tests` `ReviewRuleTests`; the eight converted
 probes failed before the fixes (`artifacts/brief-03-c/review-regressions-before-fix.txt`) and pass after.
+
+### Review 03 amendments (2026-11-30)
+
+The follow-up review (`docs/execution/brief-03-review-03-findings.md`; [dispositions](../live-map/stage-cd-review-dispositions.md#review-03))
+found regressions in four of the review 02 fixes; mechanisms changed again, direction unchanged:
+
+- R2-4: batches are released on the relay's clock (producer time mapped by the smallest arrival-minus-t_ms; batch end plus one
+  span), so an early-ended producer batch changes neither shape nor timing.
+- The start budget only delays new streams: the stream a subscriber still shows keeps receiving hides and removals, and the
+  flush before stale; aggregate streams get the newest counts before stale (or restart empty when they cannot be known).
+- One configured forwarding header (`Listener.ForwardedHeader`) is read from trusted proxies; the other is ignored.
+- R2-2: the producer-time rule allows 5 s plus 1,000 ppm of elapsed time plus relay pauses the watchdog detects and credits.
+- Shared delta templates count toward the 1 MiB window cap (at most 8 per frame); a region's subscriber set is an immutable set.
+
+Evidence: `Source/LiveMap.Relay.Tests/Review03RegressionTests.cs` (P1 to P8 failed before, pass after; plus mirror, proxy,
+recovery, drift and pause cases).

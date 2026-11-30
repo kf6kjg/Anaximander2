@@ -6,7 +6,8 @@
 ListenAddress = "127.0.0.1"   # IP address or localhost; terminate TLS (wss://) at a reverse proxy
 Port = 6480
 PathBase = ""                 # e.g. "/anax" serves /anax/live/v1/producer/{uuid} and /anax/live/v1/subscriber
-TrustedProxies = ""           # comma-separated proxy IPs whose X-Forwarded-For names the client for per-address limits
+TrustedProxies = ""           # comma-separated proxy IPs whose forwarding header names the client for per-address limits
+ForwardedHeader = "X-Forwarded-For"  # the ONE header those proxies set: X-Forwarded-For or Forwarded (RFC 7239); the other is ignored
 
 [Producers]
 APIKeys = ""                  # required: comma-separated raw keys (file or ANAX_RELAY__Producers__APIKeys only, never the command line)

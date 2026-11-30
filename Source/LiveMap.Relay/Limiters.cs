@@ -38,22 +38,28 @@ namespace Anaximander.LiveMap.Relay
 
     /// <summary>
     /// Client address for per-address limits: IPv4, or the /64 prefix of an IPv6 address. Behind trusted proxies (review 02, L-7) the
-    /// client is the rightmost address of the forwarding chain that is not itself a trusted proxy, read from <c>Forwarded</c> (RFC 7239
-    /// <c>for=</c>) or else <c>X-Forwarded-For</c>, with ports and brackets stripped; obfuscated or unparsable entries end the walk.
+    /// client is the rightmost address of the forwarding chain that is not itself a trusted proxy, read from exactly one header, the one
+    /// the proxies set (<c>Listener.ForwardedHeader</c>: <c>X-Forwarded-For</c> by default, or RFC 7239 <c>Forwarded</c>); the other is
+    /// ignored entirely, so a header a client sends and the proxy passes through never chooses the key (review 03, M-3). Ports and
+    /// brackets are stripped; obfuscated or unparsable entries end the walk.
     /// </summary>
     internal static class ClientAddress
     {
-        public static string Of(HttpContext context, IReadOnlyList<IPAddress> trustedProxies) => Of(context, trustedProxies, out _);
+        public const string XForwardedFor = "X-Forwarded-For";
+        public const string Forwarded = "Forwarded";
 
-        public static string Of(HttpContext context, IReadOnlyList<IPAddress> trustedProxies, out bool untrustedForwarding)
+        public static string Of(HttpContext context, IReadOnlyList<IPAddress> trustedProxies, string header = XForwardedFor) => Of(context, trustedProxies, header, out _);
+
+        public static string Of(HttpContext context, IReadOnlyList<IPAddress> trustedProxies, string header, out bool untrustedForwarding)
         {
             var remote = Normal(context.Connection.RemoteIpAddress ?? IPAddress.None);
             var headers = context.Request.Headers;
-            bool forwarded = headers.ContainsKey("Forwarded") || headers.ContainsKey("X-Forwarded-For");
-            untrustedForwarding = forwarded && !IsTrusted(remote, trustedProxies);
-            if (forwarded && !untrustedForwarding)
+            bool any = headers.ContainsKey(Forwarded) || headers.ContainsKey(XForwardedFor);
+            untrustedForwarding = any && !IsTrusted(remote, trustedProxies);
+            if (!untrustedForwarding && headers.ContainsKey(header))
             {
-                var chain = headers.ContainsKey("Forwarded") ? ParseForwarded(headers["Forwarded"].ToString()) : ParseXForwardedFor(headers["X-Forwarded-For"].ToString());
+                string value = headers[header].ToString();
+                var chain = header.Equals(Forwarded, StringComparison.OrdinalIgnoreCase) ? ParseForwarded(value) : ParseXForwardedFor(value);
                 remote = Resolve(remote, chain, trustedProxies);
             }
 
@@ -127,6 +133,23 @@ namespace Anaximander.LiveMap.Relay
         }
 
         private static IPAddress Normal(IPAddress a) => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a;
+
+        /// <summary>
+        /// The unit of the outbound shares (review 03, L-4): IPv4 addresses as they are, IPv6 by /56 (a typical end-site delegation), so
+        /// one site's /48 counts as 256 units at most instead of 65,536 /64s. Takes a <see cref="Key"/> string.
+        /// </summary>
+        internal static string ShareKey(string key)
+        {
+            int slash = key.IndexOf('/');
+            if (slash < 0 || !IPAddress.TryParse(key.Substring(0, slash), out var a) || a.AddressFamily != AddressFamily.InterNetworkV6)
+            {
+                return key;
+            }
+
+            byte[] b = a.GetAddressBytes();
+            Array.Clear(b, 7, 9);
+            return new IPAddress(b) + "/56";
+        }
 
         internal static string Key(IPAddress remote)
         {

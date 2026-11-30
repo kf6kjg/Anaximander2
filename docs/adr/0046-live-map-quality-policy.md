@@ -105,3 +105,11 @@ From the same review ([dispositions](../live-map/stage-cd-review-dispositions.md
   (`AddressShares`), recovering one step per 30 s after 30 s clear. 550 subscribers near their own budgets no longer walk the
   grid to pause (pure test over 10 simulated minutes; in-process test with a small outbound budget).
 - **Pressure ignores the relay's own bursts (L-5).**
+
+### Review 03 amendments (2026-11-30)
+
+- **CPU without inbound evidence is always answered (M-4).** Subscriber addresses at or above the lower of their fair share of
+  the outbound budget and the measured mean get one step coarser per round (the heaviest first, up to pause), with the same
+  hysteresis and recovery; producers are still never stepped down for CPU unless the inbound gauge supports it. Test: CPU at 97%
+  for 120 rounds steps the heaviest addresses, bounded, and they recover when clear.
+- **Shares survive reconnects; IPv6 counts per /56 (L-4).** A disconnected address keeps its step and recovers like the others.

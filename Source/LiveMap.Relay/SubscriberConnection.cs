@@ -49,6 +49,8 @@ namespace Anaximander.LiveMap.Relay
         private double _messageTokens;
         private long _messageTokensAt;
         private readonly HashSet<SubRegion> _deferred = new HashSet<SubRegion>();
+        private readonly HashSet<SubRegion> _held = new HashSet<SubRegion>();
+        private long _round;
         private readonly Queue<(long T, int Bytes)> _pressureSent = new Queue<(long, int)>();
         private static readonly LogThrottle CloseLog = new LogThrottle(10_000);
         private long _overBudgetSince;
@@ -336,31 +338,40 @@ namespace Anaximander.LiveMap.Relay
             double startRate = _core.Options.StreamStartsPerSecond;
             _startTokens = Math.Min(startRate * 4, _startTokens + (now - _startTokensAt) * startRate / 1000.0);
             _startTokensAt = now;
-            foreach (var s in work.OrderBy(x => x.Key.Y).ThenBy(x => x.Key.X))
+            // Rotated each round so that, under the start budget, the same regions are not always served last (R3 N-1).
+            var ordered = work.OrderBy(x => x.Key.Y).ThenBy(x => x.Key.X).ToList();
+            int rotate = ordered.Count == 0 ? 0 : (int)(unchecked((uint)_round++) % (uint)ordered.Count);
+            foreach (var s in ordered.Skip(rotate).Concat(ordered.Take(rotate)))
             {
                 if (!_regions.TryGetValue(s.Key, out var current) || current != s)
                 {
                     continue; // left the subscription in this round
                 }
 
-                // A stream start (join, Resync, new kinds filter) costs a snapshot: budgeted per connection, the rest wait (M-4).
+                // A stream start (join, Resync, new kinds filter) costs a snapshot: budgeted per connection, the rest wait (M-4). While a
+                // restart waits, the stream the subscriber still shows keeps getting its frames under its own kinds, so hides and
+                // removals are never delayed by the budget (R3 M-2).
                 bool start = (!s.Started || s.NeedNewStream || s.OwnKinds != _context.OwnKinds) && s.Hub.View.StreamAvailable && !s.Hub.View.Stale;
-                if (start)
+                RegionUpdate u;
+                if (start && _startTokens < 1)
                 {
-                    if (_startTokens < 1)
+                    lock (_gate) { _deferred.Add(s); }
+                    u = s.Started ? StreamBuilder.Build(s, s.Hub, new DeliveryContext(_context.Floor, s.OwnKinds, _context.Pressure), continueOld: true, now: now) : null;
+                }
+                else
+                {
+                    // Built from the region's immutable view, without its lock; the region trims its window once per tick (H-2).
+                    u = StreamBuilder.Build(s, s.Hub, _context, now: now);
+                    if (start && u != null)
                     {
-                        lock (_gate) { _deferred.Add(s); }
-                        continue;
+                        _startTokens -= 1; // a retry because the view moved on (CopyLive) spends nothing (R3 N-3)
+                        burstBytes += Estimate(u); // the relay's own snapshot bursts do not count as slowness (L-5)
                     }
-
-                    _startTokens -= 1;
                 }
 
-                // Built from the region's immutable view, without its lock; the region trims its window once per tick (H-2).
-                var u = StreamBuilder.Build(s, s.Hub, _context);
-                if (u != null && start)
+                if (s.HoldUntil > 0)
                 {
-                    burstBytes += Estimate(u); // the relay's own snapshot bursts do not count as slowness (L-5)
+                    lock (_gate) { _held.Add(s); } // a batch waits for its release time on the relay's clock (R3 M-1)
                 }
 
                 if (u != null)
@@ -626,6 +637,12 @@ namespace Anaximander.LiveMap.Relay
                 deferred = _deferred.Count > 0;
                 foreach (var d in _deferred) { _dirty.Add(d); }
                 _deferred.Clear();
+                foreach (var h in _held.Where(x => x.HoldUntil <= now).ToList())
+                {
+                    _held.Remove(h);
+                    _dirty.Add(h);
+                    deferred = true;
+                }
             }
 
             if (deferred)

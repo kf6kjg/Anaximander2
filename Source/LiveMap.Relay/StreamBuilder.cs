@@ -37,6 +37,8 @@ namespace Anaximander.LiveMap.Relay
         public ParamsRules.Mode SentMode = ParamsRules.Mode.None;
         public uint SentLayout;
         public Params LastParams;
+        /// <summary>When a held batch is due (0 for none): the connection wakes the stream then.</summary>
+        public long HoldUntil;
         public bool SentStale;
         public uint OwnKinds;
         public bool Capped;
@@ -84,42 +86,50 @@ namespace Anaximander.LiveMap.Relay
         }
 
         /// <summary>The next update for a stream, or null when there is nothing to send now.</summary>
-        public static RegionUpdate Build(SubRegion s, RegionHub hub, in DeliveryContext c)
+        /// <param name="continueOld">
+        /// Continue the stream the subscriber still shows, with its own kinds, although a restart is pending (the restart waits for the
+        /// connection's start budget; meanwhile hides and removals keep reaching the old stream, R3 M-2). Never starts a stream.
+        /// </param>
+        /// <param name="now">The relay's clock (0 for <see cref="RelayCore.Now"/>): batches are released on it (R3 M-1).</param>
+        public static RegionUpdate Build(SubRegion s, RegionHub hub, in DeliveryContext c, bool continueOld = false, long now = 0)
         {
             s.MorePending = false;
+            s.HoldUntil = 0;
+            if (now == 0) { now = RelayCore.Now; }
             var h = hub.View;
             if (h.Gone)
             {
                 return null;
             }
 
-            bool sameStream = s.Started && !s.NeedNewStream && s.Generation == h.PublishedGen && s.OwnKinds == c.OwnKinds;
+            bool sameStream = s.Started && s.Generation == h.PublishedGen && (continueOld || (!s.NeedNewStream && s.OwnKinds == c.OwnKinds));
             if (sameStream)
             {
                 if (h.Stale)
                 {
                     // Pending ends first (H-1): every hide or removal already received reaches the subscriber before the stale status.
-                    return s.SentStale ? null : FlushThenStale(s, h.EventsAfter(Volatile.Read(ref s.Cursor)));
+                    return s.SentStale ? null : FlushThenStale(s, h, h.EventsAfter(Volatile.Read(ref s.Cursor)));
                 }
 
-                return Continue(s, h, hub, c);
+                return Continue(s, h, hub, c, now);
             }
 
             if (!h.StreamAvailable)
             {
                 // The producer session changed and the new one has published no frame yet: the old stream is stale until it does, after
-                // delivering what its own session had published (kept as the retired window).
-                if (s.Started && !s.SentStale && !s.NeedNewStream)
+                // delivering what its own session had published (kept as the retired window). A pending restart does not exempt it
+                // (R3 L-1): the stream the subscriber still shows gets the ends and the stale status.
+                if (s.Started && !s.SentStale)
                 {
                     long cursor = Volatile.Read(ref s.Cursor);
                     var pending = s.Generation == h.PublishedGen ? h.EventsAfter(cursor) : s.Generation == h.RetiredGen ? h.RetiredAfter(cursor) : null;
-                    return FlushThenStale(s, pending);
+                    return FlushThenStale(s, h, pending);
                 }
 
                 return null;
             }
 
-            return StartStream(s, h, hub, c);
+            return continueOld ? null : StartStream(s, h, hub, c);
         }
 
         /// <summary>
@@ -127,16 +137,42 @@ namespace Anaximander.LiveMap.Relay
         /// received is delivered), then the stale status in the next update. When that cannot be expressed as a delta, the stream restarts
         /// stale and empty (a higher stream number discards every entity at the subscriber).
         /// </summary>
-        private static RegionUpdate FlushThenStale(SubRegion s, List<HubEvent> pending)
+        private static RegionUpdate FlushThenStale(SubRegion s, HubView h, List<HubEvent> pending)
         {
+            if (s.SentMode == ParamsRules.Mode.Aggregate && s.HasFrame && (pending == null || (h.AggregateEndsUnknown && s.Generation == h.PublishedGen)))
+            {
+                return RestartStaleEmpty(s, pending); // counts that may include an ended entity are not left on the map (R3 L-2)
+            }
+
             if (pending != null && pending.Count == 0)
             {
                 return StaleUpdate(s);
             }
 
+            if (pending != null && s.HasFrame && s.SentMode == ParamsRules.Mode.Aggregate)
+            {
+                // An aggregate stream gets the newest pending counts (they include every end) before it shows stale (R3 L-2).
+                var last = pending[^1];
+                uint allowed = s.LastParams.Kinds & s.OwnKinds;
+                byte[] counts = last.Kind == HubEventKind.Aggregate ? Rebin(last.Aggregate, last.AggregateCell, s.LastParams.AggregateCellM, allowed)
+                    : last.Counts16 != null ? Rebin(last.Counts16, 16, s.LastParams.AggregateCellM, allowed) : null;
+                if (counts == null)
+                {
+                    return RestartStaleEmpty(s, pending);
+                }
+
+                var af = new Frame { Kind = FrameKind.Aggregate, Epoch = s.Epoch, Aggregate = counts };
+                Stamp(s, af, last.ProducerT, s.LastParams);
+                SetCursor(s, last.Seq);
+                s.MorePending = true;
+                var au = NewUpdate(s, s.LastParams, 0);
+                au.Frames.Add(af);
+                return au;
+            }
+
             if (pending != null && (!s.HasFrame || s.SentMode != ParamsRules.Mode.Dots))
             {
-                SetCursor(s, pending[^1].Seq); // no dots on this stream: nothing to end
+                SetCursor(s, pending[^1].Seq); // no dots or counts on this stream: nothing to end
                 return StaleUpdate(s);
             }
 
@@ -149,13 +185,7 @@ namespace Anaximander.LiveMap.Relay
 
             if (f == null)
             {
-                s.StreamNo = s.StreamNo == uint.MaxValue ? 1 : s.StreamNo + 1;
-                s.Epoch = 0;
-                s.FrameSeq = 0;
-                s.HasFrame = false;
-                s.SentMode = ParamsRules.Mode.None;
-                if (pending != null) { SetCursor(s, pending[^1].Seq); }
-                return StaleUpdate(s);
+                return RestartStaleEmpty(s, pending);
             }
 
             f.Epoch = s.Epoch;
@@ -165,6 +195,18 @@ namespace Anaximander.LiveMap.Relay
             var u = NewUpdate(s, s.LastParams, 0);
             u.Frames.Add(f);
             return u;
+        }
+
+        /// <summary>The stream restarts stale and empty: a higher stream number makes the subscriber discard everything it shows for the region.</summary>
+        private static RegionUpdate RestartStaleEmpty(SubRegion s, List<HubEvent> pending)
+        {
+            s.StreamNo = s.StreamNo == uint.MaxValue ? 1 : s.StreamNo + 1;
+            s.Epoch = 0;
+            s.FrameSeq = 0;
+            s.HasFrame = false;
+            s.SentMode = ParamsRules.Mode.None;
+            if (pending != null && pending.Count > 0) { SetCursor(s, pending[^1].Seq); }
+            return StaleUpdate(s);
         }
 
         /// <summary>A copy of the live set when a snapshot from dots is needed; null when the view moved on (build again from the newer one).</summary>
@@ -329,7 +371,7 @@ namespace Anaximander.LiveMap.Relay
             s.NextKeepT = (f.TMs / interval + 1) * interval;
         }
 
-        private static RegionUpdate Continue(SubRegion s, HubView h, RegionHub hub, in DeliveryContext c)
+        private static RegionUpdate Continue(SubRegion s, HubView h, RegionHub hub, in DeliveryContext c, long now)
         {
             if (!s.HasFrame && s.SentMode != ParamsRules.Mode.Paused)
             {
@@ -447,17 +489,25 @@ namespace Anaximander.LiveMap.Relay
                 return Jump(s, h, hub, c);
             }
 
-            // Batches on the relay's own cadence (review 02, M-7, decision R2-4): with several frames per update, frames are sent in batches of
-            // frames_per_message x frame_interval_ms of producer time, and an incomplete batch waits for its end, so a batch the producer
-            // ended early (an opt-out hide) has the shape and timing of any other.
-            if (p0.FramesPerMessage > 1 && !(moreGroups && kept[^1] == groupEnd - 1))
+            // Batches on the relay's own cadence and clock (review 02 M-7 and review 03 M-1, decision R2-4): with several frames per update,
+            // frames go in batches of frames_per_message x frame_interval_ms of producer time, and batch b is released when the relay's
+            // clock reaches the end of the batch plus one more span (producer time mapped to the relay's clock by the smallest
+            // arrival-minus-t_ms of the generation). Neither the producer's batch shape nor the arrival of its next message shows.
+            if (p0.FramesPerMessage > 1 && !(moreGroups && kept[^1] == groupEnd - 1) && h.Offset != long.MaxValue)
             {
                 ulong span = (ulong)p0.FramesPerMessage * step;
-                ulong lastBatch = pending[kept[^1]].ProducerT / span;
-                int inLast = kept.Count(i => pending[i].ProducerT / span == lastBatch);
-                if (inLast < p0.FramesPerMessage)
+                long ReleaseAt(int i) => h.Offset + (long)((pending[i].ProducerT / span + 2) * span);
+                long hold = long.MaxValue;
+                foreach (int i in kept)
                 {
-                    kept.RemoveAll(i => pending[i].ProducerT / span == lastBatch);
+                    long at = ReleaseAt(i);
+                    if (at > now) { hold = Math.Min(hold, at); }
+                }
+
+                kept.RemoveAll(i => ReleaseAt(i) > now);
+                if (hold != long.MaxValue)
+                {
+                    s.HoldUntil = hold; // the connection wakes this stream then
                 }
 
                 if (kept.Count == 0)
@@ -478,7 +528,7 @@ namespace Anaximander.LiveMap.Relay
             foreach (int k in kept)
             {
                 var f = from == k
-                    ? SharedDelta(pending[k], from == 0 ? startMask : endMask, endMask, p0.Layout)
+                    ? SharedDelta(hub, pending[k], from == 0 ? startMask : endMask, endMask, p0.Layout)
                     : MergeDelta(pending, from, k, from == 0 ? startMask : endMask, endMask, p0.Layout);
                 if (f == null)
                 {
@@ -522,9 +572,21 @@ namespace Anaximander.LiveMap.Relay
         }
 
         /// <summary>One frame's delta for an up-to-date stream, built once per (masks, layout) and shared; null when not expressible.</summary>
-        private static Frame SharedDelta(HubEvent e, uint startMask, uint endMask, uint layout)
+        /// <summary>Shared templates kept per frame; further (masks, layout) variants are merged per stream and not kept (R3 L-3).</summary>
+        public const int MaxTemplatesPerFrame = 8;
+
+        private static Frame SharedDelta(RegionHub hub, HubEvent e, uint startMask, uint endMask, uint layout)
         {
-            var template = e.Merged.GetOrAdd((startMask, endMask, layout), _ => MergeDelta(new List<HubEvent> { e }, 0, 0, startMask, endMask, layout));
+            var key = (startMask, endMask, layout);
+            if (!e.Merged.TryGetValue(key, out var template))
+            {
+                template = MergeDelta(new List<HubEvent> { e }, 0, 0, startMask, endMask, layout);
+                if (e.Merged.Count < MaxTemplatesPerFrame && e.Merged.TryAdd(key, template) && template != null)
+                {
+                    hub.CountTemplate(e, 96 + template.States.Count * 72 + (template.Motion?.Length ?? 0));
+                }
+            }
+
             return template == null ? null : new Frame { Kind = FrameKind.Delta, States = template.States, Motion = template.Motion };
         }
 

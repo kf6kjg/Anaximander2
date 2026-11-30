@@ -291,8 +291,10 @@ frame rate.
   but that reach the relay together after a network stall are not a violation; the
   steady-state averages are unchanged. A producer's `t_ms` may not run ahead of the
   relay's clock: a frame's `t_ms` minus the session's first `t_ms` is at most the time
-  since its hello arrived plus 5 s (4004). Frames are spaced by `t_ms`, so this also
-  bounds frames, and hide-only messages, per wall second.
+  since its hello arrived plus 5 s plus 0.1% of that time (a clock-rate tolerance of
+  1,000 ppm, review 03) plus any time the relay itself did not run (a suspended host or
+  a stall, which the relay detects and credits) (4004). Frames are spaced by `t_ms`, so
+  this also bounds frames, and hide-only messages, per wall second.
 
 `RegionData.effective` is required and states the parameters this message's
 frames were produced with. `RegionData.control_seq` names the control the
@@ -454,10 +456,12 @@ What a subscriber receives may be less rich than what the producer sends:
   leg is the most frames one `RegionUpdate` carries.
 - **Batches** (**R2-4**, review 02 M-7): with more than one frame per message the
   relay sends frames in batches of `frames_per_message` × `frame_interval_ms` of
-  producer time and holds an incomplete batch until it ends. It never passes a
-  producer's batch shape through: a batch the producer ended early for an opt-out
-  hide reaches subscribers with the shape and timing of any other batch (the hide
-  waits at most one batch span, the exposure already accepted below).
+  producer time and releases each batch on its own clock (review 03): producer time is
+  mapped to the relay's clock by the smallest arrival-minus-`t_ms` seen, and a batch goes
+  out when that clock reaches the batch's end plus one span, whenever the producer's
+  messages arrived. It never passes a producer's batch shape or message timing through:
+  a batch the producer ended early for an opt-out hide reaches subscribers with the
+  shape and timing of any other batch (the hide waits at most about two batch spans).
 - **Layout**: the relay only coarsens. A coarse record is derived from a full
   one as x, y, z = q >> 8 and v = clamp(floor((q + 2) / 4), -128, 127), with vz
   dropped. Derived values may differ by one unit from what the producer's own
@@ -638,8 +642,10 @@ producer only needs the richest level any of its subscribers can use.
   ends the region at once.
 - **Ends before stale** (**R2-1**, review 02 H-1): every hide or removal the relay
   has received reaches every subscriber before, or with, the stale status, at every
-  zoom, resampling and batching level, also after a supersession and after a
-  reconnect whose new session has sent only heartbeats. Before a stream shows stale
+  zoom, resampling and batching level, also after a supersession, after a reconnect
+  whose new session has sent only heartbeats, while a stream restart waits for the
+  connection's budget, and for aggregate streams (which get the newest counts, or
+  restart empty when the counts with the ends cannot be known; review 03). Before a stream shows stale
   the relay sends it one coalesced delta of everything pending (or, when that cannot
   be expressed as a delta, restarts the stream stale and empty).
 - **Delay**: an operator delay buffers whole producer messages in order, and

@@ -47,6 +47,9 @@ namespace Anaximander.LiveMap.Relay
         /// <summary>A relay-made frame delivering ends at a session's end (H-1).</summary>
         public bool Flush;
 
+        /// <summary>Bytes of the shared delta templates built for this frame (counted toward the window cap).</summary>
+        public long TemplateBytes;
+
         /// <summary>
         /// This frame's subscriber delta, shared by every up-to-date stream with the same kinds masks and layout (the states and motion are
         /// read-only once built; each stream wraps them in its own numbered frame). Built once instead of once per subscriber.
@@ -80,6 +83,10 @@ namespace Anaximander.LiveMap.Relay
         public HubEvent[] Retired = Array.Empty<HubEvent>();
         /// <summary>Live entities per kind (index kind - 1), for the per-tile dot cap without walking the live set.</summary>
         public int[] LiveByKind = new int[4];
+        /// <summary>Relay time minus producer time, the smallest seen this generation: maps producer time to the relay's clock (R3 M-1).</summary>
+        public long Offset = long.MaxValue;
+        /// <summary>The ends in a dropped session's delayed aggregate frames cannot be derived: aggregate streams restart stale and empty (R3 L-2).</summary>
+        public bool AggregateEndsUnknown;
 
         public bool StreamAvailable => PublishedGen != 0 && (HasFrame || Mode == ParamsRules.Mode.Paused);
 
@@ -172,8 +179,13 @@ namespace Anaximander.LiveMap.Relay
         public bool Stale { get; private set; }
         public long GoneAt { get; private set; } = long.MaxValue;
         public bool Gone { get; private set; }
-        public HashSet<SubRegion> Subs { get; } = new HashSet<SubRegion>();
-        private SubRegion[] _subsArray = Array.Empty<SubRegion>();
+        private System.Collections.Immutable.ImmutableHashSet<SubRegion> _subs = System.Collections.Immutable.ImmutableHashSet<SubRegion>.Empty;
+
+        /// <summary>The region's subscriber streams: an immutable set, swapped without the region's lock (R3 N-2).</summary>
+        public System.Collections.Immutable.ImmutableHashSet<SubRegion> Subs => Volatile.Read(ref _subs);
+        private long _offset = long.MaxValue;
+        private bool _aggregateEndsUnknown;
+        private long _templateBytes;
         private volatile HubView _view = new HubView();
         private HubEvent[] _retired = Array.Empty<HubEvent>();
         private long _retiredGen;
@@ -184,23 +196,22 @@ namespace Anaximander.LiveMap.Relay
         public HubView View => _view;
 
         /// <summary>The region's subscriber streams, as a snapshot (lock-free).</summary>
-        public SubRegion[] SubsSnapshot => Volatile.Read(ref _subsArray);
+        public System.Collections.Immutable.ImmutableHashSet<SubRegion> SubsSnapshot => Volatile.Read(ref _subs);
 
-        public void AddSub(SubRegion s)
+        public void AddSub(SubRegion s) => System.Collections.Immutable.ImmutableInterlocked.Update(ref _subs, (set, x) => set.Add(x), s);
+
+        public void RemoveSub(SubRegion s) => System.Collections.Immutable.ImmutableInterlocked.Update(ref _subs, (set, x) => set.Remove(x), s);
+
+        /// <summary>
+        /// A shared delta template was built for one of this region's frames: its size counts toward the window's byte cap (R3 L-3).
+        /// </summary>
+        public void CountTemplate(HubEvent e, int bytes)
         {
-            lock (Gate)
-            {
-                if (Subs.Add(s)) { Volatile.Write(ref _subsArray, Subs.ToArray()); }
-            }
+            Interlocked.Add(ref e.TemplateBytes, bytes);
+            Interlocked.Add(ref _templateBytes, bytes);
         }
 
-        public void RemoveSub(SubRegion s)
-        {
-            lock (Gate)
-            {
-                if (Subs.Remove(s)) { Volatile.Write(ref _subsArray, Subs.ToArray()); }
-            }
-        }
+        public long TemplateBytes => Interlocked.Read(ref _templateBytes);
 
         /// <summary>A copy of the live set if the view <paramref name="seq"/> is still current (otherwise null: build from a newer view).</summary>
         public List<(uint Index, EntityState State, MotionRecord Record)> CopyLive(long seq)
@@ -225,6 +236,7 @@ namespace Anaximander.LiveMap.Relay
                 Seq = Seq, PublishedGen = PublishedGen, HasFrame = HasFrame, Mode = Mode, Layout = Layout, Effective = Effective?.Clone(),
                 LastT = LastT, ProducerAggregate = ProducerAggregate, ProducerCell = ProducerCell, Counts16 = Counts16, Stale = Stale, Gone = Gone,
                 Window = Events.ToArray(), RetiredGen = _retiredGen, Retired = _retired, LiveByKind = (int[])_liveByKind.Clone(),
+                Offset = _offset, AggregateEndsUnknown = _aggregateEndsUnknown,
             };
         }
 
@@ -257,7 +269,7 @@ namespace Anaximander.LiveMap.Relay
                 }
 
                 PublishView();
-                return Subs.ToList();
+                return _subs.ToList();
             }
         }
 
@@ -266,7 +278,7 @@ namespace Anaximander.LiveMap.Relay
         {
             lock (Gate)
             {
-                subs = Subs.ToList();
+                subs = _subs.ToList();
                 if (gen != CurrentGen)
                 {
                     return false;
@@ -298,9 +310,10 @@ namespace Anaximander.LiveMap.Relay
                 DropDelayed();
                 Events.Clear();
                 _eventBytes = 0;
+                Interlocked.Exchange(ref _templateBytes, 0);
                 _retired = Array.Empty<HubEvent>();
                 PublishView();
-                return Subs.ToList();
+                return _subs.ToList();
             }
         }
 
@@ -325,7 +338,7 @@ namespace Anaximander.LiveMap.Relay
 
                 if (_options.DelayMs <= 0)
                 {
-                    notify = PublishLocked(gen, message);
+                    notify = PublishLocked(gen, message, now);
                     return true;
                 }
 
@@ -361,6 +374,13 @@ namespace Anaximander.LiveMap.Relay
         /// </summary>
         private void ApplyBufferedEnds()
         {
+            if (_delayed.Count > 0 && PublishedGen != 0 && Mode == ParamsRules.Mode.Aggregate && _delayed.Any(x => x.Gen == PublishedGen))
+            {
+                // Aggregate counts carry no ends to apply: the streams that show them restart stale and empty instead (R3 L-2).
+                _aggregateEndsUnknown = true;
+                return;
+            }
+
             if (_delayed.Count == 0 || PublishedGen == 0 || Mode != ParamsRules.Mode.Dots || Live.Count == 0)
             {
                 return;
@@ -433,7 +453,7 @@ namespace Anaximander.LiveMap.Relay
                     _delayedBytes -= bytes;
                     if (gen == CurrentGen && !Gone)
                     {
-                        notify = PublishLocked(gen, message);
+                        notify = PublishLocked(gen, message, now);
                     }
                 }
 
@@ -441,7 +461,7 @@ namespace Anaximander.LiveMap.Relay
             }
         }
 
-        private List<SubRegion> PublishLocked(long gen, RegionData d)
+        private List<SubRegion> PublishLocked(long gen, RegionData d, long now)
         {
             if (gen != PublishedGen)
             {
@@ -458,7 +478,10 @@ namespace Anaximander.LiveMap.Relay
                 _retiredGen = PublishedGen;
                 Events.Clear();
                 _eventBytes = 0;
+                Interlocked.Exchange(ref _templateBytes, 0);
                 PublishedGen = gen;
+                _offset = long.MaxValue;
+                _aggregateEndsUnknown = false;
             }
 
             Stale = false;
@@ -479,6 +502,7 @@ namespace Anaximander.LiveMap.Relay
             {
                 foreach (var f in d.Frames)
                 {
+                    _offset = Math.Min(_offset, now - (long)Math.Min(f.TMs, (ulong)long.MaxValue / 2));
                     Add(ApplyFrame(f, e));
                 }
             }
@@ -486,7 +510,7 @@ namespace Anaximander.LiveMap.Relay
             Effective = e.Clone();
             CountKinds();
             PublishView();
-            return Seq != seqBefore ? Subs.ToList() : null; // a heartbeat changes nothing subscribers see
+            return Seq != seqBefore ? _subs.ToList() : null; // a heartbeat changes nothing subscribers see
         }
 
         private HubEvent ApplyFrame(Frame f, Params e)
@@ -696,7 +720,7 @@ namespace Anaximander.LiveMap.Relay
             {
                 long min = Seq;
                 bool retiredNeeded = false;
-                foreach (var s in _subsArray)
+                foreach (var s in _subs)
                 {
                     if (s.Generation == PublishedGen && s.Started)
                     {
@@ -726,8 +750,10 @@ namespace Anaximander.LiveMap.Relay
 
         private void TrimLocked(long min)
         {
+            // The byte cap covers the frames and the shared delta templates built for them (R3 L-3).
             int drop = 0;
-            int bytes = _eventBytes;
+            long bytes = _eventBytes + Interlocked.Read(ref _templateBytes);
+            long templates = 0;
             while (drop < Events.Count)
             {
                 int left = Events.Count - drop;
@@ -738,18 +764,26 @@ namespace Anaximander.LiveMap.Relay
                     break;
                 }
 
-                bytes -= Events[drop].Bytes;
+                long t = Interlocked.Read(ref Events[drop].TemplateBytes);
+                bytes -= Events[drop].Bytes + t;
+                templates += t;
                 drop++;
             }
 
             if (drop > 0)
             {
+                int eventBytes = 0;
+                for (int i = 0; i < drop; i++) { eventBytes += Events[i].Bytes; }
                 Events.RemoveRange(0, drop);
-                _eventBytes = Events.Count == 0 ? 0 : bytes;
+                _eventBytes = Events.Count == 0 ? 0 : _eventBytes - eventBytes;
+                Interlocked.Add(ref _templateBytes, -templates);
             }
         }
 
         public int EventBytes => _eventBytes;
+
+        /// <summary>Frames plus shared templates held by the window (bounded by <see cref="MaxEventBytes"/>, checked each tick and each frame).</summary>
+        public long WindowBytes => _eventBytes + Interlocked.Read(ref _templateBytes);
 
 
     }

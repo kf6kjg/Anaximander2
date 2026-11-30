@@ -314,10 +314,19 @@ namespace Anaximander.LiveMap.Relay
 
         public int StepOf(string address) => _shares.TryGetValue(address, out var sh) ? sh.Step : 0;
 
-        /// <summary>One round with each address's outbound bytes per second. Addresses not listed are forgotten. Returns their steps.</summary>
+        /// <summary>Addresses the shares remember (with a step, or connected now).</summary>
+        public int Count => _shares.Count;
+
+        /// <summary>
+        /// One round with each connected address's outbound bytes per second. When outbound is over budget, the addresses at or above their
+        /// fair share of the budget get one step coarser; when the measured mean is lower than that share (CPU without inbound evidence is
+        /// the trigger), the addresses at or above the measured mean (R3 M-4), so that a CPU overload is always answered, by the heaviest first. An address
+        /// that disconnects keeps its step and recovers like the others (R3 L-4: reconnecting does not reset it); it is forgotten only at
+        /// step 0. Returns the step of every remembered address.
+        /// </summary>
         public IReadOnlyDictionary<string, int> Evaluate(long now, bool over, bool clear, IReadOnlyDictionary<string, double> bytesPerSecond)
         {
-            foreach (var gone in _shares.Keys.Where(k => !bytesPerSecond.ContainsKey(k)).ToList())
+            foreach (var gone in _shares.Where(kv => kv.Value.Step == 0 && !bytesPerSecond.ContainsKey(kv.Key)).Select(kv => kv.Key).ToList())
             {
                 _shares.Remove(gone);
             }
@@ -330,11 +339,13 @@ namespace Anaximander.LiveMap.Relay
             _clearSince = clear ? (_clearSince == long.MinValue ? now : _clearSince) : long.MinValue;
             if (over && now - _lastRound >= _s.DownIntervalMs && bytesPerSecond.Count > 0)
             {
-                double share = _s.OutboundBytesPerSecond > 0 ? _s.OutboundBytesPerSecond / bytesPerSecond.Count : bytesPerSecond.Values.Average();
+                double mean = bytesPerSecond.Values.Average();
+                // The fair share of the budget, or the measured mean when that is lower (the overload is CPU, not bytes: R3 M-4).
+                double share = _s.OutboundBytesPerSecond > 0 ? Math.Min(_s.OutboundBytesPerSecond / bytesPerSecond.Count, mean) : mean;
                 foreach (var kv in bytesPerSecond)
                 {
                     var sh = _shares[kv.Key];
-                    if (kv.Value >= share && sh.Step < Ladder.MaxStep)
+                    if (kv.Value >= share * (1 - 1e-9) && sh.Step < Ladder.MaxStep) // equal shares compare equal despite rounding in the mean
                     {
                         sh.Step++;
                         sh.LastChangeAt = now;

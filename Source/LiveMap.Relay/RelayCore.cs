@@ -179,7 +179,8 @@ namespace Anaximander.LiveMap.Relay
                     long sent = Interlocked.Read(ref sub.BytesSent);
                     _lastSubscriberBytes.TryGetValue(sub, out long was);
                     _lastSubscriberBytes[sub] = sent;
-                    perAddress[sub.Address] = perAddress.GetValueOrDefault(sub.Address) + (sent - was) / seconds;
+                    string share = ClientAddress.ShareKey(sub.Address); // IPv6 by /56 (R3 L-4)
+                    perAddress[share] = perAddress.GetValueOrDefault(share) + (sent - was) / seconds;
                 }
 
                 foreach (var old in _lastSubscriberBytes.Keys.Where(k => !_subscribers.ContainsKey(k)).ToList())
@@ -191,7 +192,7 @@ namespace Anaximander.LiveMap.Relay
                 var shareSteps = Shares.Evaluate(now, subOver, subClear, perAddress);
                 foreach (var sub in _subscribers.Keys)
                 {
-                    sub.SetAddressStep(shareSteps.TryGetValue(sub.Address, out int st) ? st : 0);
+                    sub.SetAddressStep(shareSteps.TryGetValue(ClientAddress.ShareKey(sub.Address), out int st) ? st : 0);
                 }
 
                 var steps = Policy.Evaluate(now, LastGauges, demands);
@@ -438,7 +439,7 @@ namespace Anaximander.LiveMap.Relay
         /// <summary>The client's address for limits; warns once when forwarding headers arrive from a peer that is not a trusted proxy.</summary>
         private string Address(HttpContext context)
         {
-            string address = ClientAddress.Of(context, Options.TrustedProxies, out bool untrustedForwarding);
+            string address = ClientAddress.Of(context, Options.TrustedProxies, Options.ForwardedHeader, out bool untrustedForwarding);
             if (untrustedForwarding && Interlocked.Exchange(ref _forwardedWarned, 1) == 0)
             {
                 Log.LogWarning("Forwarding headers received from a peer that is not in Listener.TrustedProxies: every client behind it shares one "
@@ -461,9 +462,20 @@ namespace Anaximander.LiveMap.Relay
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
             try
             {
+                long lastMono = Now, lastWall = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
                 while (await timer.WaitForNextTickAsync(_stop.Token).ConfigureAwait(false))
                 {
                     long now = Now;
+                    long wall = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
+                    long pause = DetectPause(now - lastMono, wall - lastWall);
+                    lastMono = now;
+                    lastWall = wall;
+                    if (pause > 0)
+                    {
+                        Log.LogWarning("The relay did not run for {Ms} ms; producers' rate budgets are credited", pause);
+                        foreach (var p in _producers.Keys) { p.ReportPause(pause); }
+                    }
+
                     try
                     {
                         Registry.Tick(now);
@@ -482,6 +494,18 @@ namespace Anaximander.LiveMap.Relay
             {
                 // stopping
             }
+        }
+
+        /// <summary>
+        /// A relay pause seen by the watchdog (R3 M-5): the monotonic clock stopped while the wall clock ran (a suspended host or VM), or the
+        /// tick itself came more than 2 s late (a stall). Returns the pause to credit, or 0.
+        /// </summary>
+        internal static long DetectPause(long monotonicMs, long wallMs)
+        {
+            long frozen = wallMs - monotonicMs;      // the monotonic clock did not advance while the host was suspended
+            long stalled = monotonicMs - 1_000;      // the 100 ms tick came late
+            long pause = Math.Max(frozen, stalled);
+            return pause > 2_000 ? pause : 0;
         }
 
         private async Task PumpAsync()

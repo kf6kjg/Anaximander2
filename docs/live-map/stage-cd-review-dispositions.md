@@ -46,3 +46,26 @@ fix (`Source/LiveMap.Relay.Tests/ReviewRegressionTests.cs`, LiveMap `ReviewRuleT
   batch through; a hide costs at most one batch span more, the exposure the specification already accepts.
 - **R2-5 (M-5)**: producers are stepped down for load only on inbound evidence; outbound and CPU without inbound evidence are
   answered by making the heaviest subscriber addresses coarser.
+
+## Review 03
+
+Findings: `docs/execution/brief-03-review-03-findings.md` (follow-up review of `b3fd3b4`; 5 medium, 4 low, 4 nit; four mediums were
+regressions of the review 02 fixes). Coordinator dispositions, 2026-11-30. Every probe P1 to P8 is a permanent regression test in
+`Source/LiveMap.Relay.Tests/Review03RegressionTests.cs`; all eight failed before the fixes
+(`artifacts/brief-03-c/review03-regressions-before-fix.txt`) and pass after.
+
+| Id | Sev | Disposition | What changed | Regression test |
+| --- | --- | --- | --- | --- |
+| M-1 | Medium | Fixed; R2-4 amended | A batch is released on the relay's clock, not when a later producer message arrives: producer time is mapped to the relay's clock by the smallest arrival-minus-t_ms of the generation, and batch b goes out when that clock reaches the end of the batch plus one span (a held stream is woken by the connection's 100 ms tick). Shape and timing no longer depend on an early end | `P7_…` (opt-out and plain removal: the same shape and lags within 150 ms; measured 1,225 against 1,278 ms) |
+| M-2 | Medium | Fixed | While a restart waits for the start budget, the stream the subscriber still shows keeps being built under its own kinds (hides, removals, the stale flush); the restart only delays the new stream. Starts are taken in rotated order each round, and a build that retries because the view moved on spends no token | `P8_…` (kinds toggle: hide after 10 ms), `P8b_…` (deferred Resyncs) |
+| M-3 | Medium | Fixed | New `Listener.ForwardedHeader` (`X-Forwarded-For` by default, or `Forwarded`): exactly that header is read from trusted proxies and the other is ignored | `P4_…`, `P4b_…` (mirror), `P4c_…` (setting), `M6b_…` (failed-key limit behind a proxy, with a spoofed `Forwarded`) |
+| M-4 | Medium | Fixed; R2-5 amended | Subscriber load triggered by CPU (no inbound evidence) squeezes the addresses at or above the lower of their fair share of the outbound budget and the measured mean, so the heaviest are always made coarser, one step per round up to pause, with the same hysteresis and recovery. Producers are still never stepped down for CPU without inbound evidence | `P5_…`, `P5b_…` (heaviest first, bounded, recovers) |
+| M-5 | Medium | Fixed; R2-2 amended | The producer-time rule allows 5 s plus 0.1% (1,000 ppm) of the session's elapsed time, plus any relay pause: the watchdog detects a stopped monotonic clock (wall clock ran) or a tick more than 2 s late and credits each producer's budget with the pause, in time and in tokens (balances above capacity are kept until spent) | `P6_…` (50 ppm, 4 days), `P6b_…` (50 and 200 ppm over 30 days; a 60 s relay pause with 300 queued messages) |
+| L-1 | Low | Fixed | A pending restart no longer exempts the old stream from the flush and stale status | `P1_…` |
+| L-2 | Low | Fixed | An aggregate stream gets the newest pending counts before it shows stale; when a dropped session's delayed messages held aggregates (ends unknown), it restarts stale and empty | `P2_…` |
+| L-3 | Low | Fixed | Shared delta templates count toward the window's 1 MiB cap (frames plus templates) and at most 8 are kept per frame; others are merged per stream | `P3_…` |
+| L-4 | Low | Fixed | Address shares keep a disconnected address's step (it recovers like the others and is forgotten only at step 0); IPv6 shares are counted per /56 | `L4_…` |
+| N-1 | Nit | Fixed | Start order rotates each round (with M-2) | `P8b_…` |
+| N-2 | Nit | Fixed | A region's subscribers are an immutable set swapped without its lock (O(log n) per change) | — |
+| N-3 | Nit | Fixed | A retried build spends no start token | — |
+| N-4 | Nit | Fixed | The tests that missed their property now have timing (P7), hides during deferral (P8, P8b), a proxy (M6b, P4b) and aggregate streams (P2) | — |
