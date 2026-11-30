@@ -34,9 +34,13 @@ The owner reads the brief as: an opt-in setting makes the environment replace th
 | E2 prim lights | `ExtraParams` light (0x20) read | committed `c58d5d2`; small/untextured/phantom lamps are served by the light-only query `311b9aa` (ADR 0034 amendment) | — | — |
 | E4 shadows | E2/E3; height field added inside the rasterizer (it kept only per-row scratch depth) | verified for scope (ADR 0035; committed `171eb03`; container-free 1003/1003; focused 761/761; builds clean; review images inspected by coordinator; 5 E2/E3 hashes regenerated because their frames have a body up, old values pinned as shadows-off; not run: integration, viewer comparison; no fresh reviewer per plan) | worker E4 (Sonnet, high) | O(pixels) sweep, 256 m reach, 340-390 ms at 4096 px in Debug |
 | E5 parcel overrides | R+E1..E4; parcel_environment schema landed; bitmap layout verified in Halcyon source | verified for scope, committed `4424159` (ADR 0036; container-free 1035/1035; focused 812/812 incl. Docker MySQL reads; builds clean; images inspected by coordinator; not run: integration, live Halcyon, viewer comparison) | — | Parcel overrides with hard seams, bitmap/orientation/override fixtures, default equivalence, render review |
+| P1 projectors: viewer-faithful `0x40` read, textured frustum lights | E2, E4 (committed); ADR 0043 | ready (added to Brief 04 on 2026-11-29; sequenced after Brief 03 stage E; planned on branch `brief/04-projectors`, stacked on `brief/03-live-maps`) | Deep worker | per the updated brief's P1 row; new ADR |
+| P2 projector shadows: per-projector depth map | P1 | pending | same | per the updated brief's P2 row; dev-grid step (Map Lab Night objects, Halcyon handoff 107 stage 2e) cannot be done until those objects exist and is not reported done; synthetic fixtures meanwhile |
 | F day-cycle relight layers | separate owner request | deferred | — | Not in scope |
 
 ## Contracts and decisions
+
+- 2026-11-29 update to Brief 04 (owner): stages P1 and P2 (projectors) added. Direction: a non-null `0x40` texture makes a projector; viewer-faithful read; missing/undecodable texture projects the viewer's generated 0x7f grey at 128 px; point lights cast no shadow; every projector the map renders casts shadows via a per-projector depth map (not the height field); a prim with any non-finite projector value gives no light. Brief 04 hash at that update: `d37cab914bc01565…`.
 
 - `[Environment] Enabled` (default false) is the opt-in. Off is byte-identical to today.
 - ADR 0032: `Environment` change category and `EnvironmentUpdate` rule; scoped supersession of ADR 0006.
