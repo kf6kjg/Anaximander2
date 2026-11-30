@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LiveMap.Relay.Tests</AssemblyName>
+    <RootNamespace>Anaximander.LiveMap.Relay.Tests</RootNamespace>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NUnit" />
+    <PackageReference Include="NUnit3TestAdapter" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" PrivateAssets="all" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LiveMap/LiveMap.csproj" />
+    <ProjectReference Include="../LiveMap.StandIn/LiveMap.StandIn.csproj" />
+    <ProjectReference Include="../LiveMap.Relay/LiveMap.Relay.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Process tests run the relay's own build output (LIVEMAP_RELAY_DLL selects another, for example an extracted release archive). -->
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>RelayBuildDll</_Parameter1>
+      <_Parameter2>$(ArtifactsPath)/bin/LiveMap.Relay/$(Configuration.ToLowerInvariant())/LiveMap.Relay.dll</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

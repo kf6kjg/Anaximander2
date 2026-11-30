@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>LiveMap.Relay</AssemblyName>
+    <RootNamespace>Anaximander.LiveMap.Relay</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Description>Anaximander live map relay: receives producer frames over WebSocket and fans them out to public subscribers (docs/live-map-relay.md, ADR 0045). No simulator dependency.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Tomlyn" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LiveMap/LiveMap.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="LiveMapRelay.sample.toml" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LiveMap.Relay.Tests" />
+  </ItemGroup>
+</Project>

@@ -34,7 +34,7 @@ For disposable verification, append `-p:ArtifactsPath=/tmp/your-workspace` to a
 build or `dotnet test` command. Never build into or clean an older `bin/` directory:
 it can contain operator configuration, assets, maps and caches.
 
-All five projects participate in Debug and Release:
+All projects participate in Debug and Release:
 
 | Project | Responsibility |
 | --- | --- |
@@ -43,6 +43,11 @@ All five projects participate in Debug and Release:
 | Source/DataReader | Read-only MySQL access, discovery and region snapshots |
 | Source/RestApi | Kestrel HTTP API and serialized update scheduling |
 | Source/UnitTests | Unit, rendering, HTTP and service integration tests |
+| Source/LiveMap | Live map wire protocol codec and its normative rules ([specification](live-map/README.md)) |
+| Source/LiveMap.StandIn | Simulator-free live map producer, the relay's test producer |
+| Source/LiveMap.Tests | Live map conformance vectors and stand-in tests |
+| Source/LiveMap.Relay | The live map relay, a separate executable ([operator guide](live-map-relay.md)) |
+| Source/LiveMap.Relay.Tests | Relay tests in process and against the built relay executable |
 
 The test assembly retains the name `IntegrationTests`; NUnit categories select
 the container-free and service-backed suites.
@@ -63,8 +68,9 @@ Integration fails with a diagnostic when Docker is unavailable. It uses owned
 temporary services and workspaces; see [integration tests](integration-tests.md)
 for prerequisites, pins and output review.
 
-Focused tasks are `test-foundation` (geometry), `test-rendering`, `test-http` and
-`test-configuration`. `test-database` aliases the complete integration runner,
+Focused tasks are `test-foundation` (geometry), `test-rendering`, `test-http`,
+`test-configuration` and `test-relay` (live map codec and relay, including the relay
+executable started from its build output; no Docker). `test-database` aliases the complete integration runner,
 including its fresh publish. The [rendering guide](rendering.md) also describes
 the standalone native-rendering smoke and visual review commands.
 

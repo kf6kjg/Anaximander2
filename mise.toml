@@ -41,6 +41,10 @@ run = "python3 eng/test-integration.py"
 description = "Run isolated Kestrel HTTP contract and scheduler checks"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~AuthenticationTests"
 
+[tasks.test-relay]
+description = "Run the live map codec and relay tests (in process and the relay executable; no Docker)"
+run = ["dotnet test Source/LiveMap.Tests/LiveMap.Tests.csproj", "dotnet test Source/LiveMap.Relay.Tests/LiveMap.Relay.Tests.csproj"]
+
 [tasks.test-configuration]
 description = "Run typed configuration, conversion and validation tests"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~UnitTests.Configuration"

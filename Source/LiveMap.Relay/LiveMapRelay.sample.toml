@@ -1,0 +1,39 @@
+# Anaximander live map relay. Copy to a private LiveMapRelay.toml and set the keys.
+# Precedence: these defaults, this file, ANAX_RELAY__Section__Key environment variables, --Section.Key options.
+# Values marked provisional are the specification's defaults, to be set by measurement (docs/live-map-relay.md).
+
+[Listener]
+ListenAddress = "127.0.0.1"   # IP address or localhost; terminate TLS (wss://) at a reverse proxy
+Port = 6480
+PathBase = ""                 # e.g. "/anax" serves /anax/live/v1/producer/{uuid} and /anax/live/v1/subscriber
+TrustedProxies = ""           # comma-separated proxy IPs whose X-Forwarded-For names the client for per-address limits
+
+[Producers]
+APIKeys = ""                  # required: comma-separated raw keys, as the tile server's [Server] APIKeys
+AllowedRegions = ""           # optional comma-separated region UUIDs; empty allows any region
+MaxConnections = 4096
+AttemptIntervalSeconds = 5    # provisional: 1 upgrade per region per address per interval
+RejectedKeysPerMinute = 10    # provisional
+
+[Control]                     # the fixed control sent to every producer (provisional defaults)
+SnapshotIntervalFrames = 25
+StateMinIntervalMs = 1000
+MaxEntities = 1000
+RotationIntervalSeconds = 900
+
+[Feed]
+DelayMilliseconds = 0         # operator delay before data reaches subscribers
+StaleGraceSeconds = 10        # provisional
+TileDotCap = 2000             # provisional: dots per subscribed tile before aggregates
+MaxDelayBufferBytes = 8388608 # per region
+
+[Subscribers]
+MaxConnections = 10000        # provisional
+MaxConnectionsPerAddress = 8  # provisional
+MaxTiles = 64
+MaxRegions = 4096             # provisional
+FirstSubscribeSeconds = 10    # provisional
+PingIntervalSeconds = 30      # provisional
+PongTimeoutSeconds = 30       # provisional
+OutputBytesPerSecond = 262144 # provisional, averaged over 10 s
+SlowCloseSeconds = 30         # provisional

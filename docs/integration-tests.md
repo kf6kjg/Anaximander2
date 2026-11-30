@@ -50,6 +50,11 @@ mise exec -- dotnet test Source/UnitTests/IntegrationTests.csproj \
 ```
 
 `mise run test-database` aliases the full integration runner.
+The live map relay's process tests (`Source/LiveMap.Relay.Tests`, category
+RelayProcess) need no Docker and run in `mise run test`: they start the relay's
+own build output on an ephemeral loopback port from a TOML file in a disposable
+directory under the temporary directory, and set `LIVEMAP_RELAY_DLL` to test
+another build, as release verification does for the extracted archive.
 The process tests require the integration runner rather than a build-output
 fallback; the older executable smoke can still select ANAX_PROCESS_APP_DLL.
 

@@ -21,7 +21,8 @@ container-free; `mise run test:integration` requires Linux x64/Docker and a fres
 publish. Select HalcyonLibraryRoot and independently trusted HalcyonSnapshotId
 explicitly; see docs/halcyon-libraries.md. Never add simulator refs.
 Projects: Source/Anaximander, Configuration, DataReader, RestApi, UnitTests, and the live-map
-codec (LiveMap), its simulator-free stand-in producer (LiveMap.StandIn) and LiveMap.Tests.
+codec (LiveMap), its simulator-free stand-in producer (LiveMap.StandIn), LiveMap.Tests, and
+the separate relay executable LiveMap.Relay with LiveMap.Relay.Tests (docs/live-map-relay.md).
 Keep serialized notification ownership, per-file atomic replacement and the
 output lease through resource draining. Dispose Skia images deterministically;
 caller cancellation must not give late asset reads persistence authority.

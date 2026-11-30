@@ -12,6 +12,7 @@ reports and test-run logs are available through [Git history](history.md).
 | [Configuration defaults](configuration-reference.md) | Look up setting names, types and defaults |
 | [HTTP API](http-api.md) | Configure the listener and send authenticated change notifications |
 | [Containers](containers.md) | Run the image with Compose or Kubernetes and configure health probes |
+| [Live map relay](live-map-relay.md) | Run and configure the separate live map relay: endpoints, limits, security notes |
 | [Upgrade and rollback](upgrade.md) | Migrate an older installation while preserving its data |
 
 ## Develop and release

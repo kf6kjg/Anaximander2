@@ -1,0 +1,280 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Anaximander.LiveMap.StandIn;
+using NUnit.Framework;
+
+namespace Anaximander.LiveMap.Relay.Tests
+{
+    /// <summary>
+    /// The relay as an operator runs it: its built executable in its own process, configured by a TOML file in a disposable directory,
+    /// on an ephemeral port, with stand-in producers and model-checked subscribers, stopped with SIGTERM. LIVEMAP_RELAY_DLL selects
+    /// another build of the relay (for example one extracted from a release archive).
+    /// </summary>
+    [TestFixture]
+    [Category("RelayProcess")]
+    [NonParallelizable]
+    public class ProcessTests
+    {
+        private string _dir;
+        private readonly List<RelayProcess> _processes = new List<RelayProcess>();
+
+        [SetUp]
+        public void SetUp()
+        {
+            if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+            {
+                Assert.Ignore("process tests send POSIX signals");
+            }
+
+            _dir = Path.Combine(Path.GetTempPath(), "livemap-relay-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_dir);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            foreach (var p in _processes) { p.Kill(); }
+            _processes.Clear();
+            try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        }
+
+        public static string RelayDll()
+        {
+            string env = Environment.GetEnvironmentVariable("LIVEMAP_RELAY_DLL");
+            if (!string.IsNullOrEmpty(env)) { return env; }
+            return typeof(ProcessTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().First(a => a.Key == "RelayBuildDll").Value;
+        }
+
+        private RelayProcess Start(string toml, params string[] args)
+        {
+            string config = Path.Combine(_dir, "LiveMapRelay.toml");
+            File.WriteAllText(config, toml);
+            var p = RelayProcess.Start(_dir, new[] { "--config", config }.Concat(args).ToArray());
+            _processes.Add(p);
+            return p;
+        }
+
+        private const string Key = "process-test-key-6b2f9d";
+
+        private static string Config(string extra = "") => $@"
+[Listener]
+ListenAddress = ""127.0.0.1""
+Port = 0
+
+[Producers]
+APIKeys = ""{Key}""
+AttemptIntervalSeconds = 0
+
+[Subscribers]
+MaxConnectionsPerAddress = 500
+{extra}
+";
+
+        [Test]
+        public async Task EndToEndWithStandInProducersAndSigterm()
+        {
+            var relay = Start(Config());
+            Uri base_ = await relay.WaitForListenAsync();
+            await using var producers = new Producers();
+            var regionA = Guid.NewGuid();
+            var a = producers.Start(base_, regionA, 2000, 2000, Producers.World(60, 4, 3, 2, 2), o => o.ApiKey = Key, key: Key);
+            var b = producers.Start(base_, Guid.NewGuid(), 2001, 2000, Producers.World(61, 2, 2, 0, 0), o => o.ApiKey = Key, key: Key);
+
+            await using var sub = await TestSubscriber.ConnectAsync(base_);
+            await sub.SubscribeAsync(2, 2000, 2000, 2000, 2000); // the zoom-2 tile with both regions
+            Assert.That(await Wait.For(() => sub.Region(2000, 2000)?.Stream.Live.Count == 11 && sub.Region(2001, 2000)?.Stream.Live.Count == 4, 10000), Is.True, relay.Output);
+            Assert.That(await Wait.For(() => sub.Updates(2000, 2000).SelectMany(u => u.Frames).Count(f => f.Kind == FrameKind.Delta) >= 5, 5000), Is.True, "deltas");
+            Assert.That(sub.Region(2000, 2000).Stream.Live.Keys.ToHashSet().SetEquals(a.Core.Engine.LiveIndices) || a.Core.Engine.LiveIndices.Count() != 11, Is.True);
+
+            // Upgrade checks of the real process.
+            Assert.That((await Http.TryUpgradeAsync(Http.Producer(base_, Guid.NewGuid()), key: "wrong")).Status, Is.EqualTo(403));
+            Assert.That((await Http.TryUpgradeAsync(Http.Producer(base_, regionA), key: Key)).Status, Is.EqualTo(409));
+            var http = new Uri(base_.ToString().Replace("ws://", "http://"));
+            using (var raw = await RawClient.UpgradeAsync(http, "/" + Constants.ProducerPathPrefix + Guid.NewGuid(), RawClient.WebSocketHeaders(authorization: Key)))
+            {
+                await raw.SendBinaryAsync(new byte[] { 0x0f, 0x00 });
+                Assert.That(await raw.ReadCloseAsync(), Is.EqualTo(1007));
+            }
+
+            // A producer reconnect: a new stream for the subscriber.
+            producers.Start(base_, Guid.NewGuid(), 2000, 2001, Producers.World(62, 1, 0, 0, 0), o => o.ApiKey = Key, key: Key);
+            Assert.That(await Wait.For(() => sub.Region(2000, 2001)?.Stream.Live.Count == 1, 10000), Is.True, "a region appearing in the subscription");
+            Assert.That(sub.Clean, Is.True, sub.Problems);
+
+            // SIGTERM: every socket gets 1001 and the process exits 130.
+            relay.Signal(15);
+            Assert.That(await relay.WaitForExitAsync(20000), Is.EqualTo(130), relay.Output);
+            Assert.That(await Wait.For(() => sub.CloseStatus != null), Is.True);
+            Assert.That(sub.CloseStatus, Is.EqualTo(1001));
+            Assert.That(await Wait.For(() => a.LastCloseCode != null && b.LastCloseCode != null), Is.True);
+            Assert.That((a.LastCloseCode, b.LastCloseCode), Is.EqualTo((1001, 1001)));
+            Assert.That(relay.Output, Does.Not.Contain(Key), "keys are never logged");
+            Assert.That(relay.Output, Does.Contain("Producer session for region " + regionA));
+            Assert.That(relay.Output, Does.Contain("stopped"));
+        }
+
+        [Test]
+        public async Task ConfigurationErrorsExit2WithoutQuotingValues()
+        {
+            var noKey = Start(Config().Replace($"APIKeys = \"{Key}\"", "APIKeys = \"\""));
+            Assert.That(await noKey.WaitForExitAsync(15000), Is.EqualTo(2));
+            Assert.That(noKey.Output, Does.Contain("Producers.APIKeys"));
+
+            var wrongType = Start(Config().Replace("Port = 0", "Port = \"secret-port-value\""));
+            Assert.That(await wrongType.WaitForExitAsync(15000), Is.EqualTo(2));
+            Assert.That(wrongType.Output, Does.Contain("LiveMapRelay.toml:"), "the location");
+            Assert.That(wrongType.Output, Does.Not.Contain("secret-port-value"), "not the value");
+
+            var unknown = Start(Config("Unknown = \"x-secret-x\""));
+            Assert.That(await unknown.WaitForExitAsync(15000), Is.EqualTo(2));
+            Assert.That(unknown.Output, Does.Contain("unknown setting"));
+            Assert.That(unknown.Output, Does.Not.Contain("x-secret-x"));
+
+            var broken = Start("[Producers\nAPIKeys = \"y-secret-y\"");
+            Assert.That(await broken.WaitForExitAsync(15000), Is.EqualTo(2));
+            Assert.That(broken.Output, Does.Not.Contain("y-secret-y"));
+        }
+
+        [Test]
+        public async Task EnvironmentAndCommandLineOverrideTheFile()
+        {
+            string config = Path.Combine(_dir, "LiveMapRelay.toml");
+            File.WriteAllText(config, Config().Replace($"APIKeys = \"{Key}\"", "APIKeys = \"\"").Replace("Port = 0", "Port = 1"));
+            var p = RelayProcess.Start(_dir, new[] { "--config", config, "--Listener.Port", "0" },
+                new Dictionary<string, string> { ["ANAX_RELAY__Producers__APIKeys"] = Key });
+            _processes.Add(p);
+            Uri base_ = await p.WaitForListenAsync();
+            Assert.That(base_.Port, Is.Not.EqualTo(1));
+            var r = await Http.TryUpgradeAsync(Http.Producer(base_, Guid.NewGuid()), key: Key);
+            Assert.That(r.Status, Is.EqualTo(101), "the key from the environment");
+            r.Socket.Abort();
+            p.Signal(2);
+            Assert.That(await p.WaitForExitAsync(20000), Is.EqualTo(130), "SIGINT too");
+        }
+
+        [Test]
+        public async Task MemoryStaysBoundedUnderManyNonReadingSubscribers()
+        {
+            if (!OperatingSystem.IsLinux()) { Assert.Ignore("reads /proc"); }
+            var relay = Start(Config("[Feed]\nTileDotCap = 1000000\n\n[Control]\nMaxEntities = 4096"));
+            Uri base_ = await relay.WaitForListenAsync();
+            var http = new Uri(base_.ToString().Replace("ws://", "http://"));
+            await using var producers = new Producers();
+            producers.Start(base_, Guid.NewGuid(), 3000, 3000, Producers.World(63, 0, 3000, 0, 0), o => o.ApiKey = Key, key: Key);
+            await using var reader = await TestSubscriber.ConnectAsync(base_);
+            await reader.SubscribeAsync(1, 3000, 3000, 3000, 3000);
+            Assert.That(await Wait.For(() => reader.Region(3000, 3000)?.Stream.Live.Count > 2500, 15000), Is.True, relay.Output);
+
+            var stalled = new List<RawClient>();
+            var subscribe = Wire.Encode(new SubscriberMessage { Subscribe = new Subscribe { Zoom = 1, TileXMin = 3000, TileXMax = 3000, TileYMin = 3000, TileYMax = 3000 } });
+            for (int i = 0; i < 200; i++)
+            {
+                var raw = await RawClient.UpgradeAsync(http, "/" + Constants.SubscriberPath, RawClient.WebSocketHeaders(authorization: null), receiveBuffer: 4096);
+                Assert.That(raw.Status, Is.EqualTo(101));
+                await raw.SendBinaryAsync(subscribe);
+                stalled.Add(raw); // never reads
+            }
+
+            await Task.Delay(3000);
+            long early = relay.ResidentBytes();
+            int before = reader.Count;
+            await Task.Delay(10000);
+            long late = relay.ResidentBytes();
+            TestContext.Out.WriteLine($"relay resident memory: {early / 1048576} MiB after 3 s, {late / 1048576} MiB after 13 s with 200 stalled subscribers");
+            Assert.That(late - early, Is.LessThan(150L * 1024 * 1024), "no per-subscriber queue grows");
+            Assert.That(reader.Count - before, Is.GreaterThan(30), "a reading subscriber is not held up");
+            Assert.That(reader.Clean, Is.True, reader.Problems);
+            foreach (var r in stalled) { r.Dispose(); }
+        }
+
+        /// <summary>A relay child process with captured output.</summary>
+        internal sealed class RelayProcess
+        {
+            private readonly Process _p;
+            private readonly ConcurrentQueue<string> _lines = new ConcurrentQueue<string>();
+
+            private RelayProcess(Process p) => _p = p;
+
+            public string Output => string.Join("\n", _lines);
+
+            [DllImport("libc", SetLastError = true)]
+            private static extern int kill(int pid, int sig);
+
+            public static RelayProcess Start(string workingDirectory, string[] args, IDictionary<string, string> env = null)
+            {
+                string dll = RelayDll();
+                Assert.That(File.Exists(dll), Is.True, "relay build output not found: " + dll);
+                string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
+                if (string.IsNullOrEmpty(dotnet) || !File.Exists(dotnet)) { dotnet = "dotnet"; }
+                var psi = new ProcessStartInfo(dotnet)
+                {
+                    WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+                };
+                psi.ArgumentList.Add(dll);
+                foreach (var a in args) { psi.ArgumentList.Add(a); }
+                foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("ANAX_RELAY", StringComparison.OrdinalIgnoreCase)).ToList()) { psi.Environment.Remove(k); }
+                if (env != null) { foreach (var kv in env) { psi.Environment[kv.Key] = kv.Value; } }
+                var p = new Process { StartInfo = psi };
+                var r = new RelayProcess(p);
+                p.OutputDataReceived += (_, e) => { if (e.Data != null) { r._lines.Enqueue(e.Data); } };
+                p.ErrorDataReceived += (_, e) => { if (e.Data != null) { r._lines.Enqueue(e.Data); } };
+                p.Start();
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                return r;
+            }
+
+            public async Task<Uri> WaitForListenAsync()
+            {
+                var rx = new Regex(@"listening on (http://[0-9.]+:[0-9]+/)");
+                Assert.That(await Wait.For(() => _lines.Any(l => rx.IsMatch(l)) || _p.HasExited, 20000), Is.True, "relay did not start: " + Output);
+                Assert.That(_p.HasExited, Is.False, "relay exited: " + Output);
+                var m = rx.Match(_lines.First(l => rx.IsMatch(l)));
+                return new Uri(m.Groups[1].Value.Replace("http://", "ws://"));
+            }
+
+            public void Signal(int sig) => kill(_p.Id, sig);
+
+            public async Task<int?> WaitForExitAsync(int ms)
+            {
+                try
+                {
+                    await _p.WaitForExitAsync().WaitAsync(TimeSpan.FromMilliseconds(ms));
+                    _p.WaitForExit(); // flush the output
+                    return _p.ExitCode;
+                }
+                catch (TimeoutException)
+                {
+                    return null;
+                }
+            }
+
+            public long ResidentBytes()
+            {
+                foreach (var line in File.ReadLines($"/proc/{_p.Id}/status"))
+                {
+                    if (line.StartsWith("VmRSS:", StringComparison.Ordinal))
+                    {
+                        return long.Parse(line.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1]) * 1024;
+                    }
+                }
+
+                return 0;
+            }
+
+            public void Kill()
+            {
+                try { if (!_p.HasExited) { _p.Kill(entireProcessTree: true); _p.WaitForExit(5000); } } catch (Exception) { }
+                _p.Dispose();
+            }
+        }
+    }
+}

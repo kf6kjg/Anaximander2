@@ -1,6 +1,6 @@
 # 0040. Live map wire protocol: protobuf over WebSocket
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-29
 - Recorded: 2026-11-29
 - Kind: Change

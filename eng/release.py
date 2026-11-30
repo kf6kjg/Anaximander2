@@ -7,6 +7,40 @@ ROOT=Path(__file__).resolve().parent.parent
 def run(*args, cwd=ROOT):
     subprocess.run(args,cwd=cwd,check=True)
 
+def collect_notices(assets_path,notices):
+    """Copies each resolved package's nuspec and license/notice files (or the SPDX text of its license expression) into notices."""
+    assets=json.loads(Path(assets_path).read_text());notices.mkdir()
+    packages=[]
+    for key,lib in assets['libraries'].items():
+        if lib['type']!='package':continue
+        base=next(Path(folder)/lib['path'] for folder in assets['packageFolders'] if (Path(folder)/lib['path']).is_dir())
+        target=notices/key.replace('/','-');target.mkdir();found=False
+        with zipfile.ZipFile(next(base.glob('*.nupkg'))) as z:
+            for name in z.namelist():
+                if name.endswith('.nuspec') or re.search(r'(^|/)(license|notice|copying|third.party)',name,re.I):
+                    if name.endswith('/'):continue
+                    dest=target/name;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(z.read(name))
+                    if not name.endswith('.nuspec'):found=True
+        nuspec=ET.parse(next(base.glob('*.nuspec')));expression=next((n.text for n in nuspec.iter() if n.tag.endswith('}license') and n.attrib.get('type')=='expression'),None)
+        if expression:
+            for license_id in re.findall(r'[A-Za-z0-9.+-]+',expression):
+                if license_id in ('AND','OR','WITH'):continue
+                url=f'https://raw.githubusercontent.com/spdx/license-list-data/31846481de7ea17d92f2f46fad76abe58b2e9bb0/text/{license_id}.txt'
+                (target/(license_id+'.txt')).write_bytes(urllib.request.urlopen(url,timeout=30).read());found=True
+        if not found:
+            url=next((n.text for n in nuspec.iter() if n.tag.endswith('}licenseUrl')),None)
+            if not url:raise RuntimeError('No license for '+key)
+            (target/'upstream-license').write_bytes(urllib.request.urlopen(url,timeout=30).read())
+        packages.append(key)
+    return packages
+
+def publish_relay(src,build,out,version,identity):
+    """Publishes Source/LiveMap.Relay into out with its dependency notices and provenance (no Halcyon snapshot is involved)."""
+    run('dotnet','publish','Source/LiveMap.Relay/LiveMap.Relay.csproj','-c','Release','-r','linux-x64','--self-contained','false',f'-p:ArtifactsPath={build}',f'-p:Version={version}',f'-p:InformationalVersion={version}+{identity}','-o',str(out),cwd=src)
+    packages=collect_notices(Path(build)/'obj/LiveMap.Relay/project.assets.json',out/'dependency-notices')
+    provenance={'source_commit':identity,'version':version,'rid':'linux-x64','distribution':'framework-dependent','executable':'LiveMap.Relay','packages':packages,'spdx_license_revision':'31846481de7ea17d92f2f46fad76abe58b2e9bb0'}
+    (out/'release-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--version',required=True);p.add_argument('--output',type=Path,default=ROOT/'artifacts/releases');p.add_argument('--verify',action='store_true');a=p.parse_args()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?',a.version):p.error('Use a numeric three-part version, optionally with a prerelease suffix')
@@ -22,29 +56,10 @@ def main():
         shutil.copy2(src/'LICENSE',pub/'LICENSE');shutil.copytree(src/'docs',pub/'docs')
         manifest=json.loads((pub/'halcyon-provenance/manifest.json').read_text())
         if manifest['id']!=os.environ['HalcyonSnapshotId']:raise RuntimeError('Snapshot identity mismatch')
-        assets=json.loads((build/'obj/Anaximander/project.assets.json').read_text());notices=pub/'dependency-notices';notices.mkdir()
-        packages=[]
-        for key,lib in assets['libraries'].items():
-            if lib['type']!='package':continue
-            base=next(Path(folder)/lib['path'] for folder in assets['packageFolders'] if (Path(folder)/lib['path']).is_dir())
-            target=notices/key.replace('/','-');target.mkdir();found=False
-            with zipfile.ZipFile(next(base.glob('*.nupkg'))) as z:
-                for name in z.namelist():
-                    if name.endswith('.nuspec') or re.search(r'(^|/)(license|notice|copying|third.party)',name,re.I):
-                        if name.endswith('/'):continue
-                        dest=target/name;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(z.read(name))
-                        if not name.endswith('.nuspec'):found=True
-            nuspec=ET.parse(next(base.glob('*.nuspec')));expression=next((n.text for n in nuspec.iter() if n.tag.endswith('}license') and n.attrib.get('type')=='expression'),None)
-            if expression:
-                for license_id in re.findall(r'[A-Za-z0-9.+-]+',expression):
-                    if license_id in ('AND','OR','WITH'):continue
-                    url=f'https://raw.githubusercontent.com/spdx/license-list-data/31846481de7ea17d92f2f46fad76abe58b2e9bb0/text/{license_id}.txt'
-                    (target/(license_id+'.txt')).write_bytes(urllib.request.urlopen(url,timeout=30).read());found=True
-            if not found:
-                url=next((n.text for n in nuspec.iter() if n.tag.endswith('}licenseUrl')),None)
-                if not url:raise RuntimeError('No license for '+key)
-                (target/'upstream-license').write_bytes(urllib.request.urlopen(url,timeout=30).read())
-            packages.append(key)
+        packages=collect_notices(build/'obj/Anaximander/project.assets.json',pub/'dependency-notices')
+        # The live map relay (ADR 0045) ships beside the application as its own framework-dependent executable, with its own notices
+        # and provenance; nothing in the application's own files changes.
+        publish_relay(src,build,pub/'live-map-relay',a.version,identity)
         provenance={'source_commit':identity,'version':a.version,'rid':'linux-x64','distribution':'framework-dependent','halcyon_snapshot':manifest['id'],'packages':packages,'spdx_license_revision':'31846481de7ea17d92f2f46fad76abe58b2e9bb0'}
         (pub/'release-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
         hashes={str(f.relative_to(pub)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(pub.rglob('*')) if f.is_file()}
@@ -57,6 +72,9 @@ def main():
             with tarfile.open(archive) as t:t.extractall(extracted,filter='data')
             env=dict(os.environ,ANAX_PROCESS_APP_DLL=str(extracted/'Anaximander/Anaximander.dll'),ANAX_TEST_CONTAINER_USER=f'{os.getuid()}:{os.getgid()}')
             subprocess.run(['dotnet','test','Source/UnitTests/IntegrationTests.csproj','-c','Release',f'-p:ArtifactsPath={build}','--filter','TestCategory=Integration'],cwd=src,env=env,check=True)
+            # The extracted relay executable, as an operator runs it, against the stand-in producer.
+            relay_env=dict(os.environ,LIVEMAP_RELAY_DLL=str(extracted/'Anaximander/live-map-relay/LiveMap.Relay.dll'))
+            subprocess.run(['dotnet','test','Source/LiveMap.Relay.Tests/LiveMap.Relay.Tests.csproj','-c','Release',f'-p:ArtifactsPath={build}','--filter','TestCategory=RelayProcess'],cwd=src,env=relay_env,check=True)
         print(archive)
 
 if __name__=='__main__':main()

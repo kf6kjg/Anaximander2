@@ -20,10 +20,14 @@ nuspecs and applicable SPDX license texts, and adds the application license,
 docs, sanitized samples and source/snapshot provenance. It hashes archive files
 and emits `artifacts/releases/Anaximander-VERSION-linux-x64.tar.gz` and its checksum.
 Tracked dirty inputs are refused. Local configuration, maps, logs, caches and
-older bin/ contents are excluded.
+older bin/ contents are excluded. The archive also carries the separate
+[live map relay](live-map-relay.md) in `Anaximander/live-map-relay/`: its own
+framework-dependent publish, sample configuration, dependency notices and
+`release-provenance.json`. The application's own files are unchanged by it.
 
 Verification extracts the archive and runs the disposable MySQL/WHIP integration
-suite using its DLL inside the source-isolated runtime container. SPDX text inputs
+suite using its DLL inside the source-isolated runtime container, then the relay's
+process tests against the extracted relay (`LIVEMAP_RELAY_DLL`). SPDX text inputs
 are pinned at `31846481de7ea17d92f2f46fad76abe58b2e9bb0`.
 Archive timestamps are not normalized, so bit-identical tarballs are not promised.
 See [integration tests](integration-tests.md) for native compilation limits.
