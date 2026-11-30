@@ -272,12 +272,17 @@ it lights only the frustum along the prim's local -Z (vertical FOV from the para
 origin behind the -Z face) within the same 1.5 x radius sphere, with the texture's colours (linear, blurred from the
 focus distance toward the far plane, faded at the border; a missing or undecodable image projects the viewer's
 constant `0x7f` grey) and the viewer's legacy ambiance, which reaches only surfaces facing away from it. A null texture
-is an ordinary point light; a light image without a light parameter, or with a non-finite value, is no light. Every projector
-is **shadowed** by a depth map of its own (ADR 0047 amendment, Brief 04 P2): a 256 x 256 perspective raster from the projector
-(near `dist + 0.01`, far `dist + 1.5 x radius`, as the viewer's) over the visibly opaque, projector-facing triangles the picture
-draws within its reach and the terrain, never over E4's height field, so a projector under an eave is not blocked by the roof
-above it. The shadow removes the diffuse term only; ambiance and point lights are never shadowed. A per-tile budget (262 144
-collected caster triangles, 268 435 456 shadow-map texel tests) fails the tile when exceeded, as the rasterizer budget does. Haze blends toward the
+is an ordinary point light, whatever its other values; a light image without a light parameter is no light, and so is a projector
+(non-null texture) with a non-finite FOV, focus or ambiance. Every projector is **shadowed** (ADR 0047 amendment, Brief 04 P2) by a
+depth map of its own, a 256 x 256 perspective raster from the projector (near `dist + 0.01`, far `dist + 1.5 x radius`, as the
+viewer's) over the visibly opaque triangles the picture draws that face the projector inside its frustum, never over E4's height
+field, so a projector under an eave is not blocked by the roof above it. Terrain casts shadows onto terrain and prims (a ridge shades
+its lee): each receiver's segment to the projector is tested against the picture's own terrain surface, so a surface point is never
+shadowed by its own surface (no sampling-mismatch acne); the depth map compares receiver-plane depths, so a planar receiver has
+no such acne either, at any FOV. The shadow removes the diffuse term only; ambiance and point lights are never shadowed. A per-tile
+budget (262 144 caster triangles, each counted once per projector that sees it, and 268 435 456 shadow-map texel tests) fails the
+tile when exceeded, as the rasterizer budget does, with a message naming the counts; every render with projectors logs its counts.
+E4's sun and moon shadows are unchanged: they still come from the height field, where terrain relief casts as before. Haze blends toward the
 frame's haze colour for a camera 256 m (or `max_y`) above every point, calibrated to the default, so dense
 fog greys the region out. The light grade runs for every frame; only a haze map equal to the default's is skipped,
 which is the identity by construction (the calibration ratios are exactly 1 and 0), so a water-only frame is the E1
@@ -315,7 +320,8 @@ Memory at large tiles (counted, 4096 x 4096 = 16 777 216 pixels, 64 MiB per 4-by
 the 64 MiB of unfogged terrain colours and, while the shadows are swept, the 64 MiB caster field and, with more than one light direction, one more 64 MiB
 planes array (directions are swept one at a time into it): **192 MiB** at most with one direction, **256 MiB** with two to four, falling back to 192 MiB
 once the sweeps are done (ADR 0035). Projector shadow maps add 256 KiB per kept projector, at most 32 MiB at the 128-light cap,
-independent of the tile size, plus the collected caster triangles (bounded by the projector shadow budget) while the maps are built (ADR 0047). Since ADR 0043 every enabled render, default regions included, holds that memory; a render with `Enabled = false` holds only the bitmap. One shared renderer serves every parallel region
+independent of the tile size, plus the collected caster triangles while the maps are built: about 144 bytes per triangle and projector
+that sees it, so about 36 MiB at the projector shadow budget and up to about 72 MiB while a list grows, per concurrent render (ADR 0047). Since ADR 0043 every enabled render, default regions included, holds that memory; a render with `Enabled = false` holds only the bitmap. One shared renderer serves every parallel region
 render and `Startup.MaxParallelism` defaults to unbounded, so the process total is that figure times the concurrent large renders: on large-tile
 (`PixelScale` 2048 and up), many-core hosts with `[Environment] Enabled`, set `MaxParallelism` so that the concurrent renders fit the memory. Which
 directions a region has is up to its parcel owners, so the operator's `MaxParallelism` is the bound.

@@ -137,8 +137,9 @@ namespace Anaximander {
 				}
 				foreach (var (a, b, c, _) in placed.Triangles) {
 					cancellationToken.ThrowIfCancellationRequested();
-					if (shadowing != null)
-						Casters.Add(shadowing, prim.Id, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), sampler,
+					var seeing = shadowing == null ? null : Casters.Seeing(shadowing, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]));
+					if (seeing != null)
+						Casters.Add(seeing, prim.Id, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), sampler,
 							sampler.Transform(placed.Vertices[a], Vector3.One), sampler.Transform(placed.Vertices[b], Vector3.One), sampler.Transform(placed.Vertices[c], Vector3.One));
 					if (MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0) continue;
 					// Every face is the species texture with the identity transform; a plant is never emissive.

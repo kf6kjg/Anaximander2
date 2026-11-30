@@ -74,7 +74,7 @@ public class ProjectorShadowTests {
         Assert.That(map.Visibility(new Vec3(128 + 1.4, 128, Ground), Up), Is.EqualTo(0));
         Assert.That(map.Visibility(new Vec3(128 + 1.7, 128, Ground), Up), Is.EqualTo(1));
         Assert.That(map.Visibility(new Vec3(128, 128 - 1.7, Ground), Up), Is.EqualTo(1));
-        // The box's own lit top is not in its own shadow (no acne), nor is the ground anywhere else in the frustum.
+        // A point of the box's lit top is not shadowed by its own surface (no sampling-mismatch acne), nor is the ground anywhere else in the frustum.
         foreach (double dx in new[] { -0.9, -0.3, 0, 0.4, 0.9 })
             Assert.That(map.Visibility(new Vec3(128 + dx, 128 + dx / 2, 34), Up), Is.EqualTo(1), $"top {dx}");
         for (double x = 123; x <= 133; x += 0.37)
@@ -96,7 +96,7 @@ public class ProjectorShadowTests {
     }
 
     [Test]
-    public void FlatAndSlopedGroundNeverShadowsItselfAtAnyAngle() {
+    public void APointOfFlatOrSlopedGroundIsNeverShadowedByItsOwnSurfaceAtAnyAngle() {
         foreach (double tilt in new[] { 0, 30, 60, 80 }) {
             // Tilted about +X toward the north: the light reaches the ground ever more obliquely.
             var p = Light(new Vector3(128, 128, 34), ProjectorTests.About(Vector3.UnitX, tilt), fov: 1.2f).Projector;
@@ -113,7 +113,7 @@ public class ProjectorShadowTests {
                         if (map.Visibility(point, normal) == 1) ++lit;
                     }
                 Assert.That(tested, Is.GreaterThan(100), $"{tilt} {name}");
-                Assert.That(lit, Is.EqualTo(tested), $"tilt {tilt}, {name}: acne");
+                Assert.That(lit, Is.EqualTo(tested), $"tilt {tilt}, {name}: shadowed by its own surface (sampling-mismatch acne)");
             }
         }
     }
@@ -137,7 +137,7 @@ public class ProjectorShadowTests {
             ++lit;
         }
         Assert.That(lit, Is.GreaterThan(10));
-        Assert.That(map.Casters, Is.GreaterThan(0), "the terrain is in the map");
+        Assert.That(map.Casters, Is.Zero, "nothing of the roof or its posts faces the projector inside its frustum");
         var heightShadow = HeightShadowPlaneOver(roof);
         Assert.That(heightShadow, Is.GreaterThan(light.Z), "a height field would put the projector itself under the roof's top");
     }
@@ -177,7 +177,7 @@ public class ProjectorShadowTests {
     }
 
     [Test]
-    public void TerrainCastsIntoTheMap() {
+    public void TerrainCastsShadowsOntoTerrainBehindARidge() {
         // A horizontal projector 2 m up pointing north, a 4 m ridge 10 m ahead: the ground past the ridge is in its shadow.
         var p = Light(new Vector3(128, 130, (float)Ground + 2), ProjectorTests.About(Vector3.UnitX, 90)).Projector;
         Func<double, double, double> ridge = (x, y) => y >= 139 && y <= 141 ? Ground + 4 : Ground;
@@ -257,6 +257,45 @@ public class ProjectorShadowTests {
         });
         Assert.That(collector.Reaching(new Vec3(200, 200, 30), new Vec3(201, 201, 31)), Is.Null, "out of reach: not collected");
         Assert.That(ProjectorCasters.For(SceneLights.Create(new[] { Light(new Vector3(128, 128, 40)) with { Projector = null } }), null), Is.Null);
+    }
+
+    /// <summary>Review 03 L4: at a wide FOV the shadow-map texels are coarse; the first shadowed receiver past a thin wall's foot is measured.</summary>
+    [TestCase(1.5f, 0.10)]
+    [TestCase(2.0f, 0.10)]
+    [TestCase(2.8f, 0.10)]
+    [TestCase(3.0f, 0.15)]
+    public void AWideFovShadowStaysAttachedToItsCaster(float fov, double bound) {
+        var p = Light(new Vector3(128, 128, 40), fov: fov).Projector;
+        // A wall 0.1 m thick and 2 m tall standing 6 m east of the axis, long in y (the review's probe P06).
+        var map = Map(p, Box(new Vec3(134, 128, 31), new Vec3(0.1, 8, 2)), Flat);
+        // The geometric shadow on the ground runs from the wall's foot to where the ray over its top far edge (134.05, 32) lands.
+        double shadowEnd = p.Origin.X + (134.05 - p.Origin.X) * (p.Origin.Z - Ground) / (p.Origin.Z - 32);
+        double first = double.NaN;
+        for (double x = 134.05; x < shadowEnd; x += 0.01)
+            if (map.Visibility(new Vec3(x, 128, Ground), Up) < 0.5) { first = x; break; }
+        TestContext.Out.WriteLine($"FOV {fov}: the shadow starts {first - 134.05:F3} m past the wall's foot");
+        Assert.That(first - 134.05, Is.LessThanOrEqualTo(bound), $"FOV {fov}: the shadow starts {first - 134.05:F2} m past the wall");
+        // The far end stays within a texel of where it belongs, and the flat ground beyond is lit.
+        double texel = 2 * (p.Origin.Z - Ground) * Math.Tan(fov / 2.0) / ProjectorShadowMap.Resolution;
+        Assert.That(map.Visibility(new Vec3(shadowEnd - 0.3, 128, Ground), Up), Is.LessThan(0.5));
+        Assert.That(map.Visibility(new Vec3(shadowEnd + texel * 1.5, 128, Ground), Up), Is.EqualTo(1), $"texel {texel:F2} m");
+    }
+
+    /// <summary>Review 03 L2: a projector that gives no light is dropped before the cap, so it does not hold a slot a lamp could use.</summary>
+    [Test]
+    public void AProjectorThatGivesNoLightHoldsNoSlotUnderTheCap() {
+        var lamps = Enumerable.Range(0, SceneLights.MaxLights).Select(i => new DataReader.PrimLight(Guid.NewGuid(), new Vector3(10 + i, 10, 30), default, null,
+            ExtraParamsLightTests.LightBlob(radius: 15))).ToList();
+        var weakest = new DataReader.PrimLight(Guid.NewGuid(), new Vector3(200, 200, 30), default, null, ExtraParamsLightTests.LightBlob(radius: 1));
+        var dark = new DataReader.PrimLight(Guid.NewGuid(), new Vector3(128, 128, 40), default, null,
+            ExtraParamsLightImageTests.ProjectorBlob(ExtraParamsLightImageTests.Quadrants, fov: 0f, radius: 20), Quaternion.Identity, new Vector3(1, 1, 1));
+        var kept = SceneLights.Create(OBBRenderer.SceneLightsOf(lamps.Append(weakest).Append(dark), 10_000, default));
+        Assert.That(kept.Count, Is.EqualTo(SceneLights.MaxLights));
+        Assert.That(kept.Lights.Any(l => l.X == 200 && l.Y == 200), Is.False, "the weakest lamp is beyond the cap");
+        Assert.That(kept.Dropped, Is.EqualTo(1), "only the weakest lamp: the FOV 0 projector never competed");
+        // Without the dead projector the same lamps are kept: it changes nothing.
+        var keptWithout = SceneLights.Create(OBBRenderer.SceneLightsOf(lamps.Append(weakest), 10_000, default));
+        Assert.That(keptWithout.Lights, Is.EqualTo(kept.Lights));
     }
 
     [Test]

@@ -38,6 +38,9 @@ using Anaximander.Eep;
 using System.Collections.Concurrent;
 
 namespace Anaximander {
+	/// <summary>A render's projector shadow work (ADR 0047): shadow maps built, caster triangles charged and shadow-map texel tests.</summary>
+	internal readonly record struct ProjectorShadowStats(int Maps, long Triangles, long TexelTests);
+
 	public partial class OBBRenderer : IRegionRenderer {
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
@@ -71,6 +74,9 @@ namespace Anaximander {
 		internal bool CastShadows { get; set; } = true;
 		/// <summary>Test seam: false renders projectors without their shadows (the ADR 0047 P1 picture). Production always casts.</summary>
 		internal bool CastProjectorShadows { get; set; } = true;
+		/// <summary>Test/diagnostic: the projector shadow work of the most recent render that had projectors (last writer wins, as for
+		/// <see cref="LastShadowMilliseconds"/>).</summary>
+		internal ProjectorShadowStats LastProjectorShadows { get; private set; }
 		/// <summary>Test seams: the per-tile projector shadow budget (ADR 0047): prim caster triangles and shadow-map texel tests.</summary>
 		internal long ProjectorShadowTriangles { get; set; } = ProjectorShadowBudget.DefaultMaxTriangles;
 		internal long ProjectorShadowTexelTests { get; set; } = ProjectorShadowBudget.DefaultMaxTexelTests;
@@ -574,8 +580,12 @@ namespace Anaximander {
 				foreach (var triangle in drawn) {
 					cancellationToken.ThrowIfCancellationRequested();
 					var (a, b, c, face) = triangle;
-					bool upward = MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) > 0;
-					if (!upward && shadowing == null)
+					// The picture's own test, unchanged (a NaN cross product is not "downward"): only an upward face is drawn.
+					bool downward = MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0;
+					// The projectors that see this triangle (facing them, inside their frustum), or null. A face that only a projector could need
+					// is not even textured when none sees it (review 03 L1).
+					var seeing = shadowing == null ? null : casters.Seeing(shadowing, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]));
+					if (downward && seeing == null)
 						continue;
 					if (!faceTextures.TryGetValue(face, out var sampler)) {
 						sampler = await GetFaceTextureAsync(prim, (uint)face, entry.GetFace((uint)face), materials, cancellationToken).ConfigureAwait(false);
@@ -583,10 +593,10 @@ namespace Anaximander {
 					}
 					cancellationToken.ThrowIfCancellationRequested();
 					if (sampler == null) continue;
-					if (shadowing != null)
-						casters.Add(shadowing, prim.Id, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), sampler,
+					if (seeing != null)
+						casters.Add(seeing, prim.Id, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), sampler,
 							sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale), sampler.Transform(mesh.Vertices[c], prim.Scale));
-					if (!upward) continue;
+					if (downward) continue;
 					// Fullbright and glow are read from the face's texture-entry fields (bump byte bit 5; the glow byte).
 					bool emissive = false;
 					if (faceEmissive != null && !faceEmissive.TryGetValue(face, out emissive)) {
@@ -610,7 +620,12 @@ namespace Anaximander {
 				// with the looks until the render returns.
 				if (casters != null) {
 					int width = mapbmp.Width, height = mapbmp.Height;
-					sceneLights = casters.Build((x, y) => TerrainSurfaceAt(terrain, x, y, width, height), cancellationToken);
+					sceneLights = casters.Build((x, y) => TerrainSurfaceAt(terrain, x, y, width, height),
+						projector => TerrainTopUnder(terrain, projector, width, height), cancellationToken);
+					var spent = casters.Budget;
+					LastProjectorShadows = new ProjectorShadowStats(casters.Projectors, spent.Triangles, spent.TexelTests);
+					LOG.Info($"Projector shadows: {casters.Projectors} map(s), {spent.Triangles} of at most {spent.MaxTriangles} caster triangles, " +
+						$"{spent.TexelTests} of at most {spent.MaxTexelTests} shadow-map texel tests.");
 					casters = null;
 				}
 				environment.BuildLooks(await BindProjectorTexturesAsync(sceneLights, cancellationToken).ConfigureAwait(false));
@@ -706,8 +721,31 @@ namespace Anaximander {
 		/// <summary>
 		/// The height of the terrain surface the picture lights at region point (x, y): <see cref="GradeTerrain"/> lights pixel column c at
 		/// x = (c + 0.5) 256 / width with the blended height of sample c (at 256 px) or 255 c / (width - 1), and likewise for rows. Inverting that
-		/// mapping makes the terrain's shadow casters pass through the very heights its receivers have, so terrain does not shadow itself.
+		/// mapping gives the terrain caster the very surface its receivers lie on: terrain casts shadows onto terrain and prims, and a surface
+		/// point is never shadowed by its own surface (no sampling-mismatch acne).
 		/// </summary>
+		/// <summary>
+		/// The highest terrain sample under a projector's reach and its origin (an upper bound of <see cref="TerrainSurfaceAt"/> there, since the
+		/// blended height interpolates samples bilinearly), so the terrain caster can stop following a rising segment once it is above it.
+		/// </summary>
+		internal static double TerrainTopUnder(Terrain terrain, Projector projector, int width, int height) {
+			double minX = Math.Min(projector.Centre.X - projector.Size, projector.Origin.X), maxX = Math.Max(projector.Centre.X + projector.Size, projector.Origin.X);
+			double minY = Math.Min(projector.Centre.Y - projector.Size, projector.Origin.Y), maxY = Math.Max(projector.Centre.Y + projector.Size, projector.Origin.Y);
+			double Sample(double metres, int size) {
+				double index = metres * size / 256d - 0.5;
+				return size == 256 ? index : 255 * index / (size - 1);
+			}
+			int x0 = (int)Math.Clamp(Math.Floor(Sample(Math.Clamp(minX, 0, 256), width)) - 1, 0, 255), x1 = (int)Math.Clamp(Math.Ceiling(Sample(Math.Clamp(maxX, 0, 256), width)) + 1, 0, 255);
+			int y0 = (int)Math.Clamp(Math.Floor(Sample(Math.Clamp(minY, 0, 256), height)) - 1, 0, 255), y1 = (int)Math.Clamp(Math.Ceiling(Sample(Math.Clamp(maxY, 0, 256), height)) + 1, 0, 255);
+			double top = double.NegativeInfinity;
+			for (int y = y0; y <= y1; ++y)
+				for (int x = x0; x <= x1; ++x) {
+					double h = terrain.GetBlendedHeight(x, y);
+					top = Math.Max(top, double.IsFinite(h) ? h : 0);
+				}
+			return double.IsFinite(top) ? top : double.PositiveInfinity;
+		}
+
 		internal static double TerrainSurfaceAt(Terrain terrain, double x, double y, int width, int height) {
 			double column = x * width / 256d - 0.5, row = y * height / 256d - 0.5;
 			double sampleX = width == 256 ? column : 255 * column / (width - 1), sampleY = width == 256 ? row : 255 * row / (height - 1);

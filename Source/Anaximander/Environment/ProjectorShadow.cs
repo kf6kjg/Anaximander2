@@ -8,20 +8,20 @@ namespace Anaximander.Eep;
 /// <summary>
 /// One triangle that may cast into a projector's shadow map (ADR 0047, Brief 04 stage P2): region metres, wound counterclockwise seen
 /// from outside (the side its normal points to), with the face sampler and the texture coordinates the picture uses, so the caster's
-/// texels are judged exactly as the picture judges them. A null <see cref="Sampler"/> is opaque (terrain). <see cref="Prim"/> lets the
-/// projector skip its own prim, as the viewer does.
+/// texels are judged exactly as the picture judges them. A null <see cref="Sampler"/> is opaque. <see cref="Prim"/> lets the projector
+/// skip its own prim, as the viewer does.
 /// </summary>
 internal readonly record struct ShadowCaster(Guid Prim, Vec3 A, Vec3 B, Vec3 C, FaceTextureSampler Sampler,
     TextureCoordinate UvA, TextureCoordinate UvB, TextureCoordinate UvC);
 
 /// <summary>
-/// The per-tile bound on projector shadow work (ADR 0047): caster triangles submitted to all of a render's shadow maps, and the shadow
-/// texels their bounding boxes cover. Exceeding either fails the tile with <see cref="ProjectorShadowBudgetException"/>, as the
-/// rasterizer's own budget does (ADR 0026); a shadow is never silently dropped. Not thread-safe: one per render, used sequentially.
+/// The per-tile bound on projector shadow work (ADR 0047): caster triangles that a projector can see (facing it, inside its frustum and
+/// shadow-map range; each counted once for every projector that sees it), and the shadow texels their bounding boxes cover. Exceeding
+/// either fails the tile with <see cref="ProjectorShadowBudgetException"/>, as the rasterizer's own budget does (ADR 0026); a shadow is
+/// never silently dropped. Not thread-safe: one per render, used sequentially.
 /// </summary>
 internal sealed class ProjectorShadowBudget {
-    /// <summary>Prim caster triangles per tile, summed over every shadow map they are collected for (provisional; the rasterizer's own
-    /// triangle budget). The terrain's casters are not counted here: at most 61 x 61 x 2 per projector by construction.</summary>
+    /// <summary>Caster triangles per tile, each counted once per projector that sees it (provisional; the rasterizer's own triangle budget).</summary>
     internal const long DefaultMaxTriangles = 262_144;
     /// <summary>Shadow-map texel tests per tile, summed over every shadow map: the rasterizer's own pixel-test budget (provisional).</summary>
     internal const long DefaultMaxTexelTests = 268_435_456;
@@ -31,6 +31,9 @@ internal sealed class ProjectorShadowBudget {
     internal long Triangles { get; private set; }
     internal long TexelTests { get; private set; }
 
+    /// <summary>The projectors of the render, for the failure message.</summary>
+    internal int Projectors { get; set; }
+
     internal ProjectorShadowBudget(long maxTriangles = DefaultMaxTriangles, long maxTexelTests = DefaultMaxTexelTests) {
         MaxTriangles = maxTriangles; MaxTexelTests = maxTexelTests;
     }
@@ -38,27 +41,71 @@ internal sealed class ProjectorShadowBudget {
     internal void Spend(long triangles, long texelTests) {
         Triangles += triangles; TexelTests += texelTests;
         if (Triangles > MaxTriangles || TexelTests > MaxTexelTests)
-            throw new ProjectorShadowBudgetException(Triangles, MaxTriangles, TexelTests, MaxTexelTests);
+            throw new ProjectorShadowBudgetException(Triangles, MaxTriangles, TexelTests, MaxTexelTests, Projectors);
     }
 }
 
 /// <summary>The region's projector shadows exceed the per-tile budget: the tile fails, like the rasterizer budget (ADR 0026, ADR 0047).</summary>
 internal sealed class ProjectorShadowBudgetException : InvalidOperationException {
-    internal ProjectorShadowBudgetException(long triangles, long maxTriangles, long texelTests, long maxTexelTests)
-        : base($"The region exceeds the projector shadow budget ({triangles} of at most {maxTriangles} caster triangles, " +
-            $"{texelTests} of at most {maxTexelTests} shadow-map texel tests); the tile is not rendered.") { }
+    internal ProjectorShadowBudgetException(long triangles, long maxTriangles, long texelTests, long maxTexelTests, int projectors)
+        : base($"The region exceeds the projector shadow budget: its {projectors} projector(s) see {triangles} caster triangles so far " +
+            $"(at most {maxTriangles}) and {texelTests} shadow-map texel tests (at most {maxTexelTests}); the tile is not rendered. " +
+            "Each projector's shadow map covers the triangles inside its light cone: fewer projectors, narrower ones, or less detailed " +
+            "geometry inside their cones bring the region within the budget.") { }
 }
 
 /// <summary>
-/// A projector's shadow map (ADR 0047, Brief 04 stage P2): a perspective depth raster from the projector over the render's own triangles and
-/// the terrain, as the viewer renders one for a shadowed spot light (Firestorm 26.5.0 <c>pipeline.cpp</c> <c>generateSunShadow</c>: the
+/// The terrain surface the picture lights, as a shadow caster (ADR 0047, review 03 H1). Terrain casts shadows onto terrain and prims: a
+/// receiver is in the terrain's shadow exactly when this surface rises above the straight segment from the receiver to the projector's
+/// origin, so a ridge shades its lee side. The surface is the picture's own (the height the terrain pass lights at a region point), so a
+/// surface point is never shadowed by its own surface (no sampling-mismatch acne): there is no caster lattice, no triangulation and no bias. The segment is sampled every <see cref="Step"/> metres; a ridge thinner than
+/// that may be missed (a shadow absent, never one that is wrong).
+/// </summary>
+internal sealed class TerrainCaster {
+    /// <summary>Horizontal spacing of the samples along a segment, in metres (a quarter of the terrain's sample spacing).</summary>
+    internal const double Step = 0.25;
+    /// <summary>A segment must pass this far below the surface to count as blocked (rounding only).</summary>
+    internal const double Tolerance = 1e-6;
+
+    private readonly Func<double, double, double> _height;
+    private readonly double _top;
+
+    /// <param name="height">The terrain height at a region point inside the region square.</param>
+    /// <param name="top">An upper bound of <paramref name="height"/> wherever a segment may pass (the highest terrain sample under the
+    /// projector's reach), or +infinity: a rising segment above it cannot be blocked any more.</param>
+    internal TerrainCaster(Func<double, double, double> height, double top = double.PositiveInfinity) {
+        _height = height ?? throw new ArgumentNullException(nameof(height)); _top = top;
+    }
+
+    /// <summary>Whether the terrain blocks the segment from <paramref name="receiver"/> to <paramref name="light"/>.</summary>
+    internal bool Blocks(Vec3 receiver, Vec3 light) {
+        var delta = light - receiver;
+        double horizontal = Math.Sqrt(delta.X * delta.X + delta.Y * delta.Y);
+        int steps = Math.Max(1, (int)Math.Ceiling(Math.Min(horizontal, 1e5) / Step));
+        for (int i = 1; i <= steps; ++i) {
+            var point = receiver + delta * ((double)i / steps);
+            if (point.Z > _top && delta.Z >= 0) return false;
+            if (!(point.X >= 0 && point.X <= 256 && point.Y >= 0 && point.Y <= 256)) return false; // no terrain known beyond the region
+            if (_height(point.X, point.Y) > point.Z + Tolerance) return true;
+        }
+        return false;
+    }
+}
+
+/// <summary>
+/// A projector's shadow map (ADR 0047, Brief 04 stage P2): a perspective depth raster from the projector over the render's own triangles,
+/// as the viewer renders one for a shadowed spot light (Firestorm 26.5.0 <c>pipeline.cpp</c> <c>generateSunShadow</c>: the
 /// projector's own view and perspective, near <c>dist + 0.01</c>, far <c>dist + 1.5 radius</c>; <c>renderShadow</c>: back faces culled, the
 /// projector's own prim left out). Each texel holds the distance along the axis (from the frustum origin) of the nearest caster.
 /// <para>
 /// <see cref="Visibility"/> is the fraction of the diffuse light that reaches a receiver: 1 lit, 0 shadowed. The receiver is moved
-/// <see cref="NormalOffset"/> along its normal (the viewer's <c>RenderSpotShadowOffset</c> default), then compared with the four nearest
-/// texels with a constant and a slope-scaled bias and the comparisons blended bilinearly (the 2 x 2 filtering a GL shadow sampler does
-/// per tap; the viewer's 5-tap jittered PCF at screen resolution is not reproduced).
+/// <see cref="NormalOffset"/> along its normal (the viewer's <c>RenderSpotShadowOffset</c> default). Each of the four nearest texels is
+/// compared with the depth at which <i>that texel's own ray</i> meets the receiver's plane (receiver-plane depth), less a constant bias,
+/// and the comparisons are blended bilinearly (the 2 x 2 filtering a GL shadow sampler does per tap; the viewer's 5-tap jittered PCF at
+/// screen resolution is not reproduced). A point of a planar receiver is therefore never shadowed by its own surface (no sampling-mismatch
+/// acne) at any angle or FOV, with no slope-scaled bias
+/// that would detach shadows from their casters where texels are coarse (review 03 L4). The terrain casts through <see cref="TerrainCaster"/>,
+/// not through this map.
 /// </para>
 /// Immutable once built; safe to share across threads. Memory: <see cref="Resolution"/> squared floats (256 KiB).
 /// </summary>
@@ -69,45 +116,64 @@ internal sealed class ProjectorShadowMap {
     internal const double NearOffset = 0.01;
     /// <summary>Receivers move this far along their normal before the lookup (the viewer's <c>RenderSpotShadowOffset</c> default, 0.04 m).</summary>
     internal const double NormalOffset = 0.04;
-    /// <summary>Constant depth bias in metres (provisional).</summary>
+    /// <summary>Constant depth bias in metres (provisional): covers rounding of the stored single-precision depth and of the raster.</summary>
     internal const double ConstantBias = 0.02;
-    /// <summary>Slope-scaled bias in shadow texels (provisional): covers the receiver's depth change across the filter's reach.</summary>
-    internal const double SlopeBias = 1.5;
-    /// <summary>The steepest slope the bias follows (a receiver within 0.6 degrees of grazing); only a numeric guard.</summary>
-    internal const double MaxSlope = 100;
-    /// <summary>Spacing of the terrain caster grid in metres: the terrain's own sample spacing.</summary>
-    internal const double TerrainStep = 1;
 
     private readonly Projector _projector;
     private readonly float[] _depth;
-    private readonly double _near, _far, _xScale, _yScale, _texelPerMetre;
+    private readonly TerrainCaster _terrain;
+    private readonly double _near, _far, _xScale, _yScale;
 
     /// <summary>The caster triangles rasterized into this map (after culling and clipping).</summary>
     internal int Casters { get; }
     internal double Near => _near;
     internal double Far => _far;
 
-    private ProjectorShadowMap(Projector projector, float[] depth, int casters) {
-        _projector = projector; _depth = depth; Casters = casters;
+    private ProjectorShadowMap(Projector projector, float[] depth, int casters, TerrainCaster terrain) {
+        _projector = projector; _depth = depth; Casters = casters; _terrain = terrain;
         _near = projector.Near + NearOffset;
         _far = projector.Near + projector.Size;
         _xScale = projector.XScale; _yScale = projector.YScale;
-        // Texels per metre of the frustum's cross-section at unit depth, on the coarser axis.
-        _texelPerMetre = Resolution * 0.5 * Math.Min(Math.Abs(_xScale), Math.Abs(_yScale));
     }
+
+    /// <summary>
+    /// Whether a triangle can matter to <paramref name="projector"/>'s shadow map: it faces the projector (the viewer culls back faces) and is
+    /// not wholly outside the frustum's side planes, before its shadow near plane or beyond its far plane. A conservative, exact cull: a
+    /// triangle it rejects never writes a texel.
+    /// </summary>
+    internal static bool Sees(Projector projector, Vec3 a, Vec3 b, Vec3 c) {
+        var normal = Cross(b - a, c - a);
+        if (!(normal.Dot(projector.Origin - a) > 0)) return false;
+        double near = projector.Near + NearOffset, far = projector.Near + projector.Size;
+        double xs = Math.Abs(projector.XScale), ys = Math.Abs(projector.YScale);
+        Vec3 v0 = a - projector.Origin, v1 = b - projector.Origin, v2 = c - projector.Origin;
+        double w0 = v0.Dot(projector.Forward), w1 = v1.Dot(projector.Forward), w2 = v2.Dot(projector.Forward);
+        double x0 = xs * v0.Dot(projector.Right), x1 = xs * v1.Dot(projector.Right), x2 = xs * v2.Dot(projector.Right);
+        double y0 = ys * v0.Dot(projector.Up), y1 = ys * v1.Dot(projector.Up), y2 = ys * v2.Dot(projector.Up);
+        if (w0 < near && w1 < near && w2 < near) return false;
+        if (w0 > far && w1 > far && w2 > far) return false;
+        if (x0 > w0 && x1 > w1 && x2 > w2) return false;
+        if (x0 < -w0 && x1 < -w1 && x2 < -w2) return false;
+        if (y0 > w0 && y1 > w1 && y2 > w2) return false;
+        if (y0 < -w0 && y1 < -w1 && y2 < -w2) return false;
+        return true;
+    }
+
+    private static Vec3 Cross(Vec3 u, Vec3 v) => new(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
 
     /// <summary>The stored depth (metres along the axis) of a texel, or +infinity where nothing casts. Column <paramref name="x"/> follows
     /// <c>u</c>, row <paramref name="y"/> follows the viewer's <c>t</c> (row 0 at <c>t = 0</c>).</summary>
     internal float DepthAt(int x, int y) => _depth[y * Resolution + x];
 
     /// <summary>
-    /// Builds the map of <paramref name="projector"/> from the render's <paramref name="casters"/> and, when given, the terrain
-    /// (<paramref name="terrainHeight"/>: the height of the terrain surface the picture lights at a region point, which casts as the viewer's
-    /// terrain draw pool does), charging <paramref name="budget"/>. The projector's own prim (<see cref="Projector.Owner"/>) does not cast.
-    /// The order of the casters does not change the result: each texel keeps the minimum depth.
+    /// Builds the map of <paramref name="projector"/> from the render's <paramref name="casters"/>, charging <paramref name="budget"/> for the
+    /// texels they cover, and keeps the terrain (<paramref name="terrainHeight"/>: the height of the terrain surface the picture lights at a
+    /// region point, which casts as the viewer's terrain draw pool does; <paramref name="terrainTop"/>: an upper bound of it under the light's
+    /// reach, or null) for <see cref="Visibility"/>. The projector's own prim (<see cref="Projector.Owner"/>) does not cast. The order of the
+    /// casters does not change the result: each texel keeps the minimum depth.
     /// </summary>
     internal static ProjectorShadowMap Build(Projector projector, IReadOnlyList<ShadowCaster> casters, Func<double, double, double> terrainHeight,
-            ProjectorShadowBudget budget, CancellationToken cancellationToken) {
+            ProjectorShadowBudget budget, CancellationToken cancellationToken, double? terrainTop = null) {
         ArgumentNullException.ThrowIfNull(projector);
         cancellationToken.ThrowIfCancellationRequested();
         var depth = new float[Resolution * Resolution];
@@ -119,27 +185,8 @@ internal sealed class ProjectorShadowMap {
                 if (caster.Prim == projector.Owner && projector.Owner != Guid.Empty) continue;
                 raster.Add(caster);
             }
-        if (terrainHeight != null) {
-            raster.ChargeTriangles = false;
-            // The terrain surface on a whole-metre grid under the light's sphere (inside the region), two triangles a cell, counterclockwise
-            // from above, so the side facing up casts. The heights are those the picture lights, so terrain does not shadow itself.
-            double reach = projector.Size;
-            int x0 = (int)Math.Clamp(Math.Floor(projector.Centre.X - reach), 0, 256), x1 = (int)Math.Clamp(Math.Ceiling(projector.Centre.X + reach), 0, 256);
-            int y0 = (int)Math.Clamp(Math.Floor(projector.Centre.Y - reach), 0, 256), y1 = (int)Math.Clamp(Math.Ceiling(projector.Centre.Y + reach), 0, 256);
-            for (int y = y0; y < y1; ++y) {
-                cancellationToken.ThrowIfCancellationRequested();
-                for (int x = x0; x < x1; ++x) {
-                    Vec3 Corner(int cx, int cy) {
-                        double h = terrainHeight(cx, cy);
-                        return new Vec3(cx, cy, double.IsFinite(h) ? h : 0);
-                    }
-                    Vec3 a = Corner(x, y), b = Corner(x + 1, y), c = Corner(x + 1, y + 1), d = Corner(x, y + 1);
-                    raster.Add(new ShadowCaster(Guid.Empty, a, b, c, null, default, default, default));
-                    raster.Add(new ShadowCaster(Guid.Empty, a, c, d, null, default, default, default));
-                }
-            }
-        }
-        return new ProjectorShadowMap(projector, depth, raster.Count);
+        var terrain = terrainHeight == null ? null : new TerrainCaster(terrainHeight, terrainTop ?? double.PositiveInfinity);
+        return new ProjectorShadowMap(projector, depth, raster.Count, terrain);
     }
 
     /// <summary>
@@ -148,6 +195,12 @@ internal sealed class ProjectorShadowMap {
     /// nearer than its near plane, is lit.
     /// </summary>
     internal double Visibility(Vec3 point, Vec3 normal) {
+        double lit = MapVisibility(point, normal);
+        if (lit > 0 && _terrain != null && _terrain.Blocks(point, _projector.Origin)) return 0;
+        return lit;
+    }
+
+    private double MapVisibility(Vec3 point, Vec3 normal) {
         var p = point + normal * NormalOffset;
         var q = p - _projector.Origin;
         double w = q.Dot(_projector.Forward);
@@ -155,17 +208,19 @@ internal sealed class ProjectorShadowMap {
         double fx = (0.5 * _xScale * q.Dot(_projector.Right) / w + 0.5) * Resolution - 0.5;
         double fy = (0.5 * _yScale * q.Dot(_projector.Up) / w + 0.5) * Resolution - 0.5;
         if (!(fx > -1 && fx < Resolution && fy > -1 && fy < Resolution)) return 1;
-        // Slope-scaled bias: the receiver's depth changes by tan(theta) per metre across a texel, theta between its normal and the ray.
-        var toOrigin = (_projector.Origin - point).Normalized();
-        double cos = Math.Clamp(Math.Abs(normal.Dot(toOrigin)), 1e-6, 1);
-        double slope = Math.Min(Math.Sqrt(1 - cos * cos) / cos, MaxSlope);
-        double bias = ConstantBias + SlopeBias * slope * w / _texelPerMetre;
-        double reference = w - bias;
+        // Receiver-plane depth: the depth at which each texel's own ray (from the origin through the texel's centre) meets the plane through
+        // the receiver with its normal. A ray that misses the plane, or meets it behind the origin, takes the receiver's own depth.
+        double plane = normal.Dot(q);
         int x0 = (int)Math.Floor(fx), y0 = (int)Math.Floor(fy);
         double ax = fx - x0, ay = fy - y0;
         double Lit(int x, int y) {
             x = Math.Clamp(x, 0, Resolution - 1); y = Math.Clamp(y, 0, Resolution - 1);
-            return reference <= _depth[y * Resolution + x] ? 1 : 0;
+            double u = ((x + 0.5) / Resolution - 0.5) * 2 / _xScale, v = ((y + 0.5) / Resolution - 0.5) * 2 / _yScale;
+            var ray = _projector.Forward + _projector.Right * u + _projector.Up * v; // ray . Forward = 1, so its parameter is the depth
+            double along = normal.Dot(ray);
+            double depth = along != 0 ? plane / along : double.NaN;
+            if (!(depth > 0) || !double.IsFinite(depth)) depth = w;
+            return depth - ConstantBias <= _depth[y * Resolution + x] ? 1 : 0;
         }
         double l00 = Lit(x0, y0), l10 = Lit(x0 + 1, y0), l01 = Lit(x0, y0 + 1), l11 = Lit(x0 + 1, y0 + 1);
         double count = l00 + l10 + l01 + l11;
@@ -182,8 +237,6 @@ internal sealed class ProjectorShadowMap {
         private readonly ProjectorShadowBudget _budget;
         private readonly double _near, _far;
         internal int Count;
-        /// <summary>Prim casters were charged when they were collected; this charges only casters added here (tests without a collector).</summary>
-        internal bool ChargeTriangles = true;
 
         internal Raster(Projector projector, float[] depth, ProjectorShadowBudget budget) {
             _p = projector; _depth = depth; _budget = budget;
@@ -277,14 +330,14 @@ internal sealed class ProjectorShadowMap {
             }
         }
 
-        private static Vec3 Cross(Vec3 u, Vec3 v) => new(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
     }
 }
 
 /// <summary>
 /// Collects, during the geometry pass, the triangles that may shadow each kept projector of a render (ADR 0047, P2): every triangle the
 /// picture draws (front-facing from above or not, since a wall or an underside can block a projector's light), with its face sampler,
-/// for each projector whose light sphere reaches the prim's bounds. Then builds one shadow map per projector and frees the lists.
+/// for each projector that sees it (<see cref="ProjectorShadowMap.Sees"/>: facing it and inside its frustum), among those whose light sphere
+/// reaches the prim's bounds. Only those are charged to the budget. Then builds one shadow map per projector and frees the lists.
 /// One per render, used sequentially; the shadow maps it returns are immutable.
 /// </summary>
 internal sealed class ProjectorCasters {
@@ -300,7 +353,13 @@ internal sealed class ProjectorCasters {
         _lightIndex = indices.ToArray();
         _lists = new List<ShadowCaster>[_lightIndex.Length];
         for (int i = 0; i < _lists.Length; ++i) _lists[i] = new List<ShadowCaster>();
+        _budget.Projectors = _lightIndex.Length;
     }
+
+    /// <summary>The budget this collector charges (its counts are the render's figures once the maps are built).</summary>
+    internal ProjectorShadowBudget Budget => _budget;
+    /// <summary>The number of projectors collected for.</summary>
+    internal int Projectors => _lightIndex.Length;
 
     /// <summary>A collector for the projectors of <paramref name="lights"/>, or null when there are none (nothing is collected).</summary>
     internal static ProjectorCasters For(SceneLights lights, ProjectorShadowBudget budget) {
@@ -321,25 +380,39 @@ internal sealed class ProjectorCasters {
         return found?.ToArray();
     }
 
-    /// <summary>Adds one drawn triangle of <paramref name="prim"/> to the lists of the projectors <paramref name="reaching"/> it, charging the budget.</summary>
-    internal void Add(int[] reaching, Guid prim, Vec3 a, Vec3 b, Vec3 c, FaceTextureSampler sampler,
+    /// <summary>
+    /// Of the projectors <paramref name="reaching"/> a prim, those that see the triangle (a, b, c) (<see cref="ProjectorShadowMap.Sees"/>), or
+    /// null when none does: then the triangle matters to no shadow, and a face that only casts need not even be textured.
+    /// </summary>
+    internal int[] Seeing(int[] reaching, Vec3 a, Vec3 b, Vec3 c) {
+        if (reaching == null || !a.IsFinite || !b.IsFinite || !c.IsFinite) return null;
+        List<int> found = null;
+        foreach (int i in reaching)
+            if (ProjectorShadowMap.Sees(_lights.Lights[_lightIndex[i]].Projector, a, b, c)) (found ??= new List<int>()).Add(i);
+        return found?.ToArray();
+    }
+
+    /// <summary>Adds one drawn triangle of <paramref name="prim"/> to the lists of the projectors <paramref name="seeing"/> it, charging the
+    /// budget once for each of them.</summary>
+    internal void Add(int[] seeing, Guid prim, Vec3 a, Vec3 b, Vec3 c, FaceTextureSampler sampler,
             TextureCoordinate uvA, TextureCoordinate uvB, TextureCoordinate uvC) {
-        if (reaching == null || reaching.Length == 0) return;
+        if (seeing == null || seeing.Length == 0) return;
         if (!a.IsFinite || !b.IsFinite || !c.IsFinite || !uvA.IsFinite || !uvB.IsFinite || !uvC.IsFinite) return;
-        _budget.Spend(reaching.Length, 0);
+        _budget.Spend(seeing.Length, 0);
         var caster = new ShadowCaster(prim, a, b, c, sampler, uvA, uvB, uvC);
-        foreach (int i in reaching) _lists[i].Add(caster);
+        foreach (int i in seeing) _lists[i].Add(caster);
     }
 
     /// <summary>
     /// Builds every projector's shadow map, one after the other (each is independent, so the result does not depend on order or threads),
     /// releasing each caster list once its map is built, and returns the lights with their maps.
     /// </summary>
-    internal SceneLights Build(Func<double, double, double> terrainHeight, CancellationToken cancellationToken) {
+    internal SceneLights Build(Func<double, double, double> terrainHeight, Func<Projector, double> terrainTop, CancellationToken cancellationToken) {
         var maps = new ProjectorShadowMap[_lights.Lights.Count];
         for (int i = 0; i < _lightIndex.Length; ++i) {
             cancellationToken.ThrowIfCancellationRequested();
-            maps[_lightIndex[i]] = ProjectorShadowMap.Build(_lights.Lights[_lightIndex[i]].Projector, _lists[i], terrainHeight, _budget, cancellationToken);
+            var projector = _lights.Lights[_lightIndex[i]].Projector;
+            maps[_lightIndex[i]] = ProjectorShadowMap.Build(projector, _lists[i], terrainHeight, _budget, cancellationToken, terrainTop?.Invoke(projector));
             _lists[i] = null;
         }
         return _lights.WithProjectorShadows(index => maps[index]);
