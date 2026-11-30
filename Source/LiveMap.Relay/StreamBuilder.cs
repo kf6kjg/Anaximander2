@@ -45,13 +45,16 @@ namespace Anaximander.LiveMap.Relay
     /// <summary>What a subscriber's requests add to a region's parameters: its zoom floor and its own kinds filter.</summary>
     internal readonly struct DeliveryContext
     {
-        public DeliveryContext(Params floor, uint ownKinds)
+        public DeliveryContext(Params floor, uint ownKinds, Params pressure = null)
         {
             Floor = floor;
             OwnKinds = ownKinds == 0 ? EntityKind.AllKinds : ownKinds;
+            Pressure = pressure;
         }
 
         public Params Floor { get; }
+        /// <summary>The subscriber's own raised level (a slow subscriber), combined like the floor; null when it is not raised.</summary>
+        public Params Pressure { get; }
         public uint OwnKinds { get; }
     }
 
@@ -71,6 +74,11 @@ namespace Anaximander.LiveMap.Relay
         public static Params Delivered(Params producer, in DeliveryContext c, bool capped)
         {
             var p = ParamsRules.Combine(producer, c.Floor);
+            if (c.Pressure != null)
+            {
+                p = ParamsRules.Combine(p, c.Pressure);
+            }
+
             return capped ? ParamsRules.Combine(p, TileCapParams) : p;
         }
 
@@ -294,15 +302,21 @@ namespace Anaximander.LiveMap.Relay
             var kept = new List<int>();
             ulong nextKeep = s.NextKeepT;
             ulong step = Math.Max(1u, p0.FrameIntervalMs);
+            ulong lastKept = s.LastProducerT - s.TBase;
             for (int i = 0; i < groupEnd; i++)
             {
                 var e = pending[i];
                 ulong t = e.ProducerT - s.TBase;
+                // At a longer interval than the producer's: the first frame at or after each multiple. At the producer's own interval: every
+                // frame, except one that follows the last sent sooner than 0.9 of the interval (a producer's transition frame under a new
+                // control, B-13), which is coalesced into the next.
                 bool resampled = p0.FrameIntervalMs > e.Effective.FrameIntervalMs;
-                if (!resampled || t >= nextKeep || (i == groupEnd - 1 && moreGroups))
+                bool due = resampled ? t >= nextKeep : (t - lastKept) * 10 >= 9UL * step;
+                if (due || (i == groupEnd - 1 && moreGroups))
                 {
                     kept.Add(i);
                     nextKeep = (t / step + 1) * step; // later frames are judged against the multiple after this one
+                    lastKept = t;
                 }
             }
 
@@ -342,8 +356,10 @@ namespace Anaximander.LiveMap.Relay
                 return u;
             }
 
-            // Dots. A change of mode or layout for this subscriber, or a reassignment by the producer, needs a snapshot with the next epoch.
-            bool needSnapshot = s.SentMode != ParamsRules.Mode.Dots || s.SentLayout != p0.Layout;
+            // Dots. A change of mode, layout or delivered kinds for this subscriber, or a reassignment by the producer, needs a snapshot with
+            // the next epoch (a delta could not remove the entities of a kind dropped for this subscriber alone, stage D gap D-06).
+            bool needSnapshot = s.SentMode != ParamsRules.Mode.Dots || s.SentLayout != p0.Layout
+                || (s.LastParams.Kinds & s.OwnKinds) != (p0.Kinds & c.OwnKinds);
             for (int i = 0; i <= kept[kept.Count - 1]; i++)
             {
                 if (pending[i].Kind != HubEventKind.Delta)

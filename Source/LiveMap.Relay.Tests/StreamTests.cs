@@ -143,7 +143,7 @@ namespace Anaximander.LiveMap.Relay.Tests
             var frames = ups.SelectMany(u => u.Frames).ToList();
             for (int i = 1; i < frames.Count; i++)
             {
-                Assert.That(frames[i].TMs / 1000, Is.GreaterThan(frames[i - 1].TMs / 1000), "one frame per 1 s multiple");
+                Assert.That(frames[i].TMs - frames[i - 1].TMs, Is.GreaterThanOrEqualTo(900ul), "about one frame per second");
             }
 
             Assert.That(s.Clean, Is.True, s.Problems);
@@ -240,6 +240,11 @@ namespace Anaximander.LiveMap.Relay.Tests
         [Test]
         public async Task ProducerPauseAndAggregateReachSubscribersThroughTheControlChannel()
         {
+            await _relay.DisposeAsync();
+            _relay = await TestRelay.StartAsync(TestRelay.Options(o => new RelayOptions
+            {
+                KeyDigests = o.KeyDigests, Port = 0, MaxSubscribersPerAddress = 100, AttemptIntervalMs = 0, AdaptiveQuality = false,
+            }));
             var world = Producers.World(12, 4, 2, 0, 0);
             var region = Guid.NewGuid();
             _producers.Start(_relay.Base, region, 1000, 1000, world);

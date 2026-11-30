@@ -122,6 +122,48 @@ MaxConnectionsPerAddress = 500
         }
 
         [Test]
+        public async Task OverloadStepsTheLadderAndClientsSeeIt()
+        {
+            // A budget the flood producer exceeds, with fast rounds: the relay sends it poorer controls, its subscriber sees the level,
+            // the well-watched region keeps level 0, and nobody is closed.
+            var relay = Start(Config(@"[Control]
+MaxEntities = 4096
+
+[Quality]
+EvaluateMilliseconds = 250
+CpuPercent = 0
+OutboundBytesPerSecond = 0
+InboundBytesPerSecond = 40000
+DownPercent = 50
+DownIntervalMilliseconds = 600
+UpClearSeconds = 3
+UpIntervalSeconds = 3"));
+            Uri base_ = await relay.WaitForListenAsync();
+            await using var producers = new Producers();
+            var flood = producers.Start(base_, Guid.NewGuid(), 4001, 4000, Producers.World(64, 0, 1500, 0, 0), o => o.ApiKey = Key, key: Key);
+            var calm = producers.Start(base_, Guid.NewGuid(), 4000, 4000, Producers.World(65, 2, 2, 0, 0), o => o.ApiKey = Key, key: Key);
+            await using var floodWatcher = await TestSubscriber.ConnectAsync(base_);
+            await floodWatcher.SubscribeAsync(1, 4001, 4000, 4001, 4000);
+            var calmWatchers = new List<TestSubscriber>();
+            for (int i = 0; i < 3; i++)
+            {
+                var w = await TestSubscriber.ConnectAsync(base_);
+                await w.SubscribeAsync(1, 4000, 4000, 4000, 4000);
+                calmWatchers.Add(w);
+            }
+
+            Assert.That(await Wait.For(() => floodWatcher.Region(4001, 4000)?.Level >= 2, 20000), Is.True, relay.Output);
+            Assert.That(flood.Core.Control.ControlSeq, Is.GreaterThan(1u), "a control after the hello");
+            Assert.That(calm.Core.Control.Params.FrameIntervalMs, Is.EqualTo(200u), "the well-watched region keeps level 0");
+            Assert.That(calmWatchers.All(w => w.Region(4000, 4000)?.Level == 0), Is.True);
+            Assert.That((flood.Connections, calm.Connections), Is.EqualTo((1, 1)));
+            Assert.That(floodWatcher.Clean && calmWatchers.All(w => w.Clean), Is.True, floodWatcher.Problems + string.Join("", calmWatchers.Select(w => w.Problems)));
+            relay.Signal(15);
+            Assert.That(await relay.WaitForExitAsync(20000), Is.EqualTo(130), relay.Output);
+            foreach (var w in calmWatchers) { await w.DisposeAsync(); }
+        }
+
+        [Test]
         public async Task ConfigurationErrorsExit2WithoutQuotingValues()
         {
             var noKey = Start(Config().Replace($"APIKeys = \"{Key}\"", "APIKeys = \"\""));

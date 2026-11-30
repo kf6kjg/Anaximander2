@@ -25,6 +25,14 @@ namespace Anaximander.LiveMap.Relay
         private Task _watchdog = Task.CompletedTask;
         private Task _pump = Task.CompletedTask;
         private long _generation;
+        private long _inbound;
+        private long _outbound;
+        private readonly object _policyGate = new object();
+        private long _lastEvaluate;
+        private long _lastInbound, _lastOutbound;
+        private TimeSpan _lastCpu;
+        private double _cpuRate, _inRate, _outRate;
+        private readonly Dictionary<ProducerConnection, long> _lastRegionBytes = new Dictionary<ProducerConnection, long>();
         private volatile bool _started;
         private volatile bool _stopping;
 
@@ -36,6 +44,125 @@ namespace Anaximander.LiveMap.Relay
             Attempts = new AttemptLimiter(options.AttemptIntervalMs, options.RejectedKeysPerMinute);
             _subscriberCount = new ConnectionCounter(options.MaxSubscriberConnections, options.MaxSubscribersPerAddress);
             Registry = new RegionRegistry(this);
+            Policy = new QualityPolicy(options.Quality);
+        }
+
+        /// <summary>The producer quality policy (pure; evaluated by the watchdog).</summary>
+        public QualityPolicy Policy { get; }
+
+        /// <summary>The last gauges the policy saw (smoothed): CPU fraction of all cores, inbound and outbound bytes per second.</summary>
+        public Gauges LastGauges { get; private set; }
+
+        public void CountInbound(int bytes) => Interlocked.Add(ref _inbound, bytes);
+        public void CountOutbound(int bytes) => Interlocked.Add(ref _outbound, bytes);
+
+        /// <summary>The step a new session's first control uses: the region's current policy step (its subscribers' need).</summary>
+        public int InitialStep(Guid region)
+        {
+            if (!Options.AdaptiveQuality)
+            {
+                return 0;
+            }
+
+            lock (_policyGate)
+            {
+                var hub = Registry.Published.FirstOrDefault(h => h.RegionId == region);
+                int need = hub == null ? -1 : NeedOf(hub, out _);
+                return need >= 0 ? Math.Max(need, Policy.LoadStepOf(region)) : Policy.StepOf(region);
+            }
+        }
+
+        /// <summary>The richest step any subscriber of the region can use (-1 without subscribers).</summary>
+        private static int NeedOf(RegionHub hub, out int subscribers)
+        {
+            List<SubRegion> subs;
+            lock (hub.Gate) { subs = hub.Subs.ToList(); }
+            subscribers = 0;
+            int need = int.MaxValue;
+            foreach (var s in subs)
+            {
+                int n = s.Owner.NeedStep;
+                if (n < 0) { continue; }
+                subscribers++;
+                need = Math.Min(need, n);
+            }
+
+            return subscribers == 0 ? -1 : need;
+        }
+
+        /// <summary>
+        /// One policy round: measure the gauges, give the policy every region with a live session, and send each producer whose step
+        /// changed its new control, never while its previous control is unacknowledged (so the relay never has two controls in flight
+        /// and never sends one the producer could not apply before the deadline).
+        /// </summary>
+        public void EvaluateQuality(long now)
+        {
+            if (!Options.AdaptiveQuality || now - _lastEvaluate < Options.EvaluateMs)
+            {
+                return;
+            }
+
+            lock (_policyGate)
+            {
+                double seconds = Math.Max(0.001, (now - _lastEvaluate) / 1000.0);
+                bool first = _lastEvaluate == 0;
+                _lastEvaluate = now;
+                var cpu = System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime;
+                long inbound = Interlocked.Read(ref _inbound), outbound = Interlocked.Read(ref _outbound);
+                if (!first)
+                {
+                    double cpuNow = (cpu - _lastCpu).TotalSeconds / seconds / Environment.ProcessorCount;
+                    _cpuRate = 0.5 * _cpuRate + 0.5 * cpuNow;
+                    _inRate = 0.5 * _inRate + 0.5 * ((inbound - _lastInbound) / seconds);
+                    _outRate = 0.5 * _outRate + 0.5 * ((outbound - _lastOutbound) / seconds);
+                }
+
+                _lastCpu = cpu;
+                _lastInbound = inbound;
+                _lastOutbound = outbound;
+                LastGauges = new Gauges(_cpuRate, _inRate, _outRate);
+
+                var demands = new List<RegionDemand>();
+                var sessions = new Dictionary<Guid, ProducerConnection>();
+                var seen = new HashSet<ProducerConnection>();
+                foreach (var hub in Registry.Published)
+                {
+                    // Stale regions stay in the policy (a reconnecting producer keeps its load step); only live sessions get controls.
+                    var conn = Registry.CurrentSession(hub.RegionId);
+                    int need = NeedOf(hub, out int subscribers);
+                    double rate = 0;
+                    if (conn != null && conn.Active)
+                    {
+                        long bytes = Interlocked.Read(ref conn.BytesReceived);
+                        _lastRegionBytes.TryGetValue(conn, out long before);
+                        _lastRegionBytes[conn] = bytes;
+                        seen.Add(conn);
+                        rate = (bytes - before) / seconds;
+                        sessions[hub.RegionId] = conn;
+                    }
+
+                    demands.Add(new RegionDemand(hub.RegionId, subscribers, need < 0 ? 0 : need, rate));
+                }
+
+                foreach (var old in _lastRegionBytes.Keys.Where(k => !seen.Contains(k)).ToList())
+                {
+                    _lastRegionBytes.Remove(old);
+                }
+
+                var steps = Policy.Evaluate(now, LastGauges, demands);
+                foreach (var kv in steps)
+                {
+                    if (!sessions.TryGetValue(kv.Key, out var conn))
+                    {
+                        continue;
+                    }
+
+                    if (conn.CurrentStep != kv.Value && !conn.ControlInFlight)
+                    {
+                        _ = conn.SendStepAsync(kv.Value);
+                    }
+                }
+            }
         }
 
         public RelayOptions Options { get; }
@@ -254,6 +381,7 @@ namespace Anaximander.LiveMap.Relay
                     try
                     {
                         Registry.Tick(now);
+                        EvaluateQuality(now);
                         foreach (var p in _producers.Keys) { p.Check(now); }
                         foreach (var s in _subscribers.Keys) { s.Check(now); }
                     }

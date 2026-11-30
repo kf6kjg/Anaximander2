@@ -26,7 +26,7 @@ namespace Anaximander.LiveMap.Relay.Tests
             var rng = new Random(seed);
             await using var relay = await TestRelay.StartAsync(TestRelay.Options(o => new RelayOptions
             {
-                KeyDigests = o.KeyDigests, Port = 0, MaxSubscribersPerAddress = 100, TileDotCap = 30 + seed * 5,
+                KeyDigests = o.KeyDigests, Port = 0, MaxSubscribersPerAddress = 100, TileDotCap = 30 + seed * 5, AdaptiveQuality = false,
             }));
             await using var producers = new Producers();
             var world = Producers.World(100 + seed, 6, 8, 4, 3);

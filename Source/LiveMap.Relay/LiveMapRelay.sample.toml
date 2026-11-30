@@ -37,3 +37,22 @@ PingIntervalSeconds = 30      # provisional
 PongTimeoutSeconds = 30       # provisional
 OutputBytesPerSecond = 262144 # provisional, averaged over 10 s
 SlowCloseSeconds = 30         # provisional
+
+[Quality]                     # the quality ladder policy; every value provisional (stage E measures them)
+EvaluateMilliseconds = 1000   # one policy round per interval
+CpuPercent = 80               # budgets: any one exceeded steps regions down; 0 disables a gauge
+InboundBytesPerSecond = 52428800
+OutboundBytesPerSecond = 104857600
+ClearPercent = 70             # clear = every gauge below this share of its budget (nothing moves in between)
+DownPercent = 10              # share of regions stepped down per round, fewest subscribers first
+DownIntervalMilliseconds = 2000
+UpPercent = 10                # share of load-limited regions stepped up per round, most subscribers first
+UpClearSeconds = 30           # clear this long before any step up
+UpIntervalSeconds = 30        # at most one step up per region per interval
+UnwatchedLevel = 3            # level of a region nobody watches (6 pauses it)
+UnwatchedDelaySeconds = 10
+DeadlineGraceMilliseconds = 3000  # added to the 2 s + one frame control deadline before a producer is closed
+SubscriberDownPercent = 75    # a subscriber above this share of its output budget gets coarser
+SubscriberUpPercent = 40      # and richer again after UpClearSeconds below this share
+SlowSendMilliseconds = 2000   # a send pending this long also makes it coarser
+SubscriberDownIntervalMilliseconds = 2000

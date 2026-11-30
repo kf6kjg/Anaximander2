@@ -6,8 +6,9 @@ them out to public map pages (subscribers), as the [live map specification](live
 needs no database, asset server or Halcyon snapshot. The Halcyon producer is built in Halcyon; this repository's
 simulator-free stand-in producer (`Source/LiveMap.StandIn`) is what the relay is tested against.
 
-Status: version 1.0 of the protocol on both legs, with a **fixed control** for every producer. The quality ladder policy
-(when to send a richer or poorer control, raising a slow subscriber's levels) is not implemented yet; see
+Status: version 1.0 of the protocol on both legs, with the quality ladder policy of
+[ADR 0046](adr/0046-live-map-quality-policy.md): each producer is sent the poorest level its subscribers need and the relay's
+load allows, and a slow subscriber is made coarser before its budget closes it. Thresholds are provisional; see
 [What is not done yet](#what-is-not-done-yet).
 
 ## Run
@@ -61,6 +62,23 @@ value. The [sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists ever
 | `Subscribers.PongTimeoutSeconds` | 30 | **Provisional**: no pong in time aborts the connection (gap C-03) |
 | `Subscribers.OutputBytesPerSecond` | 262144 | **Provisional** output budget, averaged over 10 s |
 | `Subscribers.SlowCloseSeconds` | 30 | **Provisional**: over budget this long, or a send not completed this long, closes (1008) |
+| `Quality.EvaluateMilliseconds` | 1000 | One policy round per interval |
+| `Quality.CpuPercent` | 80 | **Provisional** budget: process CPU as a share of all cores (0 disables) |
+| `Quality.InboundBytesPerSecond` | 52428800 | **Provisional** budget: producer bytes received (0 disables) |
+| `Quality.OutboundBytesPerSecond` | 104857600 | **Provisional** budget: subscriber bytes sent (0 disables) |
+| `Quality.ClearPercent` | 70 | Clear means every gauge below this share of its budget; nothing moves in between |
+| `Quality.DownPercent` | 10 | Share of the regions stepped down per round (at least one), fewest subscribers first |
+| `Quality.DownIntervalMilliseconds` | 2000 | Time between down rounds, so a step can take effect before the next |
+| `Quality.UpPercent` | 10 | Share of the load-limited regions stepped up per round (at least one), most subscribers first |
+| `Quality.UpClearSeconds` | 30 | Clear this long before any step up (the specification's 30 s) |
+| `Quality.UpIntervalSeconds` | 30 | At most one step up per region per interval, also after its last step down |
+| `Quality.UnwatchedLevel` | 3 | Level of a region nobody has watched for `UnwatchedDelaySeconds` (6 pauses it) |
+| `Quality.UnwatchedDelaySeconds` | 10 | So that a page reload does not change the level |
+| `Quality.DeadlineGraceMilliseconds` | 3000 | Added to the control deadline (2 s plus one frame interval) before a producer is closed for it |
+| `Quality.SubscriberDownPercent` | 75 | A subscriber above this share of its output budget gets one step coarser |
+| `Quality.SubscriberUpPercent` | 40 | Below this share (and no stalled send) for `UpClearSeconds`, one step richer per `UpIntervalSeconds` |
+| `Quality.SlowSendMilliseconds` | 2000 | A send pending this long also makes the subscriber coarser |
+| `Quality.SubscriberDownIntervalMilliseconds` | 2000 | At most one subscriber step down per interval |
 
 ### What is not a setting
 
@@ -89,7 +107,7 @@ reserved bit closes 1002).
 
 - **Producers.** Every message is size-checked while it arrives (refused as soon as it passes its limit), decoded,
   rate-limited and checked with the specification's session model; any violation closes with the specified code and the
-  failing message changes nothing. The relay answers the hello with the fixed control. A region is held by one session: a
+  failing message changes nothing. The relay answers the hello with the region's current policy step (below). A region is held by one session: a
   second connection gets 409 while the first is live; after 15 s of silence or a close the newcomer takes over and the old
   one is closed 4001. A hello claiming another region's grid coordinates is closed 4005.
 - **Feed.** Per region the relay keeps the current live set (or last aggregate), the messages its delay holds, and a short
@@ -110,6 +128,35 @@ reserved bit closes 1002).
   closes the subscriber (1008).
 - **Shutdown.** SIGINT or SIGTERM stops new upgrades (503), closes every connection with 1001, waits up to 5 s for the
   closing handshakes (aborting what remains), then stops the listener and exits 130.
+
+## Quality policy
+
+The ladder is walked in steps: levels 0, 1, 2, 3, then level 4 with kinds 7, 5 and 1 (emitters, then physical objects, then
+vehicles dropped; avatars last), level 5 (32 m aggregates at 2 s) and level 6 (paused), with the specification's default
+rows. Every round the relay computes, per region with a live session:
+
+- **Need**: the richest step any of its subscribers can use: each subscriber's zoom ceiling (zoom 1-2 level 0, 3-4 level 3,
+  5-8 level 5), made poorer by that subscriber's own raised step. A region nobody watches falls to `UnwatchedLevel` after
+  `UnwatchedDelaySeconds`; a new region starts at level 0. Need changes apply at once.
+- **Load**: when any budget (CPU, inbound or outbound bytes) is exceeded, a round every `DownIntervalMilliseconds` steps
+  `DownPercent` of the regions one step down, the regions with the fewest subscribers first (then the heaviest inbound).
+  Only after every gauge has been below `ClearPercent` of its budget for `UpClearSeconds` does a round step
+  `UpPercent` of the load-limited regions one step up, the most watched first, each at most once per `UpIntervalSeconds`.
+  Between `ClearPercent` and the budget nothing moves.
+- The region's step is the poorer of the two; its control is that step's parameters with the `[Control]` values.
+
+Controls go out through the session one at a time: the next is sent only after a data message names the previous one (its
+acknowledgement), and the specification's deadline (2 s plus one frame interval of the older control) is enforced only with
+`DeadlineGraceMilliseconds` on top, so the relay never closes a producer for a control it just sent. Per-entity state rates
+are the producer's duty and the relay enforces them against the named control's `state_min_interval_ms` (4000); the
+policy never changes that value. The per-region dot cap is `Control.MaxEntities` (the producer aggregates beyond it) and the
+per-tile cap is `Feed.TileDotCap`.
+
+Each subscriber also has its own step: one step coarser (at most every `SubscriberDownIntervalMilliseconds`) while its
+output is above `SubscriberDownPercent` of its budget or a send has been pending for `SlowSendMilliseconds`, one step
+richer per `UpIntervalSeconds` after `UpClearSeconds` below `SubscriberUpPercent`. The step combines with its zoom floor field
+by field, so it sees the level it gets (6 shows "paused"); a change of its delivered kinds, layout or mode starts the next
+epoch with a snapshot. The budget close (1008 after `SlowCloseSeconds`) remains for a subscriber that stays over budget.
 
 ## Security and privacy notes
 
@@ -135,12 +182,10 @@ decision sets it. The readings the relay implements where the specification is o
 
 ## What is not done yet
 
-- **Quality ladder policy and automatic controls (stage D).** Every producer gets the same control (level 0 parameters with
-  the `[Control]` defaults) and never another one. Sending a new control works (the session model registers it and checks
-  later messages against it, deadline included), but nothing decides to. The relay does not ask a producer for only the
-  richest level its subscribers can use, does not step levels with hysteresis, and does not raise a slow subscriber's
-  levels before the budget closes it.
-- No load or overload numbers (stage E). Memory and throughput have been checked only as bounds in tests.
+- No load or overload numbers (stage E): the budgets and every policy constant are conservative guesses that act late. The
+  gauges are the relay's own (process CPU, bytes in and out); there is no per-host network measurement.
+- The policy does not share encoded frames between subscribers and does not change `state_min_interval_ms`,
+  `snapshot_interval_frames`, `max_entities` or the rotation interval.
 - No container image, health-check command, systemd unit or TLS listener of its own; TLS is a reverse proxy's.
 - Not run against a Halcyon producer or a browser subscriber.
 

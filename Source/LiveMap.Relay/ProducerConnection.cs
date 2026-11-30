@@ -39,6 +39,18 @@ namespace Anaximander.LiveMap.Relay
         public volatile bool Active;
         public long LastMessageAt => Interlocked.Read(ref _lastMessageAt);
         public long MessagesAccepted;
+        /// <summary>Bytes of producer messages received (the policy's inbound gauge).</summary>
+        public long BytesReceived;
+
+        private uint _newestSentSeq;
+        private uint _lastNamedSeq;
+        private int _currentStep = -1;
+
+        /// <summary>The ladder step of the newest control sent (-1 before the hello).</summary>
+        public int CurrentStep => Volatile.Read(ref _currentStep);
+
+        /// <summary>A control is in flight until a data message names it (the acknowledgement); the relay sends at most one at a time.</summary>
+        public bool ControlInFlight => Volatile.Read(ref _lastNamedSeq) < Volatile.Read(ref _newestSentSeq);
 
         /// <summary>A live session holds its region against a takeover: open, and a message within the takeover silence.</summary>
         public bool IsLive(long now) => Socket != null && !Socket.Closing && Socket.State == System.Net.WebSockets.WebSocketState.Open
@@ -81,6 +93,8 @@ namespace Anaximander.LiveMap.Relay
 
                         long now = RelayCore.Now;
                         Interlocked.Exchange(ref _lastMessageAt, now);
+                        Interlocked.Add(ref BytesReceived, m.Length);
+                        _core.CountInbound(m.Length);
                         if (!Wire.TryDecode<ProducerMessage>(m.Data, out var msg, out var v))
                         {
                             Fail(v.CloseCode ?? CloseCodes.Violation, v.Rule);
@@ -100,7 +114,9 @@ namespace Anaximander.LiveMap.Relay
 
                         lock (_modelGate)
                         {
-                            v = _model.OnProducerMessage(msg, now);
+                            // The control deadline (2 s plus one frame interval of the older control) runs with the configured grace on top:
+                            // the model only uses this clock for that deadline.
+                            v = _model.OnProducerMessage(msg, now - _core.Options.DeadlineGraceMs);
                         }
 
                         if (v != null)
@@ -120,10 +136,13 @@ namespace Anaximander.LiveMap.Relay
                             }
 
                             Active = true;
+                            // The first control is the region's current step under the policy (what its subscribers need now).
+                            int step = _core.InitialStep(RegionId);
                             var hello = new RelayMessage
                             {
-                                Hello = new RelayHello { MinorVersion = 0, Features = 0, Control = _core.Options.InitialControl.Clone() },
+                                Hello = new RelayHello { MinorVersion = 0, Features = 0, Control = Ladder.ControlFor(step, 1, _core.Options.InitialControl) },
                             };
+                            Volatile.Write(ref _currentStep, step);
                             if (!await SendRelayMessageAsync(hello).ConfigureAwait(false))
                             {
                                 return;
@@ -135,6 +154,7 @@ namespace Anaximander.LiveMap.Relay
                         else
                         {
                             Interlocked.Increment(ref MessagesAccepted);
+                            Volatile.Write(ref _lastNamedSeq, Math.Max(Volatile.Read(ref _lastNamedSeq), msg.Data.ControlSeq));
                             if (!Hub.Accept(Generation, msg.Data, m.Length, now, out var notify))
                             {
                                 Fail(CloseCodes.CountLimit, "delay buffer full");
@@ -173,8 +193,33 @@ namespace Anaximander.LiveMap.Relay
         /// Sends a control (the plumbing stage D's quality decisions use). The session model checks it first (strictly increasing, in range),
         /// so later producer messages are checked against exactly what was sent. False when it was not sent.
         /// </summary>
-        public Task<bool> SendControlAsync(Control control) =>
-            Active ? SendRelayMessageAsync(new RelayMessage { Control = control.Clone() }) : Task.FromResult(false);
+        public Task<bool> SendControlAsync(Control control)
+        {
+            if (!Active)
+            {
+                return Task.FromResult(false);
+            }
+
+            var c = control.Clone();
+            lock (_modelGate)
+            {
+                c.ControlSeq = Math.Max(c.ControlSeq, _newestSentSeq + 1);
+            }
+
+            return SendRelayMessageAsync(new RelayMessage { Control = c });
+        }
+
+        /// <summary>Sends the control of a ladder step (the policy's output).</summary>
+        public async Task<bool> SendStepAsync(int step)
+        {
+            if (!Active)
+            {
+                return false;
+            }
+
+            Volatile.Write(ref _currentStep, step);
+            return await SendControlAsync(Ladder.ControlFor(step, 0, _core.Options.InitialControl)).ConfigureAwait(false);
+        }
 
         private async Task<bool> SendRelayMessageAsync(RelayMessage message)
         {
@@ -189,6 +234,11 @@ namespace Anaximander.LiveMap.Relay
             lock (_modelGate)
             {
                 v = _model.OnRelayMessage(message, RelayCore.Now);
+                if (v == null)
+                {
+                    _newestSentSeq = message.Hello?.Control.ControlSeq ?? message.Control.ControlSeq;
+                    if (message.Hello != null) { _lastNamedSeq = _newestSentSeq; } // the hello's control needs no acknowledgement
+                }
             }
 
             if (v != null)

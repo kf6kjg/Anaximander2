@@ -72,6 +72,8 @@ the upgrade, never logged; an address that has used up its rejected keys gets 42
 **Fixed control in this stage.** Every producer receives the same initial control (level 0 parameters with the configured
 `[Control]` defaults). The plumbing for later controls (registration in the session model before sending, naming checks,
 deadline) works and is tested; deciding when to send one is stage D.
+*[Amended 2026-11-29: the quality policy of [0046](0046-live-map-quality-policy.md) now chooses each producer's control and
+raises slow subscribers' levels (with every `Quality` budget disabled, controls still follow the subscribers' zoom ceilings).]*
 
 **Specification provisional values are settings; normative ones are not.** Delay, stale grace, connection and attempt caps,
 subscriber budgets, `max_tiles`, `max_regions`, the tile dot cap and the control defaults are settings with the

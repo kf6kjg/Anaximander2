@@ -33,6 +33,34 @@ namespace Anaximander.LiveMap.Relay
         public ControlSettings Control { get; set; } = new ControlSettings();
         public FeedSettings Feed { get; set; } = new FeedSettings();
         public SubscriberSettings Subscribers { get; set; } = new SubscriberSettings();
+        public QualityTomlSettings Quality { get; set; } = new QualityTomlSettings();
+    }
+
+    /// <summary>
+    /// The quality policy (docs/live-map-relay.md, "Quality policy"). Every value is provisional, chosen to act late (high budgets,
+    /// wide hysteresis) until stage E measures the thresholds. A budget of 0 disables that gauge.
+    /// </summary>
+    public sealed class QualityTomlSettings
+    {
+        public int EvaluateMilliseconds { get; set; } = 1000;
+        public int CpuPercent { get; set; } = 80;
+        public int InboundBytesPerSecond { get; set; } = 50 * 1024 * 1024;
+        public int OutboundBytesPerSecond { get; set; } = 100 * 1024 * 1024;
+        public int ClearPercent { get; set; } = 70;
+        public int DownPercent { get; set; } = 10;
+        public int DownIntervalMilliseconds { get; set; } = 2000;
+        public int UpPercent { get; set; } = 10;
+        public int UpClearSeconds { get; set; } = 30;
+        public int UpIntervalSeconds { get; set; } = 30;
+        /// <summary>Level (0 to 6) of a region nobody has watched for <see cref="UnwatchedDelaySeconds"/>.</summary>
+        public int UnwatchedLevel { get; set; } = 3;
+        public int UnwatchedDelaySeconds { get; set; } = 10;
+        /// <summary>Added to the specification's control deadline (2 s plus one frame interval) before a producer is closed for it.</summary>
+        public int DeadlineGraceMilliseconds { get; set; } = 3000;
+        public int SubscriberDownPercent { get; set; } = 75;
+        public int SubscriberUpPercent { get; set; } = 40;
+        public int SlowSendMilliseconds { get; set; } = 2000;
+        public int SubscriberDownIntervalMilliseconds { get; set; } = 2000;
     }
 
     public sealed class ListenerSettings
@@ -125,6 +153,23 @@ namespace Anaximander.LiveMap.Relay
         public int OutputBytesPerSecond { get; init; } = 262_144;
         public int SlowCloseMs { get; init; } = 30_000;
 
+        /// <summary>Whether the quality policy runs (in-process tests that drive controls themselves turn it off).</summary>
+        public bool AdaptiveQuality { get; init; } = true;
+        public QualitySettings Quality { get; init; } = new QualitySettings();
+        public int EvaluateMs { get; init; } = 1000;
+        public int DeadlineGraceMs { get; init; } = 3000;
+        public double SubscriberDownFraction { get; init; } = 0.75;
+        public double SubscriberUpFraction { get; init; } = 0.40;
+        public int SlowSendMs { get; init; } = 2000;
+        public int SubscriberDownIntervalMs { get; init; } = 2000;
+
+        /// <summary>A fresh pressure state machine for one subscriber, from these options.</summary>
+        public SubscriberPressure NewPressure() => new SubscriberPressure
+        {
+            BudgetBytesPerSecond = OutputBytesPerSecond, DownFraction = SubscriberDownFraction, UpFraction = SubscriberUpFraction,
+            SlowSendMs = SlowSendMs, DownIntervalMs = SubscriberDownIntervalMs, UpClearMs = Quality.UpClearMs, UpIntervalMs = Quality.UpIntervalMs,
+        };
+
         // Normative (protocol.md); settable only in process for fast tests.
         public int HelloTimeoutMs { get; init; } = Constants.HelloDeadlineMs;
         public int ProducerSilenceMs { get; init; } = Constants.ProducerSilenceCloseMs;
@@ -213,8 +258,45 @@ namespace Anaximander.LiveMap.Relay
             Range("Subscribers.OutputBytesPerSecond", sub.OutputBytesPerSecond, 1024, int.MaxValue);
             Range("Subscribers.SlowCloseSeconds", sub.SlowCloseSeconds, 1, 3600);
 
+            var q = s.Quality;
+            Range("Quality.EvaluateMilliseconds", q.EvaluateMilliseconds, 100, 60_000);
+            Range("Quality.CpuPercent", q.CpuPercent, 0, 100);
+            Range("Quality.InboundBytesPerSecond", q.InboundBytesPerSecond, 0, int.MaxValue);
+            Range("Quality.OutboundBytesPerSecond", q.OutboundBytesPerSecond, 0, int.MaxValue);
+            Range("Quality.ClearPercent", q.ClearPercent, 1, 99);
+            Range("Quality.DownPercent", q.DownPercent, 1, 100);
+            Range("Quality.DownIntervalMilliseconds", q.DownIntervalMilliseconds, 100, 600_000);
+            Range("Quality.UpPercent", q.UpPercent, 1, 100);
+            Range("Quality.UpClearSeconds", q.UpClearSeconds, 1, 3600);
+            Range("Quality.UpIntervalSeconds", q.UpIntervalSeconds, 1, 3600);
+            Range("Quality.UnwatchedLevel", q.UnwatchedLevel, 0, 6);
+            Range("Quality.UnwatchedDelaySeconds", q.UnwatchedDelaySeconds, 0, 3600);
+            Range("Quality.DeadlineGraceMilliseconds", q.DeadlineGraceMilliseconds, 0, 600_000);
+            Range("Quality.SubscriberDownPercent", q.SubscriberDownPercent, 1, 100);
+            Range("Quality.SubscriberUpPercent", q.SubscriberUpPercent, 1, 99);
+            if (q.SubscriberUpPercent >= q.SubscriberDownPercent)
+            {
+                throw new RelayConfigurationException("Quality.SubscriberUpPercent must be below Quality.SubscriberDownPercent.");
+            }
+
+            Range("Quality.SlowSendMilliseconds", q.SlowSendMilliseconds, 100, 600_000);
+            Range("Quality.SubscriberDownIntervalMilliseconds", q.SubscriberDownIntervalMilliseconds, 100, 600_000);
+
             return new RelayOptions
             {
+                Quality = new QualitySettings
+                {
+                    CpuFraction = q.CpuPercent / 100.0, InboundBytesPerSecond = q.InboundBytesPerSecond, OutboundBytesPerSecond = q.OutboundBytesPerSecond,
+                    ClearFraction = q.ClearPercent / 100.0, DownFraction = q.DownPercent / 100.0, DownIntervalMs = q.DownIntervalMilliseconds,
+                    UpFraction = q.UpPercent / 100.0, UpClearMs = q.UpClearSeconds * 1000L, UpIntervalMs = q.UpIntervalSeconds * 1000L,
+                    UnwatchedStep = Ladder.StepOf(q.UnwatchedLevel), UnwatchedDelayMs = q.UnwatchedDelaySeconds * 1000L,
+                },
+                EvaluateMs = q.EvaluateMilliseconds,
+                DeadlineGraceMs = q.DeadlineGraceMilliseconds,
+                SubscriberDownFraction = q.SubscriberDownPercent / 100.0,
+                SubscriberUpFraction = q.SubscriberUpPercent / 100.0,
+                SlowSendMs = q.SlowSendMilliseconds,
+                SubscriberDownIntervalMs = q.SubscriberDownIntervalMilliseconds,
                 ListenAddress = listen,
                 Port = l.Port,
                 PathBase = pathBase,

@@ -263,7 +263,7 @@ namespace Anaximander.LiveMap.Relay.Tests
         [Test]
         public async Task OverTheOutputBudgetCloses1008()
         {
-            await Restart(o => new RelayOptions { KeyDigests = o.KeyDigests, Port = 0, OutputBytesPerSecond = 1024, SlowCloseMs = 1000, MaxSubscribersPerAddress = 100 });
+            await Restart(o => new RelayOptions { KeyDigests = o.KeyDigests, Port = 0, OutputBytesPerSecond = 1024, SlowCloseMs = 1000, MaxSubscribersPerAddress = 100, AdaptiveQuality = false });
             _producers.Start(_relay.Base, Guid.NewGuid(), 1000, 1000, Producers.World(47, 30, 30, 0, 0));
             var s = await Connect();
             await s.SubscribeAsync(1, 1000, 1000, 1000, 1000);

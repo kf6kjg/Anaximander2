@@ -39,6 +39,10 @@ namespace Anaximander.LiveMap.Relay
         private long _lastCapCheck;
 
         private long _sentBytesWindow;
+        private readonly SubscriberPressure _pressure;
+        private volatile int _pressureStep;
+        private int _appliedPressureStep;
+        private volatile int _floorStep = -1;
         private long _overBudgetSince;
         private volatile bool _subscribed;
 
@@ -48,7 +52,14 @@ namespace Anaximander.LiveMap.Relay
             _socket = socket;
             Address = address;
             OpenedAt = now;
+            _pressure = core.Options.NewPressure();
         }
+
+        /// <summary>The richest producer step this subscriber can use (its zoom ceiling and its own pressure), or -1 before a Subscribe.</summary>
+        public int NeedStep => _floorStep < 0 ? -1 : Math.Max(_floorStep, _pressureStep);
+
+        /// <summary>The subscriber's own raised step (0 when it keeps up).</summary>
+        public int PressureStep => _pressureStep;
 
         public string Address { get; }
         public long OpenedAt { get; }
@@ -228,11 +239,22 @@ namespace Anaximander.LiveMap.Relay
 
             var gone = new List<RegionGone>();
             var work = new HashSet<SubRegion>(dirty);
+            int pressure = _pressureStep;
+            if (_subscription != null && subscribe == null && pressure != _appliedPressureStep)
+            {
+                // The subscriber's own level changed: every stream takes the new parameters with its next frame.
+                _appliedPressureStep = pressure;
+                _context = new DeliveryContext(_context.Floor, _subscription.Kinds, pressure == 0 ? null : Ladder.ParamsOf(pressure));
+                foreach (var s in _regions.Values) { work.Add(s); }
+            }
+
             if (subscribe != null)
             {
                 uint oldKinds = _subscription == null ? uint.MaxValue : _context.OwnKinds;
                 _subscription = subscribe;
-                _context = new DeliveryContext(StreamBuilder.FloorForZoom(subscribe.Zoom), subscribe.Kinds);
+                _appliedPressureStep = pressure;
+                _context = new DeliveryContext(StreamBuilder.FloorForZoom(subscribe.Zoom), subscribe.Kinds, pressure == 0 ? null : Ladder.ParamsOf(pressure));
+                _floorStep = Ladder.FloorStep(subscribe.Zoom);
                 membership = true;
                 foreach (var s in _regions.Values)
                 {
@@ -384,6 +406,7 @@ namespace Anaximander.LiveMap.Relay
 
                 Interlocked.Increment(ref MessagesSent);
                 Interlocked.Add(ref BytesSent, bytes.Length);
+                _core.CountOutbound(bytes.Length);
             }
 
             return ok;
@@ -509,7 +532,7 @@ namespace Anaximander.LiveMap.Relay
                 return;
             }
 
-            long window;
+            long window, recent;
             lock (_sent)
             {
                 while (_sent.Count > 0 && now - _sent.Peek().T >= 10_000)
@@ -518,6 +541,20 @@ namespace Anaximander.LiveMap.Relay
                 }
 
                 window = _sentBytesWindow;
+                recent = 0;
+                foreach (var (t, b) in _sent)
+                {
+                    if (now - t < 2000) { recent += b; }
+                }
+            }
+
+            // Raise this subscriber's levels before the budget closes it (stage D): coarser while it is over most of its budget or its
+            // sends stall, richer again slowly once it keeps up. The rate is the last 2 s (the close rule keeps the 10 s average), so one
+            // step's effect is seen before the next 2 s step.
+            if (_subscribed && o.AdaptiveQuality && _pressure.Evaluate(now, recent / 2.0, started == 0 ? 0 : now - started))
+            {
+                _pressureStep = _pressure.Step;
+                Wake();
             }
 
             if (window > (long)o.OutputBytesPerSecond * 10)
