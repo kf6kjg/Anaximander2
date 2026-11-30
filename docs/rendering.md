@@ -258,9 +258,9 @@ environments enabled they are ignored, and startup logs one info line naming tho
 environment, drawn by the same functions as a region's pixels: the default water's fog with nothing beneath it, then the default sky's
 haze and display step, one colour (`#0B243A` for Halcyon's default). A default region's deep water tends to the same colour, so a
 default coast meets the ocean with no seam in the water model; a region with custom water meets it at a hard seam, as in-world. Zoomed-out
-tiles still fill an empty quadrant with the configured `OceanColor` (not yet changed: see ADR 0049, Consequences), and the void
-ocean tile is written at startup, so a server whose `"auto"` turns on at a later membership refresh keeps the classic ocean tile
-until it restarts. Parcel environments and cast shadows are described below.
+tiles fill empty grid space with the same void ocean colour (the configured `OceanColor` only when disabled). When `"auto"` resolves
+to a different value at a membership refresh, that update also redraws the ocean tile and every live zoom tile with the new value,
+inside the same serialized update as every other write (region tiles take the new picture when they next render, ADR 0048). Parcel environments and cast shadows are described below.
 
 E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md), in the absolute terms of ADR 0049): every frame, the default's
 included, lights its surfaces and hazes the picture by its own values. Per pixel the order is surface colour, light, water fog

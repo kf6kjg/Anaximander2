@@ -5,7 +5,7 @@
 - Recorded: 2026-11-30
 - Kind: Change
 - Historical evidence: Not applicable
-- Implementation: Brief 04 stage E6 (owner direction 2026-11-30): `SkyLight`, `LightGrade`, `DisplayTransform`, `Haze`, `WaterFog.Deep`, `EnvironmentLook.VoidOcean`, `PixelEnvironment`, `OBBRenderer`, `SurfaceRasterizer`, `TileGenerator` and one startup info line in `Program`; container-free unit and render tests with goldens re-recorded after image review; a before/after render of the development grid at 512 px (Evidence); not compared with a running viewer, not run on an operator grid
+- Implementation: Brief 04 stage E6 (owner direction 2026-11-30): `SkyLight`, `LightGrade`, `DisplayTransform`, `Haze`, `WaterFog.Deep`, `EnvironmentLook.VoidOcean`, `PixelEnvironment`, `OBBRenderer`, `SurfaceRasterizer`, `TileGenerator`, `SuperTileGenerator.OceanFill`, `MapUpdateCoordinator.VoidOceanRedraw` and its wiring in `Program`; container-free unit and render tests with goldens re-recorded after image review; a before/after render of the development grid at 512 px (Evidence); not compared with a running viewer, not run on an operator grid
 - Supersedes: [0033](0033-region-environment-frame-and-water.md), only that a frame replaces the MapTileInfo palette "inside that region" while the default frame and the void ocean tile keep the configured colours, and that the configured `WaterOverlay` is composited over fogged water while environments are enabled; [0034](0034-environment-light-and-haze.md), only its normalization (the gain relative to flat ground under the default frame and the gamma ratio relative to the default's), its E3 calibration relative to the default (`a = atten.r / atten.r(default)`, `b = haze colour - haze colour(default) * a`) and the haze skip that came with it, its moon light scaled by `moon_brightness`, its unscaled sunlight colour and plain ambient (the viewer's `pow(ambient, 0.9) * 0.57`, luminance and sunlight scaling are now modelled), its "sky gamma as a soft clip inside the light grade", and the `WaterOverlay` composite in the water step while enabled; [0035](0035-environment-shadows-from-a-height-field.md), only the shadowed direct term `max(n . L, 0) * (1 - shadow)` (now the viewer's `min(n . L, 1 - shadow)`) and "The gain normalization ... is unchanged"; [0036](0036-parcel-environments-as-a-per-pixel-frame-field.md), only what [0043](0043-light-and-shadow-every-region.md) left of the default-frame pixel's own pipeline, its palette water; [0043](0043-light-and-shadow-every-region.md), only its "What is kept" bullets on the gain normalization, the default frame's palette water, the default-haze skip and the void ocean tile's configured colours, and the Consequences' "only flat unshadowed ground in the default sky is" the old picture. Everything else in those records stands; [0048](0048-environment-auto-detects-eep.md) says nothing this record contradicts and is not superseded
 - Superseded by: None
 
@@ -77,7 +77,13 @@ hazes a little; dense fog still greys a region out. The glow term still uses the
 
 **The void ocean.** The tile outside every region (also the placeholder of an offline region without an earlier tile) is bottomless water under the
 grid's default environment, drawn by the same functions as a region's pixels: `WaterFog.Deep` (the limit of E1 as depth grows: no surface, in-scatter
-`min(kd / (kd + ks), 1)^(1/1.7)`) then the default sky's haze and display step. Without waves (E7) it has no position, so it is one colour, `(11, 36, 58)`.
+`min(kd / (kd + ks), 1)^(1/1.7)`) then the default sky's haze and display step. Without waves (E7) it has no position, so it is one colour, `(11, 36, 58)`. Zoom
+ancestors (`SuperTileGenerator`) fill empty grid space with that same colour when enabled, and with the configured `OceanColor` only when
+disabled. Every output carries the resolved value it was drawn with: when `"auto"` resolves differently at a server's membership refresh, the
+next serialized update (`MapUpdateCoordinator`) redraws the ocean tile and regenerates every live zoom ancestor from all members, bottom-up, with
+the new value, inside the serialized update and output lease of [0018](0018-update-queue-and-output-lease.md), through the same atomic file replacement as every tile; a failed redraw is retried by
+the next update. Region tiles are not redrawn on such a change and take the new picture when they next render
+([0048](0048-environment-auto-detects-eep.md)), so an offline region's earlier placeholder tile keeps the colour it was drawn with.
 A default region's deep water tends to the same colour, so a default coast shows no seam in the water model; where a region's bed still shows through,
 the edge is the bed, as in-world. A region with custom water meets the ocean at a hard seam.
 
@@ -102,10 +108,8 @@ them only with environments off; the startup line tells them.
 Limits, stated: skies whose `reflection_probe_ambiance` is absent (the viewer's classic mode: `sunlit * 1.35`, a different ambient mix, final scale 1.1) or
 above 0 (the viewer's HDR path: sky HDR scale, reflection-probe ambient, auto-exposure and the ACES tonemap) take other viewer paths. The frame does not
 carry that key, so such a sky is drawn by the path of Halcyon's default skies (probe ambiance 0, which Halcyon's own presets and a sky built from the
-viewer's defaults store). Glow bloom and sharpening are not modelled; glow keeps the binary exemption. Intermediate stages clamp at 1. Zoomed-out tiles
-(`SuperTileGenerator`) still fill an empty quadrant with the configured `OceanColor`, which is now the classic colour beside an EEP ocean when enabled;
-that file was outside this stage's scope and needs the void ocean colour when enabled (a follow-up). The void ocean tile is written once at startup,
-so a server whose `"auto"` turns on at a later membership refresh keeps the classic ocean tile until it restarts.
+viewer's defaults store). Glow bloom and sharpening are not modelled; glow keeps the binary exemption. Intermediate stages clamp at 1. Region tiles, offline placeholders
+included, are not redrawn when the resolved value changes (0048); the ocean tile and the zoom tiles are.
 
 ## Evidence
 
@@ -117,6 +121,8 @@ so a server whose `"auto"` turns on at a later membership refresh keeps the clas
 - Tests: [pure light, haze, display, water and void ocean](../../Source/UnitTests/Environment/LightAndHazeTests.cs) (the irradiance against an independent
   write-out of the viewer chain for many frames, normals and shadows; pinned default values; sunlight above 1; the moon; monotonic and finite from
   night to blinding skies; the display step at gamma 1 and its legacy gamma; default water without a palette; the void ocean colour),
+  [zoom ancestors and the flip](../../Source/UnitTests/Rendering/VoidOceanZoomTests.cs) (an all-ocean region's ancestors are the void ocean
+  everywhere when enabled and byte-identical to the classic output when disabled; a change of value redraws every ancestor and raw cache and back),
   [water renders](../../Source/UnitTests/Rendering/EnvironmentWaterTests.cs) (disabled still the starting commit's hashes; the default drawn by its own
   values with the palette keys and overlay ignored; the beach slope; the void ocean tile enabled and disabled; the ignored-keys line),
   [light](../../Source/UnitTests/Rendering/EnvironmentLightTests.cs), [shadows](../../Source/UnitTests/Rendering/EnvironmentShadowTests.cs),
@@ -134,8 +140,9 @@ so a server whose `"auto"` turns on at a later membership refresh keeps the clas
   change, `[Environment] Enabled` resolved true by auto, default `[MapTileInfo]` keys so no ignored-keys line): every rendered tile changed. Default
   regions lost the cyan palette ponds and beach bands: their ponds are the bed seen through the faint default water, the land is warmer and darker;
   the shallow-water test region shows its submerged bed and prims instead of a cyan sheet; the night region is darker with brighter lamp pools;
-  the void ocean tile and the offline placeholder went from `(0, 0, 255)` to `(11, 36, 58)`; zoom-3 tiles still fill empty quadrants with
-  `(0, 0, 255)` (the gap named in Consequences). Render times per region rose from 1.2 to 3.4 s to 1.6 to 3.8 s on a shared, loaded machine
+  the void ocean tile and the offline placeholder went from `(0, 0, 255)` to `(11, 36, 58)`; zoom-3 tiles still filled empty quadrants with
+  `(0, 0, 255)` in that first run; after `SuperTileGenerator` followed the switch, a third run of the same grid (512 px, enabled) left no
+  `(0, 0, 255)` pixel in any of its 32 zoom tiles, and their empty space and the ocean tile are `(11, 36, 58)`. Render times per region rose from 1.2 to 3.4 s to 1.6 to 3.8 s on a shared, loaded machine
   (the per-pixel ambient conversion and the haze pass that now runs for every frame).
 - Upstream (read only): Firestorm `e5a7184a`: `pipeline.cpp`, `llsettingsvo.cpp`, `llinventory/llsettingssky.cpp`, `llreflectionmapmanager.cpp`,
   `app_settings/settings.xml`, `shaders/class1/windlight/atmosphericsFuncs.glsl`, `shaders/class3/deferred/softenLightF.glsl`, `hazeF.glsl`,

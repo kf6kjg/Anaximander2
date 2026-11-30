@@ -198,8 +198,8 @@ calibration to it ([ADR 0043](adr/0043-light-and-shadow-every-region.md), [ADR 0
 EEP wins over the classic look with no exceptions: the `MapTileInfo` ocean and beach colours and the `OceanOverlay` and
 `WaterOverlay` images apply only while environments are off, and the void ocean tile is bottomless water under the grid's default
 environment (Halcyon's built-in default day; Halcyon stores no grid-level default to read). When environments resolve to on and any of
-those keys is set to a non-default value, startup logs one info line saying they are ignored. The ocean tile is written once at
-startup with the value resolved then. A
+those keys is set to a non-default value, startup logs one info line saying they are ignored. The ocean tile and the empty
+space of zoom tiles follow the resolved value; when a membership refresh changes it, that update redraws them. A
 region database without the table (Halcyon upgrade 2 not run) renders the default with
 one warning; unusable stored text falls back to the default with a warning and never
 fails a tile; a database read failure fails the tile like terrain and prim reads. Every

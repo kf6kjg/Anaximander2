@@ -53,7 +53,9 @@ namespace Anaximander {
 		private readonly bool _serverMode;
 		private bool _rebuildAll;
 
-		public SuperTileGenerator(AppConfiguration config, RDBMap rdbmap) {
+		/// <param name="environmentEnabled">The resolved [Environment] Enabled the tiles are drawn under (ADR 0048). Empty space is then the void
+		/// ocean (ADR 0049); null takes the configured value, where <c>auto</c> is off because nothing resolved it.</param>
+		public SuperTileGenerator(AppConfiguration config, RDBMap rdbmap, bool? environmentEnabled = null) {
 			var tileInfo = config.MapTileInfo;
 			_tilePixelSize = tileInfo.PixelScale;
 
@@ -66,14 +68,20 @@ namespace Anaximander {
 
 			var _tileInfo = config.MapTileInfo;
 
-			_oceanColor = Color.FromArgb(
-				_tileInfo.OceanColorRed,
-				_tileInfo.OceanColorGreen,
-				_tileInfo.OceanColorBlue
-			);
+			_oceanColor = OceanFill(_tileInfo, environmentEnabled ?? config.Environment.Enabled.Explicit == true);
 
 			_serverMode = config.Startup.ServerMode;
 		}
+
+        /// <summary>
+        /// What an ancestor tile shows where no region is: with environments enabled the void ocean of the grid's default environment, exactly
+        /// the colour of the void ocean tile (<see cref="Eep.EnvironmentLook.VoidOcean"/>, ADR 0049); disabled, the configured OceanColor.
+        /// </summary>
+        internal static Color OceanFill(MapTileInfoOptions tileInfo, bool environmentEnabled) {
+            if (!environmentEnabled) return Color.FromArgb(tileInfo.OceanColorRed, tileInfo.OceanColorGreen, tileInfo.OceanColorBlue);
+            var ocean = Eep.EnvironmentLook.VoidOcean(Eep.EnvironmentFrame.Default);
+            return Color.FromArgb(ocean.Red, ocean.Green, ocean.Blue);
+        }
 
         // Build from current membership, never a stale raw quadrant. Each affected
         // ancestor is generated once, bottom-up, with all of its live siblings.

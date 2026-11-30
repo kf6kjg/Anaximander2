@@ -79,7 +79,7 @@ The `MapTileInfo` water keys `OceanColorRed`, `OceanColorGreen`, `OceanColorBlue
 (explicit, or `"auto"` resolved to false). When it is true they are ignored: region water, beaches and the void ocean tile follow
 the environment (EEP) instead ([ADR 0049](adr/0049-the-default-environment-follows-eep.md)), and startup logs one info line naming
 the keys that are set to something other than their defaults. They stay valid settings and are not converted or removed. Zoomed-out
-tiles still use the `OceanColor` keys for empty quadrants in both modes (a known gap, ADR 0049).
+tiles follow the same rule for empty grid space.
 
 `Server.EnvironmentRenderDelaySeconds` (0..86400, server mode) is the fixed window after which
 an `Environment`-only change notification re-renders its region; further such notifications in

@@ -198,7 +198,7 @@ namespace Anaximander {
                 // Generate zoom level tiles.
                 // Just quickly build the tile tree so that lookups of the super tiles can be done.
 
-                using var superGen = new SuperTileGenerator(configSource, _rdbMap);
+                using var superGen = new SuperTileGenerator(configSource, _rdbMap, _environment.Enabled);
 
                 superGen.PreloadTileTrees(_rdbMap.GetRegionUUIDs(), rebuildAll: true);
 
@@ -210,7 +210,14 @@ namespace Anaximander {
                 var liveNodes = superGen.AllNodesById.ToArray();
                 superGen.GeneratePreloadedTree(_renderStop.Token);
                 CleanupTiles(liveNodes);
-                _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData, _environment.ResolveAsync);
+                _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData, _environment.ResolveAsync,
+                    _environment, (enabled, ct) => {
+                        // The resolved value flipped since the void ocean was drawn (ADR 0049): redraw the ocean tile with it.
+                        LOG.Info($"[Environment] Enabled is now {(enabled ? "true" : "false")}: redrawing the ocean tile and every zoom tile.");
+                        if (TileGenerator.ClassicWaterKeysIgnoredMessage(configSource.MapTileInfo, enabled) is string ignored) LOG.Info(ignored);
+                        using var ocean = _tileGenerator.GenerateOceanTile(enabled);
+                        _tileWriter.WriteOceanTile(ocean.Bitmap, ct);
+                    });
                 _environmentRenders = new EnvironmentRenderScheduler(
                     TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), () => _environment.Enabled,
                     _updates.IsKnown, _updates.UpdateAsync, _renderStop.Token);

@@ -78,10 +78,13 @@ namespace Anaximander {
 		/// fog, then its haze and the viewer's display step (ADR 0049). The OceanColor keys and OceanOverlay apply only with environments
 		/// disabled, where the tile is exactly the configured colour and overlay.
 		/// </summary>
-		public DirectBitmap GenerateOceanTile() {
+		public DirectBitmap GenerateOceanTile() => GenerateOceanTile(_environment.Enabled);
+
+		/// <summary>The void ocean tile for a given resolved value of [Environment] Enabled (as <see cref="GenerateOceanTile()"/>).</summary>
+		public DirectBitmap GenerateOceanTile(bool environmentEnabled) {
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
 			try {
-				if (_environment.Enabled) bitmap.Bitmap.Erase(Eep.EnvironmentLook.VoidOcean(Eep.EnvironmentFrame.Default));
+				if (environmentEnabled) bitmap.Bitmap.Erase(Eep.EnvironmentLook.VoidOcean(Eep.EnvironmentFrame.Default));
 				else _flatRenderer.RenderToBitmap(bitmap, _oceanOverlay);
 				return bitmap;
 			}
