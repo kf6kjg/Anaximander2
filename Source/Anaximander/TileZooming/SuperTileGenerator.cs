@@ -57,6 +57,8 @@ namespace Anaximander {
 		// tile; index k: 2^(k-1) tiles a side reduced to one tile), or null for the one-colour fill.
 		private readonly HashSet<(int X, int Y)> _ring;
 		private readonly List<SKBitmap> _fills;
+		// ADR 0051 amendment: zoom tiles holding the far ocean fill are textured water; they are written at the fast PNG level.
+		private readonly bool _fastPng;
 
 		/// <param name="environmentEnabled">The resolved [Environment] Enabled the tiles are drawn under (ADR 0048). Empty space is then the void
 		/// ocean (ADR 0049); null takes the configured value, where <c>auto</c> is off because nothing resolved it.</param>
@@ -84,6 +86,7 @@ namespace Anaximander {
 
 			_serverMode = config.Startup.ServerMode;
 			_ring = enabled && ringTiles != null ? ringTiles.ToHashSet() : new HashSet<(int X, int Y)>();
+			_fastPng = enabled && farOcean != null;
 			if (enabled && farOcean != null) {
 				_fills = new List<SKBitmap> { null, Imaging.Resize(farOcean, _tilePixelSize, _tilePixelSize) };
 				for (int level = 2; level < _maxZoomLevel; ++level) {
@@ -153,9 +156,9 @@ namespace Anaximander {
                         using var child = LoadCurrentChild(x, y, z - 1);
                         Imaging.Composite(image, child, new SKRect(dx * _tilePixelSize, (1 - dy) * _tilePixelSize, (dx + 1) * _tilePixelSize, (2 - dy) * _tilePixelSize));
                     }
-                    if (_serverMode) _imageWriter.WriteRawTile(parent.X, parent.Y, z, image, ct);
+                    if (_serverMode) _imageWriter.WriteRawTile(parent.X, parent.Y, z, image, ct, _fastPng);
                     using var reduced = Imaging.Resize(image, _tilePixelSize, _tilePixelSize);
-                    _imageWriter.WriteTile(parent.X, parent.Y, z, Guid.Empty, reduced, ct);
+                    _imageWriter.WriteTile(parent.X, parent.Y, z, Guid.Empty, reduced, ct, _fastPng);
                 }
             }
         }
@@ -347,14 +350,14 @@ namespace Anaximander {
 						else { //if (branch.Zoom > 1) {
 						  // Save off fullres uncompressed bitmaps of the super tile for helping with future partial updates.
 							if (_serverMode) {
-								_imageWriter.WriteRawTile(branch.X, branch.Y, branch.Zoom, branch.Image, cancellationToken);
+								_imageWriter.WriteRawTile(branch.X, branch.Y, branch.Zoom, branch.Image, cancellationToken, _fastPng);
 							}
 
 							// Scale down to _tilePixelSize
 							branch.CreateImage(_tilePixelSize, _tilePixelSize, branch.Image);
 
 							// Save to disk.
-							_imageWriter.WriteTile(branch.X, branch.Y, branch.Zoom, Guid.Empty, branch.Image, cancellationToken);
+							_imageWriter.WriteTile(branch.X, branch.Y, branch.Zoom, Guid.Empty, branch.Image, cancellationToken, _fastPng);
 						}
 
 						// Compile into parent tile.  Unless we are at the root of this tree!

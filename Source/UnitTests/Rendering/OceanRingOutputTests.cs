@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Anaximander;
@@ -13,9 +14,11 @@ using SkiaSharp;
 
 namespace UnitTests.Rendering {
 	/// <summary>
-	/// ADR 0051, the ocean ring's files: ownership by the manifest, never an operator's file, stale tiles of ours removed, regions appearing, leaving
-	/// and moving, the incremental scope, the flip on and off, cancellation, and the ring in the zoom pyramid and the base-tile cleanup. The ring tiles
-	/// here are a solid colour from a counting renderer: what is drawn is OceanRingTests' and OceanRingRenderTests' concern.
+	/// ADR 0051 and its amendment, the ocean ring's files: ownership (the current scheme's tile names at ring positions, the manifest's recorded
+	/// schemes), what is never touched (links, directories, FIFOs, empty files, names that are not tile names), stale tiles of ours removed, regions
+	/// appearing, leaving and moving, redrawing only tiles whose neighbour mask or content key changed, the ceiling, the flip, cancellation, retries,
+	/// and the ring in the zoom pyramid and the base-tile cleanup. Review 05's probes P1 to P5 are regression tests here. The ring tiles are a solid
+	/// colour from a counting renderer: what is drawn is OceanRingTests' and OceanRingRenderTests' concern.
 	/// </summary>
 	[TestFixture, Category("Rendering")]
 	public class OceanRingOutputTests {
@@ -26,6 +29,7 @@ namespace UnitTests.Rendering {
 		private TileImageWriter _writer;
 		private readonly List<(int X, int Y)> _drawn = new();
 		private Func<(int X, int Y), CancellationToken, Task> _beforeDraw;
+		private string _key = "AB12";
 
 		[SetUp] public void Create() {
 			_folder = Directory.CreateTempSubdirectory("anax-ocean-ring-");
@@ -33,21 +37,24 @@ namespace UnitTests.Rendering {
 			_writer = new TileImageWriter(_config);
 			_drawn.Clear();
 			_beforeDraw = null;
+			_key = "AB12";
 		}
 		[TearDown] public void Delete() => _folder?.Delete(true);
 
-		private OceanRingOutput Output() => new(_writer, async (tile, near, ct) => {
+		private OceanRingOutput Output(TileImageWriter writer = null) => new(writer ?? _writer, async (tile, near, ct) => {
 			if (_beforeDraw != null) await _beforeDraw(tile, ct);
 			lock (_drawn) _drawn.Add(tile);
 			var bitmap = new DirectBitmap(8, 8);
 			bitmap.Bitmap.Erase(Ring);
 			return bitmap;
-		});
+		}, _ => Task.FromResult(_key), 8);
 
 		private string Tile(int x, int y, int z = 1) => Path.Combine(_folder.FullName, _writer.TileFileName(x, y, z));
+		private string Manifest => Path.Combine(_folder.FullName, OceanRingOutput.ManifestName);
 		private static HashSet<(int X, int Y)> Set(params (int, int)[] p) => p.ToHashSet();
 		private string[] Temporaries() => Directory.GetFiles(_folder.FullName, ".anax-*.tmp");
-		private void Region(int x, int y) { using var b = new SKBitmap(8, 8); b.Erase(Land); _writer.WriteTile(x, y, 1, Guid.NewGuid(), b); }
+		private void Region(int x, int y, Guid? id = null) { using var b = new SKBitmap(8, 8); b.Erase(Land); _writer.WriteTile(x, y, 1, id ?? Guid.NewGuid(), b); }
+		private bool IsLand(int x, int y) { using var b = SKBitmap.Decode(Tile(x, y)); return b.GetPixel(0, 0) == Land; }
 
 		private static RDBMap Authoritative(params (int X, int Y, Guid Id)[] regions) {
 			var map = Fixtures.Map(regions);
@@ -55,136 +62,256 @@ namespace UnitTests.Rendering {
 			return map;
 		}
 
+		[DllImport("libc", SetLastError = true)] private static extern int mkfifo(string path, uint mode);
+
 		[Test]
-		public async Task TheWholeRingIsWrittenAndOwnedWithoutLookups() {
+		public async Task TheWholeRingIsWrittenOwnedAndNotRedrawnWhenNothingChanged() {
 			var output = Output();
-			var result = await output.UpdateAsync(true, Set((10, 10)), null, null, default);
+			var result = await output.UpdateAsync(true, Set((10, 10)), default);
 			Assert.That(result.Ring, Has.Count.EqualTo(8));
 			Assert.That(result.Live, Is.EquivalentTo(result.Ring));
 			Assert.That(result.Changed, Is.EquivalentTo(result.Ring));
+			Assert.That(result.Drawn, Is.EqualTo(8));
 			foreach (var (x, y) in result.Ring) Assert.That(File.Exists(Tile(x, y)), Is.True);
-			Assert.That(output.Owned.Values, Is.EquivalentTo(result.Ring));
-			Assert.That(File.ReadAllLines(output.ManifestPath)[0], Is.EqualTo("anaximander-ocean-ring 1"));
+			Assert.That(output.Owned.Values.Select(e => (e.X, e.Y)), Is.EquivalentTo(result.Ring));
+			var lines = File.ReadAllLines(Manifest);
+			Assert.That(lines[0], Is.EqualTo("anaximander-ocean-ring 2"));
+			Assert.That(lines, Does.Contain("scheme 0 PNG map-{Z}-{X}-{Y}-objects"));
+			Assert.That(lines, Does.Contain("key 0 AB12"));
+			Assert.That(lines, Does.Contain("11,10 8 0 0"), "east of the region: its west neighbour is bit 3");
 			Assert.That(Directory.GetFiles(Path.Combine(_folder.FullName, "by_uuid")), Is.Empty, "ring tiles have no reverse lookup");
 			Assert.That(output.IsOwnedTile(11, 10), Is.True); Assert.That(output.IsOwnedTile(10, 10), Is.False);
-			// A second update with nothing changed draws nothing; a fresh instance reads the same ownership from the manifest.
+			// A second update, and a fresh process, draw nothing: key and masks unchanged, files regular.
+			output.Commit();
 			_drawn.Clear();
-			var again = await Output().UpdateAsync(true, Set((10, 10)), null, Array.Empty<(int, int)>(), default);
-			Assert.That(_drawn, Is.Empty); Assert.That(again.Changed, Is.Empty); Assert.That(again.Live, Is.EquivalentTo(result.Ring));
+			var again = await output.UpdateAsync(true, Set((10, 10)), default);
+			var restart = await Output().UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(_drawn, Is.Empty); Assert.That(again.Changed, Is.Empty); Assert.That(restart.Drawn, Is.Zero);
+			Assert.That(restart.Live, Is.EquivalentTo(result.Ring));
 		}
 
 		[Test]
-		public async Task AnOperatorFileAtARingPositionIsNeverOverwrittenOrDeleted() {
-			File.WriteAllText(Tile(11, 10), "operator tile");
+		public async Task AChangedContentKeyRedrawsEveryTileAndAChangedMaskOnlyThatTile() {
+			await Output().UpdateAsync(true, Set((10, 10)), default);
+			_drawn.Clear(); _key = "CD34";
+			Assert.That((await Output().UpdateAsync(true, Set((10, 10)), default)).Drawn, Is.EqualTo(8));
+			// A region two tiles east: (11, *) gain a neighbour, (12, *) are new; nothing else is redrawn.
+			_drawn.Clear();
+			await Output().UpdateAsync(true, Set((10, 10), (12, 10)), default);
+			Assert.That(_drawn, Is.EquivalentTo(new[] { (11, 9), (11, 10), (11, 11), (12, 9), (12, 11), (13, 9), (13, 10), (13, 11) }));
+			// A damaged file (emptied) is not a tile of ours to keep: it is left alone, reported, and not a zoom leaf.
+			File.WriteAllBytes(Tile(9, 9), Array.Empty<byte>());
+			_drawn.Clear();
+			var damaged = await Output().UpdateAsync(true, Set((10, 10), (12, 10)), default);
+			Assert.That(_drawn, Is.Empty); Assert.That(damaged.Live, Does.Not.Contain((9, 9)));
+			Assert.That(new FileInfo(Tile(9, 9)).Length, Is.Zero);
+		}
+
+		[Test]
+		public void TheNeighbourMaskHasOneBitPerNeighbour() {
+			var regions = Set((5, 5));
+			Assert.That(OceanRingOutput.Mask((4, 4), regions), Is.EqualTo(1 << 7), "north-east neighbour");
+			Assert.That(OceanRingOutput.Mask((6, 6), regions), Is.EqualTo(1 << 0), "south-west neighbour");
+			Assert.That(OceanRingOutput.Mask((5, 6), regions), Is.EqualTo(1 << 1));
+			Assert.That(OceanRingOutput.Mask((5, 5), Set((4, 4), (5, 4), (6, 4), (4, 5), (6, 5), (4, 6), (5, 6), (6, 6))), Is.EqualTo(255));
+			Assert.That(OceanRingOutput.Mask((0, 0), Set((1, 1))), Is.EqualTo(1 << 7), "nothing outside the grid");
+		}
+
+		[Test]
+		public async Task OnlyNonRegularEntriesAndNonTileNamesAreNeverTouched() {
+			// Never touched: a directory, a link, a FIFO, an empty file at ring positions, and any file that is not a tile name.
 			Directory.CreateDirectory(Tile(9, 10));
 			string target = Path.Combine(_folder.FullName, "elsewhere.txt"); File.WriteAllText(target, "target");
 			File.CreateSymbolicLink(Tile(10, 11), target);
+			Assert.That(mkfifo(Tile(9, 9), Convert.ToUInt32("644", 8)), Is.Zero);
+			File.WriteAllBytes(Tile(11, 11), Array.Empty<byte>());
+			string favicon = Path.Combine(_folder.FullName, "favicon.png"); File.WriteAllText(favicon, "operator");
+			// A regular file with the current scheme's tile name at a ring position is ours (ADR 0011's rule): redrawn.
+			File.WriteAllText(Tile(11, 10), "a tile-named file");
 			var output = Output();
-			var result = await output.UpdateAsync(true, Set((10, 10)), null, null, default);
-			Assert.That(File.ReadAllText(Tile(11, 10)), Is.EqualTo("operator tile"));
+			var result = await output.UpdateAsync(true, Set((10, 10)), default);
 			Assert.That(Directory.Exists(Tile(9, 10)), Is.True);
 			Assert.That(File.ReadAllText(target), Is.EqualTo("target")); Assert.That(new FileInfo(Tile(10, 11)).LinkTarget, Is.EqualTo(target));
-			Assert.That(result.Live, Has.Count.EqualTo(5)); Assert.That(result.Ring, Has.Count.EqualTo(8));
-			Assert.That(_drawn, Does.Not.Contain((11, 10)).And.Not.Contain((9, 10)).And.Not.Contain((10, 11)));
-			Assert.That(output.IsOwnedTile(11, 10), Is.False);
-			// Base-tile cleanup keeps every ring position, ours or not, and still removes a stray tile elsewhere.
+			Assert.That(new FileInfo(Tile(11, 11)).Length, Is.Zero);
+			Assert.That(File.ReadAllText(favicon), Is.EqualTo("operator"));
+			Assert.That(_drawn, Does.Contain((11, 10)).And.Not.Contain((9, 10)).And.Not.Contain((10, 11)).And.Not.Contain((9, 9)).And.Not.Contain((11, 11)));
+			Assert.That(result.Live, Is.EquivalentTo(new[] { (10, 9), (11, 9), (9, 11), (11, 10) }));
+			// Base-tile cleanup keeps every ring position and still removes a stray tile elsewhere; disabled, the ring removes only its own.
 			File.WriteAllText(Tile(30, 30), "stray");
-			var map = Authoritative((10, 10, Guid.NewGuid()));
-			_writer.RemoveDeadTiles(map, Array.Empty<string>(), default, result.Ring);
-			Assert.That(File.ReadAllText(Tile(11, 10)), Is.EqualTo("operator tile"));
-			foreach (var p in result.Live) Assert.That(File.Exists(Tile(p.X, p.Y)), Is.True);
-			Assert.That(File.Exists(Tile(30, 30)), Is.False);
-			// Again: still untouched (and reported once per position, not tested here).
-			await output.UpdateAsync(true, Set((10, 10)), null, null, default);
-			Assert.That(File.ReadAllText(Tile(11, 10)), Is.EqualTo("operator tile"));
+			_writer.RemoveDeadTiles(Authoritative((10, 10, Guid.NewGuid())), Array.Empty<string>(), default, result.Ring);
+			Assert.That(File.Exists(Tile(30, 30)), Is.False); Assert.That(File.Exists(Tile(11, 10)), Is.True);
+			await output.UpdateAsync(false, Set((10, 10)), default);
+			Assert.That(File.Exists(Tile(11, 10)), Is.False);
+			Assert.That(Directory.Exists(Tile(9, 10)), Is.True); Assert.That(new FileInfo(Tile(10, 11)).LinkTarget, Is.EqualTo(target));
+			Assert.That(File.Exists(Tile(9, 9)), Is.True); Assert.That(File.Exists(favicon), Is.True);
 		}
 
 		[Test]
 		public async Task ARingTileOfOursReplacedByALinkIsNoLongerOurs() {
 			var output = Output();
-			await output.UpdateAsync(true, Set((10, 10)), null, null, default);
+			await output.UpdateAsync(true, Set((10, 10)), default);
 			string target = Path.Combine(_folder.FullName, "elsewhere.txt"); File.WriteAllText(target, "target");
 			File.Delete(Tile(11, 10)); File.CreateSymbolicLink(Tile(11, 10), target);
-			var result = await output.UpdateAsync(true, Set((10, 10)), null, null, default);
+			var result = await output.UpdateAsync(true, Set((10, 10)), default);
 			Assert.That(result.Live, Does.Not.Contain((11, 10)));
 			Assert.That(output.IsOwnedTile(11, 10), Is.False);
-			Assert.That(new FileInfo(Tile(11, 10)).LinkTarget, Is.EqualTo(target));
-			// Disabled: the link is not ours, so it stays; the rest of the ring goes.
-			await output.UpdateAsync(false, Set((10, 10)), null, null, default);
+			await output.UpdateAsync(false, Set((10, 10)), default);
 			Assert.That(File.ReadAllText(target), Is.EqualTo("target")); Assert.That(new FileInfo(Tile(11, 10)).LinkTarget, Is.EqualTo(target));
 			Assert.That(File.Exists(Tile(9, 9)), Is.False);
 		}
 
-		[Test]
-		public async Task StaleRingTilesOfOursAreRemovedAndOnlyThose() {
+		// Review 05 P1 (M1): a manifest line can only name a tile of a recorded scheme at its own position, in both modes.
+		[TestCase(true)]
+		[TestCase(false)]
+		public async Task AManifestLineNeverDeletesANonTileFile(bool enabled) {
+			string favicon = Path.Combine(_folder.FullName, "favicon.png"); File.WriteAllText(favicon, "operator favicon");
+			string other = Path.Combine(_folder.FullName, "map-1-500-501.png"); File.WriteAllText(other, "a tile name of another position");
+			File.WriteAllText(Manifest, "anaximander-ocean-ring 1\n500,500 favicon.png\n");
+			await Output().UpdateAsync(enabled, Set((10, 10)), default);
+			Assert.That(File.Exists(favicon), Is.True, "the first format's free names are not read");
+			// The second format has no names at all; a scheme without a position placeholder, a bad format, unknown ids are refused.
+			File.WriteAllText(Manifest, "anaximander-ocean-ring 2\nscheme 0 PNG favicon\nscheme 1 GIF map-{Z}-{X}-{Y}\nscheme 2 PNG ../map-{Z}-{X}-{Y}\nkey 0 AB12\n"
+				+ "500,500 0 0 0\n500,500 0 1 0\n500,500 0 2 0\n500,501 0 9 0\n500,500 0 0 7\n");
 			var output = Output();
-			var first = await output.UpdateAsync(true, Set((10, 10)), null, null, default);
-			// The region moves far away: its old ring is stale, the operator's file next to the old ring is not ours.
-			File.WriteAllText(Tile(12, 12), "operator");
-			var second = await output.UpdateAsync(true, Set((20, 20)), Set((10, 10)), MapUpdateCoordinator.RingPlan(new Vector2?[] { new(10, 10) },
-				new Vector2?[] { new(20, 20) }, Array.Empty<Vector2>(), new HashSet<(int X, int Y)>(), false).Evaluate, default);
-			foreach (var (x, y) in first.Ring) Assert.That(File.Exists(Tile(x, y)), Is.False, $"{x},{y}");
-			foreach (var (x, y) in second.Ring) Assert.That(File.Exists(Tile(x, y)), Is.True, $"{x},{y}");
-			Assert.That(second.Changed, Is.EquivalentTo(first.Ring.Concat(second.Ring)));
-			Assert.That(File.ReadAllText(Tile(12, 12)), Is.EqualTo("operator"));
-			Assert.That(output.Owned.Values, Is.EquivalentTo(second.Ring));
+			Assert.That(output.Owned, Is.Empty);
+			await output.UpdateAsync(enabled, Set((10, 10)), default);
+			Assert.That(File.Exists(favicon), Is.True); Assert.That(File.Exists(other), Is.True);
 		}
 
 		[Test]
-		public async Task ARegionAppearingLeavingOrMovingRedrawsOnlyTheAffectedRingTiles() {
+		public async Task ATileOfAnEarlierSchemeRecordedInTheManifestIsRemoved() {
+			string jpeg = Path.Combine(_folder.FullName, "old-11-10.jpg"); File.WriteAllText(jpeg, "ring tile of an earlier JPEG run");
+			File.WriteAllText(Manifest, "anaximander-ocean-ring 2\nscheme 0 JPEG old-{X}-{Y}-{Z}\nkey 0 AB12\n");
+			File.AppendAllText(Manifest, "11,10 8 0 0\n");
+			// The recorded scheme puts {Z} last: old-11-10-1.jpg. Only that name is ours.
+			string recorded = Path.Combine(_folder.FullName, "old-11-10-1.jpg"); File.WriteAllText(recorded, "ours");
 			var output = Output();
-			await output.UpdateAsync(true, Set((10, 10)), null, null, default);
-			// A region appears at ring position (11, 10): its render writes its own tile over the ring tile first.
-			var pending = new HashSet<(int X, int Y)>();
-			var plan = MapUpdateCoordinator.RingPlan(new Vector2?[] { new(10, 10) }, new Vector2?[] { new(10, 10), new(11, 10) }, new[] { new Vector2(11, 10) }, pending, false);
-			Assert.That(plan.Evaluate, Is.EquivalentTo(Enumerable.Range(10, 3).SelectMany(x => Enumerable.Range(9, 3).Select(y => (x, y)))));
+			Assert.That(output.Owned.Keys, Is.EquivalentTo(new[] { "old-11-10-1.jpg" }));
+			await output.UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(File.Exists(recorded), Is.False, "named by the earlier scheme and recorded: ours, stale");
+			Assert.That(File.Exists(jpeg), Is.True, "not the recorded scheme's name");
+			Assert.That(output.Owned.Values.All(e => e.Format == "PNG"), Is.True);
+		}
+
+		// Review 05 P2 (M2): a moved region's old image at what is now a ring position is replaced, even with no manifest or lookup naming it.
+		[Test]
+		public async Task AnOrphanedRegionTileAtARingPositionIsReplaced() {
+			var a = Guid.NewGuid();
+			Region(10, 10, a); Region(11, 10, a);
+			var map = Authoritative((11, 10, a));
+			var ring = await Output().UpdateAsync(true, Set((11, 10)), default);
+			Assert.That(ring.Live, Does.Contain((10, 10)));
+			using (var zoom = new SuperTileGenerator(_config, map, true, new SKColor(1, 2, 3), null, ring.Live))
+				_writer.RemoveDeadTiles(map, zoom.LiveNodeIds(), default, ring.Ring);
+			Assert.That(IsLand(10, 10), Is.False, "the old image is now a ring tile");
+			Assert.That(IsLand(11, 10), Is.True);
+		}
+
+		// Review 05 P3 (M2): a lost manifest degrades to re-adopting the current scheme's names, not to freezing the ring.
+		[Test]
+		public async Task ALostManifestDoesNotFreezeTheRing() {
+			await Output().UpdateAsync(true, Set((10, 10)), default);
+			File.Delete(Manifest);
+			_drawn.Clear();
+			var result = await Output().UpdateAsync(true, Set((10, 10), (12, 10)), default);
+			Assert.That(_drawn, Does.Contain((11, 10)));
+			Assert.That(result.Live, Has.Count.EqualTo(13));
+			// And a lost manifest outside the ring: the tiles left behind are tile names at non-region positions, so base-tile cleanup removes them.
+			File.Delete(Manifest);
+			var moved = await Output().UpdateAsync(true, Set((40, 40)), default);
+			_writer.RemoveDeadTiles(Authoritative((40, 40, Guid.NewGuid())), Array.Empty<string>(), default, moved.Ring);
+			Assert.That(File.Exists(Tile(9, 9)), Is.False); Assert.That(File.Exists(Tile(41, 41)), Is.True);
+		}
+
+		// Review 05 P4 (L1): a retry still reports the removals (and writes) of a failed attempt until the update commits.
+		[Test]
+		public async Task ARetryStillReportsTheChangesOfTheFailedAttempt() {
+			var output = Output();
+			await output.UpdateAsync(true, Set((1, 1), (4, 4)), default);
+			output.Commit();
+			var first = await output.UpdateAsync(true, Set((1, 1)), default);
+			Assert.That(first.Changed, Does.Contain((3, 3)));
+			// ... the zoom step throws; the retry:
+			var retry = await output.UpdateAsync(true, Set((1, 1)), default);
+			Assert.That(retry.Changed, Does.Contain((3, 3)));
+			output.Commit();
+			Assert.That((await output.UpdateAsync(true, Set((1, 1)), default)).Changed, Is.Empty);
+		}
+
+		// Review 05 P5 (N1): a naming scheme starting with '.' owns its ring tiles after a restart.
+		[Test]
+		public async Task AHiddenTileNameFormatStillOwnsItsRingTilesAfterRestart() {
+			_config.MapTileInfo.TileNameFormat = ".t-{Z}-{X}-{Y}";
+			var writer = new TileImageWriter(_config);
+			await Output(writer).UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(Output(writer).Owned, Has.Count.EqualTo(8));
+		}
+
+		// Review 05 L3: an operator's entry adopted by an offline region (nothing is written there) and then left is still never overwritten; a
+		// regular tile-named file is ours wherever it is (ADR 0011), so only non-regular entries are the operator's.
+		[Test]
+		public async Task AnOperatorEntryAdoptedByAnOfflineRegionAndLeftIsNeverOverwritten() {
+			string target = Path.Combine(_folder.FullName, "operator.png"); File.WriteAllText(target, "operator image");
+			File.CreateSymbolicLink(Tile(11, 10), target);
+			var output = Output();
+			await output.UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(output.IsOwnedTile(11, 10), Is.False, "an offline region appearing there keeps it as its earlier image, as before");
+			await output.UpdateAsync(true, Set((10, 10), (11, 10)), default);   // the offline region is a member
+			await output.UpdateAsync(true, Set((10, 10)), default);             // and leaves
+			Assert.That(File.ReadAllText(target), Is.EqualTo("operator image")); Assert.That(new FileInfo(Tile(11, 10)).LinkTarget, Is.EqualTo(target));
+		}
+
+		[Test]
+		public async Task ARegionAppearingOrLeavingRedrawsOnlyTheTilesWhoseNeighboursChanged() {
+			var output = Output();
+			await output.UpdateAsync(true, Set((10, 10)), default);
 			Region(11, 10);
 			byte[] regionBytes = File.ReadAllBytes(Tile(11, 10));
 			_drawn.Clear();
-			var appeared = await output.UpdateAsync(true, plan.Regions, plan.Former, plan.Evaluate, default);
+			var appeared = await output.UpdateAsync(true, Set((10, 10), (11, 10)), default);
 			Assert.That(File.ReadAllBytes(Tile(11, 10)), Is.EqualTo(regionBytes), "the region's own tile is never removed as a stale ring tile");
 			Assert.That(output.IsOwnedTile(11, 10), Is.False);
-			// Redrawn: the ring positions within one tile of the change; not the far side of the first region.
 			Assert.That(_drawn, Is.EquivalentTo(new[] { (10, 9), (11, 9), (12, 9), (10, 11), (11, 11), (12, 11), (12, 10) }));
 			Assert.That(appeared.Ring, Has.Count.EqualTo(10));
-			Assert.That(appeared.Live, Is.EquivalentTo(appeared.Ring));
-
-			// It leaves again: its tile, not in the manifest, is a former region tile of ours, so the ring takes the position back; the
-			// positions only it kept in the ring are removed.
-			pending.Clear();
-			plan = MapUpdateCoordinator.RingPlan(new Vector2?[] { new(10, 10), new(11, 10) }, new Vector2?[] { new(10, 10) }, new[] { new Vector2(11, 10) }, pending, false);
+			output.Commit();
 			_drawn.Clear();
-			var left = await output.UpdateAsync(true, plan.Regions, plan.Former, plan.Evaluate, default);
-			Assert.That(File.ReadAllBytes(Tile(11, 10)), Is.Not.EqualTo(regionBytes));
-			Assert.That(output.IsOwnedTile(11, 10), Is.True);
+			var left = await output.UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(IsLand(11, 10), Is.False, "its former tile is a tile name at a ring position: ours, redrawn");
 			foreach (int y in new[] { 9, 10, 11 }) Assert.That(File.Exists(Tile(12, y)), Is.False);
 			Assert.That(_drawn, Is.EquivalentTo(new[] { (10, 9), (11, 9), (10, 11), (11, 11), (11, 10) }));
-			Assert.That(left.Changed, Is.SupersetOf(new[] { (12, 9), (12, 10), (12, 11), (11, 10) }));
-
-			// Without the former position the same file would be an operator's: left alone.
-			Region(11, 10);
-			var stranger = Output();
-			await stranger.UpdateAsync(true, Set((10, 10), (11, 10)), null, null, default); // the ring drops (11, 10), keeps the file
-			_drawn.Clear();
-			await stranger.UpdateAsync(true, Set((10, 10)), Set(), null, default);
-			Assert.That(_drawn, Does.Not.Contain((11, 10)));
+			Assert.That(left.Changed, Is.EquivalentTo(new[] { (10, 9), (11, 9), (10, 11), (11, 11), (11, 10), (12, 9), (12, 10), (12, 11) }));
 		}
 
 		[Test]
-		public async Task TheFlipAddsAndRemovesTheWholeRingAndDisabledWritesNothing() {
-			// Disabled from the start: no tile, no manifest, nothing drawn.
+		public async Task AboveTheCeilingTheRingIsNotDrawnAndAnEarlierOneIsRemoved() {
+			Assert.That(OceanRingOutput.MaxRingTiles, Is.EqualTo(2048));
 			var output = Output();
-			var off = await output.UpdateAsync(false, Set((10, 10)), null, null, default);
+			await output.UpdateAsync(true, Set((10, 10)), default);
+			// Scattered lone regions: 8 ring tiles each, 257 of them is 2056 > 2048.
+			var scattered = Enumerable.Range(0, 257).Select(i => (100 + 3 * (i % 20), 100 + 3 * (i / 20))).ToHashSet();
+			scattered.Add((10, 10));
+			Assert.That(Anaximander.Eep.OceanRing.Positions(scattered), Has.Count.GreaterThan(OceanRingOutput.MaxRingTiles));
+			_drawn.Clear();
+			var over = await output.UpdateAsync(true, scattered, default);
+			Assert.That(_drawn, Is.Empty); Assert.That(over.Ring, Is.Empty); Assert.That(over.Live, Is.Empty);
+			Assert.That(File.Exists(Tile(11, 10)), Is.False); Assert.That(File.Exists(Manifest), Is.False);
+			// The estimate the log reports: 8 tiles at 1024 px PNG is about 18 MB.
+			Assert.That(OceanRingOutput.EstimatedBytes(8, 1024, "PNG") / 1e6, Is.EqualTo(18.5).Within(0.1));
+		}
+
+		[Test]
+		public async Task TheFlipAddsAndRemovesTheRingAndDisabledWritesNothing() {
+			var output = Output();
+			var off = await output.UpdateAsync(false, Set((10, 10)), default);
 			Assert.That(off.Ring, Is.Empty); Assert.That(off.Changed, Is.Empty); Assert.That(_drawn, Is.Empty);
 			Assert.That(Directory.GetFileSystemEntries(_folder.FullName).Select(Path.GetFileName), Is.EquivalentTo(new[] { "by_uuid", "raw" }));
-			File.WriteAllText(Tile(11, 11), "operator");
-			var on = await output.UpdateAsync(true, Set((10, 10)), null, null, default);
-			Assert.That(on.Live, Has.Count.EqualTo(7));
-			var back = await output.UpdateAsync(false, Set((10, 10)), null, null, default);
+			var on = await output.UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(on.Live, Has.Count.EqualTo(8));
+			output.Commit();
+			var back = await output.UpdateAsync(false, Set((10, 10)), default);
 			Assert.That(back.Changed, Is.EquivalentTo(on.Live));
 			foreach (var (x, y) in on.Live) Assert.That(File.Exists(Tile(x, y)), Is.False);
-			Assert.That(File.Exists(output.ManifestPath), Is.False);
-			Assert.That(File.ReadAllText(Tile(11, 11)), Is.EqualTo("operator"), "the ring never deletes it (classic cleanup is as before)");
+			Assert.That(File.Exists(Manifest), Is.False);
 		}
 
 		[Test]
@@ -193,38 +320,55 @@ namespace UnitTests.Rendering {
 			using var cancel = new CancellationTokenSource();
 			int count = 0;
 			_beforeDraw = (_, ct) => { if (Interlocked.Increment(ref count) == 4) cancel.Cancel(); ct.ThrowIfCancellationRequested(); return Task.CompletedTask; };
-			await Assert.CatchAsync<OperationCanceledException>(async () => await output.UpdateAsync(true, Set((10, 10)), null, null, cancel.Token));
+			await Assert.CatchAsync<OperationCanceledException>(async () => await output.UpdateAsync(true, Set((10, 10)), cancel.Token));
 			Assert.That(Temporaries(), Is.Empty);
-			// Every file written is complete and listed; the manifest may list tiles not yet written.
 			var listed = output.ReadManifest();
 			Assert.That(listed, Has.Count.EqualTo(8));
+			Assert.That(output.Owned, Has.Count.EqualTo(8), "the in-memory ownership follows the grown manifest (review 05 L4)");
 			int written = 0;
 			foreach (var (name, _) in listed)
 				if (File.Exists(Path.Combine(_folder.FullName, name))) { ++written; using var image = SKBitmap.Decode(Path.Combine(_folder.FullName, name)); Assert.That(image.GetPixel(3, 3), Is.EqualTo(Ring)); }
 			Assert.That(written, Is.InRange(0, 3));
 			_beforeDraw = null;
-			var done = await output.UpdateAsync(true, Set((10, 10)), null, Array.Empty<(int, int)>(), default);
+			var done = await output.UpdateAsync(true, Set((10, 10)), default);
 			Assert.That(done.Live, Has.Count.EqualTo(8));
-			foreach (var (x, y) in done.Ring) Assert.That(File.Exists(Tile(x, y)), Is.True);
+			Assert.That(done.Drawn, Is.EqualTo(8 - written));
 		}
 
 		[Test]
-		public async Task TheManifestOwnsOnlyPlainImageNamesAndOldFormatsAreCleaned() {
-			string outside = Path.Combine(_folder.Parent.FullName, $"anax-ring-outside-{Guid.NewGuid():N}.png");
-			File.WriteAllText(outside, "outside");
-			string jpeg = Path.Combine(_folder.FullName, "map-1-11-10-objects.jpg");
-			File.WriteAllText(jpeg, "ring tile of an earlier JPEG run");
-			File.WriteAllText(Path.Combine(_folder.FullName, OceanRingOutput.ManifestName),
-				$"anaximander-ocean-ring 1\n11,10 map-1-11-10-objects.jpg\n1,1 ../{Path.GetFileName(outside)}\n2,2 .anaximander.server.lock\n3,3 {_writer.OceanTileFileName}\nnonsense\n");
-			try {
-				var output = Output();
-				Assert.That(output.Owned.Keys, Is.EquivalentTo(new[] { "map-1-11-10-objects.jpg" }));
-				await output.UpdateAsync(true, Set((10, 10)), null, null, default);
-				Assert.That(File.Exists(jpeg), Is.False, "named by the earlier format and listed: ours, stale");
-				Assert.That(File.ReadAllText(outside), Is.EqualTo("outside"));
-				Assert.That(output.Owned.Keys.All(k => k.EndsWith(".png")), Is.True);
-			}
-			finally { File.Delete(outside); }
+		public async Task ManifestEdgeCasesFailSafely() {
+			// Too large: ignored (nothing listed), the ring still converges by the tile-name rule.
+			using (var big = File.Create(Manifest)) big.SetLength(OceanRingOutput.MaxManifestBytes + 1);
+			Assert.That(Output().Owned, Is.Empty);
+			File.Delete(Manifest);
+			// A directory at the manifest path: disabled with nothing to record runs; enabled fails with a clear error.
+			Directory.CreateDirectory(Manifest);
+			await Output().UpdateAsync(false, Set((10, 10)), default);
+			var error = await Assert.CatchAsync<IOException>(async () => await Output().UpdateAsync(true, Set((10, 10)), default));
+			Assert.That(error.Message, Does.Contain("is a directory"));
+			Directory.Delete(Manifest);
+			// A case-only scheme change: the old name is not deleted where it might be the same file on a case-insensitive file system.
+			await Output().UpdateAsync(true, Set((10, 10)), default);
+			_config.MapTileInfo.TileNameFormat = "MAP-{Z}-{X}-{Y}-objects";
+			var upper = new TileImageWriter(_config);
+			await Output(upper).UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(File.Exists(Tile(11, 10)), Is.True, "kept: equal ignoring case to a current ring tile");
+			Assert.That(File.Exists(Path.Combine(_folder.FullName, "MAP-1-11-10-objects.png")), Is.True);
+		}
+
+		[Test]
+		public void TheFastPngLevelKeepsThePixelsAndOnlyFeatureWritesUseIt() {
+			using var bitmap = new SKBitmap(8, 8);
+			for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) bitmap.SetPixel(x, y, new SKColor((byte)(x * 31), (byte)(y * 29), (byte)(x * y)));
+			_writer.WriteTile(1, 1, 1, Guid.Empty, bitmap);
+			_writer.WriteTile(2, 2, 1, Guid.Empty, bitmap, default, fastPng: true);
+			using var plain = SKBitmap.Decode(Tile(1, 1)); using var fast = SKBitmap.Decode(Tile(2, 2));
+			for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) Assert.That(fast.GetPixel(x, y), Is.EqualTo(plain.GetPixel(x, y)));
+			// The default path is Skia's default encoder, byte for byte (what the classic goldens pin).
+			using var image = SKImage.FromBitmap(bitmap);
+			using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+			Assert.That(File.ReadAllBytes(Tile(1, 1)), Is.EqualTo(encoded.ToArray()));
+			Assert.That(File.ReadAllBytes(Tile(2, 2)), Is.Not.EqualTo(encoded.ToArray()));
 		}
 
 		[Test]
@@ -233,7 +377,7 @@ namespace UnitTests.Rendering {
 			Region(10, 10);
 			var map = Authoritative((10, 10, id));
 			var output = Output();
-			var ring = await output.UpdateAsync(true, Set((10, 10)), null, null, default);
+			var ring = await output.UpdateAsync(true, Set((10, 10)), default);
 			using var far = new SKBitmap(8, 8);
 			for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) far.SetPixel(x, y, new SKColor((byte)(x * 30), (byte)(y * 30), 90));
 			using (var zoom = new SuperTileGenerator(_config, map, true, new SKColor(1, 2, 3), far, ring.Live)) {
@@ -291,31 +435,5 @@ namespace UnitTests.Rendering {
 			Assert.That(worst, Is.LessThanOrEqualTo(2));
 		}
 
-		[Test]
-		public void TheRingPlanAccumulatesUntilCommittedAndAFlipAsksForTheWholeRing() {
-			var pending = new HashSet<(int X, int Y)>();
-			var unchanged = MapUpdateCoordinator.RingPlan(new Vector2?[] { new(5, 5), null }, new Vector2?[] { new(5, 5) }, new[] { new Vector2(5, 5) }, pending, false);
-			Assert.That(unchanged.Evaluate, Is.Empty, "a render-only notification touches no ring tile");
-			Assert.That(unchanged.Former, Is.EquivalentTo(new[] { (5, 5) }));
-			// A move from (5, 5) to (8, 5): both neighbourhoods; kept (a failed update) and joined by the next change.
-			var moved = MapUpdateCoordinator.RingPlan(new Vector2?[] { new(5, 5) }, new Vector2?[] { new(8, 5) }, new[] { new Vector2(5, 5), new Vector2(8, 5) }, pending, false);
-			Assert.That(moved.Evaluate, Has.Count.EqualTo(18));
-			Assert.That(moved.Regions, Is.EquivalentTo(new[] { (8, 5) }));
-			Assert.That(moved.Former, Is.EquivalentTo(new[] { (5, 5), (8, 5) }));
-			var again = MapUpdateCoordinator.RingPlan(new Vector2?[] { new(5, 5) }, new Vector2?[] { new(5, 5) }, Array.Empty<Vector2>(), pending, false);
-			Assert.That(again.Evaluate, Has.Count.EqualTo(18), "kept until a commit clears it");
-			Assert.That(MapUpdateCoordinator.RingPlan(new Vector2?[] { new(5, 5) }, new Vector2?[] { new(5, 5) }, Array.Empty<Vector2>(), pending, true).Evaluate, Is.Null);
-			Assert.That(MapUpdateCoordinator.OccupancyChanged(new Vector2?[] { new(1, 1), new(2, 2) }, new Vector2?[] { new(2, 2), new(3, 3), null }),
-				Is.EquivalentTo(new[] { (1, 1), (3, 3) }));
-		}
-
-		[Test]
-		public void TheReverseLookupsNameFormerRegionPositions() {
-			Region(4, 5);
-			File.WriteAllText(Path.Combine(_folder.FullName, "by_uuid", Guid.NewGuid().ToString()), "7,8");
-			File.WriteAllText(Path.Combine(_folder.FullName, "by_uuid", Guid.NewGuid().ToString()), "-1,8");
-			File.WriteAllText(Path.Combine(_folder.FullName, "by_uuid", "notes"), "9,9");
-			Assert.That(_writer.RegionLookupPositions(), Is.EquivalentTo(new[] { (4, 5), (7, 8) }));
-		}
 	}
 }

@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using Anaximander.Configuration;
 using DataReader;
 using LibreMetaverse;
-using Anaximander.Eep;
 
 namespace Anaximander;
 
@@ -19,10 +18,11 @@ namespace Anaximander;
 // bookkeeping is VoidOceanFollower's. With environments enabled the zoom fill is the void ocean colour (voidOcean, the wave field's mean,
 // ADR 0050 amendment), the same colour as the ocean tile; with the far ocean tile (farOcean, ADR 0051) the zoom fill is that tile repeated.
 //
-// The ocean ring (ADR 0051, ring): with environments enabled, the empty positions next to a region hold ring tiles. They depend only on which
-// positions are regions, so an update redraws the ring tiles around every position whose occupancy changed (and any the last failed update
-// left, kept until commit); a flip redraws or removes the whole ring with the ocean tile. Ring writes happen after the renders and before the
-// zoom, in this serialized section; their positions are zoom leaves and are kept from base-tile cleanup.
+// The ocean ring (ADR 0051 and its amendment, ring): with environments enabled, the empty positions next to a region hold ring tiles. A ring
+// tile depends only on its neighbour mask and the content key, which its manifest records, so every update brings the whole ring up to date and
+// redraws only the tiles whose mask, key or file changed; a flip adds or removes the ring with the ocean tile. Ring writes happen after the renders
+// and before the zoom, in this serialized section; their positions are zoom leaves and are kept from base-tile cleanup. The ring reports the
+// positions it wrote or removed until this update commits (ring.Commit), so a retry still regenerates a failed attempt's ancestors.
 internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer,
     Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null, Func<CancellationToken, Task> membershipRefreshed = null,
     EnvironmentSwitch environment = null, Func<bool, CancellationToken, Task> environmentChanged = null,
@@ -34,18 +34,11 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
     // Both the HTTP worker and delayed environment renders (ADR 0037) enter UpdateAsync; one runs at a time.
     private readonly SemaphoreSlim _serial = new(1, 1);
     private readonly VoidOceanFollower _ocean = new(environment?.Enabled, environmentChanged);
-    // Ring positions an uncommitted update had to redraw: kept until an update commits.
-    private readonly HashSet<(int X, int Y)> _ringPending = new();
-
     private static (int X, int Y) Position(Vector2 location) => ((int)location.X, (int)location.Y);
 
-    /// <summary>The positions whose occupancy differs between two snapshots of member locations (a region appeared, left or moved there).</summary>
-    internal static HashSet<(int X, int Y)> OccupancyChanged(IEnumerable<Vector2?> before, IEnumerable<Vector2?> after) {
-        var a = before.Where(l => l.HasValue).Select(l => Position(l.Value)).ToHashSet();
-        var b = after.Where(l => l.HasValue).Select(l => Position(l.Value)).ToHashSet();
-        a.SymmetricExceptWith(b);
-        return a;
-    }
+    /// <summary>The region positions of a membership snapshot (every member with a known location, offline ones too).</summary>
+    internal static HashSet<(int X, int Y)> RegionPositions(IEnumerable<Vector2?> locations) =>
+        locations.Where(l => l.HasValue).Select(l => Position(l.Value)).ToHashSet();
 
     /// <summary>True when the region was a member at the last committed update. Reads no database and takes no lock.</summary>
     public bool IsKnown(Guid id) => _committed.ContainsKey(id);
@@ -61,21 +54,6 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
     internal static (bool Flipped, Vector2[] Redraw) VoidOceanRedraw(bool? drawn, bool? now, IEnumerable<Vector2?> locations) {
         if (now == drawn) return (false, Array.Empty<Vector2>());
         return (true, locations.Where(location => location.HasValue).Select(location => location.Value).Distinct().ToArray());
-    }
-
-    /// <summary>
-    /// What an update asks of the ocean ring (ADR 0051): the region positions now; the former region positions whose tiles were ours (the committed
-    /// snapshot's and those an uncommitted attempt rendered, <paramref name="pending"/>); and the ring positions to redraw, the neighbourhoods of
-    /// every position whose occupancy changed since the committed snapshot, accumulated in <paramref name="ringPending"/> until a commit clears it,
-    /// or null for the whole ring when <paramref name="full"/> (a flip, or an unfinished one).
-    /// </summary>
-    internal static (HashSet<(int X, int Y)> Regions, HashSet<(int X, int Y)> Former, HashSet<(int X, int Y)> Evaluate) RingPlan(IEnumerable<Vector2?> committed,
-            IEnumerable<Vector2?> current, IEnumerable<Vector2> pending, HashSet<(int X, int Y)> ringPending, bool full) {
-        var before = committed.ToArray(); var now = current.ToArray();
-        var regions = now.Where(l => l.HasValue).Select(l => Position(l.Value)).ToHashSet();
-        var former = before.Where(l => l.HasValue).Select(l => Position(l.Value)).Concat(pending.Select(Position)).ToHashSet();
-        ringPending.UnionWith(OceanRing.Affected(OccupancyChanged(before, now)));
-        return (regions, former, full ? null : new HashSet<(int X, int Y)>(ringPending));
     }
 
     public async Task UpdateAsync(Guid id, CancellationToken ct) {
@@ -107,10 +85,7 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         // A flip redraws the void ocean: the ocean tile now, and every live ancestor bottom-up (each level is rebuilt before the next reads it).
         var redrawn = await _ocean.PrepareAsync(enabled, current.Values.Select(value => value.Location), ct).ConfigureAwait(false);
         OceanRingOutput.Result ocean = null;
-        if (ring != null) {
-            var plan = RingPlan(_committed.Values.Select(v => v.Location), current.Values.Select(v => v.Location), _pending, _ringPending, _ocean.Unknown);
-            ocean = await ring.UpdateAsync(enabled == true, plan.Regions, plan.Former, plan.Evaluate, ct).ConfigureAwait(false);
-        }
+        if (ring != null) ocean = await ring.UpdateAsync(enabled == true, RegionPositions(current.Values.Select(v => v.Location)), ct).ConfigureAwait(false);
         var coordinates = _pending.Concat(affected.Select(member => current[member].Location.Value)).Concat(redrawn)
             .Concat(ocean?.Changed.Select(p => new Vector2(p.X, p.Y)) ?? Array.Empty<Vector2>()).Distinct().ToArray();
         SkiaSharp.SKColor? fill = enabled == true && voidOcean != null ? await voidOcean(ct).ConfigureAwait(false) : null;
@@ -123,7 +98,7 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         _committed = current;
         _ocean.Commit(enabled);
         _pending.Clear();
-        _ringPending.Clear();
+        ring?.Commit();
     }
 }
 

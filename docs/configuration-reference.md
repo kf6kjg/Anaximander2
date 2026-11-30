@@ -84,8 +84,10 @@ tiles follow the same rule for empty grid space.
 
 The ocean around the grid ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)) has **no keys of its own**: with
 `Environment.Enabled` true, the ocean tile (`OceanTileName`) is a repeating wavelet tile and the empty positions next to a region get ring
-tiles named by `TileNameFormat` and `ImageFormat` like any tile; the ring's width (one tile) is a fixed constant. With it false nothing of the
-ring is written and any ring tiles an earlier run wrote are removed.
+tiles named by `TileNameFormat` and `ImageFormat` like any tile; the ring's width (one tile) and its ceiling (2048 ring tiles, above which the
+ring is not drawn and the repeating tile serves all ocean, with one warning) are fixed constants. With it false nothing of the ring is written and
+any ring tiles an earlier run wrote are removed. Textured water compresses poorly: as PNG a ring tile is about 2.2 bytes per pixel (about 2 MB at
+`PixelScale = 1024`), as JPEG about eight times less, so `ImageFormat = "JPEG"` is the cheaper choice for grids with much ocean.
 
 `Server.EnvironmentRenderDelaySeconds` (0..86400, server mode) is the fixed window after which
 an `Environment`-only change notification re-renders its region; further such notifications in

@@ -179,15 +179,14 @@ namespace Anaximander {
                 LOG.Debug("Initializing writer and generator.");
                 _tileWriter = new TileImageWriter(configSource);
                 _tileGenerator = new TileGenerator(configSource, _textures, _environment);
-                // ADR 0051: where this application last wrote each region's tile, read before the renders rewrite the lookups, so that a tile a
-                // region left behind at what is now an ocean ring position is recognized as ours; and the ring's own manifest.
-                var formerRegions = _tileWriter.RegionLookupPositions();
-                _oceanRing = new OceanRingOutput(_tileWriter, (tile, near, ct) => _tileGenerator.RenderRingTileAsync(tile, near, ct), startupConfig.MaxParallelism);
+                // ADR 0051: the ocean ring's files and manifest, read before the renders (an offline region must not take a ring tile for its own).
+                _oceanRing = new OceanRingOutput(_tileWriter, (tile, near, ct) => _tileGenerator.RenderRingTileAsync(tile, near, ct),
+                    ct => _tileGenerator.RingKeyAsync(ct), configSource.MapTileInfo.PixelScale, startupConfig.MaxParallelism);
 
                 LOG.Debug("Writing ocean tile.");
                 // Generate & replace ocean tile
                 using (var ocean_tile = await _tileGenerator.GenerateOceanTileAsync(_renderStop.Token).ConfigureAwait(false)) {
-                    _tileWriter.WriteOceanTile(ocean_tile.Bitmap, _renderStop.Token);
+                    _tileWriter.WriteOceanTile(ocean_tile.Bitmap, _renderStop.Token, fastPng: _environment.Enabled);
                 }
 
                 LOG.Debug("Generating a full batch of region tiles.");
@@ -207,9 +206,9 @@ namespace Anaximander {
                 // The ocean ring (ADR 0051): with environments enabled, the empty positions next to a region; the whole ring at startup.
                 var regionPositions = _rdbMap.GetRegionUUIDs().Select(id => _rdbMap.GetRegionByUUID(id)?.Location).Where(l => l.HasValue)
                     .Select(l => ((int)l.Value.X, (int)l.Value.Y)).ToHashSet();
-                var ring = await _oceanRing.UpdateAsync(zoomEnabled, regionPositions, formerRegions, null, _renderStop.Token).ConfigureAwait(false);
+                var ring = await _oceanRing.UpdateAsync(zoomEnabled, regionPositions, _renderStop.Token).ConfigureAwait(false);
                 watch.Stop();
-                LOG.Info($"Wrote {ring.Changed.Count} ocean ring tile change(s) for {ring.Ring.Count} ring position(s) in {watch.ElapsedMilliseconds} ms.");
+                LOG.Info($"Ocean ring: {ring.Ring.Count} position(s), {ring.Drawn} tile(s) drawn, {ring.Changed.Count} written or removed, in {watch.ElapsedMilliseconds} ms.");
                 watch.Restart();
                 SkiaSharp.SKColor? zoomOcean = zoomEnabled ? await _tileGenerator.VoidOceanColorAsync(_renderStop.Token).ConfigureAwait(false) : null;
                 using var farOcean = zoomEnabled ? await _tileGenerator.GenerateOceanTileAsync(true, _renderStop.Token).ConfigureAwait(false) : null;
@@ -231,7 +230,7 @@ namespace Anaximander {
                         LOG.Info($"[Environment] Enabled is now {(enabled ? "true" : "false")}: redrawing the ocean tile and every zoom tile.");
                         if (TileGenerator.ClassicWaterKeysIgnoredMessage(configSource.MapTileInfo, enabled) is string ignored) LOG.Info(ignored);
                         using var ocean = await _tileGenerator.GenerateOceanTileAsync(enabled, ct).ConfigureAwait(false);
-                        _tileWriter.WriteOceanTile(ocean.Bitmap, ct);
+                        _tileWriter.WriteOceanTile(ocean.Bitmap, ct, fastPng: enabled);
                     }, ct => _tileGenerator.VoidOceanColorAsync(ct), _oceanRing, ct => _tileGenerator.GenerateOceanTileAsync(true, ct));
                 _environmentRenders = new EnvironmentRenderScheduler(
                     TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), () => _environment.Enabled,
@@ -335,8 +334,9 @@ namespace Anaximander {
             } else if (_tileWriter.GetTileModDate(x, y, 1) == null || _oceanRing.IsOwnedTile(x, y)) {
                 // No previous image exists for this offline member (an ocean ring tile of ours is not one, ADR 0051): keep its coordinate with an
                 // ocean placeholder.
-                using var tile = await _tileGenerator.GenerateOceanTileAsync(ct).ConfigureAwait(false);
-                _tileWriter.WriteTile(x, y, 1, regionId, tile.Bitmap, ct);
+                bool enabled = _environment.Enabled;
+                using var tile = await _tileGenerator.GenerateOceanTileAsync(enabled, ct).ConfigureAwait(false);
+                _tileWriter.WriteTile(x, y, 1, regionId, tile.Bitmap, ct, fastPng: enabled);
             }
         }
 

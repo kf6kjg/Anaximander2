@@ -900,6 +900,12 @@ namespace Anaximander {
 			return OceanTiles.Far(frame, map, next, pixelScale, cancellationToken);
 		}
 
+		/// <summary>The ring tiles' content key under a frame (ADR 0051 amendment).</summary>
+		internal async Task<string> RingKeyAsync(EnvironmentFrame frame, int pixelScale, string imageFormat, CancellationToken cancellationToken) {
+			var (map, next) = await WaterNormalMapsAsync(frame, cancellationToken).ConfigureAwait(false);
+			return OceanTiles.RingKey(frame, map, next, pixelScale, imageFormat);
+		}
+
 		/// <summary>The ring tile at a grid position next to <paramref name="regions"/> under a frame (ADR 0051).</summary>
 		internal async Task<SKColor[]> RingOceanAsync(EnvironmentFrame frame, int pixelScale, (int X, int Y) tile, IReadOnlyCollection<(int X, int Y)> regions,
 				CancellationToken cancellationToken) {

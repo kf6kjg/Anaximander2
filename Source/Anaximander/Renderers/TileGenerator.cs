@@ -36,6 +36,7 @@ namespace Anaximander {
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
 		private readonly int _pixelSize;
+		private readonly string _imageFormat;
 
 		private readonly OBBRenderer _regionRenderer;
 
@@ -52,6 +53,7 @@ namespace Anaximander {
 			if (_renderTimeout <= TimeSpan.Zero || _renderTimeout.TotalMilliseconds > uint.MaxValue - 1)
 				throw new ArgumentOutOfRangeException("RenderTimeoutSeconds");
 			_pixelSize = tileInfo.PixelScale;
+			_imageFormat = string.Equals(tileInfo.ImageFormat, "PNG", StringComparison.OrdinalIgnoreCase) ? "PNG" : "JPEG";
 			_environment = environment ?? DataReader.EnvironmentSwitch.FromSetting(config.Environment.Enabled);
 			_regionRenderer = new OBBRenderer(config, textures, _environment);
 
@@ -97,6 +99,9 @@ namespace Anaximander {
 		/// The ocean ring tile at grid <paramref name="tile"/> next to <paramref name="regions"/> (its neighbouring region positions; ADR 0051): bottomless
 		/// default water at its global grid coordinates crossfaded into the far ocean tile by distance from the nearest region. Environments enabled only.
 		/// </summary>
+		internal Task<string> RingKeyAsync(CancellationToken cancellationToken = default) =>
+			_regionRenderer.RingKeyAsync(Eep.EnvironmentFrame.Default, _pixelSize, _imageFormat, cancellationToken);
+
 		internal async Task<DirectBitmap> RenderRingTileAsync((int X, int Y) tile, IReadOnlyCollection<(int X, int Y)> regions, CancellationToken cancellationToken = default) {
 			var pixels = await _regionRenderer.RingOceanAsync(Eep.EnvironmentFrame.Default, _pixelSize, tile, regions, cancellationToken).ConfigureAwait(false);
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);

@@ -266,11 +266,18 @@ with its wavelets on a periodic lattice (every wave layer stretched to a whole n
 (tested). Every empty position next to a region, diagonals included (one tile, a fixed constant, not a key), holds a real **ring tile** in the
 tile naming scheme: that water at the tile's global grid coordinates, so the waves carry on out of a neighbouring region's water, crossfaded
 into the far tile by `smoothstep(0, 256 m, d)` of each pixel's distance `d` from the nearest region, so it meets the far tile beyond it without
-a seam. Ring tiles are zoom leaves; zoom tiles fill other empty space with the far tile, reduced as a tree of far tiles would be. Which ring
-tiles are this application's is recorded in `.anaximander.ocean-ring` in the tile folder; a file at a ring position that is not listed there
-(and was not a region's tile of ours) is left alone with a warning. A grid of `N` ring positions costs `N` tile renders (about 0.35 s each at
-512 px and 0.7 s at 1024 px, Release, on the development machine) and `N` more public files of textured water (the development grid: 64 ring
-tiles, 150 files instead of 45, 56 MB at 512 px and 204 MB at 1024 px instead of a few MB of flat ocean).
+a seam. Ring tiles are zoom leaves; zoom tiles fill other empty space with the far tile, reduced as a tree of far tiles would be. As tile names everywhere
+(ADR 0011), a regular file with the current scheme's tile name at a ring position is this application's and is redrawn; links, directories,
+FIFOs, empty files and names that are not tile names are left alone with a warning. `.anaximander.ocean-ring` in the tile folder records each
+ring tile's naming scheme, neighbour mask and content key (default frame, normal map, scale, format), so a restart or an update redraws only the
+tiles whose neighbours, key or file changed, and removes stale ring tiles of earlier schemes; its lines carry no file names (ADR 0051 amendment).
+A grid of `N` ring positions costs `N` tile renders once (about 0.35 s each at 512 px and 0.7 s at 1024 px, Release, on the development machine)
+and `N` more public files of textured water (the development grid: 64 ring tiles, 150 files instead of 45, 59 MB at 512 px and about 204 MB at
+1024 px instead of a few MB of flat ocean); each update that draws logs the ring's size and an estimate of its bytes. Above 2048 ring positions
+(`OceanRingOutput.MaxRingTiles`, a constant: about 4.4 GB of PNG at 1024 px) the ring is not drawn and the far tile serves all ocean, with one
+warning. While environments are enabled the ring tiles, the far ocean tile and zoom tiles holding the far fill are written as PNG at zlib level 1
+with the Sub filter (about 4.5 times faster to encode than Skia's default for 3 to 6 % more bytes; classic output keeps the default encoder).
+`ImageFormat = "JPEG"` makes this water about eight times smaller.
 That match holds only where nothing shows beneath the water: a sea bed still visible through the default water (its fog density 2 lets 45 %
 of the bed through at 20 m) meets the void ocean at a visible step, which the viewer shows too, since its void water has nothing beneath it. A
 region with custom water meets it at a hard seam, as in-world. Zoomed-out

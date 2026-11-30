@@ -70,35 +70,42 @@ namespace Anaximander {
 		/// <summary>The public file name of the ocean tile.</summary>
 		internal string OceanTileFileName => PrepareTileFilename(_oceanTileName);
 
-		/// <summary>
-		/// The coordinates the reverse lookups (<c>by_uuid</c>) name: where this application last wrote each region's base tile. Read before a
-		/// startup renders, they tell which base tiles at positions no region holds any more were region tiles of ours (ADR 0051). Files that are
-		/// not a GUID name holding exactly <c>X,Y</c> within the grid are ignored.
-		/// </summary>
-		internal HashSet<(int X, int Y)> RegionLookupPositions() {
-			var positions = new HashSet<(int X, int Y)>();
-			foreach (string path in Directory.EnumerateFiles(_reverseLookupFolder.FullName)) {
-				if (!Guid.TryParseExact(Path.GetFileName(path), "D", out _)) continue;
-				string text;
-				try { text = File.ReadAllText(path, Encoding.UTF8); }
-				catch (IOException) { continue; }
-				catch (UnauthorizedAccessException) { continue; }
-				var parts = text.Trim().Split(',');
-				if (parts.Length == 2 && int.TryParse(parts[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int x)
-					&& int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int y)
-					&& x <= Eep.OceanRing.MaxCoordinate && y <= Eep.OceanRing.MaxCoordinate) positions.Add((x, y));
+		/// <summary>The configured naming scheme and image format ("PNG" or "JPEG"), as the ocean ring's manifest records them (ADR 0051).</summary>
+		internal string TileNameFormat => _tileNameFormat;
+		internal string ImageFormatName => _imageFormat == ImageFormats.PNG ? "PNG" : "JPEG";
+
+		/// <summary>The file name a naming scheme and format give a tile, or null when the scheme is not a valid one (exactly one each of
+		/// <c>{X}</c>, <c>{Y}</c>, <c>{Z}</c>, no other braces, no directory separators or NUL, as configuration validation requires) or the
+		/// format is neither PNG nor JPEG.</summary>
+		internal static string SchemeFileName(string tileNameFormat, string imageFormat, int x, int y, int zoom) {
+			if (string.IsNullOrWhiteSpace(tileNameFormat) || tileNameFormat.IndexOfAny(new[] { '/', '\\', '\0', '\n', '\r' }) >= 0) return null;
+			string rest = tileNameFormat;
+			foreach (string token in new[] { "{X}", "{Y}", "{Z}" }) {
+				int first = rest.IndexOf(token, StringComparison.Ordinal);
+				if (first < 0 || rest.IndexOf(token, first + 1, StringComparison.Ordinal) >= 0) return null;
+				rest = rest.Replace(token, "");
 			}
-			return positions;
+			if (rest.Contains('{') || rest.Contains('}')) return null;
+			string extension = imageFormat == "PNG" ? ".png" : imageFormat == "JPEG" ? ".jpg" : null;
+			if (extension == null) return null;
+			return tileNameFormat.Replace("{X}", x.ToString(System.Globalization.CultureInfo.InvariantCulture))
+				.Replace("{Y}", y.ToString(System.Globalization.CultureInfo.InvariantCulture))
+				.Replace("{Z}", zoom.ToString(System.Globalization.CultureInfo.InvariantCulture)) + extension;
 		}
+
+		/// <summary>The zlib level of PNG files drawn by the ocean features while environments are enabled (ring tiles, the far ocean tile, zoom
+		/// tiles and their caches; ADR 0051 amendment): textured water barely compresses, and level 1 with the Sub filter encodes about 4.5 times faster
+		/// than Skia's default for 3 to 6 % more bytes. Classic output keeps Skia's default encoder byte for byte.</summary>
+		internal const int FastPngLevel = 1;
 
 		public DateTimeOffset? GetTileModDate(int x, int y, int zoom) {
 			var path = TilePath(x, y, zoom);
 			return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
 		}
 
-		public void WriteTile(int x, int y, int zoom, Guid regionId, SKBitmap bitmap, CancellationToken cancellationToken = default) {
+		public void WriteTile(int x, int y, int zoom, Guid regionId, SKBitmap bitmap, CancellationToken cancellationToken = default, bool fastPng = false) {
 			WriteImage(TilePath(x, y, zoom), bitmap,
-				_imageFormat == ImageFormats.PNG ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg, cancellationToken);
+				_imageFormat == ImageFormats.PNG ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg, cancellationToken, fastPng);
 			WriteLookup(x, y, zoom, regionId, cancellationToken);
 		}
 
@@ -118,19 +125,26 @@ namespace Anaximander {
 				stream => stream.Write(bytes), cancellationToken);
 		}
 
-		public void WriteRawTile(int x, int y, int zoom, SKBitmap bitmap, CancellationToken cancellationToken = default) {
+		public void WriteRawTile(int x, int y, int zoom, SKBitmap bitmap, CancellationToken cancellationToken = default, bool fastPng = false) {
 			if (_rawImageFolder == null) throw new InvalidOperationException("Raw caches require server mode.");
 			if (bitmap.Width != _pixelSize * 2 || bitmap.Height != _pixelSize * 2)
 				throw new InvalidDataException("Raw zoom cache dimensions differ from twice PixelScale.");
-			WriteImage(RawPath(x, y, zoom), bitmap, SKEncodedImageFormat.Png, cancellationToken);
+			WriteImage(RawPath(x, y, zoom), bitmap, SKEncodedImageFormat.Png, cancellationToken, fastPng);
 		}
 
-		public void WriteOceanTile(SKBitmap bitmap, CancellationToken cancellationToken = default) =>
+		public void WriteOceanTile(SKBitmap bitmap, CancellationToken cancellationToken = default, bool fastPng = false) =>
 			WriteImage(Path.Combine(_tileFolder.FullName, PrepareTileFilename(_oceanTileName)), bitmap,
-				_imageFormat == ImageFormats.PNG ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg, cancellationToken);
+				_imageFormat == ImageFormats.PNG ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg, cancellationToken, fastPng);
 
-		private static void WriteImage(string path, SKBitmap bitmap, SKEncodedImageFormat format, CancellationToken cancellationToken) {
+		private static void WriteImage(string path, SKBitmap bitmap, SKEncodedImageFormat format, CancellationToken cancellationToken, bool fastPng = false) {
 			AtomicFile.Write(path, output => {
+				if (fastPng && format == SKEncodedImageFormat.Png) {
+					using var pixmap = bitmap.PeekPixels() ?? throw new InvalidDataException("Cannot read the tile's pixels.");
+					using var fast = pixmap.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.Sub, FastPngLevel))
+						?? throw new InvalidDataException("Skia cannot encode PNG.");
+					fast.SaveTo(output);
+					return;
+				}
 				using var image = SKImage.FromBitmap(bitmap);
 				using var encoded = image.Encode(format, format == SKEncodedImageFormat.Jpeg ? 75 : 100)
 					?? throw new InvalidDataException($"Skia cannot encode {format}.");

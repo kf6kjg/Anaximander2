@@ -5,9 +5,9 @@
 - Recorded: 2026-11-30
 - Kind: Change
 - Historical evidence: Not applicable
-- Implementation: Brief 04 (owner direction 2026-11-30): `WaveLattice`, `OceanRing` and `OceanTiles` (`Environment/OceanRing.cs`), the lattice parameter of `WaterSurface`, `OceanRingOutput` (`FileIO/OceanRingOutput.cs`), `TileImageWriter` (`RegionLookupPositions`, the kept base positions of `RemoveDeadTiles`), `TileGenerator` (`GenerateOceanTileAsync`, `RenderRingTileAsync`), `OBBRenderer` (`FarOceanAsync`, `RingOceanAsync`), `SuperTileGenerator` (ring leaves, far-tile fill), `MapUpdateCoordinator` (`RingPlan`, the ring step) and `Program` (startup ring, offline placeholder); container-free unit and render tests; one batch run of the development grid at 512 and 1024 px (Evidence); not compared with a running viewer, the coordinator's ring step not run against a database or in a live server, the map demo and websites not exercised with ring tiles
+- Implementation: Brief 04 (owner direction 2026-11-30): `WaveLattice`, `OceanRing` and `OceanTiles` (`Environment/OceanRing.cs`), the lattice parameter of `WaterSurface`, `OceanRingOutput` (`FileIO/OceanRingOutput.cs`), `TileImageWriter` (the kept base positions of `RemoveDeadTiles`, the fast PNG level), `TileGenerator` (`GenerateOceanTileAsync`, `RenderRingTileAsync`), `OBBRenderer` (`FarOceanAsync`, `RingOceanAsync`), `SuperTileGenerator` (ring leaves, far-tile fill), `MapUpdateCoordinator` (the ring step, `Commit`) and `Program` (startup ring, offline placeholder); container-free unit and render tests; one batch run of the development grid at 512 and 1024 px (Evidence); not compared with a running viewer, the coordinator's ring step not run against a database or in a live server, the map demo and websites not exercised with ring tiles
 - Supersedes: [0050](0050-water-surface-wavelets.md), only its amendment's "the ocean tile, the placeholder of an offline region with no earlier tile ... and the zoom fill use it alike" (they used one colour): that colour stays the void ocean's reference mean, but the ocean tile, that placeholder and the zoom fill are now the repeating far tile below. [0049](0049-the-default-environment-follows-eep.md), only that zoom tiles fill empty grid space with the void ocean colour, and its flip redraw, extended: a flip also adds or removes the ocean ring. Extends [0050](0050-water-surface-wavelets.md) (the same surface arithmetic outside regions). Everything else in both records stands
-- Superseded by: None
+- Superseded by: None; amended 2026-11-30 after review 05 ([below](#amendment-2026-11-30-review-05-ownership-by-tile-name-a-recorded-manifest-a-ceiling-and-faster-png)): ownership by the current scheme's tile names, a manifest of recorded schemes, neighbour masks and content keys, redraws only of changed tiles, a ceiling of 2048 ring tiles, fast PNG for the feature's tiles
 
 ## Context
 
@@ -145,3 +145,70 @@ transaction across files.
   with land at their edges, so no water-to-water coast was available there; the coast continuity rests on the render test above.
 - Not verified: no viewer comparison; the coordinator's ring step against a database and in a live server (its plan is unit-tested, the update
   sequence is exercised only through its parts); the map demo's catalog and overview framing and other websites with ring tiles present.
+
+## Amendment 2026-11-30 (review 05): ownership by tile name, a recorded manifest, a ceiling and faster PNG
+
+A fresh adversarial review ([findings](../execution/brief-04-review-05-findings.md)) found no blocker or high issue, three medium, five low and
+six nits. The decision above stands except where this section replaces it; "Ownership and cleanup" and "Incremental updates" are replaced as
+follows.
+
+**Ownership (M2, L3).** As [0011](0011-database-compatibility-and-authoritative-snapshots.md) treats tile names everywhere, a regular file at a ring
+position whose name is the current scheme's tile name there is ours: the ring redraws it whether or not the manifest lists it. A moved region's old
+image left at what is now a ring position (an interrupted update), and a lost or unreadable manifest, therefore converge instead of pinning tiles;
+the former-region rule (committed positions, `by_uuid` read at startup) is gone, and a disabled run no longer reads the lookups (N6). Never touched,
+reported once per position and process: symbolic links, directories and anything that is not a non-empty regular file (FIFOs, sockets and devices,
+which .NET shows as files of length 0, N3; and empty files, which this application never writes), and every name that is not a tile name. An offline
+region that keeps an operator's link or directory as its earlier image and then leaves cannot have it overwritten, because only non-regular entries
+are the operator's (L3).
+
+**The manifest (M1, M3, N1, N4, N5).** `.anaximander.ocean-ring` version 2 records naming schemes (`scheme ID FORMAT TileNameFormat`), content keys
+(`key ID HEX`) and one line per ring tile, `X,Y MASK SCHEME KEY`: the 8-bit mask of its neighbouring regions and what it was drawn with. No line
+carries a file name: an entry's name is computed from its recorded scheme and position, so a manifest line can name only a tile name of a valid
+scheme (exactly one each of `{X}`, `{Y}`, `{Z}`, PNG or JPEG) at its own position, never the manifest, the lock or the ocean tile; anything else is
+ignored with one warning and its file is never deleted (M1, both modes). Schemes starting with `.` are accepted consistently (N1). The first
+version's free names are not read. A manifest over 64 MB is ignored (N4). A directory at the manifest path fails an update that must record the
+ring with an error naming it, and is ignored otherwise (N5).
+
+**Redrawing (M3).** The content key is a digest of the default frame's values, its normal maps' texels, the pixel scale, the image format and the
+ring arithmetic's version (`OceanTiles.RingKey`). Every update computes the whole ring's masks in memory and inspects each ring position once; it
+draws only tiles whose mask or key changed or whose file is missing or replaced, so a restart with the same inputs draws nothing, a changed map
+redraws all and a region appearing redraws only its neighbours (the incremental scope of the decision above, now derived rather than planned; the
+coordinator no longer passes a plan). The manifest is read once per update. Each update logs the ring's size and an estimate of its bytes (2.2 bytes
+per pixel as PNG, 0.28 as JPEG, measured) before drawing.
+
+**Ceiling (M3).** `OceanRingOutput.MaxRingTiles` = 2048, a constant like the radius. Above it the ring is not drawn (any ring tiles of ours are
+removed and the far tile serves all ocean) and one warning gives the count. 2048 tiles are about 4.4 GB of PNG at 1024 px per region, 1.1 GB at
+512 px, 0.6 GB as JPEG at 1024 px, and about 24 minutes of drawing on one core at 1024 px, once: a grid of about 250 islands, or a contiguous grid
+of hundreds of thousands of regions (its ring is its perimeter). Without it 2,000 scattered single regions would add 16,000 tiles, about 32 GB.
+
+**Retries (L1, L4).** The positions an update wrote or removed are reported to the coordinator until it commits (`OceanRingOutput.Commit`), so a
+retried update regenerates the zoom ancestors of a failed attempt's removals. The in-memory ownership follows the manifest as soon as it grows.
+
+**Case (N2).** A stale entry whose name equals a current ring or region tile name ignoring case is not deleted (on a case-insensitive file system
+it is the same file); on a case-sensitive one, the old file of a case-only scheme change is left behind.
+
+**PNG level (L5).** Measured (Release, one run, the tests' ripple map, load average about 2.5 on a shared machine): Skia's default PNG encoder takes
+260 ms for a 1024 px ring tile (2049 KiB) and 64 ms at 512 px (540 KiB); zlib level 1 with the Sub filter takes 56 ms (2121 KiB, +3.5 %) and 15 ms
+(570 KiB, +5.6 %); levels 2, 3 and 6 lie between; the far tile behaves alike. Ring tiles, the far ocean tile, an offline ocean placeholder and zoom
+tiles holding the far fill (and their raw caches) are therefore written at level 1 with the Sub filter while environments are enabled; the pixels are
+identical, the format stays PNG, nothing is quantised, and classic output keeps Skia's default encoder byte for byte. JPEG (`ImageFormat`), already
+the operator's choice, is about eight times smaller for textured water (247 KiB against 2049 KiB per 1024 px ring tile at the writer's quality 75).
+
+**Accepted limits, added.** The offline placeholder of a member with no earlier tile is the far tile, while the ring next to it starts with real
+global-coordinate waves at its edge, so the two meet at a seam (L2; the render test measures that pairing at a correlation of -0.03); the
+operator-defined placeholder is kept. An empty file at a ring position stays (it is not treated as ours).
+
+Evidence: [OceanRingOutputTests](../../Source/UnitTests/Rendering/OceanRingOutputTests.cs), with review 05's probes as regression tests: a manifest line
+never deletes a non-tile file in either mode, the first version's names and invalid schemes, formats, paths and ids refused, and a tile of an earlier
+recorded scheme still removed (P1, M1); a moved region's orphaned image at a ring position replaced and cleaned as before 0051 (P2); a lost manifest
+redraws the ring and its stale tiles are cleaned (P3); a retry still reports the failed attempt's removal (3, 3) until commit (P4); a hidden scheme
+owns its tiles after a restart (P5); a restart draws nothing, a changed key redraws all, a new region only the tiles whose mask changed; links,
+directories, a FIFO, an empty file and a non-tile name never touched while a regular tile-named file is redrawn; an operator link adopted by an
+offline region and left untouched (L3); 257 scattered regions (2056 ring tiles) draw nothing and remove an earlier ring; the ownership after a
+cancelled update (L4); an oversize manifest, a directory at the manifest path, a case-only scheme change; the fast PNG keeps the pixels while the
+default path is Skia's default encoder byte for byte. Development grid at 512 px (Release, MaxParallelism 2, one run each on a shared machine, load
+average about 2.5, the 477e73c code exported with `git archive` against this change, copies of the private configuration deleted afterwards): 64
+ring tiles both; ring 10.8 s before, 9.2 s after; zoom 8.4 s before, 6.1 s after; total wall time 34.3 s and 30.6 s; output 56 MB and 59 MB (ring
+tiles 33.0 and 34.9 MB, zoom tiles 21.3 and 23.0 MB; the estimate logged was 37 MB); a second run of this change drew no ring tile (19 ms for the
+ring step) and took 19.4 s.
+

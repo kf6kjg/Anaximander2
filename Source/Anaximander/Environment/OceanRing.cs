@@ -211,6 +211,12 @@ internal static class OceanTiles {
         return pixels;
     }
 
+    /// <summary>The content key of ring tiles (ADR 0051 amendment): what a ring tile depends on besides its position and neighbours, the frame's
+    /// values, its normal maps' texels, the pixel scale and the image format, and this arithmetic's version.</summary>
+    internal static string RingKey(EnvironmentFrame frame, WaterNormalMap map, WaterNormalMap next, int pixelScale, string imageFormat) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            $"ocean-ring-1/{VoidOcean.Key(frame, map, next ?? map)}/{pixelScale}/{imageFormat}")));
+
     /// <summary>The crossfade of two displayed colours, per channel, <c>a + (b - a) w</c> rounded away from zero: 0 is <paramref name="near"/>, 1 is
     /// exactly <paramref name="far"/>. A plain mix of two unrelated wave pictures lowers the glints' contrast where the weight is near one half (a
     /// fainter band mid-ring, ADR 0051); a variance-preserving mix was tried and darkens the band instead (the glints are sparse and bright, so most
