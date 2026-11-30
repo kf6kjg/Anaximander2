@@ -79,19 +79,20 @@ namespace UnitTests.Rendering {
 
 		[Test]
 		public async Task TheWestHalfCanBeNightAndTheEastHalfNoonWithNothingBetweenThem() {
-			// The region is on the default; its western parcels show a moonlit night: the west is the night render, the east exactly today's picture.
+			// The region is on the default; its western parcels show a moonlit night: the west is the night render, the east the default's own lit picture.
 			var field = EnvironmentField.Build(Default, new[] { Claim(1, West, Moonlit) }, null);
 			using var split = await RenderAsync(field);
 			var uniforms = await UniformsOf(field);
 			try {
 				AssertPerPixel(split, field, uniforms, "split");
 				using var plain = await EnvironmentScene.RenderPlainAsync(EnvironmentScene.Config());
-				Assert.That(EnvironmentScene.Hash(uniforms[0]), Is.EqualTo(EnvironmentScene.Hash(plain)), "the default half is the starting commit's picture");
+				// ADR 0043: the default half is lit and shadowed, so it is no longer the flat old picture; it is the default frame's own render.
+				Assert.That(EnvironmentScene.Hash(uniforms[0]), Is.Not.EqualTo(EnvironmentScene.Hash(plain)));
 				Assert.That(EnvironmentScene.Hash(split), Is.Not.EqualTo(EnvironmentScene.Hash(plain)));
 				Assert.That(EnvironmentScene.Hash(split), Is.Not.EqualTo(EnvironmentScene.Hash(uniforms[1])));
 				// The seam is a step: the column just west of x = 128 is night, the one just east is day.
 				Assert.That(split.Bitmap.GetPixel(127, 40), Is.EqualTo(uniforms[1].Bitmap.GetPixel(127, 40)));
-				Assert.That(split.Bitmap.GetPixel(128, 40), Is.EqualTo(plain.Bitmap.GetPixel(128, 40)));
+				Assert.That(split.Bitmap.GetPixel(128, 40), Is.EqualTo(uniforms[0].Bitmap.GetPixel(128, 40)));
 				Fixtures.Review("environment-parcel-split.png", split.Bitmap);
 			} finally { Dispose(uniforms); }
 		}
@@ -115,9 +116,10 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task ADefaultParcelInsideACustomRegionKeepsTheUntouchedPipeline() {
+		public async Task ADefaultParcelInsideACustomRegionKeepsThePalettePipelineAndIsLit() {
 			// The region is murky; a parcel in the middle shows the default (a day cycle that stores the default's own values): its pixels are the
-			// starting commit's picture, palette water and all, even though everything around them is fogged by the region's water.
+			// default frame's own render, palette water and all (ADR 0043: lit and shadowed, but not fogged by the region's water), even though
+			// everything around them is fogged by the region's water.
 			var explicitDefault = EnvironmentResolver.Resolve(new EnvironmentInputs(
 				TestNotation.Write(TestNotation.Cycle(HalcyonDefaultEnvironment.DayCycle)), null), message => Assert.Fail(message));
 			Assert.That(explicitDefault.IsDefault);
@@ -130,7 +132,7 @@ namespace UnitTests.Rendering {
 				var uniforms = await UniformsOf(field, path);
 				try {
 					AssertPerPixel(mixed, field, uniforms, "default parcel " + (path == null ? "plain" : "overlay"));
-					using var plain = await EnvironmentScene.RenderPlainAsync(EnvironmentScene.Config(path));
+					using var plain = await RenderAsync(EnvironmentField.Uniform(Default), path);
 					Assert.That(EnvironmentScene.Hash(uniforms[1]), Is.EqualTo(EnvironmentScene.Hash(plain)));
 					Assert.That(mixed.Bitmap.GetPixel(128, 128), Is.EqualTo(plain.Bitmap.GetPixel(128, 128)));
 					Assert.That(mixed.Bitmap.GetPixel(10, 10), Is.Not.EqualTo(plain.Bitmap.GetPixel(10, 10)));
@@ -181,10 +183,11 @@ namespace UnitTests.Rendering {
 		// ---- neutrality
 
 		[Test]
-		public async Task DefaultParcelsInADefaultRegionAreByteIdenticalToTheStartingCommit() {
-			using var plain = await EnvironmentScene.RenderPlainAsync(EnvironmentScene.Config());
+		public async Task DefaultParcelsInADefaultRegionAreByteIdenticalToTheUniformDefaultRender() {
+			// ADR 0043: the reference is the default frame's own (lit) uniform render, no longer the flat starting-commit picture.
 			string overlay = EnvironmentScene.WriteOverlay(_folder.FullName);
-			using var plainOverlay = await EnvironmentScene.RenderPlainAsync(EnvironmentScene.Config(overlay));
+			using var plain = await RenderAsync(EnvironmentField.Uniform(Default));
+			using var plainOverlay = await RenderAsync(EnvironmentField.Uniform(Default), overlay);
 			var wholly = EnvironmentField.Build(Default, new[] { Claim(1, West, Default), Claim(2, East, EnvironmentFrame.Default) }, null);
 			Assert.That(wholly.IsUniform);
 			foreach (var (field, reference, path) in new[] { (wholly, plain, (string)null), (wholly, plainOverlay, overlay), (EnvironmentField.Uniform(Default), plain, null) }) {
@@ -237,7 +240,7 @@ namespace UnitTests.Rendering {
 			var warnings = new List<string>();
 			var field = EnvironmentField.Build(Default, claims, warnings.Add);
 			Assert.That(field.ShadowDirections, Has.Count.EqualTo(EnvironmentField.MaxShadowDirections));
-			Assert.That(warnings.Single(), Does.Contain("1 environment(s)"));
+			Assert.That(warnings.Single(), Does.Contain("2 environment(s)")); // The region's own default frame takes the first sweep.
 			using var mixed = await RenderAsync(field, terrain: FlatTerrain(), prims: prims);
 			// The fifth frame has no sweep: its pixels are exactly its own render with shadows switched off; the first four are exactly their shadowed renders.
 			var shadowed = new List<DirectBitmap>(); var lit = new List<DirectBitmap>();
@@ -410,23 +413,24 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task TheLightQueryRunsOnlyWhenSomeFramesLightingIsNotTheDefaults() {
+		public async Task TheLightQueryRunsForEveryEnabledFieldIncludingTheDefaultsAndNeverForADisabledOne() {
 			int reads = 0;
 			var region = new Region(null) { Id = Guid.NewGuid() };
 			await using var cache = EmptyCache();
 			var config = Fixtures.Config("."); config.Environment.Enabled = true;
 			var renderer = new OBBRenderer(config, cache) { LightSource = (_, _) => { ++reads; return Task.FromResult(PrimLightSet.Empty); } };
-			// Water only is neutral lighting; haze only likewise; a night changes it.
+			// Disabled: no field, no read.
+			Assert.That(await renderer.ResolveFieldLightsAsync(region, null, CancellationToken.None), Is.Null);
+			Assert.That(reads, Is.Zero);
+			// ADR 0043: water only, the default, and a night are all lit, so each reads the lamps once.
 			var waterOnlyFrame = EnvironmentResolver.Resolve(new EnvironmentInputs(null, Text("overrides-murky-water.llsd")), message => Assert.Fail(message));
 			Assert.That(waterOnlyFrame.IsDefault, Is.False);
 			var waterOnly = EnvironmentField.Build(Default, new[] { Claim(1, West, waterOnlyFrame) }, null);
-			Assert.That(await renderer.ResolveFieldLightsAsync(region, waterOnly, CancellationToken.None), Is.Null);
-			Assert.That(await renderer.ResolveFieldLightsAsync(region, EnvironmentField.Uniform(Default), CancellationToken.None), Is.Null);
-			Assert.That(await renderer.ResolveFieldLightsAsync(region, null, CancellationToken.None), Is.Null);
-			Assert.That(reads, Is.Zero);
+			Assert.That(await renderer.ResolveFieldLightsAsync(region, waterOnly, CancellationToken.None), Is.Empty);
+			Assert.That(await renderer.ResolveFieldLightsAsync(region, EnvironmentField.Uniform(Default), CancellationToken.None), Is.Empty);
 			var withNight = EnvironmentField.Build(Default, new[] { Claim(1, West, Moonlit) }, null);
 			Assert.That(await renderer.ResolveFieldLightsAsync(region, withNight, CancellationToken.None), Is.Empty);
-			Assert.That(reads, Is.EqualTo(1));
+			Assert.That(reads, Is.EqualTo(3));
 		}
 
 		[Test]

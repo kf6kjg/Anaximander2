@@ -61,9 +61,10 @@ namespace Anaximander {
 		/// Production reads them from the region database on every render, and only when environments are enabled and the region allows
 		/// parcel overrides; a disabled or disallowing region never calls it (ADR 0036).</summary>
 		internal Func<Region, CancellationToken, Task<ParcelEnvironmentSet>> ParcelSource { get; set; } = (region, ct) => region.GetParcelEnvironmentsAsync(ct);
-		/// <summary>Test seam: where a non-default environment's prim lights come from. Production reads the light-only query
-		/// (<see cref="Region.GetLightPrimsAsync"/>), which is independent of the geometry filters; it is never called for a disabled or
-		/// default environment, nor for a frame whose lighting equals the default's (ADR 0034, amendment 2026-11-28).</summary>
+		/// <summary>Test seam: where an environment's prim lights come from. Production reads the light-only query
+		/// (<see cref="Region.GetLightPrimsAsync"/>), which is independent of the geometry filters. It is never called when environments are
+		/// disabled; with `[Environment] Enabled` every region is lit, the default frame included, so it runs for every render (ADR 0043,
+		/// which replaces ADR 0034's skip for a default or default-lighting frame).</summary>
 		internal Func<Region, CancellationToken, Task<PrimLightSet>> LightSource { get; set; } = (region, ct) => region.GetLightPrimsAsync(ct);
 		/// <summary>Test seam: false renders a non-default environment's light without E4's cast shadows (the E2 picture). Production always casts.</summary>
 		internal bool CastShadows { get; set; } = true;
@@ -156,16 +157,15 @@ namespace Anaximander {
 		}
 
 		/// <summary>
-		/// The region's prim lights, or null when none are wanted. Lights come from their own query and only when they can matter: a disabled
-		/// environment resolves to no frame, and a default frame, or one whose lighting equals the default's, ignores lights, so in those cases
-		/// the query is not even run and nothing extra is read.
+		/// The region's prim lights, or null when none are wanted. Lights come from their own query; a disabled environment resolves to no
+		/// frame, so then the query is not even run and nothing extra is read. Every enabled frame is lit, the default's included (ADR 0043).
 		/// </summary>
 		internal Task<IReadOnlyList<PrimLight>> ResolveLightsAsync(Region region, EnvironmentFrame environment, CancellationToken cancellationToken) =>
 			ResolveFieldLightsAsync(region, EnvironmentField.Uniform(environment), cancellationToken);
 
-		/// <summary>As for a frame, for a region whose parcels may show other frames: the query runs only if some frame has lighting of its own.</summary>
+		/// <summary>As for a frame, for a region whose parcels may show other frames: the query runs whenever environments are enabled.</summary>
 		internal async Task<IReadOnlyList<PrimLight>> ResolveFieldLightsAsync(Region region, EnvironmentField environment, CancellationToken cancellationToken) {
-			if (environment == null || !environment.Frames.Any(frame => !frame.IsDefault && !new LightGrade(frame, null).IsNeutral)) return null;
+			if (environment == null) return null;
 			var read = await LightSource(region, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Light read failed for {region.Id}.");
 			cancellationToken.ThrowIfCancellationRequested();
 			if (read.Truncated > 0) {
@@ -269,22 +269,22 @@ namespace Anaximander {
 			foreach (string message in warnings) WarnEnvironment($"Region {region.Id}: {message}");
 		}
 
-		// The same production render path is used by synthetic pixel/geometry fixtures without DB I/O. A null or default
-		// environment frame takes exactly the configured MapTileInfo path; a non-default frame replaces the water colors.
+		// The same production render path is used by synthetic pixel/geometry fixtures without DB I/O. A null environment frame takes
+		// exactly the configured MapTileInfo path; a non-default frame also replaces the water colors, and every frame, the default's
+		// included, lights and shadows the land and the prims (ADR 0043).
 		// Prim lights are taken only from `lights` (the light query), never from `prims`: a lamp that draws nothing still lights the map, and
-		// a lamp that draws is not counted twice. They are used only for a non-default environment.
+		// a lamp that draws is not counted twice.
 		internal Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
 				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null, IEnumerable<PrimLight> lights = null) =>
 			RenderAsync(terrain, location, prims, bitmap, cancellationToken, EnvironmentField.Uniform(environment), lights);
 
-		// The same, for a field of frames (ADR 0036): each pixel takes the frame of its 4 m cell. A field whose every frame is the default's, like a
-		// null one, takes exactly the configured MapTileInfo path.
+		// The same, for a field of frames (ADR 0036): each pixel takes the frame of its 4 m cell. Only a null field takes exactly the configured
+		// MapTileInfo path; a field of default frames keeps its palette water but is lit and shadowed (ADR 0043).
 		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
 				DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentField environment, IEnumerable<PrimLight> lights = null) {
 			var pixels = environment == null ? null : new PixelEnvironment(environment, bitmap.Width, bitmap.Height);
-			if (pixels is { AnyCustom: false }) pixels = null;
-			// E2 grades the terrain's own colour before the water fog, so a non-default frame keeps each pixel's unfogged colour until
-			// the prims (and so the lights) are known. The default path allocates nothing.
+			// E2 grades the terrain's own colour before the water fog, so an environment keeps each pixel's unfogged colour until
+			// the prims (and so the lights) are known. Only a render without environments allocates nothing.
 			var terrainColors = pixels == null ? null : new SKColor[checked(bitmap.Width * bitmap.Height)];
 			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, pixels, terrainColors).ConfigureAwait(false);
 			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, pixels, terrainColors, lights).ConfigureAwait(false);
@@ -580,10 +580,10 @@ namespace Anaximander {
 			plants.Finish();
 			if (shareOmitted > 0)
 				LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) were omitted because the asset-derived triangles of this render reached their share of {AssetTriangleShare} triangles.");
-			// E2 then E3 for every pixel whose frame is not the default's. A frame whose lighting or haze equals the default's skips that stage
-			// entirely, so a frame that differs only in water is exactly the E1 picture.
+			// E2 then E3 for every pixel, whatever its frame: the default's frame is lit and shadowed too (ADR 0043). Only a haze map that is the
+			// identity (the default's, by construction) is skipped.
 			environment?.BuildLooks(SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken)));
-			// E4: only a frame whose lighting is not the default's and whose sun (or moon) is up and bright casts shadows. The caster field
+			// E4: a frame whose sun (or moon) is up and bright casts shadows, the default's included. The caster field
 			// is the picture's own top surface, so it is captured from the rasterizer after every prim has been submitted. Frames sharing a
 			// light direction share one sweep; each distinct direction (at most EnvironmentField.MaxShadowDirections) costs one pass over the
 			// tile. Directions are swept one at a time, so the memory is the field plus one plane, however many; a single direction sweeps in
@@ -619,7 +619,7 @@ namespace Anaximander {
 				}
 			}
 			Volatile.Write(ref _lastShadowMilliseconds, shadowMilliseconds);
-			if (environment is { AnyLight: true }) GradeTerrain(terrain, mapbmp, environment, terrainColors, cancellationToken);
+			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, cancellationToken);
 			// The overlay is indexed as the terrain pass has always indexed it (and so as the default path paints it): by the south-up row, the
 			// loop's `y`, while the rasterizer speaks image rows (row 0 north). Both must read the same overlay texel at the same image pixel.
 			int lastRow = mapbmp.Height - 1;
@@ -666,9 +666,8 @@ namespace Anaximander {
 				for (int y = 0; y < height; ++y) {
 					var rowRatio = (double)y / (height - 1);
 					var yr = (height - 1) - y;
-					// A pixel whose frame is the default's, or whose light is neutral, keeps what the terrain pass painted.
 					var look = environment.LookAt(x, yr);
-					if (look == null || look.Light.IsNeutral) continue;
+					if (look == null) continue;
 					var shadow = environment.ShadowAt(x, yr);
 					// The same terrain coordinates the terrain pass sampled for this pixel.
 					double sampleX = width == 256 ? x : 255 * columnRatio, sampleY = width == 256 ? y : 255 * rowRatio;
@@ -676,6 +675,14 @@ namespace Anaximander {
 					if (!double.IsFinite(ground)) ground = 0;
 					double shaded = shadow == null ? 0 : shadow.Occlusion(x, yr, Math.Max(SurfaceRasterizer.TerrainDepthAt(terrain, x, yr, width, height), terrain.WaterHeight));
 					var point = new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
+					if (ground <= terrain.WaterHeight && environment.WaterAt(x, yr) == null) {
+						// A default frame keeps the configured water palette (ADR 0033), already painted: the water surface is lit flat and shadowed
+						// like any other, and the light reaches the colour through the water as far as the prim fog's own transmittance says.
+						var painted = mapbmp.Bitmap.GetPixel(x, yr);
+						var water = look.Light.Shade(painted, new SurfacePoint(point.X, point.Y, terrain.WaterHeight, SurfacePoint.Up, false, shaded));
+						mapbmp.Bitmap.SetPixel(x, yr, SurfaceRasterizer.Reveal(painted, water, terrain.WaterHeight - ground));
+						continue;
+					}
 					var lit = look.Light.Shade(terrainColors[yr * width + x], point);
 					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, lit); continue; }
 					var fogged = WaterFog.Shade(lit, terrain.WaterHeight - ground, look.Frame);

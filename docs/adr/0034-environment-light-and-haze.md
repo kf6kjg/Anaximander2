@@ -6,7 +6,7 @@
 - Kind: Change
 - Implementation: Brief 04 stages E2 and E3; container-free unit and render tests with reviewed synthetic scenes; not compared with a viewer, not exercised against a live Halcyon or an operator grid; calibration constants are provisional
 - Supersedes: None; extends [0033](0033-region-environment-frame-and-water.md) (the frame and the E1 water function), which stays accepted as written
-- Superseded by: None
+- Superseded by: [0043](0043-light-and-shadow-every-region.md), only its skip of neutral stages ("Neutral stages are skipped", the light grade for a frame whose lighting equals the default's, and lights ignored when the lighting is neutral) and the amendment's "Defaults are untouched" light-query gate; the haze skip, which is the identity by construction, stands; and [0044](0044-keep-prims-with-any-large-axis.md), only the statement that the geometry query excludes prims with any scale axis of 1 m or less (a prim is now kept when its largest axis exceeds 1 m)
 
 ## Context
 

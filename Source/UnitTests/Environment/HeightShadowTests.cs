@@ -511,12 +511,15 @@ public class HeightShadowTests {
         // A lamp's light is not a shadowed light: the shadowed pixel with the lamp is brighter than without it.
         var noLamp = new LightGrade(frame, null).Shade(new SkiaSharp.SKColor(120, 160, 90), flat with { Shadow = 1 });
         Assert.That(inShadow.Red + inShadow.Green + inShadow.Blue, Is.GreaterThan(noLamp.Red + noLamp.Green + noLamp.Blue));
-        // Emissive surfaces never change, shadowed or not; the neutral grade of the default does not either.
+        // Emissive surfaces never change, shadowed or not. The default frame is not exempt from shadows (ADR 0043): flat ground in its sun
+        // keeps its colour, and the same ground in shadow loses the direct term.
         var bright = new SurfacePoint(50, 50, 30, up, true, 1);
         Assert.That(grade.Shade(new SkiaSharp.SKColor(120, 160, 90), bright), Is.EqualTo(new SkiaSharp.SKColor(120, 160, 90)));
-        var neutral = new LightGrade(EnvironmentFrame.Default, null);
-        Assert.That(neutral.CastsShadows, Is.False);
-        Assert.That(neutral.Shade(new SkiaSharp.SKColor(120, 160, 90), flat with { Shadow = 1 }), Is.EqualTo(new SkiaSharp.SKColor(120, 160, 90)));
+        var standard = new LightGrade(EnvironmentFrame.Default, null);
+        Assert.That(standard.CastsShadows, Is.True);
+        Assert.That(standard.Shade(new SkiaSharp.SKColor(120, 160, 90), flat), Is.EqualTo(new SkiaSharp.SKColor(120, 160, 90)));
+        var shaded = standard.Shade(new SkiaSharp.SKColor(120, 160, 90), flat with { Shadow = 1 });
+        Assert.That(shaded.Red + shaded.Green + shaded.Blue, Is.LessThan(120 + 160 + 90));
     }
 
     [Test]

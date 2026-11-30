@@ -191,8 +191,10 @@ text containing a multi-line string is left as serialized because whitespace is 
 `[Environment] Enabled` (default `false`) opts in to environment-driven rendering
 (Brief 04). Off, no environment row is read and tiles are exactly as configured. On,
 each render reads the region's `region_environment` row from its region database and
-resolves one midday frame; a region on Halcyon's default environment, and the open
-ocean tile, still use the `MapTileInfo` colours, while a region with its own environment
+resolves one midday frame and lights and shadows the region from it: hillshade, prim faces,
+cast shadows and prim lights, on Halcyon's default environment too ([ADR 0043](adr/0043-light-and-shadow-every-region.md);
+flat ground in the default sky keeps its colour). A region on the default environment, and the open
+ocean tile, still use the `MapTileInfo` water colours, while a region with its own environment
 replaces the ocean and beach palette inside that region with its water settings. A
 region database without the table (Halcyon upgrade 2 not run) renders the default with
 one warning; unusable stored text falls back to the default with a warning and never

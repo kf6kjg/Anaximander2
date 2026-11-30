@@ -47,12 +47,12 @@ namespace UnitTests.Rendering {
 		/// <summary>Renders like production does: geometry from <paramref name="prims"/>, lights from <paramref name="lights"/> (the light query's
 		/// answer), which default to what the query would return for <paramref name="prims"/>.</summary>
 		internal static async Task<DirectBitmap> RenderAsync(EnvironmentFrame frame, Terrain terrain, IEnumerable<Prim> prims, string overlay = null,
-				IEnumerable<PrimLight> lights = null) {
+				IEnumerable<PrimLight> lights = null, bool shadows = true) {
 			await using var cache = EmptyCache();
 			var image = new DirectBitmap(256, 256);
 			try {
 				prims = prims.ToArray();
-				await new OBBRenderer(EnvironmentScene.Config(overlay), cache).RenderAsync(terrain, new Vector2(1000, 1000), prims, image, CancellationToken.None, frame,
+				await new OBBRenderer(EnvironmentScene.Config(overlay), cache) { CastShadows = shadows }.RenderAsync(terrain, new Vector2(1000, 1000), prims, image, CancellationToken.None, frame,
 					lights ?? LightsOf(prims));
 				return image;
 			} catch { image.Dispose(); throw; }
@@ -114,14 +114,31 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task DefaultAndDisabledEnvironmentsIgnoreLightsAndEmissiveFlagsExactly() {
+		public async Task TheDefaultFrameLightsLikeAnyOtherAndOnlyTheDisabledPathIsTheOldPicture() {
 			using var plain = await RenderAsync(null, Flat(), NightPrims());
-			using var asDefault = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims());
-			Assert.That(EnvironmentScene.Hash(asDefault), Is.EqualTo(EnvironmentScene.Hash(plain)));
-			// Water-only frames on the default sky also skip every E2 and E3 step.
-			var waterOnly = TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.3, 0.1, 0.1), 5));
-			using var withWater = await RenderAsync(waterOnly, Flat(), NightPrims());
-			Assert.That(EnvironmentScene.Hash(withWater), Is.EqualTo(EnvironmentScene.Hash(plain))); // No water on this terrain: nothing changes.
+			using var plainNoLights = await RenderAsync(null, Flat(), NightPrims(), lights: Array.Empty<PrimLight>());
+			// Disabled: no frame, so no grade, lamps ignored.
+			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo(EnvironmentScene.Hash(plainNoLights)));
+			// ADR 0043: a default frame with no lamps and no shadows is that same picture on a scene of flat surfaces (flat ground and box tops are
+			// the grade's fixed point; fullbright and glow are exempt) ...
+			using var flatLit = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), lights: Array.Empty<PrimLight>(), shadows: false);
+			Assert.That(EnvironmentScene.Hash(flatLit), Is.EqualTo(EnvironmentScene.Hash(plain)));
+			// ... a lamp now lights its surroundings in the default sky too (the frame's light is added to the sky's) ...
+			using var withLamp = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), shadows: false);
+			Assert.That(Luma(At(withLamp, 60, 160 - 5)), Is.GreaterThan(Luma(At(plain, 60, 160 - 5))));
+			Assert.That(At(withLamp, 230, 20), Is.EqualTo(At(plain, 230, 20)), "far from every lamp nothing changes");
+			// ... and with shadows on, a structure shades the ground beside it and nothing is ever lit above what the sun alone gives.
+			var tower = new[] { EnvironmentShadowTests.Tower(128, 128, 30, 8, 8, 60, new Color4(0.7f, 0.7f, 0.7f, 1f)) };
+			using var shadowed = await RenderAsync(EnvironmentFrame.Default, Flat(), tower, lights: Array.Empty<PrimLight>());
+			using var unshadowed = await RenderAsync(EnvironmentFrame.Default, Flat(), tower, lights: Array.Empty<PrimLight>(), shadows: false);
+			int darker = 0;
+			for (int y = 0; y < 256; ++y)
+				for (int x = 0; x < 256; ++x) {
+					var a = shadowed.Bitmap.GetPixel(x, y); var b = unshadowed.Bitmap.GetPixel(x, y);
+					Assert.That(a.Red <= b.Red && a.Green <= b.Green && a.Blue <= b.Blue, $"{x},{y}");
+					if (a != b) ++darker;
+				}
+			Assert.That(darker, Is.GreaterThan(20), "the tower's shadow falls on the ground in the default sun");
 		}
 
 		[Test]
@@ -228,23 +245,22 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task OnlyANonDefaultFrameWithOwnLightingRunsTheLightQuery() {
+		public async Task EveryEnabledFrameRunsTheLightQueryAndADisabledOneNever() {
 			await using var cache = EmptyCache();
 			var enabled = EnvironmentScene.Config(); enabled.Environment.Enabled = true;
 			int calls = 0;
 			var renderer = new OBBRenderer(enabled, cache) { LightSource = (_, _) => { ++calls; return Task.FromResult(new PrimLightSet(new[] { LightOnly(1, 2, 3, Lamp()) }, 0)); } };
 			var region = new Region(null) { Id = Guid.NewGuid(), Location = new Vector2(1000, 1000) };
-			// Disabled by the caller (no frame), the default, and frames that differ from the default in water or haze only: nothing is read.
+			// Disabled by the caller (no frame): nothing is read.
 			Assert.That(await renderer.ResolveLightsAsync(region, null, CancellationToken.None), Is.Null);
-			Assert.That(await renderer.ResolveLightsAsync(region, EnvironmentFrame.Default, CancellationToken.None), Is.Null);
-			var waterOnly = TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.3, 0.1, 0.1), 5));
-			Assert.That(waterOnly.IsDefault, Is.False);
-			Assert.That(await renderer.ResolveLightsAsync(region, waterOnly, CancellationToken.None), Is.Null);
-			var hazeOnly = TestFrames.Edited(sky => sky with { HazeHorizon = 0.5, BlueHorizon = new Vec3(0.7, 0.45, 0.4) });
-			Assert.That(hazeOnly.IsDefault, Is.False);
-			Assert.That(new LightGrade(hazeOnly, null).IsNeutral, Is.True, "a horizon-colour edit leaves the lighting inputs alone");
-			Assert.That(await renderer.ResolveLightsAsync(region, hazeOnly, CancellationToken.None), Is.Null);
 			Assert.That(calls, Is.Zero);
+			// ADR 0043: the default, a water-only and a haze-only frame are lit like any other, so each reads the lamps once.
+			var waterOnly = TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.3, 0.1, 0.1), 5));
+			var hazeOnly = TestFrames.Edited(sky => sky with { HazeHorizon = 0.5, BlueHorizon = new Vec3(0.7, 0.45, 0.4) });
+			foreach (var frame in new[] { EnvironmentFrame.Default, waterOnly, hazeOnly })
+				Assert.That(await renderer.ResolveLightsAsync(region, frame, CancellationToken.None), Has.Count.EqualTo(1));
+			Assert.That(calls, Is.EqualTo(3));
+			calls = 0;
 			// A night frame reads once and the answer is used.
 			var read = await renderer.ResolveLightsAsync(region, TestFrames.PitchBlack(), CancellationToken.None);
 			Assert.That(read, Has.Count.EqualTo(1));
@@ -261,14 +277,16 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task DefaultAndDisabledRendersIgnoreSuppliedLightsEvenForADefaultFrame() {
-			// The light query is not run for them, but even if lights are handed to the renderer a default or null frame never uses them.
+		public async Task DisabledRendersIgnoreSuppliedLightsAndDefaultRendersUseThem() {
+			// A null frame (Enabled = false) never uses lights handed to the renderer; a default frame lights with them (ADR 0043).
 			var lamps = new[] { LightOnly(60, 160, 36, Lamp()) };
 			using var plain = await RenderAsync(null, Flat(), NightPrims(), lights: Array.Empty<PrimLight>());
 			using var withLights = await RenderAsync(null, Flat(), NightPrims(), lights: lamps);
-			using var asDefault = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), lights: lamps);
+			using var asDefault = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), lights: lamps, shadows: false);
+			using var asDefaultDark = await RenderAsync(EnvironmentFrame.Default, Flat(), NightPrims(), lights: Array.Empty<PrimLight>(), shadows: false);
 			Assert.That(EnvironmentScene.Hash(withLights), Is.EqualTo(EnvironmentScene.Hash(plain)));
-			Assert.That(EnvironmentScene.Hash(asDefault), Is.EqualTo(EnvironmentScene.Hash(plain)));
+			Assert.That(EnvironmentScene.Hash(asDefaultDark), Is.EqualTo(EnvironmentScene.Hash(plain)));
+			Assert.That(EnvironmentScene.Hash(asDefault), Is.Not.EqualTo(EnvironmentScene.Hash(plain)));
 		}
 
 		[Test]
@@ -396,7 +414,6 @@ namespace UnitTests.Rendering {
 			}, w => WaterSettings.Create(new Vec3(0.1, 0.25, 0.3), 3));
 			using var image = await RenderAsync(frame, terrain, Array.Empty<Prim>());
 			var look = new EnvironmentLook(frame, SceneLights.None);
-			Assert.That(look.Light.IsNeutral, Is.False);
 			Assert.That(look.Haze.IsNeutral, Is.False);
 			var ground = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
 			foreach (var (x, y) in new[] { (10, 10), (60, 200), (100, 128) }) {
@@ -414,23 +431,30 @@ namespace UnitTests.Rendering {
 		// ---- goldens
 
 		/// <summary>
-		/// SHA-256 of the BGRA pixels of the E1 water-only scenes (default sky, custom water: the light grade and the haze are neutral)
-		/// as rendered by the commit before E2/E3, d74a455, in a disposable `git archive` export with the same scene code, fixtures and
-		/// the captured-02 library snapshot. A frame that differs from the default only in water must stay exactly that picture.
+		/// SHA-256 of the BGRA pixels of the E1 water-only scenes (default sky, custom water). Until ADR 0043 these were the pictures of the
+		/// commit before E2/E3, d74a455, because a default-lit frame skipped the light grade; they are now recorded on this renderer, after
+		/// inspection, with the default sky's hillshade and shadows on land and the custom water as before. Land pixels must equal the
+		/// default frame's render, which is asserted beside the hash.
 		/// </summary>
-		[TestCase("overrides-murky-water.llsd", false, "AA167BA4BBBF213B0F4E0E828AD6701C81E9BBF7A84E7053F5F1DDCFA0645F04")]
-		[TestCase("overrides-murky-water.llsd", true, "2C83A8E1E02D3DCAE8D7B666158415F020C66DAA9EF1F6D53271E8675978A350")]
-		[TestCase("overrides-red-water.llsd", false, "0885888967965875F75012895C95626FFBFEC02262CD1516564F0CF921886993")]
-		[TestCase("overrides-clear-water.llsd", true, "CF560C52D3DE1A3DFFE6F6841D78610249E07683FED8F6B018A120CA6B119FCB")]
-		public async Task WaterOnlyFramesRenderExactlyAsTheE1CommitDid(string overrides, bool withOverlay, string golden) {
+		[TestCase("overrides-murky-water.llsd", false, "D3C3AD95191FFC2F6326829EDD6F00F79EBFE2D0934CA6C536533D5D12CD49F5")]
+		[TestCase("overrides-murky-water.llsd", true, "B9FA52536313F83F1B69F928C16C68984D5FD7E08C8B9E098ADBC2EBFEC9E452")]
+		[TestCase("overrides-red-water.llsd", false, "7F6F50C880F0DAB83F3E279902ED400FBE9234673FB86422169E820413133D5F")]
+		[TestCase("overrides-clear-water.llsd", true, "3A61E48146002F72C020B5F9CD69C97E24CA91E2C9C4E01107BCF98BAD6BDDDA")]
+		public async Task WaterOnlyFramesAreTheDefaultLitPictureOnLandAndGoldenOnWater(string overrides, bool withOverlay, string golden) {
 			var frame = EnvironmentResolver.Resolve(new EnvironmentInputs(null, LlsdNotationTests.Fixture(overrides)), message => Assert.Fail(message));
 			Assert.That(frame.IsDefault, Is.False);
 			var look = new EnvironmentLook(frame, SceneLights.None);
-			Assert.That(look.IsNeutral, Is.True);
+			Assert.That(look.Haze.IsNeutral, Is.True);
 			var folder = System.IO.Directory.CreateTempSubdirectory("anax-environment-golden-");
 			try {
-				using var image = await RenderAsync(frame, EnvironmentScene.Islands(), EnvironmentScene.IslandPrims(),
-					withOverlay ? EnvironmentScene.WriteOverlay(folder.FullName) : null);
+				string overlay = withOverlay ? EnvironmentScene.WriteOverlay(folder.FullName) : null;
+				using var image = await RenderAsync(frame, EnvironmentScene.Islands(), EnvironmentScene.IslandPrims(), overlay);
+				using var reference = await RenderAsync(EnvironmentFrame.Default, EnvironmentScene.Islands(), EnvironmentScene.IslandPrims(), overlay);
+				var terrain = EnvironmentScene.Islands();
+				for (int y = 0; y < 256; ++y)
+					for (int x = 0; x < 256; ++x)
+						if (terrain.GetBlendedHeight(x, 255 - y) > EnvironmentScene.WaterHeight && terrain.GetBlendedHeight(Math.Min(255, x + 0.5), Math.Min(255, 255.5 - y)) > EnvironmentScene.WaterHeight)
+							Assert.That(image.Bitmap.GetPixel(x, y), Is.EqualTo(reference.Bitmap.GetPixel(x, y)), $"land {x},{y}");
 				Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(golden));
 			} finally { folder.Delete(true); }
 		}
@@ -439,7 +463,7 @@ namespace UnitTests.Rendering {
 		/// Pixel hashes of the review scenes (see <see cref="ReviewImages"/>), captured only after the images were inspected. They are
 		/// a tripwire for unintended change; an intended change to the effects regenerates them together with a fresh look at the images.
 		/// E4 (ADR 0035) regenerated noon, dusk, moonlit and the two lit-water strips, whose frames have a sun or moon up that structures
-		/// and terrain now shade; night, the dense fog and the water-only strip are unchanged. The earlier values stay in
+		/// and terrain now shade; night and the dense fog are unchanged. ADR 0043 re-recorded the water-only strip (strip-a) after inspection: its frame has the default's lighting, which is now lit, so land shows the default sun's hillshade. The earlier values stay in
 		/// <see cref="ShadowlessReviewGoldens"/> as the shadows-off pictures.
 		/// </summary>
 		private static readonly Dictionary<string, string> ReviewGoldens = new() {
@@ -448,7 +472,7 @@ namespace UnitTests.Rendering {
 			["night"] = "34665EAFBB4F84D7E42C824F97A9BEEDBAC452A6DEBE26BE56D65CC0C88F27A8",
 			["moonlit"] = "0262C31833D8E299A9E360D0C8121E070EB86C3FE0959ACB94D62F83E3DF6A53",
 			["fog"] = "21577F1B00D86E896D9800811F2A90C3F34F33A84ABA0943DA179B8A51AED5B6",
-			["strip-a"] = "EFBD6E0EB8C8F1D39B280B51FBB9E6ACC4FE70BE05FC8CE2DF59D2866EE06E7B",
+			["strip-a"] = "0B16B30C14AD3041B4E132B21027B99DB472FF9017C28839BB8BF25108B743A2",
 			["strip-b"] = "EED323F1C6108E748DE4521A44E1E7309CBE6E3496EAEF5DDA6772EA83F97B52",
 			["strip-c"] = "86B84D6CF293B4F033939DE81EB539BD77BB41984E59F2D405B0ED6D4DEF07F3",
 		};

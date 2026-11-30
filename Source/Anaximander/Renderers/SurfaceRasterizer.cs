@@ -16,6 +16,19 @@ namespace Anaximander {
 		private const int MaxTranslucentLayers = 16;
 		private const double DefaultWaterFogDensity = 16;
 
+		/// <summary>The configured-palette water's transmittance of a surface at the given depth below the water (the viewer's default fog).</summary>
+		internal static double DefaultTransmission(double depth) => Math.Pow(0.98, Math.Max(depth, 0.1) * DefaultWaterFogDensity);
+
+		/// <summary>The painted water colour with <paramref name="lit"/> showing through it, to the degree the default fog lets a surface at <paramref name="depth"/> show.</summary>
+		internal static SKColor Reveal(SKColor painted, SKColor lit, double depth) {
+			double transmission = DefaultTransmission(depth);
+			return new SKColor(
+				(byte)Math.Round(painted.Red + (lit.Red - painted.Red) * transmission),
+				(byte)Math.Round(painted.Green + (lit.Green - painted.Green) * transmission),
+				(byte)Math.Round(painted.Blue + (lit.Blue - painted.Blue) * transmission),
+				lit.Alpha);
+		}
+
 		private readonly int _width;
 		private readonly int _height;
 		private readonly List<Triangle> _triangles = new();
@@ -114,11 +127,11 @@ namespace Anaximander {
 		/// <summary>Composites the configured WaterOverlay over one fogged, submerged colour at pixel (x, y); alpha is kept.</summary>
 		internal delegate SKColor WaterOverlay(int x, int y, SKColor fogged);
 
-		// A pixel with no environment frame (a null environment, or one whose frame at that pixel is the default's) keeps the
+		// A pixel with no environment frame water (a null environment, or one whose frame at that pixel is the default's) keeps the
 		// configured-palette fog below, which fogs toward the painted (already overlaid) water; a custom frame (E1) fogs submerged fragments
-		// with its water settings and then, like the terrain, composites the overlay over them. A custom frame whose lighting differs from the
-		// default's (E2) grades every fragment's own colour from its face normal before any water fog, the viewer's order: lit surface, then fog
-		// (ADR 0034). Each pixel asks the environment for its own frame, light and shadow, so seams between parcels are hard (ADR 0036).
+		// with its water settings and then, like the terrain, composites the overlay over them. Every frame, the default's included
+		// (ADR 0043), grades each fragment's own colour from its face normal and cast shadow before any water fog, the viewer's order: lit
+		// surface, then fog (ADR 0034). Each pixel asks the environment for its own frame, light and shadow, so seams between parcels are hard (ADR 0036).
 		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken, WaterOverlay overlay = null,
 				PixelEnvironment environment = null) {
 			cancellationToken.ThrowIfCancellationRequested();
@@ -282,7 +295,7 @@ namespace Anaximander {
 		// E4: the fragment is shadowed by what the caster field says shades its pixel at its own height (a submerged fragment stands on
 		// the water surface, which is what the field is clamped to), so a lower roof beside a tower is in the tower's shadow.
 		private SKColor Grade(Fragment fragment, LightGrade light, HeightShadow shadow, double waterHeight, int x, int y) {
-			if (light == null || light.IsNeutral || fragment.Index < 0) return fragment.Color;
+			if (light == null || fragment.Index < 0) return fragment.Color;
 			ref readonly var triangle = ref CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
 			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
@@ -303,12 +316,7 @@ namespace Anaximander {
 			}
 
 			// Top-down water path length and viewer default fog density, using the painted water as the fog color.
-			double transmission = Math.Pow(0.98, Math.Max(waterHeight - fragment.Depth, 0.1) * DefaultWaterFogDensity);
-			return new SKColor(
-				(byte)Math.Round(water.Red + (color.Red - water.Red) * transmission),
-				(byte)Math.Round(water.Green + (color.Green - water.Green) * transmission),
-				(byte)Math.Round(water.Blue + (color.Blue - water.Blue) * transmission),
-				color.Alpha);
+			return Reveal(water, color, waterHeight - fragment.Depth);
 		}
 
 		private static SKColor SourceOver(SKColor source, SKColor destination) {

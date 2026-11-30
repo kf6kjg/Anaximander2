@@ -231,8 +231,12 @@ is used (0.5 if the sun never rises or never moves), blending keyframes as the v
 does (linear values, shortest-arc slerp for the sun and moon).
 
 Calibration: a region whose frame equals Halcyon's default (row absent, NULL cycle, or
-the same values) renders exactly as with the setting off; tests pin this against pixel
-hashes of the previous renderer. The embedded default is provisional (transcribed from
+the same values) keeps the configured water and beach palette, but is lit and shadowed like
+every other region ([ADR 0043](adr/0043-light-and-shadow-every-region.md), which replaced the
+earlier rule that it render exactly as with the setting off). Flat, unshadowed ground in the
+default sky keeps its colour exactly (the grade is normalized to it); slopes, faces, cast shadows
+and prim lights change. Only `Enabled = false` renders the old flat picture, which tests pin
+against pixel hashes of the starting renderer. The embedded default is provisional (transcribed from
 Halcyon `d881bc44`, not verified against a live Halcyon).
 
 E1 water: in a region with any other frame, submerged terrain is drawn as its own terrain
@@ -242,10 +246,11 @@ light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, min
 translucent) use the same function and the same overlay composite, so a sunken prim does
 not punch a hole through the overlay. The overlay is oriented as the default path has always painted it (the pixel at image row `r` shows overlay row
 `H - 1 - r`), for terrain, graded terrain and submerged prims alike. The ocean tile and default regions keep the configured
-palette; seams between regions are hard. Parcel environments and cast shadows are described below.
+water palette (a default region's water surface is still lit flat and shadowed, with a shadow showing through the water as far as the
+prim fog's transmittance `0.98^(16 * depth)` lets it); seams between regions are hard. Parcel environments and cast shadows are described below.
 
-E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md)): a non-default frame also
-lights its surfaces and thins them with air. Per pixel the order is surface colour, light, water fog
+E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md)): every frame, the default's
+included (ADR 0043), lights its surfaces, and a non-default frame also thins them with air. Per pixel the order is surface colour, light, water fog
 (if submerged), haze: the viewer lights a surface before fogging it, and water keeps its fog colour at
 night. Irradiance is `ambient + direct * max(n . L, 0)` from the frame's sunlight, ambient, cloud
 shadow and atmosphere (the moon, scaled by `moon_brightness`, when the sun is down), divided by the
@@ -255,10 +260,11 @@ darkens everything with no floor. Fullbright and glowing faces skip the light gr
 (`ExtraParams` 0x20, colour bytes read as linear like the viewer, radius up to 20 m, at most 128 per
 render) add light with the viewer's radius and falloff. Haze blends toward the
 frame's haze colour for a camera 256 m (or `max_y`) above every point, calibrated to the default, so dense
-fog greys the region out. A frame whose lighting or haze equals the default's skips that stage, so a
-water-only frame is exactly the E1 picture.
+fog greys the region out. The light grade runs for every frame; only a haze map equal to the default's is skipped,
+which is the identity by construction (the calibration ratios are exactly 1 and 0), so a water-only frame is the E1
+water over the default sky's lit land.
 
-Shadows ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)): in a frame whose lighting is not the default's and
+Shadows ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)): in every frame, the default's included,
 whose sun (else moon) is up, structures and terrain relief shade what lies away from the light. The rasterizer captures a
 **height field** of the picture's own top surface (metres at each pixel centre, row 0 north: the terrain, or the highest visibly
 opaque fragment found by the picture's own depth test, so translucent, alpha-masked, invisible and omitted surfaces do not cast (a plant's alpha-mask texels are the exception: a sampled alpha of 128 or more is opaque, see the plant mask cutoff above);
@@ -266,8 +272,8 @@ clamped up to the water surface), and `HeightShadow` sweeps it once along the li
 per ray falling by `tan(elevation)` per metre, so cost is linear in pixels at any pixel scale, 0.35 s of a 4096 x 4096 sweep
 measured in a Debug build, and cancellable within a step; capped at 256 m, with a 0.3 m soft edge; no shadow for a light at or below the horizon, a vertical light or a light with no colour). A shadowed pixel loses the sun's
 direct term only: the ambient, prim lights and emissive faces are untouched. Order per pixel: surface colour, light with shadow,
-water fog, haze; a shadowed shallow-water pixel is darker, in deep water the fog colour hides it. Frames with the default's
-lighting, water-only or haze-only edits, a night with no body up, and `Enabled = false` are byte-identical to before. The height
+water fog, haze; a shadowed shallow-water pixel is darker, in deep water the fog colour hides it. A night with no body up
+and `Enabled = false` cast nothing; `Enabled = false` is byte-identical to before. The height
 field is not an output; it exists only during the render, and is the server reference for a later browser shader (stage F, deferred).
 
 Parcel environments ([ADR 0036](adr/0036-parcel-environments-as-a-per-pixel-frame-field.md)): a parcel with its own day cycle
@@ -278,7 +284,7 @@ only when the region allows them (no `region_environment` row, or `allow_parcel_
 row is read at all). A parcel with no cycle, or an unusable one, shows the **region's** frame, not the default, and a script layer needs the
 parcel's own cycle (Halcyon discards it otherwise). Bitmaps that overlap give each contested cell to the lowest parcel id with a warning; cells no
 parcel claims show the region's frame. Frames are deduplicated by value in a table of at most 32, and each pixel takes the frame of its cell: a
-default-frame pixel renders exactly as today even inside a custom region and the reverse, and every stage (water, light, haze, shadows) uses
+default-frame pixel renders as the default frame's own uniform render (lit, shadowed, palette water) even inside a custom region and the reverse, and every stage (water, light, haze, shadows) uses
 the pixel's frame while the water height, terrain, prims and lamps stay region-wide. Cast shadows run one sweep per distinct light direction
 among the parcels' frames (at most 4; a frame beyond them is lit but casts none), each pixel using its own frame's sweep, so a tower can shade a
 neighbouring parcel in that parcel's sun direction. A region with no distinct parcel environment, `Enabled = false` or
@@ -289,7 +295,7 @@ Review images are `environment-parcel-*.png`.
 Memory at large tiles (counted, 4096 x 4096 = 16 777 216 pixels, 64 MiB per 4-byte array): an environment render holds, beside the caller's 64 MiB bitmap,
 the 64 MiB of unfogged terrain colours and, while the shadows are swept, the 64 MiB caster field and, with more than one light direction, one more 64 MiB
 planes array (directions are swept one at a time into it): **192 MiB** at most with one direction, **256 MiB** with two to four, falling back to 192 MiB
-once the sweeps are done (ADR 0035). A render without a non-default environment holds only the bitmap. One shared renderer serves every parallel region
+once the sweeps are done (ADR 0035). Since ADR 0043 every enabled render, default regions included, holds that memory; a render with `Enabled = false` holds only the bitmap. One shared renderer serves every parallel region
 render and `Startup.MaxParallelism` defaults to unbounded, so the process total is that figure times the concurrent large renders: on large-tile
 (`PixelScale` 2048 and up), many-core hosts with `[Environment] Enabled`, set `MaxParallelism` so that the concurrent renders fit the memory. Which
 directions a region has is up to its parcel owners, so the operator's `MaxParallelism` is the bound.
@@ -304,10 +310,9 @@ Prim lights come from their own read-only query, not from the geometry pass (ADR
 or off the region square still lights its surroundings, and its geometry is not drawn. The query selects
 prims (`PCode` 9, not attachments) whose `ExtraParams` contain a light parameter, at most 4096 rows (and
 1024 bytes of `ExtraParams` each) per region database, neighbours included and shifted like prims, and
-runs only when the frame is non-default with its own lighting: with `[Environment] Enabled = false`, a
-default frame, or a water- or horizon-only frame nothing extra is read. The geometry query and every
-default picture are unchanged.
+runs for every render with `[Environment] Enabled`, the default frame included (ADR 0043; the earlier gate that
+skipped default-lighting frames is replaced); with `Enabled = false` nothing extra is read. The geometry query is unchanged by it.
 
 Fixtures are synthesized ([brief04](../tests/fixtures/brief04/README.md)). Review images
-are written as `environment-*.png` (water, default, noon, dusk, night, moonlit, fog, hillshade, water
+are written as `environment-*.png` (water, default, default-lit (ADR 0043), noon, dusk, night, moonlit, fog, hillshade, water
 and fog strip, night-small-lamps) when `ANAX_RENDER_REVIEW_DIR` is set.

@@ -183,20 +183,23 @@ public class ParcelFieldTests {
         var field = EnvironmentField.Build(EnvironmentFrame.Default, new[] {
             Claim(1, Bitmap((x, _) => x < 16), east), Claim(2, Bitmap((x, _) => x is >= 16 and < 32), eastFoggy),
             Claim(3, Bitmap((x, _) => x is >= 32 and < 48), west), Claim(4, Bitmap((x, _) => x >= 48), Night) }, warnings.Add);
-        Assert.That(field.ShadowDirections, Has.Count.EqualTo(2));
-        Assert.That(field.ShadowGroupOf(0), Is.EqualTo(-1), "the default frame casts none");
+        Assert.That(field.ShadowDirections, Has.Count.EqualTo(3));
+        Assert.That(field.ShadowGroupOf(0), Is.EqualTo(0), "the default frame casts in its own direction (ADR 0043)");
         Assert.That(field.ShadowGroupOf(1), Is.EqualTo(field.ShadowGroupOf(2)));
+        Assert.That(field.ShadowGroupOf(1), Is.Not.EqualTo(field.ShadowGroupOf(0)));
         Assert.That(field.ShadowGroupOf(3), Is.Not.EqualTo(field.ShadowGroupOf(1)));
         Assert.That(field.ShadowGroupOf(4), Is.EqualTo(-1), "a night with nothing lit casts none");
         Assert.That(warnings, Is.Empty);
 
-        // Six distinct directions: the first four, in table order, get sweeps; the rest are lit but do not cast, with one warning.
+        // Six distinct directions beside the region's own: the first four frames, in table order (the default region frame first), get sweeps;
+        // the rest are lit but do not cast, with one warning.
         var many = Enumerable.Range(0, 6).Select(i => Claim(i + 1, Bitmap((x, _) => x / 10 == i),
             TestFrames.Fixed(sky => sky with { SunRotation = TestFrames.Body(20, i * 50) }))).ToArray();
         var capped = EnvironmentField.Build(EnvironmentFrame.Default, many, warnings.Add);
         Assert.That(capped.ShadowDirections, Has.Count.EqualTo(EnvironmentField.MaxShadowDirections));
-        Assert.That(Enumerable.Range(1, 6).Select(capped.ShadowGroupOf), Is.EqualTo(new[] { 0, 1, 2, 3, -1, -1 }));
-        Assert.That(warnings.Single(), Does.Contain("2 environment(s)").And.Contain("without cast shadows"));
+        Assert.That(Enumerable.Range(1, 6).Select(capped.ShadowGroupOf), Is.EqualTo(new[] { 1, 2, 3, -1, -1, -1 }));
+        Assert.That(capped.ShadowGroupOf(0), Is.EqualTo(0));
+        Assert.That(warnings.Single(), Does.Contain("3 environment(s)").And.Contain("without cast shadows"));
     }
 
     [Test]

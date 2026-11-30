@@ -25,12 +25,30 @@ public class LightAndHazeTests {
         Assert.That(flat.Y / reference.Y, Is.EqualTo(1).Within(1e-12));
         Assert.That(flat.Z / reference.Z, Is.EqualTo(1).Within(1e-12));
         Assert.That(reference.X, Is.GreaterThan(0.5));
-        // The default itself is neutral: the grade returns every colour as it came.
+        // ADR 0043: the default frame's grade runs like any other (nothing is skipped); flat, unshadowed ground is its fixed point, and
+        // only the haze, being the identity by construction, is skipped.
         var grade = Grade(EnvironmentFrame.Default);
-        Assert.That(grade.IsNeutral, Is.True);
         Assert.That(new Haze(EnvironmentFrame.Default).IsNeutral, Is.True);
         foreach (var color in new[] { new SKColor(0, 0, 0), new SKColor(255, 255, 255), new SKColor(12, 200, 99, 77) })
             Assert.That(grade.Shade(color, Flat), Is.EqualTo(color));
+        Assert.That(grade.CastsShadows, Is.True);
+    }
+
+    [Test]
+    public void TheDefaultFrameShadesSlopesAndShadowsLikeAnyOther() {
+        var grade = Grade(EnvironmentFrame.Default);
+        var color = new SKColor(90, 120, 40);
+        var light = EnvironmentFrame.Default.LightDirection;
+        double horizontal = Math.Sqrt(light.X * light.X + light.Y * light.Y);
+        // A 30 degree slope that faces the sun is brighter than flat ground, one that faces away is darker, and a shadow darkens flat ground.
+        // The default sun is high (its flat-ground gain is the unit), so a slope tilted toward it gains a little and one tilted away loses.
+        double tilt = Math.Acos(light.Z); // the slope that faces the sun squarely
+        var facing = new Vec3(light.X / horizontal * Math.Sin(tilt), light.Y / horizontal * Math.Sin(tilt), Math.Cos(tilt));
+        var away = new Vec3(-facing.X, -facing.Y, facing.Z);
+        Assert.That(grade.Gain(new SurfacePoint(100, 100, 30, facing, false)).X, Is.GreaterThan(1));
+        Assert.That(grade.Gain(new SurfacePoint(100, 100, 30, away, false)).X, Is.LessThan(1));
+        Assert.That(Luma(grade.Shade(color, new SurfacePoint(100, 100, 30, away, false))), Is.LessThan(Luma(color)));
+        Assert.That(Luma(grade.Shade(color, new SurfacePoint(100, 100, 30, SurfacePoint.Up, false, 1))), Is.LessThan(Luma(color)));
     }
 
     [Test]
@@ -38,7 +56,7 @@ public class LightAndHazeTests {
         var frame = TestFrames.DefaultElevationOtherAzimuth();
         Assert.That(frame.IsDefault, Is.False);
         var grade = Grade(frame);
-        Assert.That(grade.IsNeutral, Is.False); // The sun is elsewhere: the grade is on, and flat ground is its fixed point.
+        // The sun is elsewhere; flat ground is the grade's fixed point.
         for (int v = 0; v < 256; ++v) {
             var color = new SKColor((byte)v, (byte)(255 - v), (byte)(v / 2), 200);
             Assert.That(grade.Shade(color, Flat), Is.EqualTo(color), $"value {v}");
@@ -56,20 +74,26 @@ public class LightAndHazeTests {
     }
 
     [Test]
-    public void FramesThatDifferOnlyInWaterOrInHazeFieldsOutsideTheSunsPathAreLightNeutral() {
+    public void FramesThatDifferOnlyInWaterOrInHazeFieldsOutsideTheSunsPathLightLikeTheDefault() {
         foreach (var frame in new[] {
                 TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.5, 0.1, 0.1), 9)),
                 TestFrames.Edited(sky => sky with { HazeHorizon = 2.5, DistanceMultiplier = 40, BlueHorizon = new Vec3(0.9, 0.2, 0.2) }) }) {
             Assert.That(frame.IsDefault, Is.False);
-            var grade = Grade(frame, new SceneLight(100, 100, 40, new Vec3(1, 1, 1), 20, 0.4));
-            Assert.That(grade.IsNeutral, Is.True);
+            // The lighting inputs are the default's, so the grade is the default's grade (ADR 0043: it runs, it is not skipped): flat ground is
+            // untouched, a hill is shaded and a lamp lights it, exactly as for the default frame.
             var hill = new SurfacePoint(100, 100, 30, new Vec3(0.6, 0, 0.8), false);
-            Assert.That(grade.Shade(new SKColor(90, 120, 40), hill), Is.EqualTo(new SKColor(90, 120, 40))); // No hillshade, no lights.
+            var surface = new SKColor(90, 120, 40);
+            Assert.That(Grade(frame).Shade(surface, Flat), Is.EqualTo(surface));
+            Assert.That(Grade(frame).Shade(surface, hill), Is.EqualTo(Grade(EnvironmentFrame.Default).Shade(surface, hill)));
+            Assert.That(Grade(frame).Shade(surface, hill), Is.Not.EqualTo(surface));
+            var lamp = new SceneLight(100, 100, 40, new Vec3(1, 1, 1), 20, 0.4);
+            Assert.That(Grade(frame, lamp).Shade(surface, hill), Is.EqualTo(Grade(EnvironmentFrame.Default, lamp).Shade(surface, hill)));
+            Assert.That(Luma(Grade(frame, lamp).Shade(surface, hill)), Is.GreaterThan(Luma(Grade(frame).Shade(surface, hill))));
         }
         // Haze that differs and light that does not: E3 only.
         var hazy = TestFrames.Edited(sky => sky with { HazeHorizon = 2.5, DistanceMultiplier = 40 });
         Assert.That(new Haze(hazy).IsNeutral, Is.False);
-        // Water that differs and haze that does not: nothing for E3 to do either.
+        // Water that differs and haze that does not: nothing for E3 to do.
         Assert.That(new Haze(TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.5, 0.1, 0.1), 9))).IsNeutral, Is.True);
     }
 
@@ -79,7 +103,7 @@ public class LightAndHazeTests {
         foreach (var frame in new[] {
                 TestFrames.Edited(sky => sky with { HazeDensity = 3 }), TestFrames.Edited(sky => sky with { DensityMultiplier = 0.01 }),
                 TestFrames.Edited(sky => sky with { MaxY = 800 }), TestFrames.Edited(sky => sky with { BlueDensity = new Vec3(1, 1, 1) }) })
-            Assert.That(Grade(frame).IsNeutral, Is.False);
+            Assert.That(Grade(frame).Gain(Flat).X != 1 || Grade(frame).Gain(Flat).Y != 1 || Grade(frame).Gain(Flat).Z != 1, Is.True);
     }
 
     // ---- E2 light
@@ -363,10 +387,10 @@ public class LightAndHazeTests {
     }
 
     [Test]
-    public void WaterOnlyFramesComposeToExactlyTheE1Colour() {
+    public void WaterOnlyFramesComposeToExactlyTheE1ColourOnFlatGround() {
         var frame = TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.3, 0.1, 0.1), 5));
         var look = new EnvironmentLook(frame, SceneLights.None);
-        Assert.That(look.IsNeutral, Is.True);
+        Assert.That(look.Haze.IsNeutral, Is.True);
         var surface = new SKColor(120, 200, 50, 255);
         Assert.That(look.Compose(surface, 6, Flat), Is.EqualTo(WaterFog.Shade(surface, 6, frame)));
         Assert.That(look.Compose(surface, null, Flat), Is.EqualTo(surface));

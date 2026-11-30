@@ -65,7 +65,9 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Upstreams.NAME | ContainerPrefix | string | `""` |
 
 `Environment.Enabled` opts in to region environments (EEP); see
-[region environments](configuration-and-lifecycle.md#region-environments).
+[region environments](configuration-and-lifecycle.md#region-environments). With it on every region is lit and shadowed,
+the default environment included ([ADR 0043](adr/0043-light-and-shadow-every-region.md)); with it off tiles are as
+`MapTileInfo` describes. Its default stays `false`.
 
 `Server.EnvironmentRenderDelaySeconds` (0..86400, server mode) is the fixed window after which
 an `Environment`-only change notification re-renders its region; further such notifications in

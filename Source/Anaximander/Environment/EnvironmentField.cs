@@ -78,7 +78,7 @@ internal sealed class EnvironmentField {
         int dropped = 0;
         for (int i = 0; i < frames.Length; ++i) {
             _shadowGroup[i] = -1;
-            if (frames[i].IsDefault || !new LightGrade(frames[i], null).CastsShadows) continue;
+            if (!new LightGrade(frames[i], null).CastsShadows) continue;
             var direction = frames[i].LightDirection;
             int group = directions.FindIndex(d => d.Near(direction, DirectionTolerance));
             if (group < 0 && directions.Count < MaxShadowDirections) { group = directions.Count; directions.Add(direction); }

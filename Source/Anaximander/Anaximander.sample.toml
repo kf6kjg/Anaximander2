@@ -80,9 +80,12 @@ ReadTimeoutSeconds = 60
 ReadGroupTimeoutSeconds = 30
 MaxConcurrentTextureDecodes = 4
 
-# Opt-in, off by default. When true, each region's resolved environment (EEP) replaces the
-# MapTileInfo water/beach color tuning for that region and adds light and haze grading.
-# A region on the default environment, and the open-ocean tile, still look as configured.
+# Opt-in, off by default. When true, every region is lit and shadowed from its resolved environment (EEP):
+# hillshade, prim faces, cast shadows, prim lights and the night grade, the default environment included
+# (flat ground in the default sky keeps its colour; slopes, faces and shadows change). A region with its own
+# environment also replaces the MapTileInfo water/beach color tuning and adds haze. A region on the default
+# environment keeps the configured water colors, and the open-ocean tile looks exactly as configured.
+# When false, tiles are exactly as the MapTileInfo tuning describes.
 [Environment]
 Enabled = false
 

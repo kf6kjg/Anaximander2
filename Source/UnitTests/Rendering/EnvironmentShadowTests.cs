@@ -179,7 +179,6 @@ namespace UnitTests.Rendering {
 			var frame = TestFrames.Fixed(s => s with { SunRotation = TestFrames.Body(20, 0), HazeDensity = 1.2, DensityMultiplier = 0.0015, HazeHorizon = 0.5 },
 				w => WaterSettings.Create(new Vec3(0.1, 0.3, 0.3), 2));
 			var look = new EnvironmentLook(frame, SceneLights.None);
-			Assert.That(look.Light.IsNeutral, Is.False);
 			Assert.That(look.Haze.IsNeutral, Is.False);
 			var point = new SurfacePoint(10.5, 10.5, 17, Up, false, 1);
 			var lit = look.Light.Shade(Ground, point);
@@ -280,20 +279,24 @@ namespace UnitTests.Rendering {
 		// ---- identity, order, determinism
 
 		[Test]
-		public async Task DefaultDisabledAndLightNeutralFramesAreByteIdenticalWhetherOrNotShadowsAreOn() {
+		public async Task DisabledIsByteIdenticalWhetherOrNotShadowsAreOnAndEveryEnabledFrameCastsIncludingTheDefault() {
 			var prims = EnvironmentScene.IslandPrims().Concat(new[] { Tower(60, 150, 30, 10, 10, 40, Grey()) }).ToArray();
 			var waterOnly = TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.3, 0.1, 0.1), 5));
 			var hazeOnly = TestFrames.Edited(sky => sky with { HazeHorizon = 0.5, BlueHorizon = new Vec3(0.7, 0.45, 0.4) });
-			foreach (var frame in new EnvironmentFrame[] { null, EnvironmentFrame.Default, waterOnly, hazeOnly }) {
+			// Enabled = false: no frame, no sweep, the old picture whatever the seam says.
+			using (var on = await RenderAsync(null, EnvironmentScene.Islands(), prims))
+			using (var off = await RenderAsync(null, EnvironmentScene.Islands(), prims, shadows: false))
+				Assert.That(EnvironmentScene.Hash(on), Is.EqualTo(EnvironmentScene.Hash(off)), "disabled");
+			// ADR 0043: the default, and frames that differ from it only in water or haze, are lit by the default sun and cast like any other.
+			foreach (var frame in new EnvironmentFrame[] { EnvironmentFrame.Default, waterOnly, hazeOnly }) {
+				Assert.That(new LightGrade(frame, null).CastsShadows, Is.True);
 				using var on = await RenderAsync(frame, EnvironmentScene.Islands(), prims);
 				using var off = await RenderAsync(frame, EnvironmentScene.Islands(), prims, shadows: false);
-				Assert.That(EnvironmentScene.Hash(on), Is.EqualTo(EnvironmentScene.Hash(off)), frame == null ? "disabled" : frame.IsDefault ? "default" : "neutral");
-				if (frame != null && !frame.IsDefault) Assert.That(new LightGrade(frame, null).CastsShadows, Is.False);
+				Assert.That(EnvironmentScene.Hash(on), Is.Not.EqualTo(EnvironmentScene.Hash(off)), frame.IsDefault ? "default" : "default-lit");
 			}
-			// The shadow work is not even started for them.
+			// The sweep runs for the default frame and not for a disabled render.
 			var used = new OBBRenderer[1];
-			using var image = await RenderAsync(EnvironmentFrame.Default, EnvironmentScene.Islands(), prims, used: used);
-			Assert.That(used[0].LastShadowMilliseconds, Is.Zero);
+			using (var image = await RenderAsync(null, EnvironmentScene.Islands(), prims, used: used)) Assert.That(used[0].LastShadowMilliseconds, Is.Zero);
 		}
 
 		[Test]

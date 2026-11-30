@@ -7,8 +7,9 @@ namespace Anaximander.Eep;
 /// <summary>
 /// An <see cref="EnvironmentField"/> laid over one render's tile (ADR 0036): for each image pixel (row 0 north) the frame it shows and,
 /// per frame, what the stages need. A pixel finds its frame through the 4 m cell holding its centre, so the lookup costs two small arrays
-/// of the tile's width and height plus the 4096-cell table; nothing is allocated per pixel. A frame whose <see cref="EnvironmentFrame.IsDefault"/>
-/// is set has no water frame, look or shadow: its pixels take exactly the pipeline of a render without environments, whatever surrounds them.
+/// of the tile's width and height plus the 4096-cell table; nothing is allocated per pixel. Every frame has a look and, when its light body is up,
+/// a shadow (ADR 0043). A frame whose <see cref="EnvironmentFrame.IsDefault"/> is set has no water frame: its water keeps the configured palette,
+/// whatever surrounds it, but its land, prims and water surface are lit and shadowed like any other frame's.
 /// Hard seams: no pixel mixes two frames.
 /// <para>
 /// Built in three steps by the renderer: the map and water frames (before the terrain pass), the looks (after the prims, which fix the lights)
@@ -26,9 +27,6 @@ internal sealed class PixelEnvironment {
     internal EnvironmentField Field { get; }
     internal int Width { get; }
     internal int Height { get; }
-    /// <summary>Some frame is not the default's, so the water palette, light or haze may change a pixel (the unfogged terrain colours are needed).</summary>
-    internal bool AnyCustom { get; }
-
     internal PixelEnvironment(EnvironmentField field, int width, int height) {
         ArgumentNullException.ThrowIfNull(field);
         if (width < 1 || height < 1) throw new ArgumentOutOfRangeException(nameof(width));
@@ -37,7 +35,7 @@ internal sealed class PixelEnvironment {
         _water = new EnvironmentFrame[count];
         _looks = new EnvironmentLook[count];
         _shadows = new HeightShadow[count];
-        for (int i = 0; i < count; ++i) if (!field.Frames[i].IsDefault) { _water[i] = field.Frames[i]; AnyCustom = true; }
+        for (int i = 0; i < count; ++i) if (!field.Frames[i].IsDefault) _water[i] = field.Frames[i];
         if (field.IsUniform) return;
         var cells = new byte[ParcelBitmap.CellCount];
         for (int y = 0; y < ParcelBitmap.CellsPerSide; ++y)
@@ -56,23 +54,18 @@ internal sealed class PixelEnvironment {
     /// <summary>The table index of the frame at image pixel (x, y).</summary>
     internal int IndexAt(int x, int y) => _cellFrame == null ? 0 : _cellFrame[_rowBase[y] + _column[x]];
 
-    /// <summary>The frame whose water palette, fog and look apply at a pixel, or null when that pixel's frame is the default's (untouched pipeline).</summary>
+    /// <summary>The frame whose water palette and fog apply at a pixel, or null when that pixel's frame is the default's (the configured palette).</summary>
     internal EnvironmentFrame WaterAt(int x, int y) => _water[IndexAt(x, y)];
-    /// <summary>The look at a pixel, or null when its frame is the default's or neither its light nor its haze changes anything.</summary>
+    /// <summary>The look at a pixel (null before <see cref="BuildLooks"/>).</summary>
     internal EnvironmentLook LookAt(int x, int y) => _looks[IndexAt(x, y)];
-    /// <summary>The light grade at a pixel (possibly neutral), or null.</summary>
+    /// <summary>The light grade at a pixel (null before <see cref="BuildLooks"/>).</summary>
     internal LightGrade LightAt(int x, int y) => _looks[IndexAt(x, y)]?.Light;
     /// <summary>The cast shadow at a pixel, or null.</summary>
     internal HeightShadow ShadowAt(int x, int y) => _shadows[IndexAt(x, y)];
 
-    /// <summary>Step 2: the look of every non-default frame, all with the same lights. A frame whose light and haze are both neutral has none
-    /// (it is the E1 picture), as in the single-frame path.</summary>
+    /// <summary>Step 2: the look of every frame, the default's included, all with the same lights.</summary>
     internal void BuildLooks(SceneLights lights) {
-        for (int i = 0; i < _water.Length; ++i) {
-            if (_water[i] == null) continue;
-            var look = new EnvironmentLook(_water[i], lights);
-            _looks[i] = look.Light.IsNeutral && look.Haze.IsNeutral ? null : look;
-        }
+        for (int i = 0; i < _looks.Length; ++i) _looks[i] = new EnvironmentLook(Field.Frames[i], lights);
     }
 
     /// <summary>Frames that need a shadow sweep (their look casts) in group <paramref name="group"/> of <see cref="EnvironmentField.ShadowDirections"/>.</summary>
@@ -92,11 +85,6 @@ internal sealed class PixelEnvironment {
     internal void SetShadow(int group, HeightShadow shadow) {
         for (int i = 0; i < _shadows.Length; ++i)
             if (Field.ShadowGroupOf(i) == group && _looks[i]?.Light.CastsShadows == true) _shadows[i] = shadow;
-    }
-
-    /// <summary>Any look with a light grade that changes pixels (the terrain needs the second pass).</summary>
-    internal bool AnyLight {
-        get { foreach (var look in _looks) if (look != null && !look.Light.IsNeutral) return true; return false; }
     }
 
     /// <summary>E3 for every pixel, each with its own frame's haze. A single-frame environment runs the whole-tile pass it always did.</summary>

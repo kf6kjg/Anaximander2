@@ -67,18 +67,6 @@ internal sealed class SkyLight {
 
     /// <summary>The irradiance of flat ground in the shipped default frame: the unit of the lighting gain (ADR 0034).</summary>
     internal static Vec3 Reference => Default.Irradiance(new Vec3(0, 0, 1));
-
-    /// <summary>The inputs of the lighting (not of the haze colour) agree with the default's within <see cref="EnvironmentFrame.ValueTolerance"/>:
-    /// the grade, the hillshade and the lights are skipped, so a frame that changes only water or haze looks as it did without E2.</summary>
-    internal bool MatchesDefault() {
-        var d = Default.Frame; var f = Frame;
-        const double e = EnvironmentFrame.ValueTolerance;
-        static bool Near(double a, double b) => Math.Abs(a - b) <= e;
-        return f.SunUp == d.SunUp && f.MoonUp == d.MoonUp && f.LightDirection.Near(d.LightDirection, e) && f.SunlightColor.Near(d.SunlightColor, e)
-            && Near(f.MoonBrightness, d.MoonBrightness) && f.Ambient.Near(d.Ambient, e) && Near(f.CloudShadow, d.CloudShadow) && Near(f.Gamma, d.Gamma)
-            && f.BlueDensity.Near(d.BlueDensity, e) && Near(f.HazeDensity, d.HazeDensity) && Near(f.DensityMultiplier, d.DensityMultiplier)
-            && Near(f.MaxY, d.MaxY);
-    }
 }
 
 /// <summary>
@@ -96,8 +84,9 @@ internal readonly record struct SurfacePoint(double X, double Y, double Z, Vec3 
 /// <list type="bullet">
 /// <item><b>Gain.</b> <c>gain = (sky irradiance(n) + light irradiance) / reference</c> per channel, where the reference is the irradiance of
 /// <i>flat</i> ground under the shipped default frame (<see cref="SkyLight.Reference"/>). So flat ground in the default sky has gain 1, a frame
-/// differing from the default only in haze or water leaves the lighting alone (and the whole grade is skipped, see
-/// <see cref="IsNeutral"/>), a dimmer sun darkens everything, a slope facing the sun is brighter than flat ground and one facing away is darker.</item>
+/// differing from the default only in haze or water leaves flat, unshadowed ground alone, a dimmer sun darkens everything, a slope facing the
+/// sun is brighter than flat ground and one facing away is darker. The grade runs for every frame, the default included (ADR 0043); only the
+/// gain's normalization keeps flat default ground as it was.</item>
 /// <item><b>Colour.</b> The 8-bit sRGB colour is converted to linear light (the viewer's <c>srgb_to_linear</c>), multiplied by the gain,
 /// clamped to 0..1, passed through the soft clip <c>1 - (1 - c)^g</c> with <c>g = frame gamma / default gamma</c> (identity at the default;
 /// the viewer's CPU <c>gammaCorrect</c> has this shape and newer viewers tonemap instead, so the gamma is calibrated, not absolute), and converted back.</item>
@@ -115,15 +104,12 @@ internal sealed class LightGrade {
     private readonly double _gammaRatio;
     private readonly double[] _toLinear = new double[256];
 
-    /// <summary>True when the frame's lighting equals the default's: <see cref="Shade"/> returns every colour unchanged.</summary>
-    internal bool IsNeutral { get; }
     internal SkyLight Sky => _sky;
     internal SceneLights Lights => _lights;
 
     internal LightGrade(EnvironmentFrame frame, SceneLights lights) {
         _sky = new SkyLight(frame);
         _lights = lights ?? SceneLights.None;
-        IsNeutral = _sky.MatchesDefault();
         var reference = SkyLight.Reference;
         const double floor = 1e-6;
         _inverseReference = new Vec3(1 / Math.Max(reference.X, floor), 1 / Math.Max(reference.Y, floor), 1 / Math.Max(reference.Z, floor));
@@ -135,12 +121,12 @@ internal sealed class LightGrade {
     internal Vec3 Gain(in SurfacePoint point) =>
         (_sky.Irradiance(point.Normal, point.Shadow) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal)) * _inverseReference;
 
-    /// <summary>E4 can change a pixel for this grade: the lighting is not the default's and a light body above the horizon shines.
-    /// A neutral grade (the frame's lighting equals the default's) never casts shadows, which keeps today's pictures exactly.</summary>
-    internal bool CastsShadows => !IsNeutral && _sky.CanCastShadows;
+    /// <summary>E4 can change a pixel for this grade: a light body above the horizon shines. Every frame casts when it does, the default's
+    /// included (ADR 0043, which replaces the neutral-frame skip of ADR 0035).</summary>
+    internal bool CastsShadows => _sky.CanCastShadows;
 
     internal SKColor Shade(SKColor surface, in SurfacePoint point) {
-        if (IsNeutral || point.Emissive) return surface;
+        if (point.Emissive) return surface;
         var gain = Gain(point);
         return new SKColor(Channel(surface.Red, gain.X), Channel(surface.Green, gain.Y), Channel(surface.Blue, gain.Z), surface.Alpha);
     }

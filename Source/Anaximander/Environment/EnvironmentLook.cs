@@ -13,17 +13,14 @@ namespace Anaximander.Eep;
 /// never itself dimmed by the sun, so water in a night region keeps the fog colour its author chose instead of being darkened twice.
 /// The haze lies between the camera and everything, the water surface included, so it is last. Fullbright and glowing surfaces skip
 /// E2 only; fog (water and haze) covers them, as in the viewer. Each stage is 8-bit sRGB in and out, so every intermediate is a
-/// colour a pixel can hold, and a stage that is neutral for the frame returns its input unchanged: a frame that differs from the
-/// default only in water has exactly the E1 picture.
+/// colour a pixel can hold. The light grade runs for every frame, the default's included (ADR 0043); the haze stage returns its input
+/// unchanged when the frame's haze is the default's, which is the identity by construction.
 /// </para>
 /// </summary>
 internal sealed class EnvironmentLook {
     internal EnvironmentFrame Frame { get; }
     internal LightGrade Light { get; }
     internal Haze Haze { get; }
-
-    /// <summary>Neither the light grade nor the haze changes anything for this frame.</summary>
-    internal bool IsNeutral => Light.IsNeutral && Haze.IsNeutral;
 
     internal EnvironmentLook(EnvironmentFrame frame, SceneLights lights) {
         Frame = frame;

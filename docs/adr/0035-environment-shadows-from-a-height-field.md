@@ -6,7 +6,7 @@
 - Kind: Change
 - Implementation: Brief 04 stage E4; container-free unit and render tests with reviewed synthetic scenes; not compared with a viewer, not exercised against a live Halcyon or an operator grid; the edge softness, reach and the direct-term-only reading are provisional
 - Supersedes: None; extends [0034](0034-environment-light-and-haze.md) (the E2 light grade), which stays accepted as written
-- Superseded by: None
+- Superseded by: [0043](0043-light-and-shadow-every-region.md), only its "Neutral skipping" rule that the default frame, and any frame whose lighting equals the default's, cast no shadows and skip the height field
 
 ## Context
 
