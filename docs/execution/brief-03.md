@@ -11,8 +11,8 @@
 | A protocol and producer spec, conformance vectors | Brief 01 step 1 visibility contract (ADR 0024, 0038) | verified for scope (spec, ADR 0040, 5 vector files; generator `--check` ok; protobuf-net cross-check 288/288; reworked after review; commits `5b1ca01`, `f1be5e7`) | A worker (Opus, high) | self-contained versioned spec + vectors; fresh cold-read review |
 | A review | A | done (see Reviews) | fresh Opus, spec cold read | what would you have to guess |
 | B codec and stand-in producer | A reviewed | verified for scope (394 tests Debug+Release, 259 vector cases; 23 gaps found and written back into the spec; two vector defects fixed in the generator; no real relay, simulator or browser) | fresh Sonnet, spec only | executable conformance; gap list written back into the spec |
-| C relay project and ADR | B + corrected spec | pending | Opus, streak with D | separate executable, bounded drop-stale fan-out, auth; wiring |
-| D quality ladder, control channel | C | pending | same | ladder, hysteresis, overload tests; combined C+D fresh review |
+| C relay project and ADR | B + corrected spec | implemented, review pending combined with D (`d1205fa`, `6b16da2`; build 0 warnings; LiveMap 395, Relay 80 incl. 4 process tests, full container-free suite exit 0; 17 spec gaps C-01..C-17 logged, C-12 fixed; ADR 0045; ADR 0040 accepted; release.py publishes the relay but release verification is NOT done) | Opus, streak with D | separate executable, bounded drop-stale fan-out, auth; wiring |
+| D quality ladder, control channel | C | running | same | ladder, hysteresis, overload tests; combined C+D fresh review |
 | E load measurement | D + stand-in | pending | Sonnet | numbers recorded in-tree; no claim about simulator cost |
 
 ## Contracts and decisions
@@ -24,6 +24,8 @@ Stage B decisions (coordinator, routine): gaps B-12 (hide timing counts toward t
 Process: stage A spec cold-read review (fresh Opus) found blocker 1, high 9, medium 12, low 12, nit 5; all fixed except nit N5 (kept with a note); dispositions in `docs/live-map/README.md`; commit `f1be5e7`. No second cold read: stage B's fresh codec worker is the follow-up consumer check. ADR numbers: 0040 live-map wire protocol; 0041 and 0042 were taken by the Leaflet demo prototype; 0043 and 0044 reserved for light-everywhere and the prim size rule; the relay ADR takes the next free number.
 
 ## Checks
+
+Stage C checkpoint 2026-11-29: relay and tests committed; packaging change is in `eng/release.py` (`publish_relay`, relay process tests under `--verify`), unverified as a release. Open owner-ish note C-17: resampling for zoomed-out subscribers can delay a hide by 1-2 s (dots at that zoom are sub-pixel); accepted as provisional.
 
 ## Reviews
 
