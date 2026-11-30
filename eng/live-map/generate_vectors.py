@@ -9,12 +9,16 @@ Standard library only. The output is deterministic: no clocks, no randomness,
 sorted JSON keys and a fixed layout, so a regeneration is byte-identical.
 
 The protobuf encoder below writes the canonical form that protocol.md asks
-producers to send: fields in ascending number, proto3 default values omitted,
+senders to use: fields in ascending number, proto3 default values omitted,
 minimal varints. The reference functions (quantization, visibility, particles,
-opt-outs, rate limits) are the executable form of producer.md and visibility.md.
-Where they and the prose disagree, that is a specification bug to report.
+opt-outs, rate limits, the producer-leg and subscriber-leg session models, the
+relay's derivations) are the executable form of protocol.md, producer.md and
+visibility.md. Where they and the prose disagree, that is a specification bug.
+Expected rejections are written by hand in the vector definitions; the models
+must agree with them or generation fails.
 """
 
+import copy
 import hashlib
 import json
 import math
@@ -31,7 +35,7 @@ SPEC_VERSION = "1.0"
 # Minimal proto3 encoder driven by a copy of live-map.proto's field table.
 # ---------------------------------------------------------------------------
 
-U, B, F64, BYTES, STR = "uint", "bool", "fixed64", "bytes", "string"
+U, B, BYTES, STR = "uint", "bool", "bytes", "string"
 
 SCHEMA = {
     "Params": [(1, "frame_interval_ms", U), (2, "frames_per_message", U), (3, "layout", U),
@@ -43,7 +47,7 @@ SCHEMA = {
     "ParticleSummary": [(1, "count", U), (2, "color", U), (3, "alpha", U), (4, "size_cm", U)],
     "ProducerMessage": [(1, "hello", "msg:ProducerHello"), (2, "data", "msg:RegionData")],
     "ProducerHello": [(1, "minor_version", U), (2, "features", U), (3, "grid_x", U), (4, "grid_y", U),
-                      (5, "region_size_m", U), (6, "session_nonce", F64), (7, "start_unix_ms", U),
+                      (5, "region_size_m", U), (6, "session_nonce", U), (7, "start_unix_ms", U),
                       (8, "software", STR)],
     "RegionData": [(1, "message_seq", U), (2, "control_seq", U), (3, "effective", "msg:Params"),
                    (4, "frames", "rep:Frame")],
@@ -53,12 +57,12 @@ SCHEMA = {
                 (4, "state_min_interval_ms", U), (5, "max_entities", U), (6, "rotation_interval_s", U)],
     "SubscriberMessage": [(1, "subscribe", "msg:Subscribe"), (2, "resync", "msg:Resync")],
     "Subscribe": [(1, "minor_version", U), (2, "zoom", U), (3, "tile_x_min", U), (4, "tile_y_min", U),
-                  (5, "tile_x_max", U), (6, "tile_y_max", U), (7, "kinds", U)],
+                  (5, "tile_x_max", U), (6, "tile_y_max", U), (7, "kinds", U), (8, "features", U)],
     "Resync": [(1, "grid_x", U), (2, "grid_y", U)],
     "RelayToSubscriber": [(1, "welcome", "msg:SubscriberWelcome"), (2, "gone", "rep:RegionGone"),
                           (3, "regions", "rep:RegionUpdate")],
-    "SubscriberWelcome": [(1, "minor_version", U), (2, "features", U), (3, "max_tiles", U)],
-    "RegionUpdate": [(1, "grid_x", U), (2, "grid_y", U), (3, "session", U), (4, "status", U), (5, "level", U),
+    "SubscriberWelcome": [(1, "minor_version", U), (2, "features", U), (3, "max_tiles", U), (4, "max_regions", U)],
+    "RegionUpdate": [(1, "grid_x", U), (2, "grid_y", U), (3, "stream", U), (4, "status", U), (5, "level", U),
                      (6, "params", "msg:Params"), (7, "frames", "rep:Frame")],
     "RegionGone": [(1, "grid_x", U), (2, "grid_y", U), (3, "reason", U)],
 }
@@ -107,26 +111,22 @@ def pack_aggregate(agg, cell_m):
 
 def encode(type_name, value, ctx=None):
     ctx = dict(ctx or {})
-    if type_name in ("RegionData",):
-        ctx["layout"] = value.get("effective", {}).get("layout", 0)
-        ctx["cell"] = value.get("effective", {}).get("aggregate_cell_m", 0)
-    if type_name == "RegionUpdate":
-        ctx["layout"] = value.get("params", {}).get("layout", 0)
-        ctx["cell"] = value.get("params", {}).get("aggregate_cell_m", 0)
+    holder = {"RegionData": "effective", "RegionUpdate": "params"}.get(type_name)
+    if holder:
+        ctx["layout"] = value.get(holder, {}).get("layout", 0)
+        ctx["cell"] = value.get(holder, {}).get("aggregate_cell_m", 0)
     out = bytearray()
     for field, name, kind in SCHEMA[type_name]:
         if name not in value and not (name in ("motion", "aggregate") and name + "_hex" in value):
             continue
         v = value.get(name)
         if kind == U:
+            v = int(v) if v is not None else 0
             if v:
                 out += tag(field, 0) + varint(v)
         elif kind == B:
             if v:
                 out += tag(field, 0) + b"\x01"
-        elif kind == F64:
-            if v:
-                out += tag(field, 1) + struct.pack("<Q", v)
         elif kind == STR:
             if v:
                 out += ld(field, v.encode("utf-8"))
@@ -149,8 +149,13 @@ def encode(type_name, value, ctx=None):
 
 
 # ---------------------------------------------------------------------------
-# Reference semantics (producer.md, protocol.md)
+# Reference semantics: parameters, quantization, relay derivations
 # ---------------------------------------------------------------------------
+
+LIVE_ALPHA = 64          # provisional live-map threshold on combined alpha (visibility.md)
+LIVE_PRODUCT = LIVE_ALPHA * 255
+AVATAR_Z_BAND_M = 4
+
 
 def level_of(p):
     if p.get("paused"):
@@ -168,8 +173,54 @@ def level_of(p):
     return 0
 
 
-def _floor_div(a, b):
-    return a // b
+def params_valid(p):
+    if not 100 <= p.get("frame_interval_ms", 0) <= 10000 or not 1 <= p.get("frames_per_message", 0) <= 10:
+        return False
+    if p.get("layout", 0) not in (1, 2) or p.get("aggregate_cell_m", 0) not in (0, 16, 32, 64):
+        return False
+    kinds = p.get("kinds", 0)
+    return 1 <= kinds <= 15 or (kinds == 0 and p.get("paused"))
+
+
+def not_richer(eff, ctl):
+    """True when the effective parameters ask for no more than the control allows (protocol.md)."""
+    if ctl.get("paused") and not eff.get("paused"):
+        return False
+    if eff.get("paused"):
+        return True
+    if eff["frame_interval_ms"] < ctl["frame_interval_ms"] or eff["frames_per_message"] < ctl["frames_per_message"]:
+        return False
+    if eff["layout"] < ctl["layout"] or eff["kinds"] & ~ctl["kinds"]:
+        return False
+    c, e = ctl.get("aggregate_cell_m", 0), eff.get("aggregate_cell_m", 0)
+    if c and e < c:
+        return False
+    if not c and e not in (0, 32, 64):
+        return False
+    return True
+
+
+def combine(producer, floor):
+    """Parameters a subscriber receives: per field the less rich of the producer's and the floor's."""
+    if producer.get("paused") or floor.get("paused"):
+        return dict(producer, paused=True)
+    out = {"frame_interval_ms": max(producer["frame_interval_ms"], floor["frame_interval_ms"]),
+           "frames_per_message": max(producer["frames_per_message"], floor["frames_per_message"]),
+           "layout": max(producer["layout"], floor["layout"]),
+           "kinds": producer["kinds"] & floor["kinds"]}
+    cell = max(producer.get("aggregate_cell_m", 0), floor.get("aggregate_cell_m", 0))
+    if cell:
+        out["aggregate_cell_m"] = cell
+    return out
+
+
+LEVEL_PARAMS = {
+    0: {"frame_interval_ms": 200, "frames_per_message": 1, "layout": 1, "kinds": 15},
+    1: {"frame_interval_ms": 200, "frames_per_message": 5, "layout": 1, "kinds": 15},
+    2: {"frame_interval_ms": 200, "frames_per_message": 5, "layout": 2, "kinds": 15},
+    3: {"frame_interval_ms": 1000, "frames_per_message": 1, "layout": 2, "kinds": 15},
+    5: {"frame_interval_ms": 2000, "frames_per_message": 1, "layout": 2, "kinds": 15, "aggregate_cell_m": 32},
+}
 
 
 def f32(text):
@@ -177,12 +228,14 @@ def f32(text):
     return struct.unpack("<f", struct.pack("<f", float(text)))[0]
 
 
-def quantize(pos, vel, layout):
+def quantize(pos, vel, layout, kind="object"):
     """pos and vel are decimal strings; each is first rounded to the nearest float32."""
     x, y, z = (f32(c) for c in pos)
-    if any(c != c for c in (x, y, z)) or not (0 <= x < 256) or not (0 <= y < 256):
+    if not all(math.isfinite(c) for c in (x, y, z)) or not (0 <= x < 256) or not (0 <= y < 256):
         return None
-    vx, vy, vz = (0.0 if f32(c) != f32(c) else f32(c) for c in vel)
+    if kind == "avatar":
+        z = math.floor(z / AVATAR_Z_BAND_M) * AVATAR_Z_BAND_M + AVATAR_Z_BAND_M / 2
+    vx, vy, vz = (f32(c) if math.isfinite(f32(c)) else 0.0 for c in vel)
     if layout == 1:
         qx, qy = math.floor(x * 256), math.floor(y * 256)
         qz = min(65535, max(0, math.floor(z * 16)))
@@ -199,6 +252,17 @@ def dequantize(q, layout):
         return [(q[0] + 0.5) / 256, (q[1] + 0.5) / 256, (q[2] + 0.5) / 16, q[3] / 4, q[4] / 4, q[5] / 4]
     return [q[0] + 0.5, q[1] + 0.5, q[2] * 16 + 8, float(q[3]), float(q[4]), 0.0]
 
+
+def to_coarse(r):
+    """Relay derivation of a coarse record from a full one (fields after the index)."""
+    x, y, z, vx, vy, _ = r
+    v = [min(127, max(-128, (c + 2) // 4)) for c in (vx, vy)]
+    return [x >> 8, y >> 8, z >> 8] + v
+
+
+# ---------------------------------------------------------------------------
+# Reference semantics: visibility (visibility.md)
+# ---------------------------------------------------------------------------
 
 ZERO = "00000000-0000-0000-0000-000000000000"
 BLANK = "5748decc-f629-461c-9a36-a35a221fe21f"
@@ -217,6 +281,13 @@ def texture_stats(texels):
 
 def face_verdict(face):
     """Returns (counts, reason, renderer_may_draw, rgb or None)."""
+    face = dict(face)
+    if "rgba_float" in face:
+        fl = face["rgba_float"]
+        if any(not (isinstance(c, (int, float)) and 0 <= c <= 1) for c in fl):
+            return False, "colour-out-of-range", False, None
+        face["color"] = [math.floor(f32(str(c)) * 255) for c in fl[:3]]
+        face["alpha"] = math.floor(f32(str(fl[3])) * 255)
     tex = face["texture"]
     a_f = face["alpha"]
     if tex == ZERO:
@@ -249,23 +320,22 @@ def face_verdict(face):
             return False, "texture-uncertain", False, None
     lo, hi, weighted, plain = texture_stats(texels)
     if mask_threshold is not None:
+        # Passing texels are opaque on a mask face, so the live threshold is the mask itself.
         if lo >= mask_threshold:
             tex_rgb = plain
-            ok, reason = True, "visible"
         elif hi >= mask_threshold:
-            return False, "partially-visible", True, None
+            return False, "below-live-threshold", True, None
         else:
             return False, "transparent-texture", False, None
     else:
-        if a_f * lo >= 510:
+        if a_f * lo >= LIVE_PRODUCT:
             tex_rgb = weighted
-            ok, reason = True, "visible"
         elif a_f * hi >= 510:
-            return False, "partially-visible", True, None
+            return False, "below-live-threshold", True, None
         else:
             return False, "transparent-texture", False, None
     rgb = [(face["color"][c] * tex_rgb[c] + 127) // 255 for c in range(3)]
-    return ok, reason, True, rgb
+    return True, "visible", True, rgb
 
 
 def particle_verdict(ps):
@@ -279,7 +349,7 @@ def particle_verdict(ps):
         return False, "no-particles", None
     sa, ea = ps["start_rgba"][3], ps["end_rgba"][3]
     alpha = max(sa, ea) if interp_color else sa
-    if alpha <= 1:
+    if alpha < LIVE_ALPHA:
         return False, "transparent-particles", None
     scale = max(ps["start_scale"]) if not interp_scale else max(max(ps["start_scale"]), max(ps["end_scale"]))
     if scale == 0:
@@ -296,7 +366,7 @@ def particle_verdict(ps):
         texels = [[255, 255, 255, 255]] if tex == BLANK else ps.get("texels")
         if texels in (None, "unavailable", "undecodable"):
             return False, "texture-uncertain", None
-        if alpha * max(t[3] for t in texels) < 510:
+        if alpha * max(t[3] for t in texels) < LIVE_PRODUCT:
             return False, "transparent-texture", None
     count = (n * age_q * 100) // 256 if rate_q < 3 else (n * age_q) // rate_q
     if count == 0:
@@ -373,25 +443,32 @@ def parcel_at(parcels, x, y):
 
 
 def suppression(world, ent, x, y):
-    """Returns the opt-out reason that suppresses the entity at (x, y), or None."""
+    """Returns the opt-out reason that suppresses the entity at (x, y), or None. Unknown fails closed."""
     region = world.get("region_optout", "none")
     if region == "all":
         return "region-all"
+    if region == "unknown":
+        return "region-unknown"
     parcel = parcel_at(world["parcels"], x, y)
-    avatars = [ent] if ent["type"] == "avatar" else ent.get("seated", [])
     if parcel["optout"] == "all":
         return "parcel-all"
+    if parcel["optout"] == "unknown":
+        return "parcel-unknown"
+    avatars = [ent] if ent["type"] == "avatar" else ent.get("seated", [])
+    prefix = "" if ent["type"] == "avatar" else "seated-"
     for av in avatars:
-        if av.get("user_optout"):
-            return "user" if ent["type"] == "avatar" else "seated-user"
+        if av.get("user_optout") is True:
+            return prefix + "user"
+        if av.get("user_optout") == "unknown":
+            return prefix + "user-unknown"
         if region == "avatars":
-            return "region-avatars" if ent["type"] == "avatar" else "seated-region-avatars"
+            return prefix + "region-avatars"
         if parcel["optout"] == "avatars":
-            return "parcel-avatars" if ent["type"] == "avatar" else "seated-parcel-avatars"
+            return prefix + "parcel-avatars"
     return None
 
 
-def emission(timeline, interval_ms, min_interval_ms):
+def emission(timeline, min_interval_ms):
     """One source entity. timeline: list of (t, shown, appearance). Returns ops per frame."""
     out, live, last_emit, last_hide, emitted = [], False, None, None, None
     for t, shown, appearance in timeline:
@@ -408,117 +485,289 @@ def emission(timeline, interval_ms, min_interval_ms):
 
 
 # ---------------------------------------------------------------------------
-# Session model, used to compute the expected state after each valid step.
-# Errors are asserted by hand in the vector definitions and checked here.
+# Session models (protocol.md "Processing a frame"), shared by both legs
 # ---------------------------------------------------------------------------
 
 class SessionError(Exception):
     pass
 
 
-def apply_frames(state, params, frames, producer_leg, control=None):
-    cell = params.get("aggregate_cell_m", 0)
-    for fr in frames:
-        if fr["frame_seq"] != state["frame_seq"] + 1:
-            raise SessionError("frame_seq")
-        if fr["t_ms"] <= state["t_ms"] and state["frame_seq"]:
-            raise SessionError("t_ms")
-        kind = fr.get("kind", 0)
-        ep = fr.get("epoch", 0)
-        states = fr.get("states", [])
-        motion = fr.get("motion", [])
-        idx = [s["index"] for s in states]
-        if idx != sorted(set(idx)):
-            raise SessionError("states order")
-        midx = [r[0] for r in motion]
-        if midx != sorted(set(midx)):
-            raise SessionError("motion order")
-        if kind == 2:
-            if not cell or states or motion:
-                raise SessionError("aggregate frame")
-            if ep != max(1, state["epoch"]):
-                raise SessionError("epoch")
-            state.update(mode="aggregate", live={}, epoch=ep)
-        elif kind == 1:
-            if cell:
-                raise SessionError("snapshot in aggregate mode")
-            if not (ep == state["epoch"] + 1 or (ep == state["epoch"] and state["mode"] == "dots")):
-                raise SessionError("epoch")
-            if any(s["op"] != 1 for s in states) or set(idx) != set(midx):
-                raise SessionError("snapshot content")
-            # A healing snapshot neither counts for nor resets the state rate limit; a new epoch has new indices.
-            keep = state["updated_at"] if ep == state["epoch"] else {}
-            state["updated_at"] = {i: keep.get(i) for i in idx}
-            state["live"], state["epoch"], state["mode"] = {}, ep, "dots"
+def state_fields(s):
+    return {k: v for k, v in s.items() if k not in ("index", "op")}
+
+
+def check_state_fields(s, leg):
+    op = s.get("op", 0)
+    if op not in (1, 2, 3, 4) or not 1 <= s.get("index", 0) <= 65535:
+        raise SessionError("state op or index")
+    if op in (3, 4):
+        if set(s) - {"index", "op"}:
+            raise SessionError("hidden or removed with other fields")
+        if op == 3 and leg == "subscriber":
+            raise SessionError("hidden on the subscriber leg")
+        return
+    if s.get("kind") not in (1, 2, 3, 4) or s.get("size_class", 0) > 7:
+        raise SessionError("state fields")
+    if s.get("color", 0) and s["color"] >> 24 != 1:
+        raise SessionError("state fields")
+    if s["kind"] == 1 and (s.get("size_class", 0) or s.get("color", 0) or "particles" in s):
+        raise SessionError("avatar appearance")
+    if s["kind"] == 4 and "particles" not in s:
+        raise SessionError("emitter without particles")
+
+
+class Stream:
+    """One frame stream: a producer session, or one region of one subscriber connection."""
+
+    def __init__(self, leg):
+        self.leg = leg
+        self.frame_seq = 0
+        self.t = None
+        self.epoch = 0
+        self.mode = "none"            # none, dots, aggregate, paused
+        self.layout = None            # layout of the current epoch
+        self.live = {}
+        self.updated_at = {}
+        self.last_snapshot_t = None
+        self.forced = True            # the next snapshot must start a new epoch (start, layout, mode)
+
+    def summary(self):
+        return {"epoch": self.epoch, "mode": self.mode, "last_frame_seq": self.frame_seq,
+                "live": {str(i): self.live[i] for i in sorted(self.live)}}
+
+    def enter_params(self, params):
+        if params.get("paused"):
+            self.mode, self.live, self.forced = "paused", {}, True
+        elif self.mode == "dots" and params["layout"] != self.layout:
+            self.forced = True
+
+    def apply(self, params, frames, control=None, kinds_filter=15):
+        cell = params.get("aggregate_cell_m", 0)
+        allowed = params.get("kinds", 0) & kinds_filter
+        for fr in frames:
+            if fr.get("frame_seq") != self.frame_seq + 1:
+                raise SessionError("frame_seq")
+            t = fr.get("t_ms", 0)
+            if self.t is not None:
+                if t <= self.t:
+                    raise SessionError("t_ms")
+                if self.leg == "producer" and (t - self.t) * 10 < params["frame_interval_ms"] * 9:
+                    raise SessionError("frames closer than frame_interval_ms")
+            elif self.leg == "subscriber" and t != 0:
+                raise SessionError("stream starts at t_ms 0")
+            kind, ep = fr.get("kind", 0), fr.get("epoch", 0)
+            states, motion = fr.get("states", []), fr.get("motion", [])
+            idx = [s.get("index", 0) for s in states]
+            midx = [r[0] for r in motion]
+            if idx != sorted(set(idx)):
+                raise SessionError("states order")
+            if midx != sorted(set(midx)):
+                raise SessionError("motion order")
+            if any(i == 0 for i in midx):
+                raise SessionError("index 0")
             for s in states:
-                state["live"][s["index"]] = {k: v for k, v in s.items() if k not in ("index", "op")}
-        elif kind == 0:
-            if cell or state["mode"] != "dots" or ep != state["epoch"]:
-                raise SessionError("delta without snapshot")
-            for s in states:
-                i, op = s["index"], s["op"]
-                if op == 1:
-                    if i in state["live"]:
-                        raise SessionError("added live index")
-                    state["live"][i] = {k: v for k, v in s.items() if k not in ("index", "op")}
-                    state["updated_at"][i] = fr["t_ms"]
-                elif op in (2, 3, 4):
-                    if i not in state["live"]:
-                        raise SessionError("op on unknown index")
-                    if op == 2:
-                        last = state["updated_at"].get(i)
-                        if producer_leg and last is not None and fr["t_ms"] - last < control["state_min_interval_ms"]:
-                            raise SessionError("state rate")
-                        if (state["live"][i]["kind"] == 1) != (s["kind"] == 1):
-                            raise SessionError("avatar kind change")
-                        state["live"][i] = {k: v for k, v in s.items() if k not in ("index", "op")}
-                        state["updated_at"][i] = fr["t_ms"]
-                    else:
-                        del state["live"][i]
+                check_state_fields(s, self.leg)
+            if kind == 2:
+                if not cell or states or motion:
+                    raise SessionError("aggregate frame")
+                if ep != max(1, self.epoch):
+                    raise SessionError("aggregate epoch")
+                self.mode, self.live, self.epoch, self.forced = "aggregate", {}, ep, True
+            elif kind == 1:
+                if cell:
+                    raise SessionError("snapshot in aggregate mode")
+                if self.forced or self.mode != "dots":
+                    if ep != self.epoch + 1:
+                        raise SessionError("epoch")
+                elif ep not in (self.epoch, self.epoch + 1):
+                    raise SessionError("epoch")
+                if any(s["op"] != 1 for s in states) or set(idx) != set(midx):
+                    raise SessionError("snapshot content")
+                exempt = self.forced or self.last_snapshot_t is None
+                if self.leg == "producer" and not exempt and t - self.last_snapshot_t < control["state_min_interval_ms"]:
+                    raise SessionError("snapshots closer than state_min_interval_ms")
+                if ep == self.epoch:
+                    self.updated_at = {i: self.updated_at.get(i, t) if i in self.live else t for i in idx}
                 else:
-                    raise SessionError("unknown op")
-            for s in states:
-                if s["op"] == 1 and s["index"] not in midx:
-                    raise SessionError("added without motion")
-        else:
-            raise SessionError("frame kind")
-        for s in states:
-            if s["op"] in (1, 2):
-                if not 1 <= s["index"] <= 65535 or s.get("kind") not in (1, 2, 3, 4):
-                    raise SessionError("state fields")
-                if s.get("size_class", 0) > 7 or (s.get("color", 0) and s["color"] >> 24 != 1):
-                    raise SessionError("state fields")
-                if s["kind"] == 1 and (s.get("size_class", 0) or s.get("color", 0) or "particles" in s):
-                    raise SessionError("avatar appearance")
-                if s["kind"] == 4 and "particles" not in s:
-                    raise SessionError("emitter without particles")
-        for r in motion:
-            if r[0] not in state["live"]:
-                raise SessionError("motion for index not live")
-        if kind != 2:
-            for i, e in state["live"].items():
-                if not (params["kinds"] >> (e["kind"] - 1)) & 1:
-                    raise SessionError("kind not allowed")
-            if producer_leg and len(state["live"]) > control["max_entities"]:
-                raise SessionError("max_entities")
+                    self.updated_at = {i: t for i in idx}
+                self.live = {s["index"]: state_fields(s) for s in states}
+                self.epoch, self.mode, self.layout, self.forced = ep, "dots", params["layout"], False
+                self.last_snapshot_t = t
+            elif kind == 0:
+                if cell or self.mode != "dots" or self.forced or ep != self.epoch:
+                    raise SessionError("delta without a valid base")
+                for s in states:
+                    i, op = s["index"], s["op"]
+                    if op == 1:
+                        if i in self.live:
+                            raise SessionError("added for a live index")
+                        self.live[i] = state_fields(s)
+                        self.updated_at[i] = t
+                    else:
+                        if i not in self.live:
+                            raise SessionError("op for an index that is not live")
+                        if op == 2:
+                            last = self.updated_at.get(i)
+                            if self.leg == "producer" and last is not None and t - last < control["state_min_interval_ms"]:
+                                raise SessionError("state rate")
+                            if (self.live[i]["kind"] == 1) != (s["kind"] == 1):
+                                raise SessionError("avatar kind change")
+                            motion_keep = self.live[i].get("motion")
+                            self.live[i] = state_fields(s)
+                            if motion_keep is not None:
+                                self.live[i]["motion"] = motion_keep
+                            self.updated_at[i] = t
+                        else:
+                            del self.live[i]
+                for s in states:
+                    if s["op"] == 1 and s["index"] not in midx:
+                        raise SessionError("added without motion")
+            else:
+                raise SessionError("frame kind")
             for r in motion:
-                state["live"][r[0]]["motion"] = list(r[1:])
-        state["frame_seq"], state["t_ms"] = fr["frame_seq"], fr["t_ms"]
+                if r[0] not in self.live:
+                    raise SessionError("motion for an index that is not live")
+            if kind != 2:
+                for e in self.live.values():
+                    if not (allowed >> (e["kind"] - 1)) & 1:
+                        raise SessionError("kind not allowed")
+                if self.leg == "producer" and len(self.live) > control["max_entities"]:
+                    raise SessionError("max_entities")
+                for r in motion:
+                    self.live[r[0]]["motion"] = list(r[1:])
+            self.frame_seq, self.t = fr["frame_seq"], t
 
 
-def new_state():
-    return {"frame_seq": 0, "t_ms": 0, "epoch": 0, "mode": "none", "live": {}, "updated_at": {}, "message_seq": 0,
-            "last_key": None}
+class ProducerSession:
+    def __init__(self):
+        self.stream = Stream("producer")
+        self.hello = False
+        self.relay_hello = False
+        self.controls = {}
+        self.named = 0
+        self.message_seq = 0
+        self.last_key = None
+
+    def producer_message(self, msg):
+        if ("hello" in msg) == ("data" in msg):
+            raise SessionError("exactly one body")
+        if "hello" in msg:
+            if self.hello:
+                raise SessionError("second hello")
+            self.hello = True
+            return
+        if not self.relay_hello:
+            raise SessionError("data before the relay's hello")
+        d = msg["data"]
+        trial = copy.deepcopy(self)
+        if d.get("message_seq") != trial.message_seq + 1:
+            raise SessionError("message_seq")
+        eff = d.get("effective")
+        if eff is None or not params_valid(eff):
+            raise SessionError("effective parameters")
+        cs = d.get("control_seq", 0)
+        if cs not in trial.controls or cs < trial.named:
+            raise SessionError("control_seq names no control the relay sent, or goes back")
+        control = trial.controls[cs]
+        if not not_richer(eff, control["params"]):
+            raise SessionError("richer than the named control")
+        frames = d.get("frames", [])
+        if len(frames) > eff["frames_per_message"] or (eff.get("paused") and frames):
+            raise SessionError("frame count")
+        key = ["paused" if eff.get("paused") else ("aggregate" if eff.get("aggregate_cell_m") else "dots"),
+               eff["kinds"], eff["layout"]]
+        if trial.last_key not in (None, key) and key[0] != "paused" and not frames:
+            raise SessionError("mode, kinds or layout change without a frame")
+        if trial.stream.frame_seq == 0 and frames:
+            first = frames[0].get("kind", 0)
+            if not (first == 1 or (first == 2 and eff.get("aggregate_cell_m"))):
+                raise SessionError("first frame must be a snapshot or an aggregate frame")
+        trial.stream.enter_params(eff)
+        trial.stream.apply(eff, frames, control)
+        trial.message_seq, trial.named, trial.last_key = d["message_seq"], cs, key
+        self.__dict__.update(trial.__dict__)
+
+    def relay_message(self, msg):
+        if "hello" in msg:
+            if self.relay_hello:
+                raise SessionError("second relay hello")
+            self.relay_hello = True
+            c = msg["hello"]["control"]
+        else:
+            if not self.relay_hello:
+                raise SessionError("control before the relay's hello")
+            c = msg["control"]
+        if self.controls and c["control_seq"] <= max(self.controls):
+            raise SessionError("control_seq must increase")
+        self.controls[c["control_seq"]] = c
 
 
-def params_key(p):
-    mode = "paused" if p.get("paused") else ("aggregate" if p.get("aggregate_cell_m", 0) else "dots")
-    return [mode, p.get("kinds", 0)]
+class SubscriberSession:
+    """The subscriber's view: one Stream per region, plus stream numbers and discards."""
 
+    def __init__(self):
+        self.welcomed = False
+        self.kinds = 15
+        self.regions = {}
 
-def summarize(state):
-    return {"epoch": state["epoch"], "mode": state["mode"], "last_frame_seq": state["frame_seq"],
-            "live": {str(i): state["live"][i] for i in sorted(state["live"])}}
+    def summary(self):
+        out = {}
+        for key in sorted(self.regions):
+            r = self.regions[key]
+            out[f"{key[0]},{key[1]}"] = {"stream": r["stream"], "status": r["status"], "level": r["level"],
+                                         "discarded": r["discarded"], **r["s"].summary()}
+        return out
+
+    def subscriber_message(self, msg):
+        if "subscribe" in msg:
+            self.kinds = msg["subscribe"].get("kinds", 0) or 15
+
+    def relay_message(self, msg):
+        """Returns the list of regions the subscriber discards and resyncs. Raises for message-level faults."""
+        if not self.welcomed:
+            if "welcome" not in msg or msg.get("regions") or msg.get("gone"):
+                raise SessionError("the first message is the welcome alone")
+            self.welcomed = True
+            return []
+        if "welcome" in msg:
+            raise SessionError("a second welcome")
+        gone = [(g["grid_x"], g["grid_y"]) for g in msg.get("gone", [])]
+        ups = [(u["grid_x"], u["grid_y"]) for u in msg.get("regions", [])]
+        if len(set(gone)) != len(gone) or len(set(ups)) != len(ups):
+            raise SessionError("a region twice in one list")
+        for key in gone:
+            self.regions.pop(key, None)
+        resync = []
+        for u in msg.get("regions", []):
+            key = (u["grid_x"], u["grid_y"])
+            r = self.regions.get(key)
+            stream = u.get("stream", 0)
+            if r is None or stream > r["stream"]:
+                r = {"stream": stream, "status": 0, "level": 0, "discarded": False, "s": Stream("subscriber")}
+                self.regions[key] = r
+            elif r["discarded"]:
+                continue                      # waiting for a new stream
+            try:
+                if stream < 1 or stream < r["stream"]:
+                    raise SessionError("stream number")
+                p = u.get("params")
+                if p is None or not params_valid(p) or u.get("level", 0) != level_of(p):
+                    raise SessionError("params or level")
+                if u.get("status", 0) not in (0, 1) or (u.get("status", 0) == 1 and u.get("frames")):
+                    raise SessionError("status")
+                if len(u.get("frames", [])) > p["frames_per_message"] or (p.get("paused") and u.get("frames")):
+                    raise SessionError("frame count")
+                frames = u.get("frames", [])
+                if r["s"].frame_seq == 0 and frames:
+                    if frames[0].get("kind", 0) not in (1, 2) or frames[0].get("epoch") != 1:
+                        raise SessionError("a stream starts with a snapshot or aggregate at epoch 1")
+                r["s"].enter_params(p)
+                r["s"].apply(p, frames, kinds_filter=self.kinds)
+                r["status"], r["level"] = u.get("status", 0), u["level"]
+            except SessionError:
+                r["discarded"], r["s"] = True, Stream("subscriber")
+                resync.append(list(key))
+        return resync
 
 
 # ---------------------------------------------------------------------------
@@ -528,8 +777,9 @@ def summarize(state):
 FULL = {"frame_interval_ms": 200, "frames_per_message": 1, "layout": 1, "kinds": 15}
 CONTROL = {"control_seq": 1, "params": FULL, "snapshot_interval_frames": 25, "state_min_interval_ms": 1000,
            "max_entities": 1000, "rotation_interval_s": 900}
+NONCE = "9962459161288902424"
 HELLO = {"hello": {"minor_version": 0, "grid_x": 1000, "grid_y": 1001, "region_size_m": 256,
-                   "session_nonce": 0x8A41C3D2E5F60718, "start_unix_ms": 1795000000000, "software": "stand-in/1"}}
+                   "session_nonce": NONCE, "start_unix_ms": 1795000000000, "software": "stand-in/1"}}
 RELAY_HELLO = {"hello": {"minor_version": 0, "control": CONTROL}}
 
 AV = {"op": 1, "kind": 1}
@@ -546,8 +796,18 @@ def st(index, base, **kw):
     return s
 
 
+def end(index, op):
+    return {"index": index, "op": op}
+
+
 def data(seq, frames, params=FULL, control_seq=1):
     return {"data": {"message_seq": seq, "control_seq": control_seq, "effective": params, "frames": frames}}
+
+
+def rej(err, code, why, **kw):
+    out = {"result": "reject", "error": err, "close_code": code, "reason": why}
+    out.update(kw)
+    return out
 
 
 def wire_vectors():
@@ -569,14 +829,15 @@ def wire_vectors():
                      "motion": [[0x1A2B, 32768, 16384, 400, 4, -2, 0], [0x7F00, 1, 65535, 65535, 127, -128, 0]]}])
     add("region-data-snapshot", "A first snapshot with an avatar and a physical object, full layout. Motion record "
         "values cover the field extremes.", "producer-to-relay", "ProducerMessage", snap,
-        context="after producer-hello in a new session")
+        context="after producer-hello and the relay's hello in a new session")
     coarse = dict(FULL, layout=2, frames_per_message=5)
-    add("region-data-coarse-multi-frame", "Two frames in one message (frames_per_message 5 allows up to five), coarse "
-        "layout. Frame 2 is a delta that moves one entity and adds none.", "producer-to-relay", "ProducerMessage",
-        data(7, [{"frame_seq": 31, "t_ms": 6000, "epoch": 1, "motion": [[3, 10, 20, 2, 1, -1]]},
-                 {"frame_seq": 32, "t_ms": 6200, "epoch": 1, "motion": [[3, 11, 20, 2, 1, -1]]}], coarse),
-        context="mid-session; frame 31 follows frame 30")
-    add("region-data-heartbeat", "A heartbeat: no frames.", "producer-to-relay", "ProducerMessage", data(9, []))
+    add("region-data-coarse-multi-frame", "Two frames in one message (frames_per_message 5; a message may end a batch "
+        "early), coarse layout. Frame 32 moves one entity.", "producer-to-relay", "ProducerMessage",
+        data(7, [{"frame_seq": 31, "t_ms": 6000, "epoch": 2, "motion": [[3, 10, 20, 2, 1, -1]]},
+                 {"frame_seq": 32, "t_ms": 6200, "epoch": 2, "motion": [[3, 11, 20, 2, 1, -1]]}], coarse),
+        context="mid-session, coarse epoch 2; frame 31 follows frame 30")
+    add("region-data-heartbeat", "A heartbeat: no frames.", "producer-to-relay", "ProducerMessage", data(9, []),
+        context="mid-session")
     agg_params = dict(FULL, frame_interval_ms=1000, aggregate_cell_m=64)
     counts = {"avatar": [0] * 16, "physical": [0] * 16, "vehicle": [0] * 16, "emitter": [0] * 16}
     counts["avatar"][0], counts["avatar"][5], counts["avatar"][15] = 3, 255, 1
@@ -584,61 +845,96 @@ def wire_vectors():
     add("region-data-aggregate", "An aggregate frame with 64 m cells (n = 4, 64 count bytes). Cell 0 is the south-west "
         "corner; cell 15 is the north-east corner. A count of 255 means 255 or more.", "producer-to-relay",
         "ProducerMessage", data(12, [{"frame_seq": 60, "t_ms": 20000, "kind": 2, "epoch": 2, "aggregate": counts}],
-                                agg_params))
+                                agg_params), context="mid-session")
     add("region-data-paused", "A paused heartbeat (level 6).", "producer-to-relay", "ProducerMessage",
-        data(13, [], dict(FULL, paused=True)))
+        data(13, [], dict(FULL, paused=True)), context="mid-session")
     add("relay-hello", "The relay's answer to a hello, with the default initial control.", "relay-to-producer",
         "RelayMessage", RELAY_HELLO)
     add("control-level-4", "A control that drops particle emitters (kinds 7) at a lower rate.", "relay-to-producer",
         "RelayMessage", {"control": dict(CONTROL, control_seq=2,
                                          params=dict(FULL, frame_interval_ms=500, frames_per_message=2, kinds=7))})
-    add("subscribe", "A subscriber viewport: zoom 2 (tiles of 2 x 2 regions), 2 x 2 tiles.", "subscriber-to-relay",
-        "SubscriberMessage", {"subscribe": {"minor_version": 0, "zoom": 2, "tile_x_min": 1000, "tile_y_min": 1000,
-                                            "tile_x_max": 1002, "tile_y_max": 1002}})
-    add("resync", "A subscriber asks for a fresh snapshot of one region.", "subscriber-to-relay", "SubscriberMessage",
+    add("subscribe", "A subscriber viewport: zoom 2 (tiles of 2 x 2 regions), 2 x 2 tiles, all kinds.",
+        "subscriber-to-relay", "SubscriberMessage",
+        {"subscribe": {"minor_version": 0, "zoom": 2, "tile_x_min": 1000, "tile_y_min": 1000, "tile_x_max": 1002,
+                       "tile_y_max": 1002}})
+    add("subscribe-features-kinds", "A subscription for vehicles only (kinds 4) that offers feature bit 0 (unknown in "
+        "1.0, so ignored).", "subscriber-to-relay", "SubscriberMessage",
+        {"subscribe": {"minor_version": 0, "zoom": 1, "tile_x_min": 1000, "tile_y_min": 1001, "tile_x_max": 1000,
+                       "tile_y_max": 1001, "kinds": 4, "features": 1}})
+    add("resync", "A subscriber asks for a fresh stream for one region.", "subscriber-to-relay", "SubscriberMessage",
         {"resync": {"grid_x": 1000, "grid_y": 1001}})
     add("welcome", "The relay's first message to a subscriber.", "relay-to-subscriber", "RelayToSubscriber",
-        {"welcome": {"minor_version": 0, "max_tiles": 64}})
+        {"welcome": {"minor_version": 0, "max_tiles": 64, "max_regions": 4096}})
     up = {"gone": [{"grid_x": 990, "grid_y": 990, "reason": 1}],
-          "regions": [{"grid_x": 1000, "grid_y": 1001, "session": 1, "level": 0, "params": FULL,
-                       "frames": [{"frame_seq": 1, "t_ms": 400, "kind": 1, "epoch": 1,
+          "regions": [{"grid_x": 1000, "grid_y": 1001, "stream": 1, "level": 0, "params": FULL,
+                       "frames": [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1,
                                    "states": [st(0x1A2B, AV)], "motion": [[0x1A2B, 32768, 16384, 400, 4, -2, 0]]}]},
-                      {"grid_x": 1001, "grid_y": 1001, "session": 3, "status": 1, "level": 3,
+                      {"grid_x": 1001, "grid_y": 1001, "stream": 3, "status": 1, "level": 3,
                        "params": dict(FULL, frame_interval_ms=1000), "frames": []}]}
-    add("subscriber-update", "One region gone (producer gone), one live region with a snapshot, one stale region.",
-        "relay-to-subscriber", "RelayToSubscriber", up)
+    add("subscriber-update", "One region gone (producer gone), one region starting stream 1 with a snapshot, one "
+        "stale region.", "relay-to-subscriber", "RelayToSubscriber", up, context="after the welcome")
 
     hello_bytes = encode("ProducerMessage", HELLO)
-    # Unknown fields of every skippable wire type inside ProducerHello: field 15 varint, 16 fixed64,
-    # 17 length-delimited, 18 fixed32. They must be skipped.
     inner = encode("ProducerHello", HELLO["hello"]) + tag(15, 0) + varint(300) + tag(16, 1) + bytes(8) + \
-        ld(17, b"future") + tag(18, 5) + bytes(4)
-    add("unknown-fields-skipped", "ProducerHello with unknown fields 15 (varint), 16 (fixed64), 17 (bytes) and 18 "
-        "(fixed32). Decodes to the same hello.", "producer-to-relay", "ProducerMessage", HELLO,
-        hexstr=ld(1, inner).hex())
+        ld(17, b"future") + tag(18, 5) + bytes(4) + tag(19, 3) + tag(1, 0) + b"\x01" + tag(19, 4)
+    add("unknown-fields-skipped", "ProducerHello with unknown fields 15 (varint), 16 (fixed64), 17 (bytes), 18 "
+        "(fixed32) and 19 (a group, wire types 3 and 4). All are skipped; decodes to the producer-hello message.",
+        "producer-to-relay", "ProducerMessage", HELLO, hexstr=ld(1, inner).hex())
     dup = encode("ProducerHello", dict(HELLO["hello"], grid_x=5)) + tag(3, 0) + varint(1000)
     add("duplicate-scalar-last-wins", "grid_x appears twice (5, then 1000). Proto3 keeps the last value: 1000. "
-        "Producers must not send this, receivers accept it.", "producer-to-relay", "ProducerMessage", HELLO,
+        "Senders must not do this; receivers accept it.", "producer-to-relay", "ProducerMessage", HELLO,
         hexstr=ld(1, dup).hex())
     overlong = ld(1, tag(1, 0) + b"\x80\x00" + encode("ProducerHello", HELLO["hello"]))
     add("overlong-varint-accepted", "minor_version encoded as the two-byte varint 80 00 (value 0), then the normal "
-        "hello. Valid protobuf; decodes to the same hello.", "producer-to-relay", "ProducerMessage", HELLO,
+        "hello. Valid protobuf; decodes to the producer-hello message.", "producer-to-relay", "ProducerMessage", HELLO,
         hexstr=overlong.hex())
+    fixed_grid = encode("ProducerHello", {k: val for k, val in HELLO["hello"].items() if k != "grid_x"})
+    numeric = ld(1, tag(3, 5) + struct.pack("<I", 1000) + fixed_grid)
+    add("numeric-wire-type-accepted", "grid_x (a varint field) sent with wire type 5 (fixed32), value 1000. A numeric "
+        "field received with another numeric wire type (0, 1 or 5) keeps its value, as protobuf-net does; decodes to "
+        "the producer-hello message. Senders must not do this.", "producer-to-relay", "ProducerMessage", HELLO,
+        hexstr=numeric.hex())
+    add("invalid-utf8-software", "software holds the bytes ff fe (invalid UTF-8). Accepted; software is untrusted "
+        "text for logs only.", "producer-to-relay", "ProducerMessage", None,
+        hexstr=ld(1, encode("ProducerHello", {k: val for k, val in HELLO["hello"].items() if k != "software"})
+                  + ld(8, b"\xff\xfe")).hex())
 
-    rej = lambda err, code, why: {"result": "reject", "error": err, "close_code": code, "reason": why}
     add("truncated", "The snapshot message cut off in the middle of a length-delimited field.", "producer-to-relay",
         "ProducerMessage", hexstr=encode("ProducerMessage", snap)[:40].hex(),
         expect=rej("decode", 1007, "length-delimited field runs past the end"))
     add("varint-too-long", "A tag followed by an 11-byte varint.", "producer-to-relay", "ProducerMessage",
-        hexstr=(ld(1, tag(1, 0) + b"\xff" * 10 + b"\x01")).hex(),
+        hexstr=(ld(1, tag(7, 0) + b"\xff" * 10 + b"\x01")).hex(),
         expect=rej("decode", 1007, "varint longer than 10 bytes"))
+    add("varint-over-64-bits", "A 10-byte varint whose value exceeds 2^64 - 1.", "producer-to-relay",
+        "ProducerMessage", hexstr=(ld(1, tag(7, 0) + b"\xff" * 9 + b"\x7f")).hex(),
+        expect=rej("decode", 1007, "varint value above 64 bits"))
+    add("uint32-overflow", "grid_x (uint32) given the value 2^32 + 5.", "producer-to-relay", "ProducerMessage",
+        hexstr=ld(1, tag(3, 0) + varint((1 << 32) + 5)).hex(),
+        expect=rej("decode", 1007, "value too large for a uint32 field"))
     add("length-overflow", "Field 2 claims 1,000,000 bytes in a 6-byte message.", "producer-to-relay",
         "ProducerMessage", hexstr=(tag(2, 2) + varint(1000000) + b"\x00\x00").hex(),
         expect=rej("decode", 1007, "length exceeds the message"))
     add("wrong-wire-type", "Known field 2 (data, a message) sent as a varint.", "producer-to-relay", "ProducerMessage",
-        hexstr=(tag(2, 0) + varint(5)).hex(), expect=rej("decode", 1007, "wire type does not match the schema"))
+        hexstr=(tag(2, 0) + varint(5)).hex(), expect=rej("decode", 1007, "a message field with a numeric wire type"))
+    frame_bad = tag(1, 0) + b"\x02" + tag(2, 0) + b"\x05" + tag(4, 0) + b"\x01" + tag(6, 0) + b"\x07"
+    eff = encode("Params", FULL)
+    add("motion-as-varint", "Frame.motion (bytes) sent as a varint inside a frame.", "producer-to-relay",
+        "ProducerMessage",
+        hexstr=ld(2, tag(1, 0) + b"\x02" + tag(2, 0) + b"\x01" + ld(3, eff) + ld(4, frame_bad)).hex(),
+        expect=rej("decode", 1007, "a bytes field with a numeric wire type"))
+    add("string-as-varint", "ProducerHello.software sent as a varint.", "producer-to-relay", "ProducerMessage",
+        hexstr=ld(1, tag(8, 0) + b"\x05").hex(), expect=rej("decode", 1007, "a string field with a numeric wire type"))
+    add("scalar-as-bytes", "grid_x sent as a length-delimited field.", "producer-to-relay", "ProducerMessage",
+        hexstr=ld(1, ld(3, b"\x07")).hex(), expect=rej("decode", 1007, "a numeric field with wire type 2"))
+    add("wire-type-6", "An unknown field with wire type 6.", "producer-to-relay", "ProducerMessage",
+        hexstr=ld(1, hello_bytes[2:] + tag(21, 6) + b"\x00").hex(), expect=rej("decode", 1007, "wire type 6 or 7"))
+    add("field-number-zero", "A tag with field number 0.", "producer-to-relay", "ProducerMessage",
+        hexstr=ld(1, hello_bytes[2:] + b"\x00\x00").hex(), expect=rej("decode", 1007, "field number 0"))
     add("empty-message", "A ProducerMessage with neither hello nor data.", "producer-to-relay", "ProducerMessage",
-        hexstr="", expect=rej("semantic", 4000, "no body"))
+        hexstr="", expect=rej("semantic", 4000, "exactly one body"))
+    add("both-bodies", "A ProducerMessage with both hello and data (protobuf libraries may keep both).",
+        "producer-to-relay", "ProducerMessage", hexstr=(hello_bytes + encode("ProducerMessage", data(1, []))).hex(),
+        expect=rej("semantic", 4000, "exactly one body"))
     add("hello-region-size", "region_size_m 512: variable-size regions are not version 1.", "producer-to-relay",
         "ProducerMessage", {"hello": dict(HELLO["hello"], region_size_m=512)},
         expect=rej("semantic", 4000, "region_size_m must be 256"))
@@ -678,20 +974,19 @@ def wire_vectors():
     add("oversize-producer-message", "Any producer message of 262,145 bytes (256 KiB + 1). Only the length matters: "
         "the limit is enforced before decoding. The hex field holds just the first bytes.", "producer-to-relay",
         "ProducerMessage", hexstr=hello_bytes[:4].hex(),
-        expect=dict(rej("limit", 1009, "message over 262,144 bytes"), synthetic_length=262145))
+        expect=rej("limit", 1009, "message over 262,144 bytes", synthetic_length=262145))
     big_snapshot = data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1,
                              "states": [st(i, AV) for i in range(1, 4098)],
-                             "motion": [[i, 100, 100, 100, 0, 0, 0] for i in range(1, 4098)]}],
-                        FULL)
+                             "motion": [[i, 100, 100, 100, 0, 0, 0] for i in range(1, 4098)]}], FULL)
     big = encode("ProducerMessage", big_snapshot)
     add("too-many-entities", "A snapshot with 4,097 avatars (protocol maximum 4,096 per frame). Too large to list: "
         "build it from the recipe (message_seq 1, control_seq 1, full parameters, one snapshot frame, frame_seq 1, "
         "t_ms 0, epoch 1, avatars at indices 1 to 4097 in order, every motion record [i, 100, 100, 100, 0, 0, 0]); "
         "the canonical encoding has the given length and SHA-256. hex holds its first 64 bytes.",
         "producer-to-relay", "ProducerMessage", hexstr=big[:64].hex(),
-        expect=dict(rej("limit", 1008, "more than 4,096 states or motion records in a frame"),
-                    synthetic_length=len(big), synthetic_sha256=hashlib.sha256(big).hexdigest()),
-        context="after producer-hello in a new session")
+        expect=rej("limit", 1008, "more than 4,096 states or motion records in a frame",
+                   synthetic_length=len(big), synthetic_sha256=hashlib.sha256(big).hexdigest()),
+        context="after the relay's hello in a new session")
     add("control-out-of-range", "A control with max_entities 5000.", "relay-to-producer", "RelayMessage",
         {"control": dict(CONTROL, control_seq=2, max_entities=5000)},
         expect=rej("semantic", 4000, "max_entities above 4096; the producer closes the connection"))
@@ -702,72 +997,72 @@ def wire_vectors():
         "SubscriberMessage", {"subscribe": {"zoom": 3, "tile_x_min": 1001, "tile_y_min": 1000, "tile_x_max": 1001,
                                             "tile_y_max": 1000}},
         expect=rej("semantic", 4000, "tile coordinates must be aligned to 2^(zoom-1)"))
+    add("subscribe-inverted", "tile_x_min above tile_x_max.", "subscriber-to-relay", "SubscriberMessage",
+        {"subscribe": {"zoom": 1, "tile_x_min": 1002, "tile_y_min": 1000, "tile_x_max": 1000, "tile_y_max": 1000}},
+        expect=rej("semantic", 4000, "minimum above maximum"))
     add("subscribe-too-many-tiles", "zoom 1, 9 x 9 = 81 tiles, above max_tiles 64.", "subscriber-to-relay",
         "SubscriberMessage", {"subscribe": {"zoom": 1, "tile_x_min": 1000, "tile_y_min": 1000, "tile_x_max": 1008,
                                             "tile_y_max": 1008}},
-        expect=rej("limit", 1008, "subscription larger than max_tiles"))
-    bad_level = {"regions": [dict(up["regions"][1], level=0)]}
+        expect=rej("limit", 1008, "((x_max - x_min) / 2^(zoom-1) + 1) x ((y_max - y_min) / 2^(zoom-1) + 1) tiles "
+                   "above max_tiles"))
     add("subscriber-level-mismatch", "A region update whose level (0) does not match its params (level 3).",
-        "relay-to-subscriber", "RelayToSubscriber", bad_level,
-        expect=rej("semantic", 4000, "level must equal the level derived from params; the subscriber disconnects"))
+        "relay-to-subscriber", "RelayToSubscriber", {"regions": [dict(up["regions"][1], level=0)]},
+        expect={"result": "reject", "error": "region", "close_code": None,
+                "reason": "level must equal the level derived from params; the subscriber discards the region and "
+                          "sends Resync"}, context="after the welcome")
     return v
 
 
-def session_vectors():
+def run_producer_session(sid, desc, steps):
+    sess = ProducerSession()
+    out_steps, failed = [], False
+    for step in steps:
+        assert not failed, sid
+        msg, expect = step["message"], step.get("expect", "accept")
+        direction = step.get("direction", "producer-to-relay")
+        mtype = {"producer-to-relay": "ProducerMessage", "relay-to-producer": "RelayMessage"}[direction]
+        entry = {"direction": direction, "message": msg, "hex": encode(mtype, msg).hex()}
+        try:
+            if direction == "producer-to-relay":
+                sess.producer_message(msg)
+            else:
+                sess.relay_message(msg)
+            if expect != "accept":
+                raise AssertionError(f"{sid}: expected rejection did not happen")
+            entry["expect"] = {"result": "accept"}
+            if direction == "producer-to-relay" and "data" in msg:
+                entry["expect"]["state"] = sess.stream.summary()
+        except SessionError as e:
+            if expect == "accept":
+                raise AssertionError(f"{sid}: unexpected {e}")
+            entry["expect"] = rej("semantic", 4000, expect)
+            failed = True
+        out_steps.append(entry)
+    return {"id": sid, "description": desc, "steps": out_steps}
+
+
+def producer_sessions():
     sessions = []
 
-    def session(sid, desc, steps, control=CONTROL):
-        state = new_state()
-        out_steps = []
-        failed = False
-        for step in steps:
-            msg, expect = step["message"], step.get("expect", "accept")
-            assert not failed, sid
-            direction = step.get("direction", "producer-to-relay")
-            mtype = {"producer-to-relay": "ProducerMessage", "relay-to-producer": "RelayMessage"}[direction]
-            entry = {"direction": direction, "message": msg, "hex": encode(mtype, msg).hex()}
-            if direction == "producer-to-relay" and "data" in msg:
-                d = msg["data"]
-                try:
-                    if d["message_seq"] != state["message_seq"] + 1:
-                        raise SessionError("message_seq")
-                    if len(d.get("frames", [])) > d["effective"]["frames_per_message"]:
-                        raise SessionError("frames")
-                    if d["effective"].get("paused") and d.get("frames"):
-                        raise SessionError("paused")
-                    trial = json.loads(json.dumps(state, default=str))
-                    trial["live"] = {int(k): v for k, v in trial["live"].items()}
-                    trial["updated_at"] = {int(k): v for k, v in trial["updated_at"].items()}
-                    key = params_key(d["effective"])
-                    if state["last_key"] not in (None, key) and key[0] != "paused" and not d.get("frames"):
-                        raise SessionError("mode or kinds change without a frame")
-                    if d["effective"].get("paused"):
-                        trial["mode"] = "paused"
-                        trial["live"] = {}
-                    apply_frames(trial, d["effective"], d.get("frames", []), True, control)
-                    trial["message_seq"] = d["message_seq"]
-                    trial["last_key"] = key
-                    if expect != "accept":
-                        raise AssertionError(f"{sid}: expected rejection did not happen")
-                    state = trial
-                    entry["expect"] = {"result": "accept", "state": summarize(state)}
-                except SessionError as e:
-                    if expect == "accept":
-                        raise AssertionError(f"{sid}: unexpected {e}")
-                    entry["expect"] = {"result": "reject", "error": "semantic", "close_code": 4000, "reason": expect}
-                    failed = True
-            else:
-                entry["expect"] = {"result": "accept"}
-            out_steps.append(entry)
-        sessions.append({"id": sid, "description": desc, "steps": out_steps})
+    def session(sid, desc, steps):
+        sessions.append(run_producer_session(sid, desc, steps))
 
     hello = {"message": HELLO}
     rhello = {"message": RELAY_HELLO, "direction": "relay-to-producer"}
+
+    def ctl(seq, **kw):
+        return {"message": {"control": dict(CONTROL, control_seq=seq, **kw)}, "direction": "relay-to-producer"}
+
+    def rh(**kw):
+        return {"message": {"hello": {"minor_version": 0, "control": dict(CONTROL, **kw)}},
+                "direction": "relay-to-producer"}
+
     snap1 = {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1,
                                   "states": [st(5, AV), st(900, BALL)],
                                   "motion": [[5, 25600, 25600, 400, 4, 0, 0], [900, 12800, 51200, 320, 0, 0, 0]]}])}
 
-    session("normal-deltas", "Snapshot, then deltas that move, add and update. Entities at rest are not repeated.", [
+    session("normal-deltas", "Snapshot, then deltas that move, add and update. Entities at rest are not repeated; "
+            "an update keeps the entity's last motion record.", [
         hello, rhello, snap1,
         {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "motion": [[5, 25856, 25600, 400, 4, 0, 0]]}])},
         {"message": data(3, [{"frame_seq": 3, "t_ms": 400, "epoch": 1, "states": [st(77, CAR)],
@@ -776,39 +1071,53 @@ def session_vectors():
                               "states": [st(900, BALL, op=2, color=0x01FF0000)]}])},
     ])
     session("multi-frame-messages", "Five frames per message (level 1): one message a second at 5 fps.", [
-        hello, {"message": {"hello": {"minor_version": 0, "control": dict(CONTROL, params=dict(FULL, frames_per_message=5))}},
-                "direction": "relay-to-producer"},
+        hello, rh(params=dict(FULL, frames_per_message=5)),
         {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(5, AV)],
                               "motion": [[5, 100, 100, 0, 0, 0, 0]]}]
                          + [{"frame_seq": f, "t_ms": 200 * (f - 1), "epoch": 1,
                              "motion": [[5, 100 + 50 * f, 100, 0, 1, 0, 0]]} for f in range(2, 6)],
                          dict(FULL, frames_per_message=5))},
-    ], control=dict(CONTROL, params=dict(FULL, frames_per_message=5)))
+    ])
     session("hide-then-readd", "An entity is hidden (for example it entered an opted-out parcel) and later comes back "
             "under a new random index. The old index may be reused afterwards for anything.", [
         hello, rhello, snap1,
-        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [st(5, AV, op=3)]}])},
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [end(5, 3)]}])},
         {"message": data(3, [{"frame_seq": 3, "t_ms": 1400, "epoch": 1, "states": [st(4242, AV)],
                               "motion": [[4242, 25000, 25600, 400, -4, 0, 0]]}])},
         {"message": data(4, [{"frame_seq": 4, "t_ms": 1600, "epoch": 1, "states": [st(5, CAR)],
                               "motion": [[5, 1, 1, 1, 0, 0, 0]]}])},
     ])
+    session("hidden-with-fields", "A hidden state that also carries a kind.", [
+        hello, rhello, snap1,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [{"index": 5, "op": 3, "kind": 1}]}]),
+         "expect": "hidden and removed carry index and op only"},
+    ])
     session("hide-with-motion-same-frame", "Motion for an entity in the frame that hides it.", [
         hello, rhello, snap1,
-        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [st(5, AV, op=3)],
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [end(5, 3)],
                               "motion": [[5, 25856, 25600, 400, 4, 0, 0]]}]),
          "expect": "motion for an index hidden in the same frame"},
     ])
     session("motion-after-remove", "Motion for an entity in a frame after its removal.", [
         hello, rhello, snap1,
-        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [st(900, BALL, op=4)]}])},
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [end(900, 4)]}])},
         {"message": data(3, [{"frame_seq": 3, "t_ms": 400, "epoch": 1, "motion": [[900, 12800, 51200, 320, 0, 0, 0]]}]),
          "expect": "motion for an index that is not live"},
     ])
+    session("second-hello", "A second ProducerHello.", [hello, rhello, {"message": HELLO, "expect": "second hello"}])
+    session("data-before-relay-hello", "Data before the relay's hello.", [
+        hello, {"message": snap1["message"], "expect": "data before the relay's hello"}])
     session("delta-first", "A session whose first frame is a delta.", [
         hello, rhello,
         {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "epoch": 1, "motion": []}]),
-         "expect": "the first frame of a session must be a snapshot"},
+         "expect": "the first frame of a session must be a snapshot or an aggregate frame"},
+    ])
+    session("aggregate-first", "A crowded region: candidates exceed max_entities 2, so the producer chooses aggregate "
+            "mode itself (32 m cells, 1000 ms) and opens with an aggregate frame.", [
+        hello, rh(max_entities=2),
+        {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 2, "epoch": 1,
+                              "aggregate": {k: ([3] + [0] * 63 if k == "avatar" else [0] * 64) for k in KINDS}}],
+                         dict(FULL, frame_interval_ms=1000, aggregate_cell_m=32))},
     ])
     session("frame-gap", "frame_seq jumps from 1 to 3.", [
         hello, rhello, snap1,
@@ -822,27 +1131,70 @@ def session_vectors():
         hello, rhello, snap1,
         {"message": data(2, [{"frame_seq": 2, "t_ms": 0, "epoch": 1}]), "expect": "t_ms must strictly increase"},
     ])
+    session("frames-too-close", "Frames 150 ms apart under a 200 ms frame interval (the tolerance is 10%).", [
+        hello, rhello, snap1,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 150, "epoch": 1}]),
+         "expect": "frames closer than 0.9 x frame_interval_ms"},
+    ])
+    session("frames-within-tolerance", "Frames 185 ms apart under a 200 ms frame interval: accepted.", [
+        hello, rhello, snap1, {"message": data(2, [{"frame_seq": 2, "t_ms": 185, "epoch": 1}])},
+    ])
     session("message-seq-gap", "message_seq jumps from 1 to 3.", [
         hello, rhello, snap1,
         {"message": data(3, [{"frame_seq": 2, "t_ms": 200, "epoch": 1}]), "expect": "message_seq not consecutive"},
     ])
-    session("rotation", "A rotation: a snapshot with epoch 2 in which every entity has a new random index.", [
+    session("discard-and-heal", "The producer discarded messages it had not handed to the socket (they held an "
+            "added and a hide). Numbering continues from the last message sent, and the next frame is a same-epoch "
+            "snapshot, which is authoritative: index 5 is gone, 901 is new, 900 keeps its index.", [
         hello, rhello, snap1,
-        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "kind": 1, "epoch": 2,
-                              "states": [st(311, BALL), st(60001, AV)],
-                              "motion": [[311, 12800, 51200, 320, 0, 0, 0], [60001, 25856, 25600, 400, 4, 0, 0]]}])},
-        {"message": data(3, [{"frame_seq": 3, "t_ms": 400, "epoch": 2, "motion": [[60001, 26112, 25600, 400, 4, 0, 0]]}])},
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 1400, "kind": 1, "epoch": 1,
+                              "states": [st(900, BALL), st(901, CAR)],
+                              "motion": [[900, 12800, 51200, 320, 0, 0, 0], [901, 500, 500, 300, 8, 0, 0]]}])},
+    ])
+    session("snapshot-too-soon", "A same-epoch snapshot 400 ms after the previous one (state_min_interval_ms 1000).", [
+        hello, rhello, snap1,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 400, "kind": 1, "epoch": 1, "states": [st(900, BALL)],
+                              "motion": [[900, 12800, 51200, 320, 0, 0, 0]]}]),
+         "expect": "snapshots closer than state_min_interval_ms"},
+    ])
+    session("rotation", "A rotation: a snapshot with epoch 2 in which every entity has a freshly drawn random index "
+            "(a drawn index may coincide with an old one).", [
+        hello, rhello, snap1,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 1200, "kind": 1, "epoch": 2,
+                              "states": [st(5, AV), st(311, BALL)],
+                              "motion": [[5, 25856, 25600, 400, 4, 0, 0], [311, 12800, 51200, 320, 0, 0, 0]]}])},
+        {"message": data(3, [{"frame_seq": 3, "t_ms": 1400, "epoch": 2, "motion": [[5, 26112, 25600, 400, 4, 0, 0]]}])},
+    ])
+    session("update-after-rotation", "An update 200 ms after a rotation: the new epoch's added counts for the state "
+            "rate limit.", [
+        hello, rhello, snap1,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 1200, "kind": 1, "epoch": 2, "states": [st(311, BALL)],
+                              "motion": [[311, 12800, 51200, 320, 0, 0, 0]]}])},
+        {"message": data(3, [{"frame_seq": 3, "t_ms": 1400, "epoch": 2, "states": [st(311, BALL, op=2, color=0x01000000)]}]),
+         "expect": "updated sooner than state_min_interval_ms after the previous added/updated"},
     ])
     session("epoch-skip", "A snapshot that jumps from epoch 1 to epoch 3.", [
         hello, rhello, snap1,
-        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "kind": 1, "epoch": 3, "states": [st(5, AV)],
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 1200, "kind": 1, "epoch": 3, "states": [st(5, AV)],
                               "motion": [[5, 1, 1, 1, 0, 0, 0]]}]), "expect": "epoch must stay or increase by one"},
     ])
     session("stale-epoch-delta", "After a rotation to epoch 2, a delta still labelled epoch 1.", [
         hello, rhello, snap1,
-        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "kind": 1, "epoch": 2, "states": [st(311, BALL)],
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 1200, "kind": 1, "epoch": 2, "states": [st(311, BALL)],
                               "motion": [[311, 12800, 51200, 320, 0, 0, 0]]}])},
-        {"message": data(3, [{"frame_seq": 3, "t_ms": 400, "epoch": 1}]), "expect": "delta epoch must equal the current epoch"},
+        {"message": data(3, [{"frame_seq": 3, "t_ms": 1400, "epoch": 1}]), "expect": "delta epoch must equal the current epoch"},
+    ])
+    coarse1 = dict(FULL, layout=2)
+    session("layout-change", "The producer switches to the coarse layout: that message starts with a snapshot at the "
+            "next epoch, even sooner than state_min_interval_ms after the last snapshot.", [
+        hello, rhello, snap1,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "kind": 1, "epoch": 2, "states": [st(17, AV)],
+                              "motion": [[17, 100, 100, 1, 0, 0]]}], coarse1)},
+    ])
+    session("layout-change-without-snapshot", "A coarse-layout delta straight after full-layout frames.", [
+        hello, rhello, snap1,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "motion": [[5, 100, 100, 1, 0, 0]]}], coarse1),
+         "expect": "a layout change needs a snapshot with the next epoch"},
     ])
     agg = dict(FULL, frame_interval_ms=1000, aggregate_cell_m=32)
     zero = {k: [0] * 64 for k in KINDS}
@@ -860,6 +1212,13 @@ def session_vectors():
         {"message": data(3, [{"frame_seq": 3, "t_ms": 1200, "epoch": 1}]),
          "expect": "leaving aggregate mode needs a snapshot"},
     ])
+    session("finer-aggregate-than-control", "The control asks for 32 m cells; the producer sends 16 m cells.", [
+        hello, rh(params=dict(FULL, frame_interval_ms=1000, aggregate_cell_m=32)),
+        {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 2, "epoch": 1,
+                              "aggregate": {k: [0] * 256 for k in KINDS}}],
+                         dict(FULL, frame_interval_ms=1000, aggregate_cell_m=16)),
+         "expect": "richer than the named control (finer cells)"},
+    ])
     session("pause-and-resume", "Level 6: paused heartbeats, then a snapshot with the next epoch.", [
         hello, rhello, snap1,
         {"message": data(2, [], dict(FULL, paused=True))},
@@ -874,8 +1233,38 @@ def session_vectors():
     ])
     session("kinds-drop-with-remove", "The same drop, with the physical object removed in the message's first frame.", [
         hello, rhello, snap1,
-        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [st(900, BALL, op=4)]}],
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [end(900, 4)]}],
                          dict(FULL, kinds=13))},
+    ])
+    session("control-in-flight", "The relay sends control 2 (frame interval 1000 ms). The producer's next message "
+            "still names control 1 and runs at 200 ms: accepted (it is checked against control 1). Then it applies "
+            "control 2.", [
+        hello, rhello, snap1, ctl(2, params=dict(FULL, frame_interval_ms=1000)),
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1}])},
+        {"message": data(3, [{"frame_seq": 3, "t_ms": 1200, "epoch": 1}], dict(FULL, frame_interval_ms=1000), 2)},
+    ])
+    session("control-richer", "Control 2 allows 1000 ms, and the producer names it while sending at 200 ms.", [
+        hello, rhello, snap1, ctl(2, params=dict(FULL, frame_interval_ms=1000)),
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1}], FULL, 2),
+         "expect": "richer than the named control"},
+    ])
+    session("control-unknown", "A message naming control_seq 7, which the relay never sent.", [
+        hello, rhello, snap1,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1}], FULL, 7),
+         "expect": "control_seq names no control the relay sent"},
+    ])
+    session("control-goes-back", "After naming control 2, a message names control 1 again.", [
+        hello, rhello, snap1, ctl(2),
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1}], FULL, 2)},
+        {"message": data(3, [{"frame_seq": 3, "t_ms": 400, "epoch": 1}], FULL, 1),
+         "expect": "control_seq must not decrease"},
+    ])
+    session("fewer-frames-per-message-than-control", "The control asks for 5 frames per message; the producer sends "
+            "fpm 1.", [
+        hello, rh(params=dict(FULL, frames_per_message=5)),
+        {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(5, AV)],
+                              "motion": [[5, 1, 1, 1, 0, 0, 0]]}], FULL),
+         "expect": "frames_per_message below the control's (more messages than allowed)"},
     ])
     session("update-rate-limit", "Two updates of one entity 400 ms apart with state_min_interval_ms 1000.", [
         hello, rhello, snap1,
@@ -895,7 +1284,7 @@ def session_vectors():
     ])
     session("states-unordered", "Two states in descending index order.", [
         hello, rhello, snap1,
-        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [st(900, BALL, op=4), st(5, AV, op=4)]}]),
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [end(900, 4), end(5, 4)]}]),
          "expect": "states must be in strictly ascending index order"},
     ])
     session("motion-duplicate-index", "The same index twice in one motion blob.", [
@@ -915,106 +1304,285 @@ def session_vectors():
                               "motion": [[8, 1, 1, 1, 0, 0, 0]]}]), "expect": "an emitter needs particles"},
     ])
     session("over-dot-cap", "Three live entities with max_entities 2.", [
-        hello, {"message": {"hello": {"minor_version": 0, "control": dict(CONTROL, max_entities=2)}},
-                "direction": "relay-to-producer"},
+        hello, rh(max_entities=2),
         {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1,
                               "states": [st(1, AV), st(2, AV), st(3, AV)],
                               "motion": [[1, 1, 1, 1, 0, 0, 0], [2, 2, 2, 2, 0, 0, 0], [3, 3, 3, 3, 0, 0, 0]]}]),
          "expect": "more live entities than max_entities; the producer must aggregate instead"},
-    ], control=dict(CONTROL, max_entities=2))
+    ])
     return sessions
+
+
+def run_subscriber_session(sid, desc, steps):
+    sess = SubscriberSession()
+    out_steps, closed = [], False
+    for step in steps:
+        assert not closed, sid
+        msg, expect = step["message"], step.get("expect", "accept")
+        direction = step.get("direction", "relay-to-subscriber")
+        mtype = {"relay-to-subscriber": "RelayToSubscriber", "subscriber-to-relay": "SubscriberMessage"}[direction]
+        entry = {"direction": direction, "message": msg, "hex": encode(mtype, msg).hex()}
+        if direction == "subscriber-to-relay":
+            sess.subscriber_message(msg)
+            entry["expect"] = {"result": "accept"}
+        else:
+            try:
+                resync = sess.relay_message(msg)
+                if expect == "close":
+                    raise AssertionError(f"{sid}: expected close did not happen")
+                if sorted(map(tuple, resync)) != sorted(map(tuple, step.get("resync", []))):
+                    raise AssertionError(f"{sid}: resync {resync} != {step.get('resync', [])}")
+                entry["expect"] = {"result": "accept", "resync": resync, "regions": sess.summary()}
+            except SessionError as e:
+                if expect != "close":
+                    raise AssertionError(f"{sid}: unexpected close {e}")
+                entry["expect"] = rej("semantic", 4000, step["reason"])
+                closed = True
+        out_steps.append(entry)
+    return {"id": sid, "description": desc, "steps": out_steps}
+
+
+def subscriber_sessions():
+    sessions = []
+
+    def session(sid, desc, steps):
+        sessions.append(run_subscriber_session(sid, desc, steps))
+
+    welcome = {"message": {"welcome": {"minor_version": 0, "max_tiles": 64, "max_regions": 4096}}}
+
+    def sub(zoom=1, kinds=0):
+        s = {"minor_version": 0, "zoom": zoom, "tile_x_min": 1000, "tile_y_min": 1000, "tile_x_max": 1000,
+             "tile_y_max": 1000}
+        if kinds:
+            s["kinds"] = kinds
+        return {"message": {"subscribe": s}, "direction": "subscriber-to-relay"}
+
+    def upd(frames, stream=1, params=FULL, status=0, gx=1000, gy=1000, **kw):
+        u = {"grid_x": gx, "grid_y": gy, "stream": stream, "level": level_of(params), "params": params,
+             "frames": frames}
+        if status:
+            u["status"] = status
+        u.update(kw)
+        return {"regions": [u]}
+
+    snap = {"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(5, AV), st(900, BALL)],
+            "motion": [[5, 25600, 25600, 400, 4, 0, 0], [900, 12800, 51200, 320, 0, 0, 0]]}
+    aggp = dict(LEVEL_PARAMS[5])
+    agg_one = {k: ([2] + [0] * 63 if k == "avatar" else [0] * 64) for k in KINDS}
+
+    session("join-and-deltas", "A region joins the subscription while its producer is at some later epoch: the "
+            "relay's stream starts at frame_seq 1, epoch 1 and t_ms 0 regardless. Then a delta.", [
+        welcome, sub(),
+        {"message": upd([snap])},
+        {"message": upd([{"frame_seq": 2, "t_ms": 200, "epoch": 1, "motion": [[5, 25856, 25600, 400, 4, 0, 0]]}])},
+    ])
+    session("zoom-floor-then-dots", "Zoomed out (zoom 5), the relay sends relay-derived aggregates (level 5). The "
+            "subscriber zooms in; the relay returns to dots with a snapshot at the next epoch of its own stream.", [
+        welcome, sub(zoom=5),
+        {"message": upd([{"frame_seq": 1, "t_ms": 0, "kind": 2, "epoch": 1, "aggregate": agg_one}], params=aggp)},
+        sub(zoom=1),
+        {"message": upd([dict(snap, frame_seq=2, t_ms=2000, epoch=2)])},
+    ])
+    session("producer-rotation", "The producer rotates; the relay reflects it as a snapshot at its own next epoch.", [
+        welcome, sub(), {"message": upd([snap])},
+        {"message": upd([{"frame_seq": 2, "t_ms": 200, "kind": 1, "epoch": 2, "states": [st(77, AV), st(311, BALL)],
+                          "motion": [[77, 25856, 25600, 400, 4, 0, 0], [311, 12800, 51200, 320, 0, 0, 0]]}])},
+    ])
+    session("producer-reconnect", "The producer reconnects (a new session); the relay starts stream 2 for the region, "
+            "which replaces everything.", [
+        welcome, sub(), {"message": upd([snap])},
+        {"message": upd([dict(snap, states=[st(42, AV)], motion=[[42, 1, 1, 1, 0, 0, 0]])], stream=2)},
+    ])
+    session("gap-then-resync", "A frame_seq gap: the subscriber discards the region and sends Resync; updates for the "
+            "old stream are ignored; the relay answers with stream 2.", [
+        welcome, sub(), {"message": upd([snap])},
+        {"message": upd([{"frame_seq": 3, "t_ms": 400, "epoch": 1}]), "resync": [[1000, 1000]]},
+        {"message": {"resync": {"grid_x": 1000, "grid_y": 1000}}, "direction": "subscriber-to-relay"},
+        {"message": upd([{"frame_seq": 4, "t_ms": 600, "epoch": 1}])},
+        {"message": upd([snap], stream=2)},
+    ])
+    session("hidden-on-subscriber-leg", "Op 3 (hidden) on the subscriber leg: the relay must send removed (op 4) "
+            "for both. Region-level violation: discard and Resync.", [
+        welcome, sub(), {"message": upd([snap])},
+        {"message": upd([{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [end(5, 3)]}]), "resync": [[1000, 1000]]},
+    ])
+    session("removed-on-subscriber-leg", "Removed (op 4), as the relay sends it for hidden and removed alike.", [
+        welcome, sub(), {"message": upd([snap])},
+        {"message": upd([{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [end(5, 4)]}])},
+    ])
+    session("stream-start-wrong-epoch", "A new stream whose first snapshot has epoch 3 (a relay passing the producer's "
+            "epoch through).", [
+        welcome, sub(), {"message": upd([dict(snap, epoch=3)]), "resync": [[1000, 1000]]},
+    ])
+    session("kinds-filter", "A vehicles-only subscriber (kinds 4). The relay sends only vehicles; a physical object "
+            "that becomes a vehicle arrives as added, one that stops being a vehicle as removed. params.kinds stays "
+            "15 and the level 0.", [
+        welcome, sub(kinds=4),
+        {"message": upd([{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(77, CAR)],
+                          "motion": [[77, 1000, 1000, 330, 40, 0, 0]]}])},
+        {"message": upd([{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [st(900, CAR)],
+                          "motion": [[900, 12800, 51200, 320, 0, 0, 0]]}])},
+        {"message": upd([{"frame_seq": 3, "t_ms": 400, "epoch": 1, "states": [end(77, 4)]}])},
+        {"message": upd([{"frame_seq": 4, "t_ms": 600, "epoch": 1, "states": [st(5, AV)],
+                          "motion": [[5, 1, 1, 1, 0, 0, 0]]}]), "resync": [[1000, 1000]]},
+    ])
+    session("relay-layout-change", "The relay coarsens a region for this subscriber (a floor at level 2): a snapshot "
+            "at the next epoch in the coarse layout. A coarse delta without it is a violation.", [
+        welcome, sub(), {"message": upd([snap])},
+        {"message": upd([{"frame_seq": 2, "t_ms": 200, "kind": 1, "epoch": 2, "states": [st(5, AV)],
+                          "motion": [[5, 100, 100, 1, 1, 0]]}], params=LEVEL_PARAMS[2])},
+        {"message": upd([{"frame_seq": 3, "t_ms": 400, "epoch": 2, "motion": [[5, 101, 100, 1, 1, 0]]}],
+                        params=LEVEL_PARAMS[2])},
+        {"message": upd([{"frame_seq": 4, "t_ms": 600, "epoch": 2, "motion": [[5, 25856, 25600, 400, 4, 0, 0]]}]),
+         "resync": [[1000, 1000]]},
+    ])
+    session("stale-paused-gone", "A region goes stale (no frames), comes back paused (level 6: no dots), then is "
+            "gone.", [
+        welcome, sub(), {"message": upd([snap])},
+        {"message": upd([], status=1)},
+        {"message": upd([], params=dict(FULL, paused=True))},
+        {"message": {"gone": [{"grid_x": 1000, "grid_y": 1000, "reason": 1}]}},
+    ])
+    session("region-twice", "The same region twice in one message: a message-level violation; the subscriber "
+            "closes.", [
+        welcome, sub(),
+        {"message": {"regions": [upd([snap])["regions"][0], upd([])["regions"][0]]}, "expect": "close",
+         "reason": "a region appears at most once in each list"},
+    ])
+    session("no-welcome", "A region update before the welcome.", [
+        {"message": upd([snap]), "expect": "close", "reason": "the first message is the welcome alone"},
+    ])
+    return sessions
+
+
+def relay_vectors():
+    conv = []
+    for name, pos, vel in [("centre", ["128", "64", "25.5"], ["1.5", "-0.25", "0"]),
+                           ("velocity-0.375", ["10", "10", "10"], ["0.375", "-0.375", "0"]),
+                           ("last-cell", ["255.99609375", "255.999", "4095.9375"], ["31.75", "-32", "0"]),
+                           ("half-metre-velocity", ["1", "2", "3"], ["0.5", "-0.5", "0"])]:
+        full = quantize(pos, vel, 1)
+        conv.append({"id": name, "position_m": pos, "velocity_mps": vel, "full": full,
+                     "derived_coarse": to_coarse(full), "producer_coarse": quantize(pos, vel, 2)})
+    combos = []
+    for name, prod, floor_level in [("level1-under-floor3", LEVEL_PARAMS[1], 3),
+                                    ("self-300ms-under-floor0", dict(FULL, frame_interval_ms=300), 0),
+                                    ("kinds7-under-floor5", dict(FULL, kinds=7), 5),
+                                    ("aggregate64-under-floor5", dict(LEVEL_PARAMS[5], aggregate_cell_m=64), 5),
+                                    ("paused-under-floor0", dict(FULL, paused=True), 0)]:
+        out = combine(prod, LEVEL_PARAMS[floor_level])
+        combos.append({"id": name, "producer": prod, "floor_level": floor_level,
+                       "floor_params": LEVEL_PARAMS[floor_level], "delivered": out, "level": level_of(out)})
+    return {
+        "layout_conversion": {"description": "Relay derivation of coarse records from full ones (protocol.md, Relay "
+                              "derivations): x, y, z = q >> 8; v = clamp(floor((q + 2) / 4)); vz dropped. "
+                              "derived_coarse may differ from producer_coarse by one unit; the two are never compared. "
+                              "Records here omit the index.", "cases": conv},
+        "floor_params": {"description": "Parameters a subscriber receives: per field the less rich of the producer's "
+                         "effective parameters and the zoom floor's (protocol.md, Zoom ceiling). The floor rows are "
+                         "the default ladder parameters.", "levels": {str(k): v for k, v in LEVEL_PARAMS.items()},
+                         "cases": combos},
+    }
 
 
 def producer_vectors():
     vec = {}
     q = []
     cases = [
-        ("centre", ["128", "64", "25.5"], ["1.5", "-0.25", "0"]),
-        ("origin", ["0", "0", "0"], ["0", "0", "0"]),
-        ("last-cell", ["255.99609375", "255.999", "4095.9375"], ["31.75", "-32", "0"]),
-        ("clamp-high-z-and-velocity", ["10", "10", "5000"], ["40", "-40", "100"]),
-        ("negative-z", ["10", "10", "-3"], ["0", "0", "0"]),
-        ("velocity-rounding", ["10", "10", "10"], ["0.125", "-0.125", "-0.375"]),
-        ("parcel-boundary-below", ["63.99609375", "64", "20"], ["0", "0", "0"]),
-        ("x-is-256", ["256", "10", "10"], ["0", "0", "0"]),
-        ("x-negative", ["-0.001", "10", "10"], ["0", "0", "0"]),
-        ("x-not-a-number", ["NaN", "10", "10"], ["0", "0", "0"]),
+        ("centre", ["128", "64", "25.5"], ["1.5", "-0.25", "0"], "object"),
+        ("origin", ["0", "0", "0"], ["0", "0", "0"], "object"),
+        ("last-cell", ["255.99609375", "255.999", "4095.9375"], ["31.75", "-32", "0"], "object"),
+        ("clamp-high-z-and-velocity", ["10", "10", "5000"], ["40", "-40", "100"], "object"),
+        ("negative-z", ["10", "10", "-3"], ["0", "0", "0"], "object"),
+        ("velocity-rounding-half-up", ["10", "10", "10"], ["0.125", "-0.125", "-0.375"], "object"),
+        ("parcel-boundary-below", ["63.99609375", "64", "20"], ["0", "0", "0"], "object"),
+        ("x-is-256", ["256", "10", "10"], ["0", "0", "0"], "object"),
+        ("x-negative", ["-0.001", "10", "10"], ["0", "0", "0"], "object"),
+        ("x-not-a-number", ["NaN", "10", "10"], ["0", "0", "0"], "object"),
+        ("z-infinite", ["10", "10", "inf"], ["0", "0", "0"], "object"),
+        ("velocity-infinite", ["10", "10", "10"], ["inf", "-inf", "nan"], "object"),
+        ("avatar-standing-short", ["50", "50", "21.1"], ["1", "0", "0"], "avatar"),
+        ("avatar-standing-tall", ["50", "50", "21.9"], ["1", "0", "0"], "avatar"),
+        ("avatar-next-band", ["50", "50", "24.0"], ["0", "0", "0"], "avatar"),
+        ("avatar-skybox", ["50", "50", "3000.7"], ["0", "0", "0"], "avatar"),
     ]
-    for name, pos, vel in cases:
+    for name, pos, vel, kind in cases:
         for layout in (1, 2):
-            r = quantize(pos, vel, layout)
-            q.append({"id": f"{name}-layout{layout}", "layout": layout, "position_m": pos, "velocity_mps": vel,
+            r = quantize(pos, vel, layout, kind)
+            q.append({"id": f"{name}-layout{layout}", "kind": kind, "layout": layout, "position_m": pos,
+                      "velocity_mps": vel,
                       "expect": None if r is None else {"record_fields": r, "decoded": dequantize(r, layout)}})
-    vec["quantization"] = {"description": "Region-local float32 position and velocity to motion record fields. "
-                           "Inputs are decimal strings exactly representable as float32 (NaN is the float NaN). "
-                           "expect null means the entity is not reported in this region.", "cases": q}
+    vec["quantization"] = {"description": "Region-local float32 position and velocity to motion record fields "
+                           "(index omitted). Inputs are decimal strings rounded to the nearest float32 (NaN and inf "
+                           "are the float values). Avatars first replace z by the centre of its 4 m band. expect null "
+                           "means the entity is not reported in this region.", "cases": q}
 
     lv = []
     for p in [dict(FULL), dict(FULL, frames_per_message=5), dict(FULL, frames_per_message=5, layout=2),
-              dict(FULL, frame_interval_ms=1000, layout=2), dict(FULL, kinds=7), dict(FULL, kinds=1, frame_interval_ms=1000),
-              dict(FULL, aggregate_cell_m=32, frame_interval_ms=1000), dict(FULL, paused=True),
-              dict(FULL, layout=2, kinds=15, frame_interval_ms=200)]:
+              dict(FULL, frame_interval_ms=1000, layout=2), dict(FULL, kinds=7),
+              dict(FULL, kinds=1, frame_interval_ms=1000), dict(FULL, aggregate_cell_m=32, frame_interval_ms=1000),
+              dict(FULL, paused=True), dict(FULL, layout=2)]:
         lv.append({"params": p, "level": level_of(p)})
     vec["levels"] = {"description": "Quality level derived from parameters (protocol.md, Quality ladder).", "cases": lv}
 
     opaque = [[200, 100, 50, 255]]
     cutout = [[255, 255, 255, 255], [0, 0, 0, 0]]
+    T = "11111111-0000-4000-8000-0000000000"
+    W = [255, 255, 255]
     faces = [
-        ("blank-white", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255]}),
+        ("blank-white", {"texture": BLANK, "alpha": 255, "color": W}),
         ("blank-tinted-half", {"texture": BLANK, "alpha": 128, "color": [255, 0, 0]}),
-        ("zero-texture", {"texture": ZERO, "alpha": 255, "color": [255, 255, 255]}),
-        ("invisiprim-1", {"texture": INVISIBLE[0], "alpha": 255, "color": [255, 255, 255]}),
-        ("invisiprim-2", {"texture": INVISIBLE[1], "alpha": 255, "color": [255, 255, 255]}),
-        ("viewer-invisible", {"texture": INVISIBLE[2], "alpha": 255, "color": [255, 255, 255]}),
-        ("halcyon-transparent", {"texture": INVISIBLE[3], "alpha": 255, "color": [255, 255, 255]}),
-        ("face-alpha-0", {"texture": BLANK, "alpha": 0, "color": [255, 255, 255]}),
-        ("face-alpha-1", {"texture": BLANK, "alpha": 1, "color": [255, 255, 255]}),
-        ("face-alpha-2", {"texture": BLANK, "alpha": 2, "color": [255, 255, 255]}),
-        ("opaque-texture", {"texture": "b15ca21d-a787-4106-a0dc-f32d7ac6509a", "alpha": 255, "color": [255, 255, 255],
+        ("zero-texture", {"texture": ZERO, "alpha": 255, "color": W}),
+        ("invisiprim-1", {"texture": INVISIBLE[0], "alpha": 255, "color": W}),
+        ("invisiprim-2", {"texture": INVISIBLE[1], "alpha": 255, "color": W}),
+        ("viewer-invisible", {"texture": INVISIBLE[2], "alpha": 255, "color": W}),
+        ("halcyon-transparent", {"texture": INVISIBLE[3], "alpha": 255, "color": W}),
+        ("face-alpha-0", {"texture": BLANK, "alpha": 0, "color": W}),
+        ("face-alpha-1", {"texture": BLANK, "alpha": 1, "color": W}),
+        ("face-alpha-2-renderer-only", {"texture": BLANK, "alpha": 2, "color": W}),
+        ("face-alpha-63", {"texture": BLANK, "alpha": 63, "color": W}),
+        ("face-alpha-64", {"texture": BLANK, "alpha": 64, "color": W}),
+        ("texel-alpha-63", {"texture": T + "10", "alpha": 255, "color": W, "texels": [[10, 10, 10, 63]]}),
+        ("texel-alpha-64", {"texture": T + "11", "alpha": 255, "color": W, "texels": [[10, 10, 10, 64]]}),
+        ("product-128-127-fails", {"texture": T + "12", "alpha": 128, "color": W, "texels": [[90, 90, 90, 127]]}),
+        ("product-128-128-passes", {"texture": T + "13", "alpha": 128, "color": W, "texels": [[90, 90, 90, 128]]}),
+        ("float-alpha-0.999", {"texture": BLANK, "rgba_float": [1, 1, 1, 0.999]}),
+        ("float-colour-out-of-range", {"texture": BLANK, "rgba_float": [1.5, 1, 1, 1]}),
+        ("float-colour-negative", {"texture": BLANK, "rgba_float": [1, -0.25, 1, 1]}),
+        ("opaque-texture", {"texture": "b15ca21d-a787-4106-a0dc-f32d7ac6509a", "alpha": 255, "color": W,
                             "texels": opaque}),
-        ("product-boundary-pass", {"texture": "11111111-0000-4000-8000-000000000001", "alpha": 255,
-                                   "color": [255, 255, 255], "texels": [[10, 10, 10, 2]]}),
-        ("product-boundary-fail", {"texture": "11111111-0000-4000-8000-000000000002", "alpha": 254,
-                                   "color": [255, 255, 255], "texels": [[10, 10, 10, 2]]}),
-        ("product-85-6", {"texture": "11111111-0000-4000-8000-000000000003", "alpha": 85, "color": [255, 255, 255],
-                          "texels": [[90, 90, 90, 6]]}),
-        ("cutout-texture", {"texture": "11111111-0000-4000-8000-000000000004", "alpha": 255, "color": [255, 255, 255],
-                            "texels": cutout}),
-        ("transparent-texture", {"texture": "11111111-0000-4000-8000-000000000005", "alpha": 255,
-                                 "color": [255, 255, 255], "texels": [[255, 0, 0, 0], [0, 255, 0, 1]]}),
-        ("alpha-weighted-colour", {"texture": "11111111-0000-4000-8000-000000000006", "alpha": 255,
-                                   "color": [255, 255, 255], "texels": [[255, 0, 0, 10], [0, 0, 255, 250]]}),
-        ("texture-unavailable", {"texture": "11111111-0000-4000-8000-000000000007", "alpha": 255,
-                                 "color": [255, 255, 255], "texels": "unavailable"}),
-        ("texture-undecodable", {"texture": "11111111-0000-4000-8000-000000000008", "alpha": 255,
-                                 "color": [255, 255, 255], "texels": "undecodable"}),
+        ("cutout-texture", {"texture": T + "04", "alpha": 255, "color": W, "texels": cutout}),
+        ("transparent-texture", {"texture": T + "05", "alpha": 255, "color": W,
+                                 "texels": [[255, 0, 0, 0], [0, 255, 0, 1]]}),
+        ("alpha-weighted-colour", {"texture": T + "06", "alpha": 255, "color": W,
+                                   "texels": [[255, 0, 0, 64], [0, 0, 255, 250]]}),
+        ("texture-unavailable", {"texture": T + "07", "alpha": 255, "color": W, "texels": "unavailable"}),
+        ("texture-undecodable", {"texture": T + "08", "alpha": 255, "color": W, "texels": "undecodable"}),
         ("planar-mapping", {"texture": BLANK, "alpha": 255, "color": [0, 255, 0], "mapping": 2}),
-        ("spherical-mapping", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255], "mapping": 4}),
-        ("cylindrical-mapping", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255], "mapping": 6}),
-        ("non-finite-repeat", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255], "finite": False}),
-        ("pbr-material", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255], "material": {"kind": "pbr"}}),
-        ("material-missing", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255],
-                              "material": {"kind": "missing"}}),
-        ("material-malformed", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255],
-                                "material": {"kind": "malformed"}}),
-        ("material-default-mode", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255],
+        ("spherical-mapping", {"texture": BLANK, "alpha": 255, "color": W, "mapping": 4}),
+        ("cylindrical-mapping", {"texture": BLANK, "alpha": 255, "color": W, "mapping": 6}),
+        ("non-finite-repeat", {"texture": BLANK, "alpha": 255, "color": W, "finite": False}),
+        ("pbr-material", {"texture": BLANK, "alpha": 255, "color": W, "material": {"kind": "pbr"}}),
+        ("material-missing", {"texture": BLANK, "alpha": 255, "color": W, "material": {"kind": "missing"}}),
+        ("material-malformed", {"texture": BLANK, "alpha": 255, "color": W, "material": {"kind": "malformed"}}),
+        ("material-default-mode", {"texture": BLANK, "alpha": 255, "color": W,
                                    "material": {"kind": "legacy", "mode": 4, "cutoff": 0}}),
-        ("material-unknown-mode", {"texture": BLANK, "alpha": 255, "color": [255, 255, 255],
+        ("material-unknown-mode", {"texture": BLANK, "alpha": 255, "color": W,
                                    "material": {"kind": "legacy", "mode": 5, "cutoff": 0}}),
-        ("material-none-mode-keeps-alpha", {"texture": "11111111-0000-4000-8000-000000000009", "alpha": 255,
-                                            "color": [255, 255, 255], "texels": cutout,
+        ("material-none-mode-keeps-alpha", {"texture": T + "09", "alpha": 255, "color": W, "texels": cutout,
                                             "material": {"kind": "legacy", "mode": 0, "cutoff": 0}}),
-        ("mask-all-pass", {"texture": "11111111-0000-4000-8000-00000000000a", "alpha": 255, "color": [255, 255, 255],
+        ("mask-all-pass", {"texture": T + "0a", "alpha": 255, "color": W,
                            "texels": [[100, 0, 0, 128], [0, 100, 0, 200]],
                            "material": {"kind": "legacy", "mode": 2, "cutoff": 128}}),
-        ("mask-some-pass", {"texture": "11111111-0000-4000-8000-00000000000b", "alpha": 255, "color": [255, 255, 255],
+        ("mask-some-pass", {"texture": T + "0b", "alpha": 255, "color": W,
                             "texels": [[100, 0, 0, 127], [0, 100, 0, 200]],
                             "material": {"kind": "legacy", "mode": 2, "cutoff": 128}}),
-        ("mask-cutoff-0-alpha-0", {"texture": "11111111-0000-4000-8000-00000000000c", "alpha": 255,
-                                   "color": [255, 255, 255], "texels": [[1, 1, 1, 0]],
+        ("mask-cutoff-0-alpha-0", {"texture": T + "0c", "alpha": 255, "color": W, "texels": [[1, 1, 1, 0]],
                                    "material": {"kind": "legacy", "mode": 2, "cutoff": 0}}),
-        ("mask-below-opaque-face-is-blend", {"texture": "11111111-0000-4000-8000-00000000000d", "alpha": 254,
-                                             "color": [255, 255, 255], "texels": [[100, 0, 0, 50]],
+        ("mask-low-cutoff", {"texture": T + "0e", "alpha": 255, "color": W, "texels": [[100, 0, 0, 10]],
+                             "material": {"kind": "legacy", "mode": 2, "cutoff": 10}}),
+        ("mask-below-opaque-face-is-blend", {"texture": T + "0d", "alpha": 254, "color": W,
+                                             "texels": [[100, 0, 0, 70]],
                                              "material": {"kind": "legacy", "mode": 2, "cutoff": 128}}),
     ]
     fv = []
@@ -1023,8 +1591,9 @@ def producer_vectors():
         fv.append({"id": name, "face": face, "expect": {"counts": ok, "reason": reason,
                                                        "renderer_may_draw": renderer, "rgb": rgb}})
     vec["faces"] = {"description": "Per-face live visibility (visibility.md, Faces). counts: the face makes its "
-                    "object visible and contributes its colour. renderer_may_draw: whether the tile renderer can draw "
-                    "any of this face (the cross-check property: counts implies renderer_may_draw).", "cases": fv}
+                    "object visible and contributes its colour. renderer_may_draw: whether the tile renderer's "
+                    "visibility rules let it draw any of this face (counts implies renderer_may_draw). rgba_float: "
+                    "a simulator's float colour, converted as visibility.md says.", "cases": fv}
 
     base_ps = {"burst_part_count": 5, "burst_rate_q": 26, "part_max_age_q": 512, "flags": 0,
                "start_rgba": [128, 192, 255, 200], "end_rgba": [255, 255, 255, 0], "start_scale": [16, 16],
@@ -1032,7 +1601,8 @@ def producer_vectors():
     pcases = [
         ("default-texture", {}),
         ("interp-colour-uses-max-alpha", {"flags": 1, "start_rgba": [128, 192, 255, 1], "end_rgba": [0, 0, 0, 90]}),
-        ("start-alpha-1", {"start_rgba": [128, 192, 255, 1]}),
+        ("start-alpha-63", {"start_rgba": [128, 192, 255, 63]}),
+        ("start-alpha-64", {"start_rgba": [128, 192, 255, 64]}),
         ("interp-scale", {"flags": 2, "start_scale": [0, 0], "end_scale": [128, 64]}),
         ("zero-scale", {"start_scale": [0, 0]}),
         ("no-burst", {"burst_part_count": 0}),
@@ -1043,8 +1613,10 @@ def producer_vectors():
         ("not-yet-expired", {"src_max_age_q": 1280, "observed_age_ms": 4999}),
         ("invisible-texture", {"texture": INVISIBLE[0]}),
         ("transparent-texture", {"texture": "22222222-0000-4000-8000-000000000001", "texels": [[255, 255, 255, 1]]}),
-        ("soft-texture", {"texture": "22222222-0000-4000-8000-000000000002", "texels": [[255, 255, 255, 0],
-                                                                                         [255, 255, 255, 40]]}),
+        ("soft-texture", {"texture": "22222222-0000-4000-8000-000000000002",
+                          "texels": [[255, 255, 255, 0], [255, 255, 255, 90]]}),
+        ("faint-texture", {"texture": "22222222-0000-4000-8000-000000000004",
+                           "texels": [[255, 255, 255, 0], [255, 255, 255, 40]]}),
         ("texture-unavailable", {"texture": "22222222-0000-4000-8000-000000000003", "texels": "unavailable"}),
         ("additive-blend", {"blend_src": 7, "blend_dst": 0}),
         ("zero-one-blend", {"blend_src": 1, "blend_dst": 0}),
@@ -1057,13 +1629,15 @@ def producer_vectors():
         vis, reason, summary = particle_verdict(ps)
         pv.append({"id": name, "particles": ps, "expect": {"visible": vis, "reason": reason, "summary": summary}})
     vec["particles"] = {"description": "Particle system visibility and summary (visibility.md, Particles). Fixed-point "
-                        "inputs as stored: rates and ages in 1/256 s, scales in 1/32 m, colours as bytes.",
+                        "inputs as stored: rates and ages in 1/256 s, scales in 1/32 m, colours as bytes. The summary "
+                        "colour is the start RGB even when only the end alpha is visible (fidelity only).",
                         "cases": pv}
 
-    white = {"texture": BLANK, "alpha": 255, "color": [255, 255, 255]}
+    white = {"texture": BLANK, "alpha": 255, "color": W}
     red = {"texture": BLANK, "alpha": 255, "color": [255, 0, 0]}
-    clear = {"texture": BLANK, "alpha": 0, "color": [255, 255, 255]}
-    glass = {"texture": INVISIBLE[0], "alpha": 255, "color": [255, 255, 255]}
+    clear = {"texture": BLANK, "alpha": 0, "color": W}
+    faint = {"texture": BLANK, "alpha": 2, "color": W}
+    glass = {"texture": INVISIBLE[0], "alpha": 255, "color": W}
     fountain_ps = dict(base_ps)
     ents = [
         ("avatar", {"type": "avatar"}),
@@ -1071,6 +1645,9 @@ def producer_vectors():
                            "prims": [{"link": 1, "faces": [red, white]}]}),
         ("physical-all-invisible", {"type": "object", "physical": True, "extent_m": 1.5,
                                     "prims": [{"link": 1, "faces": [clear, glass]}]}),
+        ("physical-near-invisible", {"type": "object", "physical": True, "extent_m": 1.5,
+                                     "note": "alpha 2/255: the renderer may blend it, the live map does not show it",
+                                     "prims": [{"link": 1, "faces": [faint] * 6}]}),
         ("vehicle-two-prims", {"type": "object", "physical": True, "vehicle": True, "extent_m": 6,
                                "prims": [{"link": 1, "faces": [clear]}, {"link": 2, "faces": [red, red, white]}]}),
         ("nonexistent-face-does-not-count", {"type": "object", "physical": True, "extent_m": 1,
@@ -1097,18 +1674,17 @@ def producer_vectors():
                                                 "particles": dict(fountain_ps, burst_part_count=15,
                                                                   start_rgba=[255, 0, 0, 255])}]}),
     ]
-    ev = []
-    for name, ent in ents:
-        ev.append({"id": name, "entity": ent, "expect": entity_verdict(ent)})
     vec["entities"] = {"description": "Linksets and avatars to their added state (producer.md, Entities). expect null: "
                        "not a live entity. position_link: the link number whose world position the motion records "
-                       "carry (1 = root).", "cases": ev}
+                       "carry (1 = root).",
+                       "cases": [{"id": n, "entity": e, "expect": entity_verdict(e)} for n, e in ents]}
 
     world = {"region_optout": "none", "parcels": [
         {"id": "west", "cells": [0, 0, 15, 63], "optout": "none"},
         {"id": "private", "cells": [16, 0, 31, 63], "optout": "avatars"},
         {"id": "closed", "cells": [32, 0, 47, 63], "optout": "all"},
-        {"id": "east", "cells": [48, 0, 63, 63], "optout": "none"}]}
+        {"id": "east", "cells": [48, 0, 59, 63], "optout": "none"},
+        {"id": "loading", "cells": [60, 0, 63, 63], "optout": "unknown"}]}
     av = {"type": "avatar"}
     ov = []
     for name, w, ent, x, y in [
@@ -1121,39 +1697,40 @@ def producer_vectors():
         ("vehicle-carrying-avatar-in-private", world, {"type": "object", "seated": [{}]}, 100, 10),
         ("opted-out-user-open-parcel", world, {"type": "avatar", "user_optout": True}, 10, 10),
         ("vehicle-carrying-opted-out-user", world, {"type": "object", "seated": [{"user_optout": True}]}, 10, 10),
+        ("user-flag-not-yet-known", world, {"type": "avatar", "user_optout": "unknown"}, 10, 10),
+        ("vehicle-carrying-unknown-user", world, {"type": "object", "seated": [{"user_optout": "unknown"}]}, 10, 10),
+        ("parcel-flag-not-yet-known", world, {"type": "object"}, 245, 10),
+        ("region-flag-not-yet-known", dict(world, region_optout="unknown"), {"type": "object"}, 10, 10),
         ("region-avatars-optout", dict(world, region_optout="avatars"), av, 200, 10),
         ("region-avatars-optout-ball", dict(world, region_optout="avatars"), {"type": "object"}, 200, 10),
         ("region-all-optout-ball", dict(world, region_optout="all"), {"type": "object"}, 200, 10),
     ]:
+        reason = suppression(w, ent, x, y)
         ov.append({"id": name, "world": w, "entity": ent, "position_m": [x, y],
-                   "expect": {"suppressed": suppression(w, ent, x, y) is not None,
-                              "reason": suppression(w, ent, x, y)}})
+                   "expect": {"suppressed": reason is not None, "reason": reason}})
     vec["optouts"] = {"description": "Producer-side opt-outs (producer.md, Opt-outs). Parcels as inclusive 4 m cell "
-                      "rectangles [x0, y0, x1, y1]; cell = (floor(x / 4), floor(y / 4)). A suppressed entity is "
-                      "neither sent nor counted in aggregates.", "cases": ov}
+                      "rectangles [x0, y0, x1, y1]; cell = (floor(x / 4), floor(y / 4)). \"unknown\" is a flag the "
+                      "producer has not learned yet (or failed to read): it counts as opted out. A suppressed entity "
+                      "is neither sent nor counted in aggregates.", "cases": ov}
 
-    timeline = []
     flicker = ["red", "blue"]
-    for i in range(16):
-        t = i * 200
-        timeline.append((t, True, flicker[(i // 1) % 2] if 1 <= i <= 10 else "red"))
+    timeline = [(i * 200, True, flicker[i % 2] if 1 <= i <= 10 else "red") for i in range(16)]
     hide = [(t, not (600 <= t < 800 or 1000 <= t < 1200), "red") for t in range(0, 3000, 200)]
     vec["emission"] = {"description": "Per-entity state rate limit with state_min_interval_ms 1000 and frames every "
                        "200 ms (producer.md, State changes). Each input row is the sampled truth at that frame "
-                       "(shown, appearance); each output row is the state op the producer sends in that frame. "
+                       "(t_ms, shown, appearance); each output row is the state op the producer sends in that frame. "
                        "Re-added entities get a new index (not modelled here).",
                        "cases": [
                            {"id": "appearance-flicker", "input": [list(r) for r in timeline],
-                            "expect": emission(timeline, 200, 1000)},
+                            "expect": emission(timeline, 1000)},
                            {"id": "visibility-flicker", "input": [list(r) for r in hide],
-                            "expect": emission(hide, 200, 1000)}]}
+                            "expect": emission(hide, 1000)}]}
     return vec
 
 
-def te_field(width, default, overrides=()):
+def te_field(default, overrides=()):
     out = bytearray(default)
     for mask, value in overrides:
-        # Face mask as big-endian 7-bit groups with continuation bits.
         groups = []
         m = mask
         while True:
@@ -1166,41 +1743,35 @@ def te_field(width, default, overrides=()):
     return bytes(out)
 
 
-def texture_entry(face_overrides=None, truncate=None, tail=b""):
+def texture_entry(face_overrides=None):
     """A texture entry with the blank texture, opaque white, unit repeats."""
     tex = bytes.fromhex(BLANK.replace("-", ""))
-    fields = [
-        (tex, face_overrides or []),
-        (bytes(4), []),                       # colour, stored inverted: 00 00 00 00 = opaque white
-        (struct.pack("<f", 1.0), []), (struct.pack("<f", 1.0), []),
-        (bytes(2), []), (bytes(2), []), (bytes(2), []),
-        (b"\x00", []), (b"\x00", []),
-    ]
+    fields = [(tex, face_overrides or []), (bytes(4), []), (struct.pack("<f", 1.0), []), (struct.pack("<f", 1.0), []),
+              (bytes(2), []), (bytes(2), []), (bytes(2), []), (b"\x00", []), (b"\x00", [])]
     out = b""
     for default, overrides in fields:
-        out += te_field(len(default), default, overrides) + b"\x00"
-    out += b"\x00"                            # glow default; the last field may end without its terminator
-    out += tail
-    return out[:truncate] if truncate else out
+        out += te_field(default, overrides) + b"\x00"
+    return out + b"\x00"  # glow default; the last field may end without its terminator
 
 
 def te_vectors():
     cases = []
     ok = texture_entry()
-    cases.append(("minimal", ok, True, "Every field's default value, each followed by 0; glow ends the entry."))
+    cases.append(("minimal", ok, True, "Every field's default value, each followed by 0; glow ends the entry. Colour "
+                  "00 00 00 00 is opaque white (stored inverted)."))
     cases.append(("glow-terminated", ok + b"\x00", True, "The same, with glow's optional terminator."))
     mat = ok + b"\x00" + bytes(16)
     cases.append(("with-material-defaults", mat, True, "Glow terminated, then a legacy material id default (16 bytes)."))
-    over = texture_entry([(0b100, bytes.fromhex(INVISIBLE[0].replace("-", "")))])
-    cases.append(("face-override", over, True, "Face 2 overrides the texture (mask 0x04)."))
-    big = texture_entry([(1 << 20, bytes(16))])
-    cases.append(("multi-byte-mask", big, True, "Face 20 overrides the texture: mask 1<<20 in three 7-bit groups."))
+    cases.append(("face-override", texture_entry([(0b100, bytes.fromhex(INVISIBLE[0].replace("-", "")))]), True,
+                  "Face 2 overrides the texture (mask 0x04)."))
+    cases.append(("multi-byte-mask", texture_entry([(1 << 20, bytes(16))]), True,
+                  "Face 20 overrides the texture: mask 1<<20 in three 7-bit groups."))
     cases.append(("truncated-default", ok[:10], False, "Cut inside the texture default."))
     cases.append(("missing-terminator", ok[:16], False, "Texture default with no terminator and nothing after it."))
     lead = bytes.fromhex(BLANK.replace("-", "")) + b"\x80\x84" + bytes(16) + b"\x00" + ok[17:]
     cases.append(("noncanonical-mask", lead, False, "A face mask starting with the byte 0x80 (a leading zero group)."))
-    overlap = texture_entry([(0b110, bytes(16)), (0b011, bytes(16))])
-    cases.append(("overlapping-masks", overlap, False, "Masks 0x06 and 0x03 both name face 1."))
+    cases.append(("overlapping-masks", texture_entry([(0b110, bytes(16)), (0b011, bytes(16))]), False,
+                  "Masks 0x06 and 0x03 both name face 1."))
     both = ok + b"\x00" + bytes(16) + b"\x00" + bytes(16)
     cases.append(("with-both-material-defaults", both, True, "Legacy material and render material defaults, the last "
                   "one unterminated."))
@@ -1226,10 +1797,14 @@ def build():
         "wire.json": dump(dict(header, description="Single-message codec vectors. hex is the complete WebSocket "
                                "message payload. Rejections name the error class and the close code.",
                                vectors=wire_vectors())),
-        "sessions.json": dump(dict(header, description="Producer-leg sessions on one connection, in order. state is "
-                                   "what the relay's session model holds after the step.",
-                                   control=CONTROL, sessions=session_vectors())),
+        "sessions.json": dump(dict(header, description="Ordered steps on one connection. producer_sessions: the "
+                                   "relay's session model on the producer leg, with its state after each accepted "
+                                   "data step. subscriber_sessions: the subscriber's model on the subscriber leg, with "
+                                   "the regions it holds after each relay message and the regions it discards and "
+                                   "resyncs.", control=CONTROL, producer_sessions=producer_sessions(),
+                                   subscriber_sessions=subscriber_sessions())),
         "producer.json": dump(dict(header, **producer_vectors())),
+        "relay.json": dump(dict(header, **relay_vectors())),
         "texture-entry.json": dump(dict(header, **te_vectors())),
     }
 

@@ -1,6 +1,7 @@
 # Shared visibility definition, version 1.0
 
-Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md). One
+Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md), revised
+after review 01. One
 definition of "visible in-world" for the tile renderer and the live map
 producer, in portable terms with [vectors](vectors/producer.json) (sections
 `faces`, `particles`, `entities`) and [texture entry framing
@@ -34,8 +35,10 @@ The face alpha byte a_f is the byte the texture entry stores, after undoing its
 inversion (texture entries store 255 - value for each colour channel). A
 simulator holding the alpha as a float A in [0, 1] uses a_f = floor(A × 255),
 which is how LibreMetaverse 3.3.0 serializes it (verified: 0.5 stores 127, 0.999
-and 0.9999 store 254, only 1.0 stores 255). The renderer reads the stored byte
-back as a_f / 255 in single precision.
+and 0.9999 store 254, only 1.0 stores 255); colour channels likewise. A float
+channel outside [0, 1], or NaN, makes the face not count (`colour-out-of-range`),
+as the renderer omits such faces (`UnitChannel`). The renderer reads the stored
+byte back as a_f / 255 in single precision.
 
 ### Texture summary
 
@@ -103,13 +106,23 @@ passes every step, in this order. The first failing step is the vector's
    with a_f < 255, are ordinary faces: the viewer blends those with no cutoff,
    and mode 0's "ignore texture alpha" is not trusted.
 7. The texture has a summary (`texture-uncertain`).
-8. **Every** texel is visible:
-   - ordinary face: a_f × `min_alpha` ≥ 510, which is floor(a_f × a / 255) ≥ 2;
-   - mask face: `min_alpha` ≥ t.
+8. **Every** texel is clearly visible:
+   - ordinary face: every texel's combined alpha floor(a_f × a / 255) is at
+     least the **live threshold 64**, that is a_f × `min_alpha` ≥ 16320;
+   - mask face: `min_alpha` ≥ t (a passing texel is drawn opaque, so the mask
+     is its own threshold).
 
-   If instead only some texels are visible (a_f × `max_alpha` ≥ 510, or
-   `max_alpha` ≥ t), the face does not count (`partially-visible`). If none
-   are, it is `transparent-texture`.
+   If instead the renderer could draw some of the face (a_f × `max_alpha` ≥ 510,
+   or `max_alpha` ≥ t) the face does not count (`below-live-threshold`). If it
+   could not, it is `transparent-texture`.
+
+   The live threshold is **provisional** (owner may revisit). The renderer keeps
+   its own rule (combined alpha ≥ 2) because a 2/255 face only contributes a
+   2/255 blend to a tile pixel. On the live map the same face would make the
+   whole object a full-strength dot, and nothing on the wire says it is nearly
+   transparent, so physical prims at alpha 2/255, invisible in-world, could
+   spell words on the live layer. 64/255 (25%) is clearly visible in a viewer.
+   Vectors: `faces` cases at 63 and 64.
 
 The face colour, per channel, is round(c_f × c_t / 255) = (c_f × c_t + 127) div
 255, where c_f is the face colour and c_t is `weighted_rgb` (ordinary) or
@@ -169,8 +182,8 @@ that fails):
    passed since the producer saw this system set. The producer cannot know a
    viewer's start time, so it uses its own observation (`expired`).
 2. n ≥ 1 and g ≥ 1 (`no-particles`).
-3. Alpha: a = start alpha, or max(start, end) with interpolate colour; a ≥ 2
-   (`transparent-particles`).
+3. Alpha: a = start alpha, or max(start, end) with interpolate colour; a ≥ 64,
+   the live threshold (`transparent-particles`).
 4. Size: s = max(start x, start y), and also the end scale with interpolate
    scale; s ≥ 1 (`zero-size`).
 5. Blend factors are each one of 0, 1, 2, 3, 4, 5, 7, 9 (`unknown-blend`), and
@@ -178,9 +191,9 @@ that fails):
    (`no-contribution-blend`).
 6. Texture: all zeros means the viewer's default particle texture (visible).
    One of the invisible textures fails (`invisible-texture`). Otherwise the
-   texture needs a summary (`texture-uncertain`) and a × `max_alpha` ≥ 510
-   (`transparent-texture`). A particle shows its whole texture, so **some**
-   visible texel is enough here.
+   texture needs a summary (`texture-uncertain`) and a × `max_alpha` ≥ 16320,
+   some texel at the live threshold (`transparent-texture`). A particle shows
+   its whole texture, so **some** such texel is enough here.
 7. Count estimate c ≥ 1 (`no-particles`), where the viewer's rate floor of
    0.01 s gives c = floor(n × g × 100 / 256) when r ≤ 2, and
    c = floor(n × g / r) otherwise; c saturates at 65535.
@@ -214,10 +227,13 @@ equals a_f = 255 (all 65,536 pairs checked, 2026-11-29).
 
 Stricter here: step 8. The renderer draws a face wherever any sampled texel is
 visible (`FaceTextureSampler.IsInvisible` is false if any retained mip texel's
-product exceeds 1); the producer counts it only when every texel is. So a face
-that counts is always drawn by the renderer wherever it is mapped, and a face the
-renderer never draws never counts. The vectors record both: `counts` and
-`renderer_may_draw`, with counts implying renderer_may_draw.
+product exceeds 1); the producer counts it only when every texel reaches the
+live threshold. So a face that counts passes the renderer's visibility rules
+wherever it is mapped, and a face the renderer's visibility rules omit never
+counts. (The renderer can still leave out a counted face for geometric reasons
+(back-facing triangles, its triangle share, region bounds); those are not
+visibility rules.) The vectors record both: `counts` and `renderer_may_draw`,
+with counts implying renderer_may_draw.
 
 Not shared, deliberately:
 
@@ -225,9 +241,9 @@ Not shared, deliberately:
   and scale filters: they shape the top-down picture, not whether a thing is
   there. A buried or high physical object is still a dot.
 - [ADR 0038](../adr/0038-exclude-moving-prims-by-real-flags.md)'s moving-prim
-  exclusion is the complement of the live set: physical and temporary objects
-  are left off tiles because they move, and are exactly what the live layer
-  shows.
+  exclusion: physical and temporary objects are left off tiles because they
+  move. Physical ones are live entities; temporary non-physical ones are on
+  neither; non-physical emitters can be on both.
 - Plants (ADR 0039) are never physical and never live entities.
 
 Known gaps: glow on an otherwise invisible face, and emissive or "none" alpha
@@ -248,7 +264,11 @@ with `Texture.FromRgba`, and the material resolution, then checks:
 - `renderer_may_draw` false: the renderer omits the face (a one-prim render as in
   `VisibilityTests` leaves the terrain pixel, or the face sampler is invisible);
 - `counts` true: `new FaceTextureSampler(texture, face).IsInvisible` is false and
-  no static omission applies;
+  no static omission applies. The renderer tests area-averaged mip texels
+  (`TextureMipBuilder.Quantize` floors each cell's alpha), so a texture whose
+  texels sit exactly at a threshold can floor one below it on a
+  non-power-of-two size; the test uses power-of-two texel sets, or a tolerance
+  of one;
 - and the reverse direction for every case, so a renderer change that alters a
   shared rule fails the test until this document and its vectors change with it.
 

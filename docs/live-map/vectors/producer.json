@@ -202,7 +202,7 @@
     ]
    }
   ],
-  "description": "Per-entity state rate limit with state_min_interval_ms 1000 and frames every 200 ms (producer.md, State changes). Each input row is the sampled truth at that frame (shown, appearance); each output row is the state op the producer sends in that frame. Re-added entities get a new index (not modelled here)."
+  "description": "Per-entity state rate limit with state_min_interval_ms 1000 and frames every 200 ms (producer.md, State changes). Each input row is the sampled truth at that frame (t_ms, shown, appearance); each output row is the state op the producer sends in that frame. Re-added entities get a new index (not modelled here)."
  },
  "entities": {
   "cases": [
@@ -273,6 +273,53 @@
     },
     "expect": null,
     "id": "physical-all-invisible"
+   },
+   {
+    "entity": {
+     "extent_m": 1.5,
+     "note": "alpha 2/255: the renderer may blend it, the live map does not show it",
+     "physical": true,
+     "prims": [
+      {
+       "faces": [
+        {
+         "alpha": 2,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 2,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 2,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 2,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 2,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        },
+        {
+         "alpha": 2,
+         "color": [255, 255, 255],
+         "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+        }
+       ],
+       "link": 1
+      }
+     ],
+     "type": "object"
+    },
+    "expect": null,
+    "id": "physical-near-invisible"
    },
    {
     "entity": {
@@ -751,17 +798,152 @@
    },
    {
     "expect": {
-     "counts": true,
-     "reason": "visible",
+     "counts": false,
+     "reason": "below-live-threshold",
      "renderer_may_draw": true,
-     "rgb": [255, 255, 255]
+     "rgb": null
     },
     "face": {
      "alpha": 2,
      "color": [255, 255, 255],
      "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
     },
-    "id": "face-alpha-2"
+    "id": "face-alpha-2-renderer-only"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "below-live-threshold",
+     "renderer_may_draw": true,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 63,
+     "color": [255, 255, 255],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "face-alpha-63"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [255, 255, 255]
+    },
+    "face": {
+     "alpha": 64,
+     "color": [255, 255, 255],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "face-alpha-64"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "below-live-threshold",
+     "renderer_may_draw": true,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": [
+      [10, 10, 10, 63]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000010"
+    },
+    "id": "texel-alpha-63"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [10, 10, 10]
+    },
+    "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "texels": [
+      [10, 10, 10, 64]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000011"
+    },
+    "id": "texel-alpha-64"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "below-live-threshold",
+     "renderer_may_draw": true,
+     "rgb": null
+    },
+    "face": {
+     "alpha": 128,
+     "color": [255, 255, 255],
+     "texels": [
+      [90, 90, 90, 127]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000012"
+    },
+    "id": "product-128-127-fails"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [90, 90, 90]
+    },
+    "face": {
+     "alpha": 128,
+     "color": [255, 255, 255],
+     "texels": [
+      [90, 90, 90, 128]
+     ],
+     "texture": "11111111-0000-4000-8000-000000000013"
+    },
+    "id": "product-128-128-passes"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [255, 255, 255]
+    },
+    "face": {
+     "rgba_float": [1, 1, 1, 0.999],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "float-alpha-0.999"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "colour-out-of-range",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "rgba_float": [1.5, 1, 1, 1],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "float-colour-out-of-range"
+   },
+   {
+    "expect": {
+     "counts": false,
+     "reason": "colour-out-of-range",
+     "renderer_may_draw": false,
+     "rgb": null
+    },
+    "face": {
+     "rgba_float": [1, -0.25, 1, 1],
+     "texture": "5748decc-f629-461c-9a36-a35a221fe21f"
+    },
+    "id": "float-colour-negative"
    },
    {
     "expect": {
@@ -782,59 +964,8 @@
    },
    {
     "expect": {
-     "counts": true,
-     "reason": "visible",
-     "renderer_may_draw": true,
-     "rgb": [10, 10, 10]
-    },
-    "face": {
-     "alpha": 255,
-     "color": [255, 255, 255],
-     "texels": [
-      [10, 10, 10, 2]
-     ],
-     "texture": "11111111-0000-4000-8000-000000000001"
-    },
-    "id": "product-boundary-pass"
-   },
-   {
-    "expect": {
      "counts": false,
-     "reason": "transparent-texture",
-     "renderer_may_draw": false,
-     "rgb": null
-    },
-    "face": {
-     "alpha": 254,
-     "color": [255, 255, 255],
-     "texels": [
-      [10, 10, 10, 2]
-     ],
-     "texture": "11111111-0000-4000-8000-000000000002"
-    },
-    "id": "product-boundary-fail"
-   },
-   {
-    "expect": {
-     "counts": true,
-     "reason": "visible",
-     "renderer_may_draw": true,
-     "rgb": [90, 90, 90]
-    },
-    "face": {
-     "alpha": 85,
-     "color": [255, 255, 255],
-     "texels": [
-      [90, 90, 90, 6]
-     ],
-     "texture": "11111111-0000-4000-8000-000000000003"
-    },
-    "id": "product-85-6"
-   },
-   {
-    "expect": {
-     "counts": false,
-     "reason": "partially-visible",
+     "reason": "below-live-threshold",
      "renderer_may_draw": true,
      "rgb": null
     },
@@ -872,13 +1003,13 @@
      "counts": true,
      "reason": "visible",
      "renderer_may_draw": true,
-     "rgb": [9, 0, 245]
+     "rgb": [51, 0, 203]
     },
     "face": {
      "alpha": 255,
      "color": [255, 255, 255],
      "texels": [
-      [255, 0, 0, 10],
+      [255, 0, 0, 64],
       [0, 0, 255, 250]
      ],
      "texture": "11111111-0000-4000-8000-000000000006"
@@ -1067,7 +1198,7 @@
    {
     "expect": {
      "counts": false,
-     "reason": "partially-visible",
+     "reason": "below-live-threshold",
      "renderer_may_draw": true,
      "rgb": null
     },
@@ -1113,7 +1244,7 @@
    {
     "expect": {
      "counts": false,
-     "reason": "partially-visible",
+     "reason": "below-live-threshold",
      "renderer_may_draw": true,
      "rgb": null
     },
@@ -1163,6 +1294,28 @@
      "rgb": [100, 0, 0]
     },
     "face": {
+     "alpha": 255,
+     "color": [255, 255, 255],
+     "material": {
+      "cutoff": 10,
+      "kind": "legacy",
+      "mode": 2
+     },
+     "texels": [
+      [100, 0, 0, 10]
+     ],
+     "texture": "11111111-0000-4000-8000-00000000000e"
+    },
+    "id": "mask-low-cutoff"
+   },
+   {
+    "expect": {
+     "counts": true,
+     "reason": "visible",
+     "renderer_may_draw": true,
+     "rgb": [100, 0, 0]
+    },
+    "face": {
      "alpha": 254,
      "color": [255, 255, 255],
      "material": {
@@ -1171,14 +1324,14 @@
       "mode": 2
      },
      "texels": [
-      [100, 0, 0, 50]
+      [100, 0, 0, 70]
      ],
      "texture": "11111111-0000-4000-8000-00000000000d"
     },
     "id": "mask-below-opaque-face-is-blend"
    }
   ],
-  "description": "Per-face live visibility (visibility.md, Faces). counts: the face makes its object visible and contributes its colour. renderer_may_draw: whether the tile renderer can draw any of this face (the cross-check property: counts implies renderer_may_draw)."
+  "description": "Per-face live visibility (visibility.md, Faces). counts: the face makes its object visible and contributes its colour. renderer_may_draw: whether the tile renderer's visibility rules let it draw any of this face (counts implies renderer_may_draw). rgba_float: a simulator's float colour, converted as visibility.md says."
  },
  "generator": "eng/live-map/generate_vectors.py",
  "levels": {
@@ -1299,9 +1452,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
@@ -1335,9 +1493,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
@@ -1371,9 +1534,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
@@ -1407,9 +1575,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
@@ -1443,9 +1616,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
@@ -1479,9 +1657,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
@@ -1518,9 +1701,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
@@ -1555,9 +1743,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
@@ -1596,12 +1789,187 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "avatar",
+     "user_optout": "unknown"
+    },
+    "expect": {
+     "reason": "user-unknown",
+     "suppressed": true
+    },
+    "id": "user-flag-not-yet-known",
+    "position_m": [10, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 59, 63],
+       "id": "east",
+       "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "seated": [
+      {
+       "user_optout": "unknown"
+      }
+     ],
+     "type": "object"
+    },
+    "expect": {
+     "reason": "seated-user-unknown",
+     "suppressed": true
+    },
+    "id": "vehicle-carrying-unknown-user",
+    "position_m": [10, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 59, 63],
+       "id": "east",
+       "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "object"
+    },
+    "expect": {
+     "reason": "parcel-unknown",
+     "suppressed": true
+    },
+    "id": "parcel-flag-not-yet-known",
+    "position_m": [245, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 59, 63],
+       "id": "east",
+       "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
+      }
+     ],
+     "region_optout": "none"
+    }
+   },
+   {
+    "entity": {
+     "type": "object"
+    },
+    "expect": {
+     "reason": "region-unknown",
+     "suppressed": true
+    },
+    "id": "region-flag-not-yet-known",
+    "position_m": [10, 10],
+    "world": {
+     "parcels": [
+      {
+       "cells": [0, 0, 15, 63],
+       "id": "west",
+       "optout": "none"
+      },
+      {
+       "cells": [16, 0, 31, 63],
+       "id": "private",
+       "optout": "avatars"
+      },
+      {
+       "cells": [32, 0, 47, 63],
+       "id": "closed",
+       "optout": "all"
+      },
+      {
+       "cells": [48, 0, 59, 63],
+       "id": "east",
+       "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
+      }
+     ],
+     "region_optout": "unknown"
     }
    },
    {
@@ -1632,9 +2000,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "avatars"
@@ -1668,9 +2041,14 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "avatars"
@@ -1704,16 +2082,21 @@
        "optout": "all"
       },
       {
-       "cells": [48, 0, 63, 63],
+       "cells": [48, 0, 59, 63],
        "id": "east",
        "optout": "none"
+      },
+      {
+       "cells": [60, 0, 63, 63],
+       "id": "loading",
+       "optout": "unknown"
       }
      ],
      "region_optout": "all"
     }
    }
   ],
-  "description": "Producer-side opt-outs (producer.md, Opt-outs). Parcels as inclusive 4 m cell rectangles [x0, y0, x1, y1]; cell = (floor(x / 4), floor(y / 4)). A suppressed entity is neither sent nor counted in aggregates."
+  "description": "Producer-side opt-outs (producer.md, Opt-outs). Parcels as inclusive 4 m cell rectangles [x0, y0, x1, y1]; cell = (floor(x / 4), floor(y / 4)). \"unknown\" is a flag the producer has not learned yet (or failed to read): it counts as opted out. A suppressed entity is neither sent nor counted in aggregates."
  },
  "particles": {
   "cases": [
@@ -1771,7 +2154,7 @@
      "summary": null,
      "visible": false
     },
-    "id": "start-alpha-1",
+    "id": "start-alpha-63",
     "particles": {
      "burst_part_count": 5,
      "burst_rate_q": 26,
@@ -1779,7 +2162,31 @@
      "end_scale": [32, 32],
      "flags": 0,
      "part_max_age_q": 512,
-     "start_rgba": [128, 192, 255, 1],
+     "start_rgba": [128, 192, 255, 63],
+     "start_scale": [16, 16],
+     "texture": "00000000-0000-0000-0000-000000000000"
+    }
+   },
+   {
+    "expect": {
+     "reason": "visible",
+     "summary": {
+      "alpha": 64,
+      "color": 25215231,
+      "count": 98,
+      "size_cm": 50
+     },
+     "visible": true
+    },
+    "id": "start-alpha-64",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 64],
      "start_scale": [16, 16],
      "texture": "00000000-0000-0000-0000-000000000000"
     }
@@ -2019,9 +2426,32 @@
      "start_scale": [16, 16],
      "texels": [
       [255, 255, 255, 0],
-      [255, 255, 255, 40]
+      [255, 255, 255, 90]
      ],
      "texture": "22222222-0000-4000-8000-000000000002"
+    }
+   },
+   {
+    "expect": {
+     "reason": "transparent-texture",
+     "summary": null,
+     "visible": false
+    },
+    "id": "faint-texture",
+    "particles": {
+     "burst_part_count": 5,
+     "burst_rate_q": 26,
+     "end_rgba": [255, 255, 255, 0],
+     "end_scale": [32, 32],
+     "flags": 0,
+     "part_max_age_q": 512,
+     "start_rgba": [128, 192, 255, 200],
+     "start_scale": [16, 16],
+     "texels": [
+      [255, 255, 255, 0],
+      [255, 255, 255, 40]
+     ],
+     "texture": "22222222-0000-4000-8000-000000000004"
     }
    },
    {
@@ -2112,7 +2542,7 @@
     }
    }
   ],
-  "description": "Particle system visibility and summary (visibility.md, Particles). Fixed-point inputs as stored: rates and ages in 1/256 s, scales in 1/32 m, colours as bytes."
+  "description": "Particle system visibility and summary (visibility.md, Particles). Fixed-point inputs as stored: rates and ages in 1/256 s, scales in 1/32 m, colours as bytes. The summary colour is the start RGB even when only the end alpha is visible (fidelity only)."
  },
  "quantization": {
   "cases": [
@@ -2122,6 +2552,7 @@
      "record_fields": [32768, 16384, 408, 6, -1, 0]
     },
     "id": "centre-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["128", "64", "25.5"],
     "velocity_mps": ["1.5", "-0.25", "0"]
@@ -2132,6 +2563,7 @@
      "record_fields": [128, 64, 1, 2, 0]
     },
     "id": "centre-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["128", "64", "25.5"],
     "velocity_mps": ["1.5", "-0.25", "0"]
@@ -2142,6 +2574,7 @@
      "record_fields": [0, 0, 0, 0, 0, 0]
     },
     "id": "origin-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["0", "0", "0"],
     "velocity_mps": ["0", "0", "0"]
@@ -2152,6 +2585,7 @@
      "record_fields": [0, 0, 0, 0, 0]
     },
     "id": "origin-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["0", "0", "0"],
     "velocity_mps": ["0", "0", "0"]
@@ -2162,6 +2596,7 @@
      "record_fields": [65535, 65535, 65535, 127, -128, 0]
     },
     "id": "last-cell-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["255.99609375", "255.999", "4095.9375"],
     "velocity_mps": ["31.75", "-32", "0"]
@@ -2172,6 +2607,7 @@
      "record_fields": [255, 255, 255, 32, -32]
     },
     "id": "last-cell-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["255.99609375", "255.999", "4095.9375"],
     "velocity_mps": ["31.75", "-32", "0"]
@@ -2182,6 +2618,7 @@
      "record_fields": [2560, 2560, 65535, 127, -128, 127]
     },
     "id": "clamp-high-z-and-velocity-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["10", "10", "5000"],
     "velocity_mps": ["40", "-40", "100"]
@@ -2192,6 +2629,7 @@
      "record_fields": [10, 10, 255, 40, -40]
     },
     "id": "clamp-high-z-and-velocity-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["10", "10", "5000"],
     "velocity_mps": ["40", "-40", "100"]
@@ -2202,6 +2640,7 @@
      "record_fields": [2560, 2560, 0, 0, 0, 0]
     },
     "id": "negative-z-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["10", "10", "-3"],
     "velocity_mps": ["0", "0", "0"]
@@ -2212,6 +2651,7 @@
      "record_fields": [10, 10, 0, 0, 0]
     },
     "id": "negative-z-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["10", "10", "-3"],
     "velocity_mps": ["0", "0", "0"]
@@ -2221,7 +2661,8 @@
      "decoded": [10.001953125, 10.001953125, 10.03125, 0.25, 0.0, -0.25],
      "record_fields": [2560, 2560, 160, 1, 0, -1]
     },
-    "id": "velocity-rounding-layout1",
+    "id": "velocity-rounding-half-up-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["10", "10", "10"],
     "velocity_mps": ["0.125", "-0.125", "-0.375"]
@@ -2231,7 +2672,8 @@
      "decoded": [10.5, 10.5, 8, 0.0, 0.0, 0.0],
      "record_fields": [10, 10, 0, 0, 0]
     },
-    "id": "velocity-rounding-layout2",
+    "id": "velocity-rounding-half-up-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["10", "10", "10"],
     "velocity_mps": ["0.125", "-0.125", "-0.375"]
@@ -2242,6 +2684,7 @@
      "record_fields": [16383, 16384, 320, 0, 0, 0]
     },
     "id": "parcel-boundary-below-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["63.99609375", "64", "20"],
     "velocity_mps": ["0", "0", "0"]
@@ -2252,6 +2695,7 @@
      "record_fields": [63, 64, 1, 0, 0]
     },
     "id": "parcel-boundary-below-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["63.99609375", "64", "20"],
     "velocity_mps": ["0", "0", "0"]
@@ -2259,6 +2703,7 @@
    {
     "expect": null,
     "id": "x-is-256-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["256", "10", "10"],
     "velocity_mps": ["0", "0", "0"]
@@ -2266,6 +2711,7 @@
    {
     "expect": null,
     "id": "x-is-256-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["256", "10", "10"],
     "velocity_mps": ["0", "0", "0"]
@@ -2273,6 +2719,7 @@
    {
     "expect": null,
     "id": "x-negative-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["-0.001", "10", "10"],
     "velocity_mps": ["0", "0", "0"]
@@ -2280,6 +2727,7 @@
    {
     "expect": null,
     "id": "x-negative-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["-0.001", "10", "10"],
     "velocity_mps": ["0", "0", "0"]
@@ -2287,6 +2735,7 @@
    {
     "expect": null,
     "id": "x-not-a-number-layout1",
+    "kind": "object",
     "layout": 1,
     "position_m": ["NaN", "10", "10"],
     "velocity_mps": ["0", "0", "0"]
@@ -2294,12 +2743,139 @@
    {
     "expect": null,
     "id": "x-not-a-number-layout2",
+    "kind": "object",
     "layout": 2,
     "position_m": ["NaN", "10", "10"],
     "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": null,
+    "id": "z-infinite-layout1",
+    "kind": "object",
+    "layout": 1,
+    "position_m": ["10", "10", "inf"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": null,
+    "id": "z-infinite-layout2",
+    "kind": "object",
+    "layout": 2,
+    "position_m": ["10", "10", "inf"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [10.001953125, 10.001953125, 10.03125, 0.0, 0.0, 0.0],
+     "record_fields": [2560, 2560, 160, 0, 0, 0]
+    },
+    "id": "velocity-infinite-layout1",
+    "kind": "object",
+    "layout": 1,
+    "position_m": ["10", "10", "10"],
+    "velocity_mps": ["inf", "-inf", "nan"]
+   },
+   {
+    "expect": {
+     "decoded": [10.5, 10.5, 8, 0.0, 0.0, 0.0],
+     "record_fields": [10, 10, 0, 0, 0]
+    },
+    "id": "velocity-infinite-layout2",
+    "kind": "object",
+    "layout": 2,
+    "position_m": ["10", "10", "10"],
+    "velocity_mps": ["inf", "-inf", "nan"]
+   },
+   {
+    "expect": {
+     "decoded": [50.001953125, 50.001953125, 22.03125, 1.0, 0.0, 0.0],
+     "record_fields": [12800, 12800, 352, 4, 0, 0]
+    },
+    "id": "avatar-standing-short-layout1",
+    "kind": "avatar",
+    "layout": 1,
+    "position_m": ["50", "50", "21.1"],
+    "velocity_mps": ["1", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [50.5, 50.5, 24, 1.0, 0.0, 0.0],
+     "record_fields": [50, 50, 1, 1, 0]
+    },
+    "id": "avatar-standing-short-layout2",
+    "kind": "avatar",
+    "layout": 2,
+    "position_m": ["50", "50", "21.1"],
+    "velocity_mps": ["1", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [50.001953125, 50.001953125, 22.03125, 1.0, 0.0, 0.0],
+     "record_fields": [12800, 12800, 352, 4, 0, 0]
+    },
+    "id": "avatar-standing-tall-layout1",
+    "kind": "avatar",
+    "layout": 1,
+    "position_m": ["50", "50", "21.9"],
+    "velocity_mps": ["1", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [50.5, 50.5, 24, 1.0, 0.0, 0.0],
+     "record_fields": [50, 50, 1, 1, 0]
+    },
+    "id": "avatar-standing-tall-layout2",
+    "kind": "avatar",
+    "layout": 2,
+    "position_m": ["50", "50", "21.9"],
+    "velocity_mps": ["1", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [50.001953125, 50.001953125, 26.03125, 0.0, 0.0, 0.0],
+     "record_fields": [12800, 12800, 416, 0, 0, 0]
+    },
+    "id": "avatar-next-band-layout1",
+    "kind": "avatar",
+    "layout": 1,
+    "position_m": ["50", "50", "24.0"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [50.5, 50.5, 24, 0.0, 0.0, 0.0],
+     "record_fields": [50, 50, 1, 0, 0]
+    },
+    "id": "avatar-next-band-layout2",
+    "kind": "avatar",
+    "layout": 2,
+    "position_m": ["50", "50", "24.0"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [50.001953125, 50.001953125, 3002.03125, 0.0, 0.0, 0.0],
+     "record_fields": [12800, 12800, 48032, 0, 0, 0]
+    },
+    "id": "avatar-skybox-layout1",
+    "kind": "avatar",
+    "layout": 1,
+    "position_m": ["50", "50", "3000.7"],
+    "velocity_mps": ["0", "0", "0"]
+   },
+   {
+    "expect": {
+     "decoded": [50.5, 50.5, 3000, 0.0, 0.0, 0.0],
+     "record_fields": [50, 50, 187, 0, 0]
+    },
+    "id": "avatar-skybox-layout2",
+    "kind": "avatar",
+    "layout": 2,
+    "position_m": ["50", "50", "3000.7"],
+    "velocity_mps": ["0", "0", "0"]
    }
   ],
-  "description": "Region-local float32 position and velocity to motion record fields. Inputs are decimal strings exactly representable as float32 (NaN is the float NaN). expect null means the entity is not reported in this region."
+  "description": "Region-local float32 position and velocity to motion record fields (index omitted). Inputs are decimal strings rounded to the nearest float32 (NaN and inf are the float values). Avatars first replace z by the centre of its 4 m band. expect null means the entity is not reported in this region."
  },
  "spec_version": "1.0"
 }

@@ -7,8 +7,10 @@
 // out-of-range value reaches the semantic checks instead of depending on how
 // a protobuf library treats unknown enum values.
 //
-// Field numbers are permanent. A later minor version may add fields; it never
-// renumbers, retypes or reuses one. Receivers skip unknown fields.
+// Field numbers are permanent once published. A later minor version may add
+// fields; it never renumbers, retypes or reuses one. Receivers skip unknown
+// fields. Every scalar is a varint (no fixed-width protobuf types), so wire-type
+// leniency in libraries has one documented outcome (protocol.md, Decoding).
 
 syntax = "proto3";
 
@@ -33,9 +35,9 @@ message Params {
 // One sample of a region. States apply first, in list order, then motion.
 message Frame {
   uint64 frame_seq = 1;   // consecutive within a stream, starting at 1
-  uint64 t_ms = 2;        // sample time, ms since the producer session started; strictly increasing
+  uint64 t_ms = 2;        // sample time, ms since the stream started; strictly increasing
   uint32 kind = 3;        // 0 = delta, 1 = snapshot, 2 = aggregate
-  uint32 epoch = 4;       // index epoch, >= 1 (protocol.md, "Entity indices")
+  uint32 epoch = 4;       // index epoch, >= 1; on the subscriber leg the relay's own (protocol.md, "Entity indices")
   repeated EntityState states = 5;  // strictly ascending index
   bytes motion = 6;       // fixed-width records, strictly ascending index (protocol.md, "Motion records")
   bytes aggregate = 7;    // aggregate frames only: 4 * n * n count bytes, n = 256 / aggregate_cell_m
@@ -43,7 +45,7 @@ message Frame {
 
 message EntityState {
   uint32 index = 1;       // 1..65535
-  uint32 op = 2;          // 1 added, 2 updated, 3 hidden, 4 removed
+  uint32 op = 2;          // 1 added, 2 updated, 3 hidden (producer leg only), 4 removed; 3 and 4 carry index and op only
   uint32 kind = 3;        // added/updated only: 1 avatar, 2 physical, 3 vehicle, 4 emitter
   uint32 size_class = 4;  // added/updated only: 0..7
   uint32 color = 5;       // added/updated only: 0 = none, else 0x01RRGGBB
@@ -53,7 +55,7 @@ message EntityState {
 message ParticleSummary {
   uint32 count = 1;    // 1..65535, steady-state particle estimate
   uint32 color = 2;    // 0x01RRGGBB
-  uint32 alpha = 3;    // 2..255
+  uint32 alpha = 3;    // 64..255
   uint32 size_cm = 4;  // 1..400
 }
 
@@ -74,16 +76,16 @@ message ProducerHello {
   uint32 grid_x = 3;          // region grid coordinate, in region units (metres / 256)
   uint32 grid_y = 4;
   uint32 region_size_m = 5;   // MUST be 256 in version 1
-  fixed64 session_nonce = 6;  // random, nonzero, new for every connection
+  uint64 session_nonce = 6;   // random, nonzero, new for every connection
   uint64 start_unix_ms = 7;   // wall clock at t_ms = 0
-  string software = 8;        // optional, at most 64 bytes of UTF-8
+  string software = 8;        // optional, at most 64 bytes; untrusted text for logs only
 }
 
 message RegionData {
   uint64 message_seq = 1;  // consecutive per session, starting at 1
-  uint32 control_seq = 2;  // the latest Control the producer has applied
+  uint32 control_seq = 2;  // the Control this message is checked against (one the relay sent; never decreasing)
   Params effective = 3;    // required: what this message's frames were produced with
-  repeated Frame frames = 4;  // 0..effective.frames_per_message; 0 is a heartbeat
+  repeated Frame frames = 4;  // effective.frames_per_message, fewer when a batch ends early; 0 is a heartbeat
 }
 
 // ---------------------------------------------------------------------------
@@ -104,7 +106,7 @@ message RelayHello {
 }
 
 message Control {
-  uint32 control_seq = 1;               // strictly increasing per session, starting at 1
+  uint32 control_seq = 1;               // strictly increasing per session (gaps allowed), starting at 1 or more
   Params params = 2;                    // required: the richest parameters the producer may use
   uint32 snapshot_interval_frames = 3;  // 1..600
   uint32 state_min_interval_ms = 4;     // 250..10000
@@ -133,7 +135,8 @@ message Subscribe {
   uint32 tile_y_min = 4;
   uint32 tile_x_max = 5;  // aligned, inclusive
   uint32 tile_y_max = 6;
-  uint32 kinds = 7;       // bit mask as in Params; 0 = all kinds
+  uint32 kinds = 7;       // the subscriber's own filter, bit mask as in Params; 0 = all kinds
+  uint64 features = 8;    // none defined in 1.0
 }
 
 message Resync {
@@ -155,12 +158,13 @@ message SubscriberWelcome {
   uint32 minor_version = 1;
   uint64 features = 2;
   uint32 max_tiles = 3;   // largest accepted subscription, in tiles
+  uint32 max_regions = 4; // most live regions one subscription may cover
 }
 
 message RegionUpdate {
   uint32 grid_x = 1;
   uint32 grid_y = 2;
-  uint32 session = 3;     // >= 1; changes when the region's producer session changes
+  uint32 stream = 3;      // >= 1, relay-assigned per region per connection; a higher value starts a new stream
   uint32 status = 4;      // 0 live, 1 stale (producer disconnected, within grace)
   uint32 level = 5;       // quality level 0..6, MUST equal the level derived from params
   Params params = 6;      // required

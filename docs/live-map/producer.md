@@ -1,6 +1,7 @@
 # Live map producer, version 1.0
 
-Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md). This is
+Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md), revised
+after review 01. This is
 what a simulator module must do so that only permitted, visible, identity-free
 data reaches the [wire protocol](protocol.md). It is written so that a
 simulator implementer can build it without Anaximander in the loop; nothing
@@ -41,7 +42,8 @@ Each sampled frame considers these candidates. Anything else is never sent.
   particles is shown.
 - A candidate outside 0 ≤ x < 256, 0 ≤ y < 256 or with a non-finite position is
   not reported by this region. Crossing into a neighbour is `removed` here; the
-  neighbour's producer adds it with its own index, so nothing links the two.
+  neighbour's producer adds it with its own index, so no wire field links the
+  two (the time and the mirrored position still can, as with rotation).
 
 ### State fields
 
@@ -56,8 +58,10 @@ Each sampled frame considers these candidates. Anything else is never sent.
   it visible.
 - **Particles**: the combined summary of its visible particle systems
   ([visibility.md](visibility.md#particles)); absent when there are none.
-- **Avatars carry no appearance**: size class 0, colour 0, no particles. Height,
-  shape, outfit colour and attachments would all help tie a dot to a person.
+- **Avatars carry no appearance**: size class 0, colour 0, no particles, and
+  altitude only in 4 m bands ([protocol.md](protocol.md#motion-records)). Height,
+  posture, shape, outfit colour and attachments would all help tie a dot to a
+  person.
 
 ## Sampling
 
@@ -76,17 +80,18 @@ Each sampled frame considers these candidates. Anything else is never sent.
 - Appearance (texture entry, materials, particle system, flags, extent) is
   re-evaluated when it changes, not every frame.
 - A delta carries a motion record for every live entity whose quantized record
-  (in the message's layout) differs from the last one it sent, and none for the
-  rest.
+  differs from the last one it sent, and none for the rest. Records are only
+  ever compared within one epoch, which has one layout.
 
 ## Identity
 
-- Indices are random, per session, and never derived from simulator IDs
+- Indices are random, per epoch of the session, and never derived from simulator IDs
   ([protocol.md](protocol.md#entity-indices-and-epochs)). The mapping from
   simulator object to index lives only in the producer and is discarded at
   every rotation and at the end of the session.
 - Rotate at least every `rotation_interval_s` (default 900 s): one snapshot,
-  next epoch, every index new.
+  next epoch, every index freshly drawn. Not needed in aggregate or paused mode;
+  the snapshot that resumes dots is a new epoch and counts as a rotation.
 - A hidden or removed entity that comes back gets a new index.
 - Nothing about an entity's owner, creator, name, group, UUID or permissions
   is ever sent.
@@ -103,7 +108,8 @@ States are sent only when something changes, and are rate-limited per entity
 with "keep the latest":
 
 - `hidden` and `removed` are sent in the first frame in which they hold. Never
-  delayed. `hidden`: the entity became invisible, or an opt-out now covers it
+  delayed: a hide caused by an opt-out also ends the current batch, so that
+  message goes out at once. `hidden`: the entity became invisible, or an opt-out now covers it
   (including at the moment it crosses into an opted-out parcel). `removed`: it
   was derezzed, left the region, stopped qualifying as a live entity (lost the
   physics flag without visible particles, became an attachment), or its kind
@@ -117,22 +123,37 @@ with "keep the latest":
   `added` again until `state_min_interval_ms` after that hide, even if it became
   visible sooner. Flickering visibility costs at most one add and one hide per
   interval.
-- Snapshots carry the current state of every live entity. A snapshot with the
-  same epoch neither counts for nor resets these intervals.
+- Snapshots carry the current state of every live entity. A same-epoch snapshot
+  neither counts for nor resets the `updated` interval; the `added` states of a
+  new-epoch snapshot start it. Snapshots are at least `state_min_interval_ms`
+  apart, except a session's first frame and the snapshots that a layout change or
+  the end of aggregate or paused mode require, so snapshots cannot be used to
+  change appearance faster than the limit.
 
 Vectors: `producer.json` section `emission`.
 
 ## Snapshots
 
 The producer sends a snapshot as the first frame of a session (or an aggregate
-frame when the initial control asks for aggregates), at every rotation, when
-leaving aggregate or paused mode, and otherwise at least every
-`snapshot_interval_frames` frames (default 25, five seconds at 5 fps).
+frame when its effective parameters are aggregate, whether the control asked for
+it or the region is over its dot cap), at every rotation, at a layout change,
+when leaving aggregate or paused mode, after discarding unsent messages
+([Frame budget](#frame-budget)), and otherwise at least every
+`snapshot_interval_frames` frames in dots mode (default 25, five seconds at
+5 fps). Aggregate frames do not count toward that interval.
 
 ## Opt-outs
 
 All opt-outs are the simulator's own settings and are enforced here, before any
 data leaves the simulator. They are MUSTs.
+
+**Unknown means opted out.** Until the producer knows every opt-out that could
+cover a candidate (the region's flag, the flag of the parcel at its position,
+and for an avatar, or an object carrying avatars, each avatar's user flag), the
+candidate is suppressed. A lookup that failed or timed out counts as opted out
+until it succeeds. An avatar arriving before its preference has been read is
+therefore not shown, and a region whose estate settings or parcel data are
+still loading shows nothing there.
 
 | Opt-out | Set by | Values | Covers |
 | --- | --- | --- | --- |
@@ -164,21 +185,25 @@ data leaves the simulator. They are MUSTs.
   treated as a parcel opt-out of avatars.
 - Where the three flags are stored (estate settings, land data, the user
   account or preferences) is a simulator and grid schema decision, outside this
-  specification. Changing a flag takes effect within one frame interval of the
-  simulator learning of it.
+  specification. Changing a flag takes effect in the next frame after the
+  simulator learns of it. Frames already handed to the connection cannot be
+  recalled; a relay delay publishes them up to the delay later
+  ([protocol.md](protocol.md#relay-obligations)).
 
 Vectors: `producer.json` section `optouts`.
 
 ## Control and self-degradation
 
-- Apply each `Control` at the next message boundary and within 1 s; report it
-  in `RegionData.control_seq` and the parameters actually used in `effective`.
+- Apply each `Control` at the next frame and within 1 s of receiving it, ending
+  the current batch early; name it in `RegionData.control_seq` from then on, and
+  report the parameters actually used in `effective`.
 - Never send more than the control allows; send less whenever the simulator's
   own budget requires ([protocol.md](protocol.md#control-channel-and-quality-ladder)).
 - Dot cap: when the number of live candidates (after visibility and opt-outs)
   exceeds `max_entities`, switch to aggregate mode (32 m cells unless the
-  control names a size) and return to dots only after the count has stayed at or
-  below 90% of the cap for 10 s.
+  control names a larger size; never 16 m by the producer's own choice) and
+  return to dots only after the count has stayed at or below 90% of the cap for
+  10 s. A session may open in aggregate mode for this reason.
 
 ## Frame budget
 
@@ -195,9 +220,15 @@ cannot establish simulator cost.
   after 30 s below half the budget.
 - Sampling never takes priority over simulation: a busy simulator does not
   trade simulation quality for map quality, and never blocks a simulation frame
-  on the network. Messages that cannot be sent because the connection is slow
-  are replaced, not queued: keep at most one unsent message, and when a newer one
-  is ready, drop the older and make the next frame a snapshot.
+  on the network.
+- Messages that cannot be sent because the connection is slow are replaced, not
+  queued. Keep at most one message waiting that has not been handed to the
+  socket. Sequence numbers are assigned at hand-over, so discarding that message
+  leaves no gap. After a discard, the next frame handed over is a snapshot: the
+  next epoch if the discarded messages held a rotation, layout change or
+  resumption, otherwise the same epoch (it is authoritative and reconciles
+  anything the discarded messages added or ended), subject to the snapshot
+  spacing above.
 
 ## Connection
 
@@ -208,8 +239,11 @@ cannot establish simulator cost.
 - Send a message at least every 5 s: a heartbeat when no frames are due.
 - On region shutdown, close with 1001 so the relay ends the region at once. When
   the region is opted out with "all" while connected, close with 1000.
-- Reconnect with backoff (1 s doubling to 60 s, random jitter); after close
-  4001 the producer stops for that region.
+- Wait at most 5 s for the relay's hello (otherwise close 4003).
+- Reconnect with backoff (1 s doubling to 60 s, random jitter) after any close,
+  including 4001 (superseded after falling silent), 4005 and HTTP 409 (another
+  live session holds the region). The producer never stops permanently; an
+  operator revokes keys or disables the feature instead.
 
 ## Halcyon evidence
 
@@ -239,7 +273,7 @@ pinned Firestorm viewer at `e5a7184ae2`.
   **Uncertain**: there is no public getter on `SceneObjectPart`; the producer
   may need one.
 - Particles: `SceneObjectPart.ParticleSystem` holds the packed system bytes
-  (line 898). The fields and fixed-point formats used in
+  (line 899). The fields and fixed-point formats used in
   [visibility.md](visibility.md#particles) are the viewer's
   `indra/llmessage/llpartdata.cpp` (`unpack`, `unpackLegacy`).
 - Face counts: `SceneObjectPart.GetNumberOfSides` (line 3839) follows the
@@ -262,12 +296,15 @@ A producer MUST:
 2. Send only the four entity kinds, only visible ones, never attachments, never
    any owner, name, UUID or other identifier, and no appearance for avatars.
 3. Apply region, parcel, user and seated opt-outs to every frame and every
-   aggregate count, against the true sampled position.
-4. Hide at once; rate-limit updates and re-adds per entity, keeping the latest.
-5. Assign indices at random, per session, new on every add, and rotate on
+   aggregate count, against the true sampled position, treating any flag not yet
+   known as opted out.
+4. Hide at once; rate-limit updates and re-adds per entity, keeping the latest;
+   band avatar altitude.
+5. Assign indices at random, per epoch, new on every add, and rotate on
    schedule.
 6. Follow every ordering, mode-change and snapshot rule of
    [protocol.md](protocol.md), and never send more than the current control
    allows.
 7. Protect the simulation: bounded sampling cost, no blocking on assets or the
-   network, drop stale messages instead of queueing them.
+   network, discard unsent stale messages instead of queueing them, and heal with
+   a snapshot.

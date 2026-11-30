@@ -1,9 +1,10 @@
 # Live map wire protocol, version 1.0
 
-Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md). Not yet
-implemented by any relay, producer or subscriber; the
-[conformance vectors](README.md#conformance-vectors) are the only executable
-form today.
+Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md),
+revised after review 01. Not yet implemented by any relay, producer or
+subscriber; the [conformance vectors](README.md#conformance-vectors) are the
+only executable form today. Values marked **provisional** are defaults to be
+set by measurement or owner decision; everything else is normative.
 
 This document is normative for all three parties. [producer.md](producer.md)
 adds what the simulator must decide before anything reaches the wire, and
@@ -16,7 +17,8 @@ adds what the simulator must decide before anything reaches the wire, and
   It samples the region, applies opt-outs and visibility, and sends frames.
 - **Relay**: receives many producers and fans out to subscribers. It validates
   everything, holds each region's current state, reduces quality under load and
-  tells producers what to send.
+  tells producers what to send. It owns the numbering of every subscriber
+  stream.
 - **Subscriber**: a public web page that shows the dots over the tile map.
 
 Excluded data never leaves the producer. The relay and subscribers cannot leak
@@ -29,11 +31,10 @@ what they never receive, so every privacy rule is a producer MUST.
   `ProducerMessage`, `RelayMessage`, `SubscriberMessage` or `RelayToSubscriber`.
   A text message is a protocol error (close 1003).
 - Subprotocol `anax-live.v1`, offered by the client in
-  `Sec-WebSocket-Protocol` and echoed by the relay. A client that does not
-  offer it gets HTTP 400 and no upgrade.
+  `Sec-WebSocket-Protocol` and echoed by the relay.
 - Endpoints, relative to the relay's configured base URI:
-  `live/v1/producer/{regionUuid}` (canonical hyphenated UUID, case-insensitive)
-  and `live/v1/subscriber`.
+  `live/v1/producer/{regionUuid}` (canonical hyphenated UUID, case-insensitive,
+  not the nil UUID) and `live/v1/subscriber`.
 - **No compression.** Endpoints MUST NOT offer or accept `permessage-deflate`
   or any other extension. A frame with RSV1, RSV2 or RSV3 set is a protocol
   error (close 1002). There is therefore no decompression bound to get wrong;
@@ -46,6 +47,18 @@ what they never receive, so every privacy rule is a producer MUST.
 - Either side MAY send WebSocket pings; the other MUST answer. Pings do not count
   as protocol messages for liveness or rate limits.
 
+### Upgrade checks, in order
+
+| Check | Failure |
+| --- | --- |
+| Relay ready and not shutting down | HTTP 503 |
+| Producer only: exactly one nonblank `Authorization` header with a valid key | HTTP 403 |
+| Path: known endpoint; producer UUID well-formed and not nil | HTTP 400 (404 for an unknown path) |
+| Subprotocol `anax-live.v1` offered | HTTP 400 |
+| Producer only: region allowed (when the relay restricts regions) | HTTP 403 |
+| Producer only: region not held by a live session ([Sessions](#sessions-and-handshake)) | HTTP 409 |
+| Connection and attempt limits ([Limits](#limits)) | HTTP 429 with `Retry-After` |
+
 ## Authentication and access
 
 **Producers** use the same API-key model as the tile server's
@@ -53,46 +66,69 @@ what they never receive, so every privacy rule is a producer MUST.
 
 - The upgrade request carries exactly one `Authorization` header whose value is
   the raw key, with no `Bearer` or other prefix.
-- The relay is configured with one or more nonblank keys. It compares the
-  SHA-256 of the presented value with each configured key in fixed time.
+- The relay is configured with one or more nonblank keys and stores their
+  SHA-256 digests. It hashes the UTF-8 bytes of the presented value with
+  SHA-256 and compares the digest with each stored digest in fixed time.
 - Missing, blank, repeated or incorrect keys get HTTP 403 with a generic body and
-  no upgrade. Keys are never logged, echoed or included in errors.
-- A valid key may publish any region, as with `/updateregion`. A relay MAY limit
-  publication to regions it knows (configured or read from the grid). An unknown
-  region then gets HTTP 403 before the upgrade.
+  no upgrade. Keys are never logged, echoed or included in errors. Rejections
+  are rate-limited per address ([Limits](#limits)).
+- A valid key may publish any region, as with `/updateregion`. A relay MAY
+  restrict publication to regions it knows (configured or read from the grid),
+  and MAY bind each region UUID to the key that first published it; an unknown
+  or mismatched region then gets HTTP 403.
+
+Keys are grid infrastructure credentials, given to the grid's own simulators.
+A key holder publishing false data for a region, or taking over a region whose
+producer has died, is outside this protocol's threat model, as it is for
+`/updateregion`; the takeover rules below only keep a key holder from silencing a
+*live* producer. Revoking a key is an operator action.
 
 **Subscribers** are public and anonymous. No key, cookie or identity is asked
-for, and `Origin` is not checked. The relay bounds them by connection and rate
-limits ([Limits](#limits)).
+for, and `Origin` is not checked. The relay bounds them with the limits in
+[Limits](#limits).
 
 ## Sessions and handshake
 
 A session is one producer connection.
 
 1. The producer opens the connection and sends `ProducerMessage.hello` within
-   5 s (otherwise close 4003).
+   5 s (otherwise the relay closes 4003).
 2. The relay validates it and answers `RelayMessage.hello`, which carries the
-   initial `Control`. The producer MUST NOT send `data` before it has received
-   the relay's hello.
+   initial `Control`, within 5 s (otherwise the producer closes 4003 and
+   reconnects).
 3. The producer then sends `data` messages until the connection ends.
 
 Hello rules: `region_size_m` MUST be 256; `session_nonce` MUST be nonzero and
 SHOULD be 64 random bits from a cryptographic generator, new for each
-connection; `software`, when present, is at most 64 bytes of valid UTF-8;
-`grid_x` and `grid_y` are the region's grid coordinates in region units (metres
-east and north divided by 256), the same values the tile server writes to
-`by_uuid/<uuid>`.
+connection; `software`, when present, is at most 64 bytes on the wire and is
+untrusted text for logs only (invalid UTF-8 is accepted); `grid_x` and `grid_y`
+are the region's grid coordinates in region units (metres east and north
+divided by 256), the same values the tile server writes to `by_uuid/<uuid>`.
 
-- A second session for the same region UUID **supersedes** the first: once the
-  new hello is accepted, the relay closes the old connection with 4001.
-- A session claiming grid coordinates that another region UUID currently holds
-  is closed with 4005. The earlier session keeps them.
-- The relay never forwards the region UUID or the nonce to subscribers.
+Handshake violations close with 4000: a second `ProducerHello`, `data` before
+the relay's hello, and on the producer side a `Control` before the relay's
+hello, a second `RelayHello`, or a relay message outside its ranges.
+
+**Takeover.** A region is held by at most one session.
+
+- A new connection for a region whose session is live (a message within the
+  last 15 s) is refused with HTTP 409 before the upgrade.
+- If the holding session has been silent for at least 15 s, or has closed, the
+  new connection proceeds. Once its hello is accepted, the relay closes the old
+  connection (if still open) with 4001 and drops that session's buffered data.
+- A refused or superseded producer retries with the normal backoff
+  ([Errors](#errors-and-close-codes)); it never stops permanently. If two live
+  simulators really run the same region, whichever holds the session keeps it
+  and the other keeps retrying; the relay SHOULD log the conflict (without keys).
+- A hello claiming grid coordinates that another region UUID currently holds is
+  closed with 4005; the producer retries with backoff. The earlier session keeps
+  them.
+- The relay never forwards the region UUID, the nonce or `start_unix_ms` to
+  subscribers.
 
 A subscriber connection begins with `RelayToSubscriber.welcome`, alone in the
-first message. The subscriber may send `Subscribe` immediately after opening; a
-connection without a valid subscription receives nothing else. Each `Subscribe`
-replaces the previous one.
+first message. The subscriber sends `Subscribe` within 10 s of opening
+(otherwise close 4003); each `Subscribe` replaces the previous one.
 
 ## Versioning and capabilities
 
@@ -103,9 +139,10 @@ replaces the previous one.
   `SubscriberWelcome`. Minor versions only add: new fields, new optional
   messages, new enumeration values behind a feature bit. Every receiver skips
   unknown fields. Senders never rely on the other side knowing a newer minor.
-- `features` is a capability bit mask. 1.0 defines no bits. The relay answers
-  with the subset of the producer's bits it accepts; a feature is in use only
-  when both sides have it. Unknown bits are ignored. Anything that changes the
+- `features` is a capability bit mask, in `ProducerHello`, `RelayHello`,
+  `Subscribe` and `SubscriberWelcome`. 1.0 defines no bits. The relay answers
+  with the subset of the client's bits it accepts; a feature is in use only when
+  both sides have it. Unknown bits are ignored. Anything that changes the
   meaning of existing data (a new motion layout, a new frame kind) needs a
   feature bit; a value that needs one but was not negotiated is a protocol error.
 
@@ -114,13 +151,14 @@ replaces the previous one.
 Region-local metres, origin at the region's south-west corner at height 0: x
 east, y north, z up, the simulator's own frame. Only positions with
 0 ≤ x < 256 and 0 ≤ y < 256 belong to the region. An entity outside that square,
-or with a non-finite coordinate, is not reported by this region.
+or with a non-finite (NaN or infinite) coordinate, is not reported by this
+region.
 
 ### Motion records
 
 `Frame.motion` is a concatenation of fixed-width little-endian records. Its
 length MUST be a multiple of the record size. The layout is the message's
-`Params.layout`.
+`Params.layout`, and is constant within an epoch.
 
 | Layout | Size | Fields (in order) |
 | --- | --- | --- |
@@ -137,10 +175,18 @@ parcel cell (and the same 1 m cell) as the true one:
 | z | clamp(floor(z × 16), 0, 65535) (1/16 m, up to 4095.94 m) | clamp(floor(z / 16), 0, 255) | L1 (q + 0.5) / 16; L2 q × 16 + 8 |
 | velocity | clamp(floor(v × 4 + 0.5), -128, 127) (0.25 m/s) | clamp(floor(v + 0.5), -128, 127) (1 m/s), no vz | L1 q / 4; L2 q m/s |
 
-Altitude is carried for display only (for example, to draw a skybox dot
-differently); below 0 it clamps to 0 and from 4096 m it clamps to the top value.
-A non-finite velocity component is sent as 0. Velocity is the entity's own
-velocity in m/s, 0 when unknown.
+- **Avatar altitude is banded.** For kind 1 the producer first replaces z by
+  the centre of its 4 m band, floor(z / 4) × 4 + 2, then quantizes as above. A
+  body-centre altitude at 1/16 m would give an avatar's height and posture
+  (sitting or standing), which identify people across rotations; a 4 m band
+  keeps floors and skyboxes apart and hides both. Two avatars on one floor
+  usually share a band, but one standing near a band edge can still land in the
+  next: a 1-bit residue, accepted. (**Provisional** band width.)
+- Altitude is for display only (for example, to draw a skybox dot differently);
+  below 0 it clamps to 0 and from 4096 m it clamps to the top value.
+- A non-finite velocity component is sent as 0. Velocity is the entity's own
+  velocity in m/s, 0 when unknown. Rounding is half up on purpose, so ±0.125 m/s
+  decode as +0.25 and 0.
 
 ### Regions for subscribers
 
@@ -157,57 +203,71 @@ and another that appeared.
 ## Entity indices and epochs
 
 - An entity is identified only by its **index**, 1 to 65535, local to one
-  session. Index 0 is invalid.
+  epoch of one stream. Index 0 is invalid.
 - The producer picks a new index for every `added` (in a snapshot or a delta)
   uniformly at random from the indices not currently live, SHOULD use a
   cryptographic generator, and MUST NOT derive it from any simulator identifier
   (UUID, local ID, agent ID, link number, arrival order).
 - An index's life ends with `hidden` or `removed`. When the same thing becomes
-  visible again it gets a new random index; nothing on the wire links the two.
-  A freed index may be reused in any later frame.
-- The **epoch** (1, 2, ...) counts index assignments within the session. A
-  snapshot either keeps the epoch (a healing snapshot: same entities, same
-  indices) or increments it by exactly one (a new assignment: every index is new
-  and random). The epoch increments at a rotation, and whenever dots resume after
-  aggregate or paused mode.
+  visible again it gets a new random index. A freed index may be reused in any
+  later frame.
+- The **epoch** (1, 2, ...) counts index assignments within a stream. A
+  snapshot either keeps the epoch (same indices for the entities that remain)
+  or increments it by exactly one (a new assignment: every index freshly drawn;
+  a drawn index may coincide with an old one, and nothing may infer identity
+  from that). The epoch MUST increment at a rotation, at a layout change, and
+  whenever dots resume after aggregate frames or a pause.
 - **Rotation**: at least every `Control.rotation_interval_s` the producer sends
   a snapshot with the next epoch, giving every entity a new random index at
-  the same instant. A rotation changes all indices at once, so no single
-  entity's change stands out. Trackers that watch continuously can still join
-  dots across a rotation by position; rotation defeats linking across gaps, not
-  continuous observation (see [producer.md](producer.md#identity)).
+  the same instant, so no single entity's change stands out. The obligation
+  lapses while the region is in aggregate or paused mode; the new-epoch snapshot
+  that resumes dots counts as a rotation. Trackers that watch continuously can
+  still join dots across a rotation by position; rotation defeats linking across
+  gaps, not continuous observation (see [producer.md](producer.md#identity)).
 - Records and states within a frame are in strictly ascending index order.
   Since indices are random, the order carries no information.
 
 ## Time and sequence numbers
 
 - `RegionData.message_seq`: 1, 2, 3, ... per session, no gaps.
-- `Frame.frame_seq`: 1, 2, 3, ... per stream, no gaps. On the producer leg the
-  stream is the session. On the subscriber leg it is one region on one
-  subscriber connection: the relay numbers frames as it sends them to that
-  subscriber, starting at 1 when the region enters the subscription and again
-  whenever `RegionUpdate.session` changes, and that first frame is a snapshot
-  or an aggregate frame. A subscriber that has discarded a region (after a gap
-  or a `Resync`) accepts the next snapshot or aggregate frame for it whatever its
-  `frame_seq`, and continues from there.
-- `Frame.t_ms`: the sample time in milliseconds since the session started (the
-  producer's monotonic clock), strictly increasing from frame to frame. It is
-  what subscribers interpolate with. `ProducerHello.start_unix_ms` is the wall
-  clock at t_ms 0, for the relay's own use (delay and logging); relays do not
-  forward it.
+- `Frame.frame_seq`: 1, 2, 3, ... per stream, no gaps.
+- `Frame.t_ms`: the sample time in milliseconds since the stream started,
+  strictly increasing from frame to frame. It is what subscribers interpolate
+  with.
+- **Producer leg**: the stream is the session; t_ms runs from the producer's
+  monotonic clock at session start. `message_seq` and `frame_seq` are assigned
+  when a message is handed to the WebSocket, not when it is built, so a producer
+  that discards messages it has not handed over creates no gap
+  ([Ordering and healing](#ordering-and-healing)). `ProducerHello.start_unix_ms`
+  is the wall clock at t_ms 0, for the relay's own use; relays do not forward it.
+- **Subscriber leg**: see [Subscriber streams](#subscriber-streams). The relay
+  assigns its own `frame_seq` and epoch and rebases `t_ms` so that each stream
+  starts at 0, keeping the producer's time differences. Nothing on the subscriber
+  leg reveals a producer's uptime, epoch or sequence numbers.
 
 ## Messages and frames
 
-A frame is one sample of the region. A message carries 0 to
-`frames_per_message` frames, so frames and messages are separate knobs: five
-frames per message at 5 fps is one message per second with no loss of frame
-rate. A message with no frames is a heartbeat. The producer sends a message at
-least every 5 s, a heartbeat when no frames are due (paused, long frame
-intervals, or a long batch); a heartbeat never splits a batch's frames.
+A frame is one sample of the region. Frames and messages are separate knobs:
+five frames per message at 5 fps is one message per second with no loss of
+frame rate.
+
+- A data message carries exactly `effective.frames_per_message` frames, except
+  that it MAY carry fewer when it ends a batch early: because parameters change
+  (a control is applied, the producer degrades itself, a mode, kinds or layout
+  change), because a hide caused by an opt-out must go out at once, after
+  discarding unsent messages, to stay within the size limit, or at shutdown.
+- A message with no frames is a heartbeat. The producer sends a message at least
+  every 5 s, a heartbeat when no frames are due; a heartbeat never splits a
+  batch's frames.
+- Consecutive frames are at least 0.9 × `effective.frame_interval_ms` apart by
+  `t_ms`.
+- Averaged over any 10 s, a producer sends at most
+  10 000 / (frame_interval_ms × frames_per_message) + 2 data messages that carry
+  frames.
 
 `RegionData.effective` is required and states the parameters this message's
-frames were produced with. `RegionData.control_seq` is the latest control the
-producer has applied (0 before any; normally the RelayHello's control_seq).
+frames were produced with. `RegionData.control_seq` names the control the
+message is checked against ([Control channel](#control-channel-and-quality-ladder)).
 
 ### Frame kinds
 
@@ -217,7 +277,8 @@ producer has applied (0 before any; normally the RelayHello's control_seq).
 | 1 | snapshot | The complete live set: an `added` state and a motion record for every live entity, nothing else |
 | 2 | aggregate | Counts per cell (`aggregate` bytes) and nothing else; no entity is live |
 
-An entity at rest is not repeated in deltas. Subscribers keep its last record.
+An entity at rest is not repeated in deltas. Receivers keep its last record;
+an `updated` changes an entity's state, never its last record.
 
 ### Entity states
 
@@ -225,66 +286,84 @@ An entity at rest is not repeated in deltas. Subscribers keep its last record.
 | --- | --- | --- | --- |
 | 1 | added | A new live entity | kind, size_class, color, particles; complete |
 | 2 | updated | Kind, size class, colour or particles changed | complete current state, never a partial update |
-| 3 | hidden | It stopped being visible, or an opt-out now covers it | index only |
-| 4 | removed | It was derezzed, left the region, or the simulator is dropping it | index only |
+| 3 | hidden | Producer leg only: it stopped being visible, or an opt-out now covers it | index and op only |
+| 4 | removed | It was derezzed, left the region or stopped qualifying; on the subscriber leg also every hide | index and op only |
 
 - kind: 1 avatar, 2 physical object, 3 vehicle, 4 particle emitter, as
   [producer.md](producer.md#entities) defines them.
 - size_class: 0 to 7 by the largest extent (< 0.5 m, < 1, < 2, < 4, < 8, < 16,
   < 32, otherwise).
 - color: 0 for none, otherwise 0x01RRGGBB (bit 24 set, bits 25-31 clear).
-- particles (`ParticleSummary`): count 1 to 65535, color 0x01RRGGBB, alpha 2 to
+- particles (`ParticleSummary`): count 1 to 65535, color 0x01RRGGBB, alpha 64 to
   255, size_cm 1 to 400.
 - **Avatars carry no appearance**: kind 1 has size_class 0, color 0 and no
   particles.
 - An emitter MUST have particles; physical objects and vehicles MAY.
 - `updated` may change the kind among 2, 3 and 4, never to or from 1.
-- Subscribers display hidden and removed the same way: the dot goes away. The
-  distinction is for relays' and producers' bookkeeping, not a reason code.
+- `hidden` and `removed` carry only `index` and `op`; any other field is a
+  protocol error.
+- **The public never sees `hidden`.** The relay sends `removed` (op 4) for both
+  on the subscriber leg, because `hidden` would tell anyone watching that an
+  avatar is still there but in a private parcel or has just opted out. Op 3 on
+  the subscriber leg is a violation.
 
 ### Processing a frame
 
 Receivers (the relay on the producer leg, subscribers on theirs) apply a frame
 in this order and reject anything that breaks a rule:
 
-1. `frame_seq` is the previous plus one; `t_ms` is greater than the previous.
-2. **Snapshot**: the epoch equals the current one (only while dots are live) or
-   the current one plus one (always allowed, and required for the first
-   snapshot of a session, after aggregate frames and after pause). Every state
-   is `added`; the set of state indices equals the set of motion indices. The
-   snapshot replaces the whole live set.
-3. **Delta**: allowed only while dots are live, with the current epoch. States
-   apply in order: `added` needs an index that is not live; `updated`,
-   `hidden` and `removed` need a live one. At most one state per index per frame
-   (strict ascending order guarantees it). Producer leg only: an `updated` comes
-   at least `Control.state_min_interval_ms` (by `t_ms`) after that index's
-   previous `added` or `updated` in a delta; a snapshot with the same epoch
-   neither counts nor resets that interval.
+1. `frame_seq` is the previous plus one; `t_ms` is greater than the previous
+   (producer leg: by at least 0.9 × `frame_interval_ms`).
+2. **Snapshot**: allowed only while `aggregate_cell_m` is 0. Its epoch is the
+   current one plus one when a new epoch is required (first frame of a stream,
+   after aggregate frames, after a pause, after a layout change, at a
+   rotation), and otherwise the current one or the current one plus one. Every
+   state is `added`; the set of state indices equals the set of motion indices.
+   The snapshot is **authoritative**: it replaces the whole live set. In a
+   same-epoch snapshot an index that was live before is the same entity
+   (receivers keep its interpolation history), an index not in the snapshot has
+   ended, and a new index is a new entity. Producer leg: snapshots are at least
+   `state_min_interval_ms` apart by `t_ms`, except where a new epoch is required
+   by a stream start, a layout change or the end of aggregate or paused mode.
+3. **Delta**: allowed only while dots are live, with the current epoch and the
+   epoch's layout. States apply in order: `added` needs an index that is not
+   live; `updated`, `hidden` and `removed` need a live one. At most one state
+   per index per frame (strict ascending order guarantees it). Producer leg
+   only: an `updated` comes at least `Control.state_min_interval_ms` (by `t_ms`)
+   after that index's previous `added` (in a delta or a new-epoch snapshot) or
+   `updated`; a same-epoch snapshot neither counts nor resets that interval.
 4. **Aggregate**: allowed only while `aggregate_cell_m` is nonzero; no states,
-   no motion; the epoch equals the current one (1 if none yet). It empties the
-   live set.
+   no motion; the epoch equals the current one (1 at a stream start). It empties
+   the live set.
 5. Then motion: every record's index is live after step 2 or 3. An index made
    `hidden` or `removed` in this frame is no longer live, so a record for it is
    an error. Every index `added` in a delta has a record in the same frame.
-6. At the end of the frame every live entity's kind is in `Params.kinds`, and
-   (producer leg) the live count is at most `Control.max_entities`.
+6. At the end of the frame every live entity's kind is in `Params.kinds` (on
+   the subscriber leg, in `Params.kinds` intersected with the subscriber's own
+   `kinds`), and (producer leg) the live count is at most the named control's
+   `max_entities`.
 
-The first frame of a session is a snapshot or, when the initial control asks for
-aggregates, an aggregate frame.
+The first frame of a stream is a snapshot, or an aggregate frame when the
+effective parameters are aggregate, whether because the control asks for it or
+because the producer chose it (for example a region already over its dot cap).
 
 ### Mode changes
 
-The mode (dots, aggregate, paused) and the kinds are per message. A message whose
-mode or kinds differ from the previous message's MUST carry at least one frame,
-unless it enters pause, so the change and its consequences land in that
-message's first frame:
+The mode (dots, aggregate, paused), the kinds and the layout are per message. A
+message whose mode, kinds or layout differ from the previous message's MUST
+carry at least one frame, unless it enters pause, so the change and its
+consequences land in that message's first frame:
 
 - Fewer kinds: the first frame removes every live entity of a dropped kind
   (or is a snapshot without them).
+- Layout change: the first frame is a snapshot with the next epoch.
 - Into aggregate: the first frame is an aggregate frame.
 - Out of aggregate or pause: the first frame is a snapshot with the next epoch.
 - Into pause: the message has no frames; the live set is empty from then on.
-  While paused the producer sends only heartbeats, at least every 5 s.
+  While paused the producer sends only heartbeats.
+
+Periodic snapshots and rotation lapse in aggregate and paused mode, and
+aggregate frames do not count toward `snapshot_interval_frames`.
 
 ### Aggregate cells
 
@@ -293,8 +372,61 @@ With `aggregate_cell_m` c (16, 32 or 64) the region is an n × n grid, n = 256 /
 (avatar, physical, vehicle, emitter), each n × n counts, row-major from the
 south-west cell: cell (i, j) covers i·c ≤ x < (i + 1)·c and
 j·c ≤ y < (j + 1)·c and is byte j·n + i of its block. Each count saturates at
-255 (meaning 255 or more). Kinds not in `Params.kinds` count 0. Opted-out and
-invisible entities are never counted ([producer.md](producer.md#opt-outs)).
+255 (meaning 255 or more). Kinds not in `Params.kinds`, and on the subscriber
+leg kinds outside the subscriber's own `kinds`, count 0. Opted-out and invisible
+entities are never counted ([producer.md](producer.md#opt-outs)).
+
+## Subscriber streams
+
+The relay owns every subscriber-leg number. For each region on each subscriber
+connection it runs a **stream**, named by `RegionUpdate.stream` (1, 2, ... per
+region per connection). The relay MUST NOT pass producer epochs, frame
+sequence numbers or `t_ms` origins through.
+
+- **Stream start**: when a region enters the subscription, when its producer
+  session changes, when the relay cannot continue a subscriber's stream
+  consistently, and in answer to `Resync`, the relay starts a new stream with a
+  higher number. Its first frame has `frame_seq` 1, `t_ms` 0 and epoch 1, and is
+  a snapshot or an aggregate frame (a paused or stale stream may have no frames
+  until it resumes). A subscriber that sees a higher `stream` discards what it
+  held for the region and starts over.
+- **Within a stream** the frame rules above apply unchanged. The relay
+  increments its own epoch whenever the indices it sends are reassigned (the
+  producer rotated, changed layout or resumed dots) and whenever it resumes dots
+  for this subscriber after aggregates or a pause, including aggregates it
+  derived itself for a zoom floor or a tile cap, and whenever it changes the
+  layout it sends this subscriber.
+- The relay forwards the producer's indices within an epoch (they are already
+  random); a relay MAY remap them, but never to anything derived from simulator
+  identity.
+
+### Relay derivations
+
+What a subscriber receives may be less rich than what the producer sends:
+
+- **Parameters**: per field, the less rich of the producer's effective value and
+  the subscriber's floor (below): the larger frame interval, the larger frames
+  per message, the coarser layout, the intersection of kinds, the larger
+  aggregate cell (or the floor's when the producer sends dots), paused if
+  either is. `RegionUpdate.params` and `level` describe exactly what this
+  subscriber receives. Vectors: `relay.json` `floor_params`.
+- **Resampling**: at a longer interval the relay keeps the first producer frame
+  at or after each multiple of the interval since the stream started and
+  coalesces the skipped ones into it. `frames_per_message` on the subscriber
+  leg is the most frames one `RegionUpdate` carries.
+- **Layout**: the relay only coarsens. A coarse record is derived from a full
+  one as x, y, z = q >> 8 and v = clamp(floor((q + 2) / 4), -128, 127), with vz
+  dropped. Derived values may differ by one unit from what the producer's own
+  coarse quantization would give; they are never compared. A layout change on a
+  stream starts the next epoch with a snapshot. Vectors: `relay.json`
+  `layout_conversion`.
+- **Aggregates**: computed from positions with the cell rules above.
+- **Kinds filter**: `Subscribe.kinds` is the subscriber's own filter, not a
+  quality reduction, and does not change `params.kinds` or `level`. The relay
+  omits entities of other kinds; an entity whose kind changes into the filter
+  is sent as `added` with its latest record, one whose kind changes out of it
+  as `removed`.
+- **Coalescing** ([Ordering and healing](#ordering-and-healing)).
 
 ## Ordering and healing
 
@@ -303,48 +435,76 @@ invisible entities are never counted ([producer.md](producer.md#opt-outs)).
   `t_ms` on the producer leg is a protocol error, not loss.
 - **Hide and remove win over motion.** State ops apply before motion within a
   frame, the hiding frame carries no record for the entity, and no later frame
-  does until a new `added` (with a new index). There are therefore no in-flight
-  positions after a hide anywhere downstream: the relay forwards in order,
-  including through its delay buffer, and builds every subscriber frame from
-  state that already includes the hide.
-- Subscribers stop drawing a hidden or removed entity at once. They MUST NOT
-  interpolate or extrapolate it past the frame that ended it.
-- **Loss only happens at the relay**, when it chooses to drop data for a slow
-  subscriber or to reduce a region for it. It then heals that subscriber
-  itself: its next frame for that region is either a delta relative to the last
-  frame that subscriber actually received (coalesced: the latest state of each
-  changed entity, an entity added and then ended in between omitted entirely,
-  the latest motion record of each moved entity), or a snapshot from the relay's
-  current state. A coalesced delta that would need two ops for one index (an
-  index ended and reused in between) is replaced by a snapshot.
-- Subscribers that still see a gap in `frame_seq`, or a delta without a base,
-  discard the region's entities and send `Resync` for it; the relay answers with
-  a snapshot.
-- **Producer reconnect**: a new session starts from nothing; its first frame is
-  a complete snapshot (or aggregate). The relay replaces the region's state,
-  increments the region's `RegionUpdate.session` for subscribers and sends them
-  a snapshot. Subscribers drop all interpolation history when `session` or the
-  epoch changes.
+  does until a new `added` (with a new index). There are no in-flight positions
+  after a hide anywhere downstream: the relay forwards in order, including
+  through its delay buffer, and builds every subscriber frame from state that
+  already includes the hide.
+- **Producer discards**: a producer that cannot hand messages to a slow
+  connection MAY discard messages it has not handed over (never part of one).
+  Numbering continues from the last message handed over, and the first frame
+  it then sends is a snapshot: the next epoch if a rotation, layout change or
+  resumption was among the discarded messages, otherwise the same epoch. The
+  snapshot is authoritative, so entities added or ended in the discarded
+  messages are reconciled by it.
+- **Relay drops** for a slow subscriber, or a reduction for it, are healed by
+  the relay itself. Its next frame for that region is either a coalesced delta
+  relative to the last frame that subscriber actually received, or a snapshot
+  (same epoch if no reassignment happened in between, otherwise the next), or a
+  new stream. A coalesced delta carries, for each entity: `added` with its
+  latest state and record if it was added since (an entity added and ended
+  since is omitted entirely); `updated` with the latest state if its state
+  changed; `removed` if it ended; and the latest record of every live entity
+  whose record changed. If the gap spans an epoch, mode, layout or kinds change,
+  or an index ended and was reused, the relay sends a snapshot (or aggregate)
+  with the next epoch instead.
+- **Subscriber violations**: a subscriber that finds any violation inside a
+  `RegionUpdate` (a gap, a bad epoch, motion for a non-live index, op 3, a level
+  that does not match its params, a disallowed kind) discards that region and
+  sends `Resync` for it, at most once per second per region. Updates for the old
+  stream are then ignored until a higher `stream` arrives, which the relay sends
+  in answer. Only message-level faults (decode, limits, the welcome rule, a
+  region twice in one list) close the connection (4000).
+- **Producer reconnect**: a new session starts from nothing; the relay replaces
+  the region's state and starts a new stream for every subscriber of the region.
+  Subscribers drop all interpolation history when the stream or the epoch
+  changes.
 - **Periodic snapshots**: producers send a snapshot at least every
-  `Control.snapshot_interval_frames` frames, as a check on the relay's state;
-  relays MAY compare it with their own and close the session (4000) on a
-  mismatch.
+  `Control.snapshot_interval_frames` frames while in dots mode. It is
+  authoritative and heals the relay's state; a difference from the relay's
+  state is not an error.
 
 ## Control channel and quality ladder
 
 `Control` carries the **richest** parameters the producer may use, plus the
 snapshot interval, the per-entity state limit, the region's dot cap and the
 rotation interval. The relay sends a new `Control` whenever it changes its mind,
-with a strictly increasing `control_seq`. The producer applies it at its next
-message boundary and within 1 s, and echoes the seq in `RegionData.control_seq`.
+with a strictly increasing `control_seq` (gaps allowed).
 
-The producer MAY always send less than the control allows, to protect the
-simulator ([producer.md](producer.md#frame-budget)): a longer frame interval,
-more frames per message (up to 10), the coarse layout, fewer kinds, aggregate
-mode, pause. It MUST NOT send more: a shorter interval, kinds the control does not
-allow, the full layout when the control says coarse, dots when the control says
-aggregate, or frames when it says paused. A relay MAY close a producer that does
-(4000).
+- **Applying**: the producer applies a control at its next frame: it ends the
+  current batch early, and the message carrying that frame names the new
+  `control_seq`. It applies the control within 1 s of receiving it.
+- **Naming**: each data message names, in `control_seq`, a control the relay
+  sent in this session, never an older one than the previous message named. The
+  relay checks the message against the named control, so a message still naming
+  the previous control while a newer one is in flight is valid.
+- **Deadline**: the relay MAY close a session (4000) whose messages still name an
+  older control 2 s plus one frame interval of the older control after the newer
+  one was sent. Relays MUST NOT apply a newer control's limits to messages that
+  name an older one.
+
+The producer MAY always send less than the named control allows, to protect the
+simulator ([producer.md](producer.md#frame-budget)). It MUST NOT send more:
+
+| Parameter | Allowed effective value |
+| --- | --- |
+| frame_interval_ms | ≥ the control's |
+| frames_per_message | ≥ the control's (fewer frames per message means more messages) |
+| layout | ≥ the control's (coarse when the control says coarse) |
+| kinds | a subset of the control's |
+| aggregate_cell_m | the control's or larger when the control aggregates; 0, 32 or 64 when it does not (a producer's own aggregation never uses 16 m cells) |
+| paused | true whenever the control says paused |
+
+A relay MAY close a producer that sends more (4000).
 
 ### Levels
 
@@ -364,7 +524,8 @@ Kinds are dropped in this order: emitters, then physical objects, then
 vehicles, avatars last (kinds 15, 7, 5, 1). An opt-out is not a quality
 reduction and does not change `kinds`.
 
-Default relay parameters per level (relay policy, to be set by measurement):
+Default relay parameters per level (**provisional**, relay policy, to be set by
+measurement):
 
 | Level | frame_interval_ms | frames_per_message | layout | kinds | aggregate_cell_m |
 | --- | --- | --- | --- | --- | --- |
@@ -376,40 +537,33 @@ Default relay parameters per level (relay policy, to be set by measurement):
 | 5 | 2000 | 1 | 2 | 15 | 32 |
 | 6 | any | any | any | any | any, paused |
 
-The other `Control` defaults: snapshot_interval_frames 25, state_min_interval_ms
-1000, max_entities 1000, rotation_interval_s 900.
+The other `Control` defaults (**provisional**): snapshot_interval_frames 25,
+state_min_interval_ms 1000, max_entities 1000, rotation_interval_s 900.
 
 The relay moves a region toward worse levels quickly and back slowly
-(hysteresis), one step at a time, so it does not flap. Thresholds are measured,
-not designed; until they are, a relay SHOULD step down as soon as a budget is
-exceeded and step up at most one level per 30 s after it has been clear for
-30 s.
+(hysteresis), one step at a time; each kinds drop (15 to 7, 7 to 5, 5 to 1) is
+a step. Thresholds are measured, not designed; until they are, a relay SHOULD
+step down as soon as a budget is exceeded and step up at most one step per 30 s
+after it has been clear for 30 s.
 
 ### Zoom ceiling
 
 A subscriber's zoom sets its best level, independent of load, because dots
-are sub-pixel when zoomed far out. Default floor (relay policy): zoom 1 and 2,
-level 0; zoom 3 and 4, level 3; zoom 5 to 8, level 5 (aggregate). The relay
-derives the reduced stream for that subscriber from its full region state, so a
-region's producer only needs the richest level any of its subscribers can use.
-`RegionUpdate.params` and `level` describe what that subscriber actually
-receives, the larger of the producer's level and the subscriber's floor and
-caps; the subscriber shows it.
-
-`Subscribe.kinds` is the subscriber's own filter, not a quality reduction. The
-relay omits entities of kinds the subscriber did not ask for, but
-`params.kinds` and `level` do not reflect that filter. A subscriber checks its
-live set against `params.kinds` intersected with its own `kinds`.
+are sub-pixel when zoomed far out. Default floor (**provisional**): zoom 1 and 2,
+level 0; zoom 3 and 4, level 3; zoom 5 to 8, level 5. The floor's parameters
+are that level's row in the default table, and the subscriber receives the
+per-field combination in [Relay derivations](#relay-derivations). A region's
+producer only needs the richest level any of its subscribers can use.
 
 ### Dot caps
 
 - Per region: `Control.max_entities`. A producer with more candidate entities
-  than the cap switches itself to aggregate mode (level 5) and returns to dots
-  only when the count has been at most 90% of the cap for 10 s.
+  than the cap switches itself to aggregate mode (level 5, 32 m cells unless the
+  control names larger) and returns to dots only when the count has been at most
+  90% of the cap for 10 s. It may open a session that way.
 - Per tile: the relay caps the dots it sends one subscriber for one tile of the
-  subscription (default 2000) and sends that tile's regions as aggregates (level
-  5) beyond it, computing the cells from positions. Both caps bound spam and
-  bandwidth.
+  subscription (**provisional** default 2000) and sends that tile's regions as
+  aggregates beyond it. Both caps bound spam and bandwidth.
 
 ## Relay obligations
 
@@ -417,33 +571,43 @@ live set against `params.kinds` intersected with its own `kinds`.
   [Processing a frame](#processing-a-frame), [Mode changes](#mode-changes) and
   the control rules. Any violation closes the session; the relay keeps no
   partial state from the failing message.
-- Keep, per region, only the current live set (last state and last motion
-  record of each entity, or the last aggregate) and what its configured delay
-  and snapshots need. No history. Any retained track is a separate decision
-  with its own retention policy.
-- Never add identity. The relay forwards indices, epochs and states as the
-  producer sent them and invents no IDs of its own.
+- Keep, per region, only the current live set (last state and last record of
+  each entity, or the last aggregate) and what its configured delay and
+  snapshots need. No history. Any retained track is a separate decision with its
+  own retention policy.
+- Never add identity: no IDs of its own beyond stream numbers, epochs and frame
+  numbers, which carry no information about entities.
+- Collapse `hidden` into `removed` on the subscriber leg.
 - Drop stale data rather than queue it: for a slow subscriber, replace what is
-  waiting with a coalesced delta or snapshot ([Ordering and healing](#ordering-and-healing)),
-  never by silently skipping states.
+  waiting with a coalesced delta, a snapshot or a new stream, never by silently
+  skipping states.
 - Liveness: a producer silent for 15 s is closed (4003). When a producer
   connection ends without a clean close, the region is **stale** for a grace
-  period (default 10 s): subscribers get `status` 1 with no frames, then
+  period (**provisional** 10 s): subscribers get `status` 1 with no frames, then
   `RegionGone` reason 1 if no new session arrives. A clean close (1000 or 1001)
   ends the region at once.
-- An operator delay buffers whole messages in order; everything above applies to
-  the delayed stream.
+- **Delay**: an operator delay buffers whole producer messages in order, and
+  everything above applies to the delayed stream. When a session ends or is
+  superseded, the relay drops that session's buffered, undelivered messages, and
+  stale and gone count from the disconnect, not from the end of the buffer. Data
+  sent before an opt-out took effect at the producer is still published up to
+  the delay plus one batch span; an operator choosing a delay accepts that.
 
 ## Subscriber obligations
 
 - Apply `gone` entries before `regions` entries. Each region appears at most once
   in each list per message.
-- For each region keep the live set and process frames as in
-  [Processing a frame](#processing-a-frame) (without the max_entities check).
-  The relay's `RegionUpdate.level` MUST equal the level of its `params`; a
-  mismatch is a protocol error.
-- Interpolate between records using `t_ms`; extrapolate with velocity for at
-  most two frame intervals beyond the last record, then hold the position.
+- For each region keep the current stream and its live set, and process frames
+  as in [Processing a frame](#processing-a-frame) and
+  [Subscriber streams](#subscriber-streams). `RegionUpdate.level` MUST equal the
+  level of its `params`.
+- Handle violations as in [Ordering and healing](#ordering-and-healing).
+- Drop an entity the moment its `removed` (or the end of its stream) arrives.
+- **Extrapolation**: interpolate between records using `t_ms`. Extrapolate with
+  velocity for at most min(one frame interval, 1 s) beyond the newest record,
+  then hold the position. A subscriber SHOULD render one message span behind the
+  newest frame and only interpolate, so a hide arrives before the dot is drawn
+  toward an opted-out parcel.
 - `status` 1 (stale): stop extrapolating and show the region as stale.
 - Level 6: show "live data paused" and draw no entities. Level 5: draw the
   cells, no dots.
@@ -451,7 +615,9 @@ live set against `params.kinds` intersected with its own `kinds`.
 ## Limits
 
 Receivers enforce these before or during decoding. Exceeding one closes the
-connection with the listed code.
+connection with the listed code. Senders keep every message within its limit:
+a producer ends a batch early (fewer frames per message), and the relay spreads
+regions over several messages; one region's `RegionUpdate` is never split.
 
 | Item | Limit | Close |
 | --- | --- | --- |
@@ -459,14 +625,20 @@ connection with the listed code.
 | Relay to producer message | 4,096 bytes | 1009 |
 | Subscriber message | 1,024 bytes | 1009 |
 | Relay to subscriber message | 1,048,576 bytes | 1009 |
-| States per frame, motion records per frame, live entities per session | 4,096 each | 1008 |
+| States per frame, motion records per frame, live entities per stream | 4,096 each | 1008 |
 | Frames per message | `frames_per_message`, itself 1 to 10 | 4000 |
-| `software` | 64 bytes UTF-8 | 4000 |
-| Producer messages per second | 20 sustained, bursts of 40 | 4004 |
+| `software` | 64 bytes on the wire | 4000 |
+| Producer data messages | the averaged bound in [Messages and frames](#messages-and-frames), and at most 20 per second in any second | 4004 |
 | Producer silence | 15 s | 4003 |
-| Hello deadline | 5 s after open | 4003 |
-| Subscription | max_tiles tiles (default 64); zoom 1 to 8; aligned tile coordinates | 1008 / 4000 |
-| Subscriber messages | 4 Subscribe per second, 1 Resync per region per second | 4004 |
+| Hello deadlines | 5 s each way | 4003 |
+| Producer upgrade attempts (**provisional**) | 1 per region per 5 s per address; rejected keys 10 per minute per address | HTTP 429 |
+| Subscription | zoom 1 to 8; aligned tile coordinates; minimum ≤ maximum; at most `max_tiles` tiles, counted as ((x_max - x_min) / 2^(Z-1) + 1) × ((y_max - y_min) / 2^(Z-1) + 1) | 4000 / 1008 |
+| Live regions per subscription (**provisional**) | `SubscriberWelcome.max_regions`, default 4,096 | 1008 |
+| Subscriber messages | 4 Subscribe per second; 1 Resync per region per second; Resync for a region outside the subscription is ignored | 4004 |
+| First Subscribe (**provisional**) | 10 s after open | 4003 |
+| Subscriber pings (**provisional**) | the relay pings every 30 s; no pong within 30 s closes | 4003 |
+| Slow subscriber (**provisional**) | output budget 256 KiB/s averaged over 10 s: beyond it the relay raises that subscriber's levels; still beyond it for 30 s, or a socket that has not drained for 30 s, closes | 1008 |
+| Subscriber connections (**provisional**) | 8 per address; total an operator setting (default 10,000) | HTTP 429 |
 
 Parameter ranges (outside them is 4000): frame_interval_ms 100 to 10000;
 frames_per_message 1 to 10; layout 1 or 2; kinds 1 to 15 (0 only when paused);
@@ -475,40 +647,58 @@ state_min_interval_ms 250 to 10000; max_entities 1 to 4096;
 rotation_interval_s 60 to 3600. A producer receiving a control outside these
 ranges closes the connection (4000) and reconnects later.
 
-A relay SHOULD also cap producer connections per key and per address, and
-subscriber connections per address; those numbers are operator settings.
-
 ## Errors and close codes
 
 | Code | Meaning |
 | --- | --- |
-| HTTP 400 | Malformed region UUID or missing subprotocol |
+| HTTP 400 / 404 | Malformed or nil region UUID, missing subprotocol / unknown path |
 | HTTP 403 | Missing or wrong key, or region not allowed |
+| HTTP 409 | Region held by a live session |
+| HTTP 429 | Attempt or connection limit |
 | HTTP 503 | Relay not ready or shutting down |
 | 1000 / 1001 | Normal close / going away (shutdown) |
 | 1002 | WebSocket protocol error (including RSV bits) |
 | 1003 | Text message |
 | 1007 | Payload is not a valid protobuf message of the expected type |
-| 1008 | A count limit or the subscription size |
+| 1008 | A count limit, the subscription size, or a slow subscriber |
 | 1009 | Message too big |
 | 4000 | Protocol violation: any semantic rule in this document |
-| 4001 | Superseded by a newer session for the same region |
-| 4003 | Timeout (hello deadline or silence) |
+| 4001 | Superseded by a newer session after this one fell silent |
+| 4003 | Timeout (hello deadlines, first Subscribe, silence, pings) |
 | 4004 | Rate limit |
 | 4005 | Grid coordinates held by another region |
 
-Decoding follows protobuf: unknown fields of wire types 0, 1, 2 and 5 are
-skipped; a repeated scalar field keeps its last value and a repeated embedded
-message is merged (senders MUST NOT do either); overlong varints up to 10 bytes
-are accepted. A truncated field, a length past the end, a varint over 10 bytes
-or a known field with the wrong wire type is 1007. Producers SHOULD send the
-canonical encoding: fields in ascending number, proto3 defaults omitted,
-minimal varints. The vectors use it, and protobuf-net 3.4.40 produces it.
+### Decoding
+
+The outcomes are normative and are what protobuf-net 3.4.40 does; the vectors
+pin each one. A codec on another library MUST pass the vectors, adding checks
+where its library differs. (Google.Protobuf's generated C# code, for example,
+is expected to keep a known field with a mismatched wire type as an unknown
+field instead of failing; that was not run here, and such a codec needs its own
+check.)
+
+| Input | Outcome |
+| --- | --- |
+| Unknown field, wire type 0, 1, 2 or 5 | skipped |
+| Unknown field as a group (wire types 3 and 4) | skipped |
+| A numeric field with another numeric wire type (0, 1 or 5) | accepted with its value; senders MUST NOT |
+| A message, bytes or string field with a numeric wire type, or a numeric field with wire type 2 | 1007 |
+| Wire type 6 or 7, field number 0, a truncated field, a length past the end | 1007 |
+| A varint over 10 bytes or over 64 bits; a uint32 field above 2^32 - 1 | 1007 |
+| Overlong varints up to 10 bytes | accepted |
+| A non-repeated scalar field repeated | last value kept; senders MUST NOT |
+| A non-repeated message field repeated | merged; senders MUST NOT |
+| Both or neither member of a `oneof` | 4000 |
+| Invalid UTF-8 in `software` | accepted |
+
+Senders use the canonical encoding: fields in ascending number, proto3 defaults
+omitted, minimal varints. The vectors use it, and protobuf-net 3.4.40 produces
+it.
 
 On any close the producer reconnects with backoff (1 s, doubling to 60 s, with
-random jitter), except after 4001, when it does not reconnect for that region.
-A subscriber reconnects with similar backoff and subscribes again; the relay
-starts it with snapshots.
+random jitter), including after 4001, 4005 and HTTP 409. A subscriber
+reconnects with similar backoff and subscribes again; the relay starts it with
+new streams.
 
 ## Volume
 
@@ -523,5 +713,8 @@ estimate to measure, not a limit.
 [README.md](README.md#conformance-vectors) describes the files. A codec
 conforms when it decodes every accepted vector to the listed message,
 re-encodes canonical vectors byte for byte, and rejects every rejected vector
-with the listed error class. A relay or subscriber state machine conforms when
-it reproduces every session's per-step result and state.
+with the listed error class. A relay conforms on the producer leg when it
+reproduces every producer session's per-step result and state, and on the
+subscriber leg when its derivations match `relay.json`. A subscriber conforms
+when it reproduces every subscriber session's per-step result, regions and
+resyncs.

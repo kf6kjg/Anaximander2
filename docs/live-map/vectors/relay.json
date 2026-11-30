@@ -1,0 +1,201 @@
+{
+ "floor_params": {
+  "cases": [
+   {
+    "delivered": {
+     "frame_interval_ms": 1000,
+     "frames_per_message": 5,
+     "kinds": 15,
+     "layout": 2
+    },
+    "floor_level": 3,
+    "floor_params": {
+     "frame_interval_ms": 1000,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 2
+    },
+    "id": "level1-under-floor3",
+    "level": 3,
+    "producer": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 5,
+     "kinds": 15,
+     "layout": 1
+    }
+   },
+   {
+    "delivered": {
+     "frame_interval_ms": 300,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1
+    },
+    "floor_level": 0,
+    "floor_params": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1
+    },
+    "id": "self-300ms-under-floor0",
+    "level": 3,
+    "producer": {
+     "frame_interval_ms": 300,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1
+    }
+   },
+   {
+    "delivered": {
+     "aggregate_cell_m": 32,
+     "frame_interval_ms": 2000,
+     "frames_per_message": 1,
+     "kinds": 7,
+     "layout": 2
+    },
+    "floor_level": 5,
+    "floor_params": {
+     "aggregate_cell_m": 32,
+     "frame_interval_ms": 2000,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 2
+    },
+    "id": "kinds7-under-floor5",
+    "level": 5,
+    "producer": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 7,
+     "layout": 1
+    }
+   },
+   {
+    "delivered": {
+     "aggregate_cell_m": 64,
+     "frame_interval_ms": 2000,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 2
+    },
+    "floor_level": 5,
+    "floor_params": {
+     "aggregate_cell_m": 32,
+     "frame_interval_ms": 2000,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 2
+    },
+    "id": "aggregate64-under-floor5",
+    "level": 5,
+    "producer": {
+     "aggregate_cell_m": 64,
+     "frame_interval_ms": 2000,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 2
+    }
+   },
+   {
+    "delivered": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1,
+     "paused": true
+    },
+    "floor_level": 0,
+    "floor_params": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1
+    },
+    "id": "paused-under-floor0",
+    "level": 6,
+    "producer": {
+     "frame_interval_ms": 200,
+     "frames_per_message": 1,
+     "kinds": 15,
+     "layout": 1,
+     "paused": true
+    }
+   }
+  ],
+  "description": "Parameters a subscriber receives: per field the less rich of the producer's effective parameters and the zoom floor's (protocol.md, Zoom ceiling). The floor rows are the default ladder parameters.",
+  "levels": {
+   "0": {
+    "frame_interval_ms": 200,
+    "frames_per_message": 1,
+    "kinds": 15,
+    "layout": 1
+   },
+   "1": {
+    "frame_interval_ms": 200,
+    "frames_per_message": 5,
+    "kinds": 15,
+    "layout": 1
+   },
+   "2": {
+    "frame_interval_ms": 200,
+    "frames_per_message": 5,
+    "kinds": 15,
+    "layout": 2
+   },
+   "3": {
+    "frame_interval_ms": 1000,
+    "frames_per_message": 1,
+    "kinds": 15,
+    "layout": 2
+   },
+   "5": {
+    "aggregate_cell_m": 32,
+    "frame_interval_ms": 2000,
+    "frames_per_message": 1,
+    "kinds": 15,
+    "layout": 2
+   }
+  }
+ },
+ "generator": "eng/live-map/generate_vectors.py",
+ "layout_conversion": {
+  "cases": [
+   {
+    "derived_coarse": [128, 64, 1, 2, 0],
+    "full": [32768, 16384, 408, 6, -1, 0],
+    "id": "centre",
+    "position_m": ["128", "64", "25.5"],
+    "producer_coarse": [128, 64, 1, 2, 0],
+    "velocity_mps": ["1.5", "-0.25", "0"]
+   },
+   {
+    "derived_coarse": [10, 10, 0, 1, 0],
+    "full": [2560, 2560, 160, 2, -1, 0],
+    "id": "velocity-0.375",
+    "position_m": ["10", "10", "10"],
+    "producer_coarse": [10, 10, 0, 0, 0],
+    "velocity_mps": ["0.375", "-0.375", "0"]
+   },
+   {
+    "derived_coarse": [255, 255, 255, 32, -32],
+    "full": [65535, 65535, 65535, 127, -128, 0],
+    "id": "last-cell",
+    "position_m": ["255.99609375", "255.999", "4095.9375"],
+    "producer_coarse": [255, 255, 255, 32, -32],
+    "velocity_mps": ["31.75", "-32", "0"]
+   },
+   {
+    "derived_coarse": [1, 2, 0, 1, 0],
+    "full": [256, 512, 48, 2, -2, 0],
+    "id": "half-metre-velocity",
+    "position_m": ["1", "2", "3"],
+    "producer_coarse": [1, 2, 0, 1, 0],
+    "velocity_mps": ["0.5", "-0.5", "0"]
+   }
+  ],
+  "description": "Relay derivation of coarse records from full ones (protocol.md, Relay derivations): x, y, z = q >> 8; v = clamp(floor((q + 2) / 4)); vz dropped. derived_coarse may differ from producer_coarse by one unit; the two are never compared. Records here omit the index."
+ },
+ "spec_version": "1.0"
+}

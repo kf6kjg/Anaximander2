@@ -9,16 +9,16 @@
    "expect": {
     "result": "accept"
    },
-   "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+   "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
    "id": "producer-hello",
-   "length": 39,
+   "length": 41,
    "message": {
     "hello": {
      "grid_x": 1000,
      "grid_y": 1001,
      "minor_version": 0,
      "region_size_m": 256,
-     "session_nonce": 9962459161288902424,
+     "session_nonce": "9962459161288902424",
      "software": "stand-in/1",
      "start_unix_ms": 1795000000000
     }
@@ -26,7 +26,7 @@
    "type": "ProducerMessage"
   },
   {
-   "context": "after producer-hello in a new session",
+   "context": "after producer-hello and the relay's hello in a new session",
    "description": "A first snapshot with an avatar and a physical object, full layout. Motion record values cover the field extremes.",
    "direction": "producer-to-relay",
    "expect": {
@@ -76,13 +76,13 @@
    "type": "ProducerMessage"
   },
   {
-   "context": "mid-session; frame 31 follows frame 30",
-   "description": "Two frames in one message (frames_per_message 5 allows up to five), coarse layout. Frame 2 is a delta that moves one entity and adds none.",
+   "context": "mid-session, coarse epoch 2; frame 31 follows frame 30",
+   "description": "Two frames in one message (frames_per_message 5; a message may end a batch early), coarse layout. Frame 32 moves one entity.",
    "direction": "producer-to-relay",
    "expect": {
     "result": "accept"
    },
-   "hex": "1233080710011a0908c80110051802200f2210081f10f02e2001320703000a140201ff2210082010b8302001320703000b140201ff",
+   "hex": "1233080710011a0908c80110051802200f2210081f10f02e2002320703000a140201ff2210082010b8302002320703000b140201ff",
    "id": "region-data-coarse-multi-frame",
    "length": 53,
    "message": {
@@ -96,7 +96,7 @@
      },
      "frames": [
       {
-       "epoch": 1,
+       "epoch": 2,
        "frame_seq": 31,
        "motion": [
         [3, 10, 20, 2, 1, -1]
@@ -104,7 +104,7 @@
        "t_ms": 6000
       },
       {
-       "epoch": 1,
+       "epoch": 2,
        "frame_seq": 32,
        "motion": [
         [3, 11, 20, 2, 1, -1]
@@ -118,6 +118,7 @@
    "type": "ProducerMessage"
   },
   {
+   "context": "mid-session",
    "description": "A heartbeat: no frames.",
    "direction": "producer-to-relay",
    "expect": {
@@ -142,6 +143,7 @@
    "type": "ProducerMessage"
   },
   {
+   "context": "mid-session",
    "description": "An aggregate frame with 64 m cells (n = 4, 64 count bytes). Cell 0 is the south-west corner; cell 15 is the north-east corner. A count of 255 means 255 or more.",
    "direction": "producer-to-relay",
    "expect": {
@@ -180,6 +182,7 @@
    "type": "ProducerMessage"
   },
   {
+   "context": "mid-session",
    "description": "A paused heartbeat (level 6).",
    "direction": "producer-to-relay",
    "expect": {
@@ -260,7 +263,7 @@
    "type": "RelayMessage"
   },
   {
-   "description": "A subscriber viewport: zoom 2 (tiles of 2 x 2 regions), 2 x 2 tiles.",
+   "description": "A subscriber viewport: zoom 2 (tiles of 2 x 2 regions), 2 x 2 tiles, all kinds.",
    "direction": "subscriber-to-relay",
    "expect": {
     "result": "accept"
@@ -281,7 +284,30 @@
    "type": "SubscriberMessage"
   },
   {
-   "description": "A subscriber asks for a fresh snapshot of one region.",
+   "description": "A subscription for vehicles only (kinds 4) that offers feature bit 0 (unknown in 1.0, so ignored).",
+   "direction": "subscriber-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a12100118e80720e90728e80730e90738044001",
+   "id": "subscribe-features-kinds",
+   "length": 20,
+   "message": {
+    "subscribe": {
+     "features": 1,
+     "kinds": 4,
+     "minor_version": 0,
+     "tile_x_max": 1000,
+     "tile_x_min": 1000,
+     "tile_y_max": 1001,
+     "tile_y_min": 1001,
+     "zoom": 1
+    }
+   },
+   "type": "SubscriberMessage"
+  },
+  {
+   "description": "A subscriber asks for a fresh stream for one region.",
    "direction": "subscriber-to-relay",
    "expect": {
     "result": "accept"
@@ -303,11 +329,12 @@
    "expect": {
     "result": "accept"
    },
-   "hex": "0a021840",
+   "hex": "0a051840208020",
    "id": "welcome",
-   "length": 4,
+   "length": 7,
    "message": {
     "welcome": {
+     "max_regions": 4096,
      "max_tiles": 64,
      "minor_version": 0
     }
@@ -315,14 +342,15 @@
    "type": "RelayToSubscriber"
   },
   {
-   "description": "One region gone (producer gone), one live region with a snapshot, one stale region.",
+   "context": "after the welcome",
+   "description": "One region gone (producer gone), one region starting stream 1 with a snapshot, one stale region.",
    "direction": "relay-to-subscriber",
    "expect": {
     "result": "accept"
    },
-   "hex": "120808de0710de0718011a3408e80710e9071801320908c80110011801200f3a1f0801109003180120012a0708ab3410011801320b2b1a00800040900104fe001a1708e90710e907180320012803320908e80710011801200f",
+   "hex": "120808de0710de0718011a3108e80710e9071801320908c80110011801200f3a1c0801180120012a0708ab3410011801320b2b1a00800040900104fe001a1708e90710e907180320012803320908e80710011801200f",
    "id": "subscriber-update",
-   "length": 89,
+   "length": 86,
    "message": {
     "gone": [
      {
@@ -348,7 +376,7 @@
           "op": 1
          }
         ],
-        "t_ms": 400
+        "t_ms": 0
        }
       ],
       "grid_x": 1000,
@@ -360,7 +388,7 @@
        "kinds": 15,
        "layout": 1
       },
-      "session": 1
+      "stream": 1
      },
      {
       "frames": [],
@@ -373,29 +401,29 @@
        "kinds": 15,
        "layout": 1
       },
-      "session": 3,
-      "status": 1
+      "status": 1,
+      "stream": 3
      }
     ]
    },
    "type": "RelayToSubscriber"
   },
   {
-   "description": "ProducerHello with unknown fields 15 (varint), 16 (fixed64), 17 (bytes) and 18 (fixed32). Decodes to the same hello.",
+   "description": "ProducerHello with unknown fields 15 (varint), 16 (fixed64), 17 (bytes), 18 (fixed32) and 19 (a group, wire types 3 and 4). All are skipped; decodes to the producer-hello message.",
    "direction": "producer-to-relay",
    "expect": {
     "result": "accept"
    },
-   "hex": "0a4118e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f3178ac02810100000000000000008a0106667574757265950100000000",
+   "hex": "0a4918e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f3178ac02810100000000000000008a01066675747572659501000000009b0108019c01",
    "id": "unknown-fields-skipped",
-   "length": 67,
+   "length": 75,
    "message": {
     "hello": {
      "grid_x": 1000,
      "grid_y": 1001,
      "minor_version": 0,
      "region_size_m": 256,
-     "session_nonce": 9962459161288902424,
+     "session_nonce": "9962459161288902424",
      "software": "stand-in/1",
      "start_unix_ms": 1795000000000
     }
@@ -403,21 +431,21 @@
    "type": "ProducerMessage"
   },
   {
-   "description": "grid_x appears twice (5, then 1000). Proto3 keeps the last value: 1000. Producers must not send this, receivers accept it.",
+   "description": "grid_x appears twice (5, then 1000). Proto3 keeps the last value: 1000. Senders must not do this; receivers accept it.",
    "direction": "producer-to-relay",
    "expect": {
     "result": "accept"
    },
-   "hex": "0a27180520e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f3118e807",
+   "hex": "0a29180520e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f3118e807",
    "id": "duplicate-scalar-last-wins",
-   "length": 41,
+   "length": 43,
    "message": {
     "hello": {
      "grid_x": 1000,
      "grid_y": 1001,
      "minor_version": 0,
      "region_size_m": 256,
-     "session_nonce": 9962459161288902424,
+     "session_nonce": "9962459161288902424",
      "software": "stand-in/1",
      "start_unix_ms": 1795000000000
     }
@@ -425,25 +453,58 @@
    "type": "ProducerMessage"
   },
   {
-   "description": "minor_version encoded as the two-byte varint 80 00 (value 0), then the normal hello. Valid protobuf; decodes to the same hello.",
+   "description": "minor_version encoded as the two-byte varint 80 00 (value 0), then the normal hello. Valid protobuf; decodes to the producer-hello message.",
    "direction": "producer-to-relay",
    "expect": {
     "result": "accept"
    },
-   "hex": "0a2808800018e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+   "hex": "0a2a08800018e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
    "id": "overlong-varint-accepted",
-   "length": 42,
+   "length": 44,
    "message": {
     "hello": {
      "grid_x": 1000,
      "grid_y": 1001,
      "minor_version": 0,
      "region_size_m": 256,
-     "session_nonce": 9962459161288902424,
+     "session_nonce": "9962459161288902424",
      "software": "stand-in/1",
      "start_unix_ms": 1795000000000
     }
    },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "grid_x (a varint field) sent with wire type 5 (fixed32), value 1000. A numeric field received with another numeric wire type (0, 1 or 5) keeps its value, as protobuf-net does; decodes to the producer-hello message. Senders must not do this.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a291de803000020e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+   "id": "numeric-wire-type-accepted",
+   "length": 43,
+   "message": {
+    "hello": {
+     "grid_x": 1000,
+     "grid_y": 1001,
+     "minor_version": 0,
+     "region_size_m": 256,
+     "session_nonce": "9962459161288902424",
+     "software": "stand-in/1",
+     "start_unix_ms": 1795000000000
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "software holds the bytes ff fe (invalid UTF-8). Accepted; software is untrusted text for logs only.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "0a1f18e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e344202fffe",
+   "id": "invalid-utf8-software",
+   "length": 33,
    "type": "ProducerMessage"
   },
   {
@@ -469,9 +530,37 @@
     "reason": "varint longer than 10 bytes",
     "result": "reject"
    },
-   "hex": "0a0c08ffffffffffffffffffff01",
+   "hex": "0a0c38ffffffffffffffffffff01",
    "id": "varint-too-long",
    "length": 14,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "A 10-byte varint whose value exceeds 2^64 - 1.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "varint value above 64 bits",
+    "result": "reject"
+   },
+   "hex": "0a0b38ffffffffffffffffff7f",
+   "id": "varint-over-64-bits",
+   "length": 13,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "grid_x (uint32) given the value 2^32 + 5.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "value too large for a uint32 field",
+    "result": "reject"
+   },
+   "hex": "0a06188580808010",
+   "id": "uint32-overflow",
+   "length": 8,
    "type": "ProducerMessage"
   },
   {
@@ -494,7 +583,7 @@
    "expect": {
     "close_code": 1007,
     "error": "decode",
-    "reason": "wire type does not match the schema",
+    "reason": "a message field with a numeric wire type",
     "result": "reject"
    },
    "hex": "1005",
@@ -503,17 +592,101 @@
    "type": "ProducerMessage"
   },
   {
+   "description": "Frame.motion (bytes) sent as a varint inside a frame.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "a bytes field with a numeric wire type",
+    "result": "reject"
+   },
+   "hex": "1219080210011a0908c80110011801200f22080802100520013007",
+   "id": "motion-as-varint",
+   "length": 27,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "ProducerHello.software sent as a varint.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "a string field with a numeric wire type",
+    "result": "reject"
+   },
+   "hex": "0a024005",
+   "id": "string-as-varint",
+   "length": 4,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "grid_x sent as a length-delimited field.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "a numeric field with wire type 2",
+    "result": "reject"
+   },
+   "hex": "0a031a0107",
+   "id": "scalar-as-bytes",
+   "length": 5,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "An unknown field with wire type 6.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "wire type 6 or 7",
+    "result": "reject"
+   },
+   "hex": "0a2a18e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31ae0100",
+   "id": "wire-type-6",
+   "length": 44,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "A tag with field number 0.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 1007,
+    "error": "decode",
+    "reason": "field number 0",
+    "result": "reject"
+   },
+   "hex": "0a2918e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f310000",
+   "id": "field-number-zero",
+   "length": 43,
+   "type": "ProducerMessage"
+  },
+  {
    "description": "A ProducerMessage with neither hello nor data.",
    "direction": "producer-to-relay",
    "expect": {
     "close_code": 4000,
     "error": "semantic",
-    "reason": "no body",
+    "reason": "exactly one body",
     "result": "reject"
    },
    "hex": "",
    "id": "empty-message",
    "length": 0,
+   "type": "ProducerMessage"
+  },
+  {
+   "description": "A ProducerMessage with both hello and data (protobuf libraries may keep both).",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "exactly one body",
+    "result": "reject"
+   },
+   "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31120f080110011a0908c80110011801200f",
+   "id": "both-bodies",
+   "length": 58,
    "type": "ProducerMessage"
   },
   {
@@ -525,16 +698,16 @@
     "reason": "region_size_m must be 256",
     "result": "reject"
    },
-   "hex": "0a2518e80720e907288004311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+   "hex": "0a2718e80720e90728800430988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
    "id": "hello-region-size",
-   "length": 39,
+   "length": 41,
    "message": {
     "hello": {
      "grid_x": 1000,
      "grid_y": 1001,
      "minor_version": 0,
      "region_size_m": 512,
-     "session_nonce": 9962459161288902424,
+     "session_nonce": "9962459161288902424",
      "software": "stand-in/1",
      "start_unix_ms": 1795000000000
     }
@@ -574,16 +747,16 @@
     "reason": "software over 64 bytes",
     "result": "reject"
    },
-   "hex": "0a5c18e80720e907288002311807f6e5d2c3418a3880bcd9f29e3442417878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878",
+   "hex": "0a5e18e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e3442417878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878",
    "id": "hello-long-software",
-   "length": 94,
+   "length": 96,
    "message": {
     "hello": {
      "grid_x": 1000,
      "grid_y": 1001,
      "minor_version": 0,
      "region_size_m": 256,
-     "session_nonce": 9962459161288902424,
+     "session_nonce": "9962459161288902424",
      "software": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
      "start_unix_ms": 1795000000000
     }
@@ -894,13 +1067,13 @@
     "result": "reject",
     "synthetic_length": 262145
    },
-   "hex": "0a2518e8",
+   "hex": "0a2718e8",
    "id": "oversize-producer-message",
    "length": 4,
    "type": "ProducerMessage"
   },
   {
-   "context": "after producer-hello in a new session",
+   "context": "after the relay's hello in a new session",
    "description": "A snapshot with 4,097 avatars (protocol maximum 4,096 per frame). Too large to list: build it from the recipe (message_seq 1, control_seq 1, full parameters, one snapshot frame, frame_seq 1, t_ms 0, epoch 1, avatars at indices 1 to 4097 in order, every motion record [i, 100, 100, 100, 0, 0, 0]); the canonical encoding has the given length and SHA-256. hex holds its first 64 bytes.",
    "direction": "producer-to-relay",
    "expect": {
@@ -992,12 +1165,35 @@
    "type": "SubscriberMessage"
   },
   {
+   "description": "tile_x_min above tile_x_max.",
+   "direction": "subscriber-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "minimum above maximum",
+    "result": "reject"
+   },
+   "hex": "0a0e100118ea0720e80728e80730e807",
+   "id": "subscribe-inverted",
+   "length": 16,
+   "message": {
+    "subscribe": {
+     "tile_x_max": 1000,
+     "tile_x_min": 1002,
+     "tile_y_max": 1000,
+     "tile_y_min": 1000,
+     "zoom": 1
+    }
+   },
+   "type": "SubscriberMessage"
+  },
+  {
    "description": "zoom 1, 9 x 9 = 81 tiles, above max_tiles 64.",
    "direction": "subscriber-to-relay",
    "expect": {
     "close_code": 1008,
     "error": "limit",
-    "reason": "subscription larger than max_tiles",
+    "reason": "((x_max - x_min) / 2^(zoom-1) + 1) x ((y_max - y_min) / 2^(zoom-1) + 1) tiles above max_tiles",
     "result": "reject"
    },
    "hex": "0a0e100118e80720e80728f00730f007",
@@ -1015,12 +1211,13 @@
    "type": "SubscriberMessage"
   },
   {
+   "context": "after the welcome",
    "description": "A region update whose level (0) does not match its params (level 3).",
    "direction": "relay-to-subscriber",
    "expect": {
-    "close_code": 4000,
-    "error": "semantic",
-    "reason": "level must equal the level derived from params; the subscriber disconnects",
+    "close_code": null,
+    "error": "region",
+    "reason": "level must equal the level derived from params; the subscriber discards the region and sends Resync",
     "result": "reject"
    },
    "hex": "1a1508e90710e90718032001320908e80710011801200f",
@@ -1039,8 +1236,8 @@
        "kinds": 15,
        "layout": 1
       },
-      "session": 3,
-      "status": 1
+      "status": 1,
+      "stream": 3
      }
     ]
    },

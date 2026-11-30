@@ -12,11 +12,11 @@
   "snapshot_interval_frames": 25,
   "state_min_interval_ms": 1000
  },
- "description": "Producer-leg sessions on one connection, in order. state is what the relay's session model holds after the step.",
+ "description": "Ordered steps on one connection. producer_sessions: the relay's session model on the producer leg, with its state after each accepted data step. subscriber_sessions: the subscriber's model on the subscriber leg, with the regions it holds after each relay message and the regions it discards and resyncs.",
  "generator": "eng/live-map/generate_vectors.py",
- "sessions": [
+ "producer_sessions": [
   {
-   "description": "Snapshot, then deltas that move, add and update. Entities at rest are not repeated.",
+   "description": "Snapshot, then deltas that move, add and update. Entities at rest are not repeated; an update keeps the entity's last motion record.",
    "id": "normal-deltas",
    "steps": [
     {
@@ -24,14 +24,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -253,6 +253,7 @@
         "900": {
          "color": 33488896,
          "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
          "size_class": 2
         }
        },
@@ -300,14 +301,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -429,14 +430,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -547,7 +548,7 @@
        "mode": "dots"
       }
      },
-     "hex": "1220080210011a0908c80110011801200f220f080210c80120012a06080510031801",
+     "hex": "121e080210011a0908c80110011801200f220d080210c80120012a0408051003",
      "message": {
       "data": {
        "control_seq": 1,
@@ -564,7 +565,6 @@
          "states": [
           {
            "index": 5,
-           "kind": 1,
            "op": 3
           }
          ],
@@ -692,6 +692,153 @@
    ]
   },
   {
+   "description": "A hidden state that also carries a kind.",
+   "id": "hidden-with-fields",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "hidden and removed carry index and op only",
+      "result": "reject"
+     },
+     "hex": "1220080210011a0908c80110011801200f220f080210c80120012a06080510031801",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 3
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
    "description": "Motion for an entity in the frame that hides it.",
    "id": "hide-with-motion-same-frame",
    "steps": [
@@ -700,14 +847,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -808,7 +955,7 @@
       "reason": "motion for an index hidden in the same frame",
       "result": "reject"
      },
-     "hex": "122d080210011a0908c80110011801200f221c080210c80120012a06080510031801320b0500006500649001040000",
+     "hex": "122b080210011a0908c80110011801200f221a080210c80120012a0408051003320b0500006500649001040000",
      "message": {
       "data": {
        "control_seq": 1,
@@ -828,7 +975,6 @@
          "states": [
           {
            "index": 5,
-           "kind": 1,
            "op": 3
           }
          ],
@@ -850,14 +996,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -966,7 +1112,7 @@
        "mode": "dots"
       }
      },
-     "hex": "1228080210011a0908c80110011801200f2217080210c80120012a0e08840710041802200228a080810e",
+     "hex": "121f080210011a0908c80110011801200f220e080210c80120012a050884071004",
      "message": {
       "data": {
        "control_seq": 1,
@@ -982,11 +1128,8 @@
          "frame_seq": 2,
          "states": [
           {
-           "color": 29376544,
            "index": 900,
-           "kind": 2,
-           "op": 4,
-           "size_class": 2
+           "op": 4
           }
          ],
          "t_ms": 200
@@ -1031,22 +1174,22 @@
    ]
   },
   {
-   "description": "A session whose first frame is a delta.",
-   "id": "delta-first",
+   "description": "A second ProducerHello.",
+   "id": "second-hello",
    "steps": [
     {
      "direction": "producer-to-relay",
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -1082,7 +1225,149 @@
      "expect": {
       "close_code": 4000,
       "error": "semantic",
-      "reason": "the first frame of a session must be a snapshot",
+      "reason": "second hello",
+      "result": "reject"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Data before the relay's hello.",
+   "id": "data-before-relay-hello",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "data before the relay's hello",
+      "result": "reject"
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A session whose first frame is a delta.",
+   "id": "delta-first",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "the first frame of a session must be a snapshot or an aggregate frame",
       "result": "reject"
      },
      "hex": "1215080110011a0908c80110011801200f220408012001",
@@ -1110,6 +1395,95 @@
    ]
   },
   {
+   "description": "A crowded region: candidates exceed max_entities 2, so the producer chooses aggregate mode itself (32 m cells, 1000 ms) and opens with an aggregate frame.",
+   "id": "aggregate-first",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a191a170801120908c80110011801200f181920e8072802308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 2,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {},
+       "mode": "aggregate"
+      }
+     },
+     "hex": "129d02080110011a0b08e80710011801200f28202289020801180220013a800203000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "aggregate_cell_m": 32,
+        "frame_interval_ms": 1000,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "aggregate": {
+          "avatar": [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "emitter": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "physical": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "vehicle": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+         },
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 2,
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    }
+   ]
+  },
+  {
    "description": "frame_seq jumps from 1 to 3.",
    "id": "frame-gap",
    "steps": [
@@ -1118,14 +1492,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -1258,14 +1632,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -1398,14 +1772,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -1530,6 +1904,300 @@
    ]
   },
   {
+   "description": "Frames 150 ms apart under a 200 ms frame interval (the tolerance is 10%).",
+   "id": "frames-too-close",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "frames closer than 0.9 x frame_interval_ms",
+      "result": "reject"
+     },
+     "hex": "1218080210011a0908c80110011801200f220708021096012001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 150
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Frames 185 ms apart under a 200 ms frame interval: accepted.",
+   "id": "frames-within-tolerance",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1218080210011a0908c80110011801200f2207080210b9012001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 185
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
    "description": "message_seq jumps from 1 to 3.",
    "id": "message-seq-gap",
    "steps": [
@@ -1538,14 +2206,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -1670,7 +2338,337 @@
    ]
   },
   {
-   "description": "A rotation: a snapshot with epoch 2 in which every entity has a new random index.",
+   "description": "The producer discarded messages it had not handed to the socket (they held an added and a hide). Numbering continues from the last message sent, and the next frame is a same-epoch snapshot, which is authoritative: index 5 is gone, 901 is new, 900 keeps its index.",
+   "id": "discard-and-heal",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        },
+        "901": {
+         "color": 18882592,
+         "kind": 3,
+         "motion": [500, 500, 300, 8, 0, 0],
+         "size_class": 4
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1252080210011a0908c80110011801200f2241080210f80a180120012a0e08840710011802200228a080810e2a0e08850710011803200428a0c0800932168403003200c840010000008503f401f4012c01080000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "kind": 1,
+         "motion": [
+          [900, 12800, 51200, 320, 0, 0, 0],
+          [901, 500, 500, 300, 8, 0, 0]
+         ],
+         "states": [
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          },
+          {
+           "color": 18882592,
+           "index": 901,
+           "kind": 3,
+           "op": 1,
+           "size_class": 4
+          }
+         ],
+         "t_ms": 1400
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A same-epoch snapshot 400 ms after the previous one (state_min_interval_ms 1000).",
+   "id": "snapshot-too-soon",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "snapshots closer than state_min_interval_ms",
+      "result": "reject"
+     },
+     "hex": "1237080210011a0908c80110011801200f22260802109003180120012a0e08840710011802200228a080810e320b8403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "kind": 1,
+         "motion": [
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 400
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A rotation: a snapshot with epoch 2 in which every entity has a freshly drawn random index (a drawn index may coincide with an old one).",
    "id": "rotation",
    "steps": [
     {
@@ -1678,14 +2676,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -1792,7 +2790,7 @@
          "motion": [12800, 51200, 320, 0, 0, 0],
          "size_class": 2
         },
-        "60001": {
+        "5": {
          "kind": 1,
          "motion": [25856, 25600, 400, 4, 0, 0]
         }
@@ -1800,7 +2798,7 @@
        "mode": "dots"
       }
      },
-     "hex": "124c080210011a0908c80110011801200f223b080210c801180120022a0e08b70210011802200228a080810e2a0808e1d4031001180132163701003200c8400100000061ea006500649001040000",
+     "hex": "124a080210011a0908c80110011801200f2239080210b009180120022a060805100118012a0e08b70210011802200228a080810e321605000065006490010400003701003200c84001000000",
      "message": {
       "data": {
        "control_seq": 1,
@@ -1816,24 +2814,24 @@
          "frame_seq": 2,
          "kind": 1,
          "motion": [
-          [311, 12800, 51200, 320, 0, 0, 0],
-          [60001, 25856, 25600, 400, 4, 0, 0]
+          [5, 25856, 25600, 400, 4, 0, 0],
+          [311, 12800, 51200, 320, 0, 0, 0]
          ],
          "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
           {
            "color": 29376544,
            "index": 311,
            "kind": 2,
            "op": 1,
            "size_class": 2
-          },
-          {
-           "index": 60001,
-           "kind": 1,
-           "op": 1
           }
          ],
-         "t_ms": 200
+         "t_ms": 1200
         }
        ],
        "message_seq": 2
@@ -1854,7 +2852,7 @@
          "motion": [12800, 51200, 320, 0, 0, 0],
          "size_class": 2
         },
-        "60001": {
+        "5": {
          "kind": 1,
          "motion": [26112, 25600, 400, 4, 0, 0]
         }
@@ -1862,7 +2860,7 @@
        "mode": "dots"
       }
      },
-     "hex": "1225080310011a0908c80110011801200f221408031090032002320b61ea006600649001040000",
+     "hex": "1225080310011a0908c80110011801200f2214080310f80a2002320b0500006600649001040000",
      "message": {
       "data": {
        "control_seq": 1,
@@ -1877,9 +2875,210 @@
          "epoch": 2,
          "frame_seq": 3,
          "motion": [
-          [60001, 26112, 25600, 400, 4, 0, 0]
+          [5, 26112, 25600, 400, 4, 0, 0]
          ],
-         "t_ms": 400
+         "t_ms": 1400
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "An update 200 ms after a rotation: the new epoch's added counts for the state rate limit.",
+   "id": "update-after-rotation",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 2,
+       "last_frame_seq": 2,
+       "live": {
+        "311": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1237080210011a0908c80110011801200f2226080210b009180120022a0e08b70210011802200228a080810e320b3701003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 2,
+         "frame_seq": 2,
+         "kind": 1,
+         "motion": [
+          [311, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "color": 29376544,
+           "index": 311,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 1200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "updated sooner than state_min_interval_ms after the previous added/updated",
+      "result": "reject"
+     },
+     "hex": "1228080310011a0908c80110011801200f2217080310f80a20022a0e08b7021002180220022880808008",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 2,
+         "frame_seq": 3,
+         "states": [
+          {
+           "color": 16777216,
+           "index": 311,
+           "kind": 2,
+           "op": 2,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 1400
         }
        ],
        "message_seq": 3
@@ -1897,14 +3096,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -2005,7 +3204,7 @@
       "reason": "epoch must stay or increase by one",
       "result": "reject"
      },
-     "hex": "122f080210011a0908c80110011801200f221e080210c801180120032a06080510011801320b0500010001000100000000",
+     "hex": "122f080210011a0908c80110011801200f221e080210b009180120032a06080510011801320b0500010001000100000000",
      "message": {
       "data": {
        "control_seq": 1,
@@ -2030,7 +3229,7 @@
            "op": 1
           }
          ],
-         "t_ms": 200
+         "t_ms": 1200
         }
        ],
        "message_seq": 2
@@ -2048,14 +3247,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -2166,7 +3365,7 @@
        "mode": "dots"
       }
      },
-     "hex": "1237080210011a0908c80110011801200f2226080210c801180120022a0e08b70210011802200228a080810e320b3701003200c84001000000",
+     "hex": "1237080210011a0908c80110011801200f2226080210b009180120022a0e08b70210011802200228a080810e320b3701003200c84001000000",
      "message": {
       "data": {
        "control_seq": 1,
@@ -2193,7 +3392,7 @@
            "size_class": 2
           }
          ],
-         "t_ms": 200
+         "t_ms": 1200
         }
        ],
        "message_seq": 2
@@ -2208,7 +3407,7 @@
       "reason": "delta epoch must equal the current epoch",
       "result": "reject"
      },
-     "hex": "1218080310011a0908c80110011801200f220708031090032001",
+     "hex": "1218080310011a0908c80110011801200f2207080310f80a2001",
      "message": {
       "data": {
        "control_seq": 1,
@@ -2222,10 +3421,312 @@
         {
          "epoch": 1,
          "frame_seq": 3,
-         "t_ms": 400
+         "t_ms": 1400
         }
        ],
        "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "The producer switches to the coarse layout: that message starts with a snapshot at the next epoch, even sooner than state_min_interval_ms after the last snapshot.",
+   "id": "layout-change",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 2,
+       "last_frame_seq": 2,
+       "live": {
+        "17": {
+         "kind": 1,
+         "motion": [100, 100, 1, 0, 0]
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "122b080210011a0908c80110011802200f221a080210c801180120022a06081110011801320711006464010000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 2
+       },
+       "frames": [
+        {
+         "epoch": 2,
+         "frame_seq": 2,
+         "kind": 1,
+         "motion": [
+          [17, 100, 100, 1, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 17,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A coarse-layout delta straight after full-layout frames.",
+   "id": "layout-change-without-snapshot",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "a layout change needs a snapshot with the next epoch",
+      "result": "reject"
+     },
+     "hex": "1221080210011a0908c80110011802200f2210080210c8012001320705006464010000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 2
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "motion": [
+          [5, 100, 100, 1, 0, 0]
+         ],
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
       }
      }
     }
@@ -2240,14 +3741,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -2439,14 +3940,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -2611,6 +4112,93 @@
    ]
   },
   {
+   "description": "The control asks for 32 m cells; the producer sends 16 m cells.",
+   "id": "finer-aggregate-than-control",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1c1a1a0801120b08e80710011801200f2820181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "aggregate_cell_m": 32,
+         "frame_interval_ms": 1000,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "richer than the named control (finer cells)",
+      "result": "reject"
+     },
+     "hex": "129d08080110011a0b08e80710011801200f28102289080801180220013a800800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "aggregate_cell_m": 16,
+        "frame_interval_ms": 1000,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "aggregate": {
+          "avatar": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "emitter": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "physical": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "vehicle": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+         },
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 2,
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    }
+   ]
+  },
+  {
    "description": "Level 6: paused heartbeats, then a snapshot with the next epoch.",
    "id": "pause-and-resume",
    "steps": [
@@ -2619,14 +4207,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -2805,14 +4393,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -2945,14 +4533,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -3061,7 +4649,7 @@
        "mode": "dots"
       }
      },
-     "hex": "1228080210011a0908c80110011801200d2217080210c80120012a0e08840710041802200228a080810e",
+     "hex": "121f080210011a0908c80110011801200d220e080210c80120012a050884071004",
      "message": {
       "data": {
        "control_seq": 1,
@@ -3077,17 +4665,829 @@
          "frame_seq": 2,
          "states": [
           {
-           "color": 29376544,
            "index": 900,
-           "kind": 2,
-           "op": 4,
-           "size_class": 2
+           "op": 4
           }
          ],
          "t_ms": 200
         }
        ],
        "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "The relay sends control 2 (frame interval 1000 ms). The producer's next message still names control 1 and runs at 200 ms: accepted (it is checked against control 1). Then it applies control 2.",
+   "id": "control-in-flight",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "12180802120908e80710011801200f181920e80728e807308407",
+     "message": {
+      "control": {
+       "control_seq": 2,
+       "max_entities": 1000,
+       "params": {
+        "frame_interval_ms": 1000,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "rotation_interval_s": 900,
+       "snapshot_interval_frames": 25,
+       "state_min_interval_ms": 1000
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1218080210011a0908c80110011801200f2207080210c8012001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 3,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1218080310021a0908e80710011801200f2207080310b0092001",
+     "message": {
+      "data": {
+       "control_seq": 2,
+       "effective": {
+        "frame_interval_ms": 1000,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "t_ms": 1200
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "Control 2 allows 1000 ms, and the producer names it while sending at 200 ms.",
+   "id": "control-richer",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "12180802120908e80710011801200f181920e80728e807308407",
+     "message": {
+      "control": {
+       "control_seq": 2,
+       "max_entities": 1000,
+       "params": {
+        "frame_interval_ms": 1000,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "rotation_interval_s": 900,
+       "snapshot_interval_frames": 25,
+       "state_min_interval_ms": 1000
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "richer than the named control",
+      "result": "reject"
+     },
+     "hex": "1218080210021a0908c80110011801200f2207080210c8012001",
+     "message": {
+      "data": {
+       "control_seq": 2,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "A message naming control_seq 7, which the relay never sent.",
+   "id": "control-unknown",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "control_seq names no control the relay sent",
+      "result": "reject"
+     },
+     "hex": "1218080210071a0908c80110011801200f2207080210c8012001",
+     "message": {
+      "data": {
+       "control_seq": 7,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "After naming control 2, a message names control 1 again.",
+   "id": "control-goes-back",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 1,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1247080110011a0908c80110011801200f22360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 25600, 25600, 400, 4, 0, 0],
+          [900, 12800, 51200, 320, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          },
+          {
+           "color": 29376544,
+           "index": 900,
+           "kind": 2,
+           "op": 1,
+           "size_class": 2
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "12180802120908c80110011801200f181920e80728e807308407",
+     "message": {
+      "control": {
+       "control_seq": 2,
+       "max_entities": 1000,
+       "params": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "rotation_interval_s": 900,
+       "snapshot_interval_frames": 25,
+       "state_min_interval_ms": 1000
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept",
+      "state": {
+       "epoch": 1,
+       "last_frame_seq": 2,
+       "live": {
+        "5": {
+         "kind": 1,
+         "motion": [25600, 25600, 400, 4, 0, 0]
+        },
+        "900": {
+         "color": 29376544,
+         "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
+         "size_class": 2
+        }
+       },
+       "mode": "dots"
+      }
+     },
+     "hex": "1218080210021a0908c80110011801200f2207080210c8012001",
+     "message": {
+      "data": {
+       "control_seq": 2,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 2,
+         "t_ms": 200
+        }
+       ],
+       "message_seq": 2
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "control_seq must not decrease",
+      "result": "reject"
+     },
+     "hex": "1218080310011a0908c80110011801200f220708031090032001",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 3,
+         "t_ms": 400
+        }
+       ],
+       "message_seq": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "description": "The control asks for 5 frames per message; the producer sends fpm 1.",
+   "id": "fewer-frames-per-message-than-control",
+   "steps": [
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
+     "message": {
+      "hello": {
+       "grid_x": 1000,
+       "grid_y": 1001,
+       "minor_version": 0,
+       "region_size_m": 256,
+       "session_nonce": "9962459161288902424",
+       "software": "stand-in/1",
+       "start_unix_ms": 1795000000000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-producer",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a1a1a180801120908c80110051801200f181920e80728e807308407",
+     "message": {
+      "hello": {
+       "control": {
+        "control_seq": 1,
+        "max_entities": 1000,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 5,
+         "kinds": 15,
+         "layout": 1
+        },
+        "rotation_interval_s": 900,
+        "snapshot_interval_frames": 25,
+        "state_min_interval_ms": 1000
+       },
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "producer-to-relay",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "frames_per_message below the control's (more messages than allowed)",
+      "result": "reject"
+     },
+     "hex": "122c080110011a0908c80110011801200f221b0801180120012a06080510011801320b0500010001000100000000",
+     "message": {
+      "data": {
+       "control_seq": 1,
+       "effective": {
+        "frame_interval_ms": 200,
+        "frames_per_message": 1,
+        "kinds": 15,
+        "layout": 1
+       },
+       "frames": [
+        {
+         "epoch": 1,
+         "frame_seq": 1,
+         "kind": 1,
+         "motion": [
+          [5, 1, 1, 1, 0, 0, 0]
+         ],
+         "states": [
+          {
+           "index": 5,
+           "kind": 1,
+           "op": 1
+          }
+         ],
+         "t_ms": 0
+        }
+       ],
+       "message_seq": 1
       }
      }
     }
@@ -3102,14 +5502,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -3217,6 +5617,7 @@
         "900": {
          "color": 16777216,
          "kind": 2,
+         "motion": [12800, 51200, 320, 0, 0, 0],
          "size_class": 2
         }
        },
@@ -3302,14 +5703,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -3451,14 +5852,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -3601,14 +6002,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -3709,7 +6110,7 @@
       "reason": "states must be in strictly ascending index order",
       "result": "reject"
      },
-     "hex": "1230080210011a0908c80110011801200f221f080210c80120012a0e08840710041802200228a080810e2a06080510041801",
+     "hex": "1225080210011a0908c80110011801200f2214080210c80120012a0508840710042a0408051004",
      "message": {
       "data": {
        "control_seq": 1,
@@ -3725,15 +6126,11 @@
          "frame_seq": 2,
          "states": [
           {
-           "color": 29376544,
            "index": 900,
-           "kind": 2,
-           "op": 4,
-           "size_class": 2
+           "op": 4
           },
           {
            "index": 5,
-           "kind": 1,
            "op": 4
           }
          ],
@@ -3755,14 +6152,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -3899,14 +6296,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -4050,14 +6447,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -4200,14 +6597,14 @@
      "expect": {
       "result": "accept"
      },
-     "hex": "0a2518e80720e907288002311807f6e5d2c3418a3880bcd9f29e34420a7374616e642d696e2f31",
+     "hex": "0a2718e80720e90728800230988ed8afaefaf0a08a013880bcd9f29e34420a7374616e642d696e2f31",
      "message": {
       "hello": {
        "grid_x": 1000,
        "grid_y": 1001,
        "minor_version": 0,
        "region_size_m": 256,
-       "session_nonce": 9962459161288902424,
+       "session_nonce": "9962459161288902424",
        "software": "stand-in/1",
        "start_unix_ms": 1795000000000
       }
@@ -4293,5 +6690,2363 @@
    ]
   }
  ],
- "spec_version": "1.0"
+ "spec_version": "1.0",
+ "subscriber_sessions": [
+  {
+   "description": "A region joins the subscription while its producer is at some later epoch: the relay's stream starts at frame_seq 1, epoch 1 and t_ms 0 regardless. Then a delta.",
+   "id": "join-and-deltas",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25856, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 2,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25856, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a2908e80710e8071801320908c80110011801200f3a14080210c8012001320b0500006500649001040000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 2,
+          "motion": [
+           [5, 25856, 25600, 400, 4, 0, 0]
+          ],
+          "t_ms": 200
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "Zoomed out (zoom 5), the relay sends relay-derived aggregates (level 5). The subscriber zooms in; the relay returns to dots with a snapshot at the next epoch of its own stream.",
+   "id": "zoom-floor-then-dots",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100518e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 5
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 5,
+        "live": {},
+        "mode": "aggregate",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1aa30208e80710e80718012805320b08d00f10011802200f28203a89020801180220013a800202000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "aggregate": {
+           "avatar": [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+           "emitter": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+           "physical": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+           "vehicle": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+          },
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 2,
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 5,
+        "params": {
+         "aggregate_cell_m": 32,
+         "frame_interval_ms": 2000,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 2
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 2,
+        "last_frame_seq": 2,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4e08e80710e8071801320908c80110011801200f3a39080210d00f180120022a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 2,
+          "frame_seq": 2,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 2000
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "The producer rotates; the relay reflects it as a snapshot at its own next epoch.",
+   "id": "producer-rotation",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 2,
+        "last_frame_seq": 2,
+        "level": 0,
+        "live": {
+         "311": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         },
+         "77": {
+          "kind": 1,
+          "motion": [25856, 25600, 400, 4, 0, 0]
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4e08e80710e8071801320908c80110011801200f3a39080210c801180120022a06084d100118012a0e08b70210011802200228a080810e32164d000065006490010400003701003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 2,
+          "frame_seq": 2,
+          "kind": 1,
+          "motion": [
+           [77, 25856, 25600, 400, 4, 0, 0],
+           [311, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 77,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 311,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 200
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "The producer reconnects (a new session); the relay starts stream 2 for the region, which replaces everything.",
+   "id": "producer-reconnect",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "42": {
+          "kind": 1,
+          "motion": [1, 1, 1, 0, 0, 0]
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 2
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a3008e80710e8071802320908c80110011801200f3a1b0801180120012a06082a10011801320b2a00010001000100000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [42, 1, 1, 1, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 42,
+            "kind": 1,
+            "op": 1
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 2
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "A frame_seq gap: the subscriber discards the region and sends Resync; updates for the old stream are ignored; the relay answers with stream 2.",
+   "id": "gap-then-resync",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": true,
+        "epoch": 0,
+        "last_frame_seq": 0,
+        "level": 0,
+        "live": {},
+        "mode": "none",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": [
+       [1000, 1000]
+      ]
+     },
+     "hex": "1a1c08e80710e8071801320908c80110011801200f3a0708031090032001",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 3,
+          "t_ms": 400
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "120608e80710e807",
+     "message": {
+      "resync": {
+       "grid_x": 1000,
+       "grid_y": 1000
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": true,
+        "epoch": 0,
+        "last_frame_seq": 0,
+        "level": 0,
+        "live": {},
+        "mode": "none",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a1c08e80710e8071801320908c80110011801200f3a07080410d8042001",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 4,
+          "t_ms": 600
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 2
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071802320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 2
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "Op 3 (hidden) on the subscriber leg: the relay must send removed (op 4) for both. Region-level violation: discard and Resync.",
+   "id": "hidden-on-subscriber-leg",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": true,
+        "epoch": 0,
+        "last_frame_seq": 0,
+        "level": 0,
+        "live": {},
+        "mode": "none",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": [
+       [1000, 1000]
+      ]
+     },
+     "hex": "1a2208e80710e8071801320908c80110011801200f3a0d080210c80120012a0408051003",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 2,
+          "states": [
+           {
+            "index": 5,
+            "op": 3
+           }
+          ],
+          "t_ms": 200
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "Removed (op 4), as the relay sends it for hidden and removed alike.",
+   "id": "removed-on-subscriber-leg",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 2,
+        "level": 0,
+        "live": {
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a2208e80710e8071801320908c80110011801200f3a0d080210c80120012a0408051004",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 2,
+          "states": [
+           {
+            "index": 5,
+            "op": 4
+           }
+          ],
+          "t_ms": 200
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "A new stream whose first snapshot has epoch 3 (a relay passing the producer's epoch through).",
+   "id": "stream-start-wrong-epoch",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": true,
+        "epoch": 0,
+        "last_frame_seq": 0,
+        "level": 0,
+        "live": {},
+        "mode": "none",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": [
+       [1000, 1000]
+      ]
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120032a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 3,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "A vehicles-only subscriber (kinds 4). The relay sends only vehicles; a physical object that becomes a vehicle arrives as added, one that stops being a vehicle as removed. params.kinds stays 15 and the level 0.",
+   "id": "kinds-filter",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a10100118e80720e80728e80730e8073804",
+     "message": {
+      "subscribe": {
+       "kinds": 4,
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "77": {
+          "color": 18882592,
+          "kind": 3,
+          "motion": [1000, 1000, 330, 40, 0, 0],
+          "size_class": 4
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a3708e80710e8071801320908c80110011801200f3a220801180120012a0d084d10011803200428a0c08009320b4d00e803e8034a01280000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [77, 1000, 1000, 330, 40, 0, 0]
+          ],
+          "states": [
+           {
+            "color": 18882592,
+            "index": 77,
+            "kind": 3,
+            "op": 1,
+            "size_class": 4
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 2,
+        "level": 0,
+        "live": {
+         "77": {
+          "color": 18882592,
+          "kind": 3,
+          "motion": [1000, 1000, 330, 40, 0, 0],
+          "size_class": 4
+         },
+         "900": {
+          "color": 18882592,
+          "kind": 3,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 4
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a3908e80710e8071801320908c80110011801200f3a24080210c80120012a0e08840710011803200428a0c08009320b8403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 2,
+          "motion": [
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "color": 18882592,
+            "index": 900,
+            "kind": 3,
+            "op": 1,
+            "size_class": 4
+           }
+          ],
+          "t_ms": 200
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 3,
+        "level": 0,
+        "live": {
+         "900": {
+          "color": 18882592,
+          "kind": 3,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 4
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a2208e80710e8071801320908c80110011801200f3a0d080310900320012a04084d1004",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 3,
+          "states": [
+           {
+            "index": 77,
+            "op": 4
+           }
+          ],
+          "t_ms": 400
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": true,
+        "epoch": 0,
+        "last_frame_seq": 0,
+        "level": 0,
+        "live": {},
+        "mode": "none",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": [
+       [1000, 1000]
+      ]
+     },
+     "hex": "1a3108e80710e8071801320908c80110011801200f3a1c080410d80420012a06080510011801320b0500010001000100000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 4,
+          "motion": [
+           [5, 1, 1, 1, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           }
+          ],
+          "t_ms": 600
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "The relay coarsens a region for this subscriber (a floor at level 2): a snapshot at the next epoch in the coarse layout. A coarse delta without it is a violation.",
+   "id": "relay-layout-change",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 2,
+        "last_frame_seq": 2,
+        "level": 2,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [101, 100, 1, 1, 0]
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a3108e80710e80718012802320908c80110051802200f3a1a080210c801180120022a06080510011801320705006464010100",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 2,
+          "frame_seq": 2,
+          "kind": 1,
+          "motion": [
+           [5, 100, 100, 1, 1, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           }
+          ],
+          "t_ms": 200
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 2,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 5,
+         "kinds": 15,
+         "layout": 2
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 2,
+        "last_frame_seq": 3,
+        "level": 2,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [101, 100, 1, 1, 0]
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a2708e80710e80718012802320908c80110051802200f3a1008031090032002320705006564010100",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 2,
+          "frame_seq": 3,
+          "motion": [
+           [5, 101, 100, 1, 1, 0]
+          ],
+          "t_ms": 400
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 2,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 5,
+         "kinds": 15,
+         "layout": 2
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": true,
+        "epoch": 0,
+        "last_frame_seq": 0,
+        "level": 2,
+        "live": {},
+        "mode": "none",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": [
+       [1000, 1000]
+      ]
+     },
+     "hex": "1a2908e80710e8071801320908c80110011801200f3a14080410d8042002320b0500006500649001040000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 2,
+          "frame_seq": 4,
+          "motion": [
+           [5, 25856, 25600, 400, 4, 0, 0]
+          ],
+          "t_ms": 600
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "A region goes stale (no frames), comes back paused (level 6: no dots), then is gone.",
+   "id": "stale-paused-gone",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 0,
+        "live": {
+         "5": {
+          "kind": 1,
+          "motion": [25600, 25600, 400, 4, 0, 0]
+         },
+         "900": {
+          "color": 29376544,
+          "kind": 2,
+          "motion": [12800, 51200, 320, 0, 0, 0],
+          "size_class": 2
+         }
+        },
+        "mode": "dots",
+        "status": 1,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a1508e80710e80718012001320908c80110011801200f",
+     "message": {
+      "regions": [
+       {
+        "frames": [],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "status": 1,
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {
+       "1000,1000": {
+        "discarded": false,
+        "epoch": 1,
+        "last_frame_seq": 1,
+        "level": 6,
+        "live": {},
+        "mode": "paused",
+        "status": 0,
+        "stream": 1
+       }
+      },
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "1a1708e80710e80718012806320b08c80110011801200f3001",
+     "message": {
+      "regions": [
+       {
+        "frames": [],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 6,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1,
+         "paused": true
+        },
+        "stream": 1
+       }
+      ]
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "120808e80710e8071801",
+     "message": {
+      "gone": [
+       {
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "reason": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "The same region twice in one message: a message-level violation; the subscriber closes.",
+   "id": "region-twice",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "regions": {},
+      "result": "accept",
+      "resync": []
+     },
+     "hex": "0a051840208020",
+     "message": {
+      "welcome": {
+       "max_regions": 4096,
+       "max_tiles": 64,
+       "minor_version": 0
+      }
+     }
+    },
+    {
+     "direction": "subscriber-to-relay",
+     "expect": {
+      "result": "accept"
+     },
+     "hex": "0a0e100118e80720e80728e80730e807",
+     "message": {
+      "subscribe": {
+       "minor_version": 0,
+       "tile_x_max": 1000,
+       "tile_x_min": 1000,
+       "tile_y_max": 1000,
+       "tile_y_min": 1000,
+       "zoom": 1
+      }
+     }
+    },
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "a region appears at most once in each list",
+      "result": "reject"
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c840010000001a1308e80710e8071801320908c80110011801200f",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       },
+       {
+        "frames": [],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "description": "A region update before the welcome.",
+   "id": "no-welcome",
+   "steps": [
+    {
+     "direction": "relay-to-subscriber",
+     "expect": {
+      "close_code": 4000,
+      "error": "semantic",
+      "reason": "the first message is the welcome alone",
+      "result": "reject"
+     },
+     "hex": "1a4b08e80710e8071801320908c80110011801200f3a360801180120012a060805100118012a0e08840710011802200228a080810e321605000064006490010400008403003200c84001000000",
+     "message": {
+      "regions": [
+       {
+        "frames": [
+         {
+          "epoch": 1,
+          "frame_seq": 1,
+          "kind": 1,
+          "motion": [
+           [5, 25600, 25600, 400, 4, 0, 0],
+           [900, 12800, 51200, 320, 0, 0, 0]
+          ],
+          "states": [
+           {
+            "index": 5,
+            "kind": 1,
+            "op": 1
+           },
+           {
+            "color": 29376544,
+            "index": 900,
+            "kind": 2,
+            "op": 1,
+            "size_class": 2
+           }
+          ],
+          "t_ms": 0
+         }
+        ],
+        "grid_x": 1000,
+        "grid_y": 1000,
+        "level": 0,
+        "params": {
+         "frame_interval_ms": 200,
+         "frames_per_message": 1,
+         "kinds": 15,
+         "layout": 1
+        },
+        "stream": 1
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
 }

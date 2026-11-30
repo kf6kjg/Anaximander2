@@ -1,7 +1,7 @@
 {
  "cases": [
   {
-   "description": "Every field's default value, each followed by 0; glow ends the entry.",
+   "description": "Every field's default value, each followed by 0; glow ends the entry. Colour 00 00 00 00 is opaque white (stored inverted).",
    "hex": "5748deccf629461c9a36a35a221fe21f0000000000000000803f000000803f000000000000000000000000000000",
    "id": "minimal",
    "valid": true
