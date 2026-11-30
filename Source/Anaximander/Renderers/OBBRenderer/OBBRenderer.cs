@@ -69,6 +69,11 @@ namespace Anaximander {
 		internal Func<Region, CancellationToken, Task<PrimLightSet>> LightSource { get; set; } = (region, ct) => region.GetLightPrimsAsync(ct);
 		/// <summary>Test seam: false renders a non-default environment's light without E4's cast shadows (the E2 picture). Production always casts.</summary>
 		internal bool CastShadows { get; set; } = true;
+		/// <summary>Test seam: false renders projectors without their shadows (the ADR 0047 P1 picture). Production always casts.</summary>
+		internal bool CastProjectorShadows { get; set; } = true;
+		/// <summary>Test seams: the per-tile projector shadow budget (ADR 0047): prim caster triangles and shadow-map texel tests.</summary>
+		internal long ProjectorShadowTriangles { get; set; } = ProjectorShadowBudget.DefaultMaxTriangles;
+		internal long ProjectorShadowTexelTests { get; set; } = ProjectorShadowBudget.DefaultMaxTexelTests;
 		private long _lastShadowMilliseconds;
 		/// <summary>Test/diagnostic: milliseconds some recent render spent building the caster field and its shadow planes (0 when it cast none).
 		/// The renderer is shared by concurrent renders, so this is last-writer-wins: each render stores its own figure once, after its sweeps
@@ -458,6 +463,15 @@ namespace Anaximander {
 
 			// Issue #23: keep the existing altitude filter for locally owned prim centers.
 			double maxPrimHeight = terrain.TerrainHeightMin + 256.0;
+			// The render's lights are known before the geometry (they come from their own query), so the projectors that will shine are known
+			// too, and the geometry pass can collect what shadows them (ADR 0047, P2). Without a projector nothing is collected.
+			SceneLights sceneLights = null;
+			ProjectorCasters casters = null;
+			if (environment != null) {
+				sceneLights = SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken));
+				if (CastProjectorShadows) casters = ProjectorCasters.For(sceneLights, new ProjectorShadowBudget(ProjectorShadowTriangles, ProjectorShadowTexelTests));
+			}
+			plants.Casters = casters;
 			foreach (var prim in prims) {
 				cancellationToken.ThrowIfCancellationRequested();
 				if (prim.Rotation is not Quaternion localRotation || !IsUsable(localRotation)
@@ -555,10 +569,13 @@ namespace Anaximander {
 					assetTriangles += counted; LastAssetShare = (assetTriangles, shareOmitted);
 				}
 				var faceEmissive = environment == null ? null : new Dictionary<int, bool>();
+				// P2: the projectors this prim may shadow (its every drawn face can block one, not only those facing up), or null.
+				var shadowing = casters?.Reaching(new Vec3(minX, minY, vertices.Min(v => v.Z)), new Vec3(maxX, maxY, vertices.Max(v => v.Z)));
 				foreach (var triangle in drawn) {
 					cancellationToken.ThrowIfCancellationRequested();
 					var (a, b, c, face) = triangle;
-					if (MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0)
+					bool upward = MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) > 0;
+					if (!upward && shadowing == null)
 						continue;
 					if (!faceTextures.TryGetValue(face, out var sampler)) {
 						sampler = await GetFaceTextureAsync(prim, (uint)face, entry.GetFace((uint)face), materials, cancellationToken).ConfigureAwait(false);
@@ -566,6 +583,10 @@ namespace Anaximander {
 					}
 					cancellationToken.ThrowIfCancellationRequested();
 					if (sampler == null) continue;
+					if (shadowing != null)
+						casters.Add(shadowing, prim.Id, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), sampler,
+							sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale), sampler.Transform(mesh.Vertices[c], prim.Scale));
+					if (!upward) continue;
 					// Fullbright and glow are read from the face's texture-entry fields (bump byte bit 5; the glow byte).
 					bool emissive = false;
 					if (faceEmissive != null && !faceEmissive.TryGetValue(face, out emissive)) {
@@ -585,7 +606,13 @@ namespace Anaximander {
 			// E2 then E3 for every pixel, whatever its frame: the default's frame is lit and shadowed too (ADR 0043). Only a haze map that is the
 			// identity (the default's, by construction) is skipped.
 			if (environment != null) {
-				var sceneLights = SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken));
+				// P2: one shadow map per kept projector, from the triangles collected above and the terrain the picture lights; the maps live
+				// with the looks until the render returns.
+				if (casters != null) {
+					int width = mapbmp.Width, height = mapbmp.Height;
+					sceneLights = casters.Build((x, y) => TerrainSurfaceAt(terrain, x, y, width, height), cancellationToken);
+					casters = null;
+				}
 				environment.BuildLooks(await BindProjectorTexturesAsync(sceneLights, cancellationToken).ConfigureAwait(false));
 			}
 			// E4: a frame whose sun (or moon) is up and bright casts shadows, the default's included. The caster field
@@ -666,7 +693,7 @@ namespace Anaximander {
 					var rot = Normalize(own);
 					if (root is Quaternion parent) rot = Normalize(parent * rot);
 					var frustum = Projector.Create(new Vec3(pos.X, pos.Y, pos.Z), ToVec3(new Vector3(1, 0, 0) * rot), ToVec3(new Vector3(0, 1, 0) * rot),
-						ToVec3(new Vector3(0, 0, -1) * rot), ToVec3(scale), projector, sceneLight.Size);
+						ToVec3(new Vector3(0, 0, -1) * rot), ToVec3(scale), projector, sceneLight.Size, light.Id);
 					if (frustum == null) continue;
 					sceneLight = sceneLight with { Projector = frustum };
 				}
@@ -675,6 +702,18 @@ namespace Anaximander {
 		}
 
 		private static Vec3 ToVec3(Vector3 value) => new(value.X, value.Y, value.Z);
+
+		/// <summary>
+		/// The height of the terrain surface the picture lights at region point (x, y): <see cref="GradeTerrain"/> lights pixel column c at
+		/// x = (c + 0.5) 256 / width with the blended height of sample c (at 256 px) or 255 c / (width - 1), and likewise for rows. Inverting that
+		/// mapping makes the terrain's shadow casters pass through the very heights its receivers have, so terrain does not shadow itself.
+		/// </summary>
+		internal static double TerrainSurfaceAt(Terrain terrain, double x, double y, int width, int height) {
+			double column = x * width / 256d - 0.5, row = y * height / 256d - 0.5;
+			double sampleX = width == 256 ? column : 255 * column / (width - 1), sampleY = width == 256 ? row : 255 * row / (height - 1);
+			double h = terrain.GetBlendedHeight(Math.Clamp(sampleX, 0, 255), Math.Clamp(sampleY, 0, 255));
+			return double.IsFinite(h) ? h : 0;
+		}
 
 		/// <summary>
 		/// Binds each kept projector's image (ADR 0047): through the texture cache, like a face texture, so the processed store keeps the same

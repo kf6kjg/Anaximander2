@@ -28,7 +28,7 @@ namespace UnitTests.Rendering {
 		private const float Ground = 30;
 
 		// The quadrant image (rows from the top: red, green / blue, yellow), 16 x 16, as a lossless JPEG2000 codestream asset.
-		private static readonly Lazy<byte[]> QuadrantCodestream = new(() => {
+		internal static readonly Lazy<byte[]> QuadrantCodestream = new(() => {
 			using var bitmap = new SKBitmap(new SKImageInfo(16, 16, SKColorType.Rgba8888, SKAlphaType.Unpremul));
 			for (int y = 0; y < 16; ++y)
 				for (int x = 0; x < 16; ++x)
@@ -40,7 +40,7 @@ namespace UnitTests.Rendering {
 		});
 
 		/// <summary>Serves the quadrant image; <see cref="Missing"/> is absent, or replaced by <paramref name="missing"/> when given.</summary>
-		private static TextureCache Cache(StratusAsset missing = null, List<Guid> requested = null) => new((id, _) => {
+		internal static TextureCache Cache(StratusAsset missing = null, List<Guid> requested = null) => new((id, _) => {
 			lock (requested ?? new List<Guid>()) requested?.Add(id);
 			if (id == Quadrants) return Task.FromResult(new StratusAsset { Id = id, Type = 0, Name = "quadrants", Data = QuadrantCodestream.Value });
 			return Task.FromResult(id == Missing ? missing : null);

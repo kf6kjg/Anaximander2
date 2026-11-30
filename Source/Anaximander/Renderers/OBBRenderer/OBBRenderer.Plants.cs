@@ -7,8 +7,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Anaximander.Eep;
 using Anaximander.Geometry;
 using Anaximander.Plants;
 using DataReader;
@@ -69,6 +71,9 @@ namespace Anaximander {
 			private long _triangles, _pixelTests, _grassTriangles, _grassPixelTests;
 			private int _drawn, _omittedScale, _omittedTexture, _omittedBudget, _omittedOffTile, _omittedTemplate, _grass, _grassBladesOmitted;
 
+			/// <summary>The render's projector shadow collector (ADR 0047, P2), or null: a drawn plant can shadow a projector like any prim.</summary>
+			internal ProjectorCasters Casters { get; set; }
+
 			internal PlantPass(OBBRenderer owner, SurfaceRasterizer rasterizer, DirectBitmap bitmap, Terrain terrain) {
 				_owner = owner; _rasterizer = rasterizer; _bitmap = bitmap; _terrain = terrain;
 				_templates = new TreeTemplateCache(owner.PlantTemplateTriangleCap);
@@ -99,7 +104,7 @@ namespace Anaximander {
 				int counted = CountRasterized(placed.Triangles, vertices, _bitmap.Width, _bitmap.Height, out long pixelTests);
 				if (_triangles + counted > _owner.PlantTriangleShare || _pixelTests + pixelTests > _owner.PlantPixelShare) { ++_omittedBudget; return; }
 				_triangles += counted; _pixelTests += pixelTests; ++_drawn;
-				Rasterize(placed, vertices, sampler, cancellationToken);
+				Rasterize(prim, placed, vertices, sampler, cancellationToken);
 			}
 
 			/// <summary>
@@ -120,12 +125,21 @@ namespace Anaximander {
 				int counted = CountRasterized(placed.Triangles, vertices, _bitmap.Width, _bitmap.Height, out long pixelTests);
 				if (_grassTriangles + counted > _owner.GrassTriangleShare || _grassPixelTests + pixelTests > _owner.GrassPixelShare) { ++_omittedBudget; return; }
 				_grassTriangles += counted; _grassPixelTests += pixelTests; ++_drawn; ++_grass; _grassBladesOmitted += omittedBlades;
-				Rasterize(placed, vertices, sampler, cancellationToken);
+				Rasterize(prim, placed, vertices, sampler, cancellationToken);
 			}
 
-			private void Rasterize(PlacedPlant placed, Vector3[] vertices, FaceTextureSampler sampler, CancellationToken cancellationToken) {
+			private void Rasterize(Prim prim, PlacedPlant placed, Vector3[] vertices, FaceTextureSampler sampler, CancellationToken cancellationToken) {
+				int[] shadowing = null;
+				if (Casters != null) {
+					var min = new Vec3(vertices.Min(v => v.X), vertices.Min(v => v.Y), vertices.Min(v => v.Z));
+					var max = new Vec3(vertices.Max(v => v.X), vertices.Max(v => v.Y), vertices.Max(v => v.Z));
+					shadowing = Casters.Reaching(min, max);
+				}
 				foreach (var (a, b, c, _) in placed.Triangles) {
 					cancellationToken.ThrowIfCancellationRequested();
+					if (shadowing != null)
+						Casters.Add(shadowing, prim.Id, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), sampler,
+							sampler.Transform(placed.Vertices[a], Vector3.One), sampler.Transform(placed.Vertices[b], Vector3.One), sampler.Transform(placed.Vertices[c], Vector3.One));
 					if (MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0) continue;
 					// Every face is the species texture with the identity transform; a plant is never emissive.
 					_rasterizer.AddTriangle(vertices[a], vertices[b], vertices[c], sampler.Transform(placed.Vertices[a], Vector3.One),

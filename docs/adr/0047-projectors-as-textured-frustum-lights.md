@@ -5,8 +5,8 @@
 - Recorded: 2026-11-30
 - Kind: Change
 - Historical evidence: Not applicable
-- Implementation: Brief 04 stage P1 (owner direction 2026-11-29): `ExtraParams.TryRead`/`TryReadLight` (0x40), `Projector` and `ProjectorTexture`, `SceneLight`/`SceneLights`, `OBBRenderer.SceneLightsOf` and its texture binding, `TextureCache.GetIfPresentAsync`, the light query in `Prim`; container-free unit and render tests with reviewed synthetic scenes and real-MySQL light-query tests on the disposable fixtures; one read-only before/after render of the 13-region development grid at 512 px (below); not compared with a viewer, its database counts not taken, not run on an operator grid; the constants named below are provisional
-- Supersedes: [0034](0034-environment-light-and-haze.md), only (a) that every prim light is summed as a point light, now not for a light whose prim also has a light-image parameter with a non-null texture, and (b) the amendment's list of what the light query selects, which now also includes the prim's own rotation and scale. Extends [0035](0035-environment-shadows-from-a-height-field.md): projectors cast no shadow in this stage; Brief 04 stage P2 adds a shadow map per projector and amends this record. Everything else in both records stands
+- Implementation: Brief 04 stage P1 (owner direction 2026-11-29): `ExtraParams.TryRead`/`TryReadLight` (0x40), `Projector` and `ProjectorTexture`, `SceneLight`/`SceneLights`, `OBBRenderer.SceneLightsOf` and its texture binding, `TextureCache.GetIfPresentAsync`, the light query in `Prim`; stage P2 (amendment below): `ProjectorShadowMap`, `ProjectorCasters`, `ProjectorShadowBudget` and the caster collection in `OBBRenderer`; container-free unit and render tests with reviewed synthetic scenes and real-MySQL light-query tests on the disposable fixtures; one read-only before/after render of the 13-region development grid at 512 px (below); not compared with a viewer, its database counts not taken, not run on an operator grid; the constants named below are provisional
+- Supersedes: [0034](0034-environment-light-and-haze.md), only (a) that every prim light is summed as a point light, now not for a light whose prim also has a light-image parameter with a non-null texture, and (b) the amendment's list of what the light query selects, which now also includes the prim's own rotation and scale. Extends [0035](0035-environment-shadows-from-a-height-field.md): projectors are shadowed by a depth map of their own (P2, the amendment below), not by its height field. Everything else in both records stands
 - Superseded by: None
 
 ## Context
@@ -79,7 +79,7 @@ is not a gate.
 the legacy ambiance term above, and the sum floored at 0 per light (the shader's final `max`). `SceneLights.Irradiance` adds `colour x factor` for a projector
 in the same canonical loop as point lights, whose arithmetic is unchanged. **The legacy path is chosen** because the map has one lighting model and its surfaces
 are legacy: ambiance therefore lights only surfaces inside the frustum that face away from the projector (seen from above: the tops of things above an upward
-projector), never a floor under a downward one. No shadow is applied: P2 multiplies the diffuse term, and only it, by the projector's shadow.
+projector), never a floor under a downward one. The projector's shadow (P2, amendment below) multiplies the diffuse term and only it.
 
 **The image** (`ProjectorTexture`) comes through the texture cache like a face texture, so the processed store keeps the same kind-1 colour summary it keeps
 for faces; nothing new is stored and no store version changes. Sampling follows the GL sampler: bilinear in the stored (sRGB-encoded) values with wrapping,
@@ -123,7 +123,7 @@ and one texture read per distinct projector image per render.
 Limits, all unverified against a viewer: projection resolution is at most 32 texels per axis; the assumed 512-texel source sets the blur for large images;
 alpha-weighted mips differ from GL's for textures with partial alpha; the viewer's specular and environment-reflection terms, the PBR branch, the classic-mode
 0.9 scale and HDR scaling are not modelled (as for point lights in 0034); the far plane does not clip, as in the viewer, so a long-radius projector lights to
-its sphere; a scale axis of 0 or a negative FOV is evaluated literally. Projectors do not cast shadows yet (P2).
+its sphere; a scale axis of 0 or a negative FOV is evaluated literally. Shadows: see the amendment.
 
 ## Evidence
 
@@ -150,3 +150,82 @@ its sphere; a scale axis of 0 or a negative FOV is evaluated literally. Projecto
   case was not established, no database count was taken, and nothing was compared with a viewer. That lab's quadrant image is 64 px, so its blur here uses the
   assumed 512 px (9 levels) where the viewer uses 6.
 - Pending: the development grid's read-only counts, a case-by-case check of the lab's projectors against the manifest, the owner's look in a viewer; P2's shadows.
+
+## Amendment 2026-11-30: projector shadows (Brief 04 stage P2)
+
+Owner direction (2026-11-29): every projector the map renders casts shadows, deliberately past the viewer's limit of two; point lights cast
+none, and that stays; the shadow takes the diffuse term only; use a depth map per projector over the render's own triangles and terrain,
+not [0035](0035-environment-shadows-from-a-height-field.md)'s height field, which treats everything below a top surface as solid and so would
+put a projector under a ceiling or an eave in the shadow of the roof above it.
+
+**Viewer evidence** (Firestorm `e5a7184a`, read only). `pipeline.cpp` 11497-11629: at most two spot shadows (`mShadowSpotLight[0..1]`, chosen by
+`updateSpotLightPriority`, faded in and out), only with `RenderShadowDetail` above 1 (1139-1150, two maps the size of the screen times
+`RenderShadowResolutionScale`, default 1.0). Each is rendered (11548-11619) with the projector's own view and `glm::perspective(fov, aspect,
+dist + 0.01, dist + 1.5 radius)`, depth clamp off, by `renderShadow` (10442-10600): back faces culled (`LLGLEnable cull(GL_CULL_FACE)` with
+`glCullFace(GL_BACK)`, `llrender.cpp` 786), the opaque passes drawn as plain volumes, alpha-masked faces cut by their mask, alpha-blended faces by
+`ALPHA_BLEND_CUTOFF` 0.598 with those below 0.88 dithered to half (`shadowAlphaMaskF.glsl` 40-58), and the draw pools with shadow passes, the
+terrain among them (`renderGeomShadow` 4525-4565, `lldrawpoolterrain.cpp` 187-198). The projector's own prim is left out (3480, SL-11353). The
+lookup (`shadowUtil.glsl` 73-94, 197-230) moves the receiver `RenderSpotShadowOffset` (0.04 m) along its normal, biases the depth by
+`RenderSpotShadowBias` (-0.0002) times 0.8 in the 0..1 depth range, and averages five jittered shadow-sampler taps; `spotLightF.glsl` 114-122 and 211
+multiply the diffuse term only by it. **Brief discrepancies:** none in substance; the brief does not mention back-face culling, the own-prim
+exclusion, the 0.04 m normal offset or that alpha-blended faces cast above 0.598.
+
+**Decision.**
+
+- *One depth map per kept projector* (`ProjectorShadowMap`), a perspective raster of the projector's frustum at **256 x 256** texels
+  (provisional; 256 KiB of floats each, at most 32 MiB at the 128-light cap), near `dist + 0.01` and far `dist + 1.5 radius` as in the viewer,
+  storing for each texel the distance along the axis of the nearest caster, with perspective-correct depth and texture coordinates and near-plane
+  clipping. A dedicated depth-only rasterizer is used, not `SurfaceRasterizer`: that one projects straight down, keeps only faces that point up
+  and lie on the tile, and composites colour, water and layers; a projector needs a perspective view, faces of every orientation (a wall, an
+  underside) and geometry off the tile square. It is about a hundred lines and shares the picture's samplers.
+- *Casters follow the picture* ([0024](0024-top-down-visibility.md), [0026](0026-coarse-prim-meshes-and-depth.md)): every triangle the geometry
+  pass draws for a prim (or a plant) whose bounds the projector's light sphere reaches, with the face's own sampler, so omitted prims and faces
+  (invisible, culled, unmappable, over a budget) never cast; a face that points away from the projector does not cast (the viewer's culling).
+  Only *visibly opaque* texels cast, sampled alpha 255 (face alpha times texel alpha; the plant mask cut gives 255 or 0), the same rule as the E4
+  height field ([0035](0035-environment-shadows-from-a-height-field.md)). This differs from the viewer, whose blended faces cast above alpha 0.598 and
+  dither below 0.88: the map has no second depth layer for a half shadow, and one rule for what blocks light keeps both shadow kinds consistent.
+  The projector's own prim (the light row's UUID) never casts.
+- *The terrain casts*, as in the viewer: two triangles per whole-metre cell under the light's sphere, at the heights the picture lights
+  (`OBBRenderer.TerrainSurfaceAt` inverts the terrain pass's pixel-to-sample mapping), so terrain does not shadow itself. Water does not cast.
+  Neighbouring regions' prims do not cast (not read), as for E4.
+- *Lookup* (`Visibility`): the receiver moves 0.04 m along its normal (the viewer's default offset), is compared with a bias of 0.02 m plus
+  1.5 shadow texels times the tangent of its angle to the ray (provisional constants; the viewer's bias lives in non-linear depth and does not
+  carry over), against the four nearest texels, blended bilinearly: a one-texel soft edge, the 2 x 2 filtering a GL shadow sampler does per tap.
+  The viewer's 5-tap jittered filter is not reproduced (its offsets are in screen-resolution texels, and the jitter is a screen pattern). A
+  receiver outside the map or before its near plane is lit.
+- *Use*: `Projector.Factor` multiplies the diffuse term by the visibility; the ambiance is never shadowed; point lights are untouched.
+- *Order and memory*: the lights are resolved before the geometry pass (they come from their own query), the pass collects the casters only when a
+  kept projector exists, then the maps are built one after the other (each is independent; a texel keeps the minimum depth, so neither prim order
+  nor threads change a bit) and the caster lists are released as each map is done; the maps live with the render's looks and are released when
+  the render returns. Cancellation is checked per caster and per terrain row.
+- *Budget per tile* (`ProjectorShadowBudget`, provisional): at most 262 144 prim caster triangles collected (each counted once per projector it
+  is collected for; the rasterizer's own triangle budget) and 268 435 456 shadow-map texel tests (the rasterizer's pixel-test budget) over all of
+  a render's maps. Exceeding either throws `ProjectorShadowBudgetException`, an `InvalidOperationException` like the rasterizer's budget, and the tile
+  fails the same way, never with a shadow dropped: the message reads "The region exceeds the projector shadow budget (N of at most M caster
+  triangles, N of at most M shadow-map texel tests); the tile is not rendered." In batch mode the run then fails with "Map generation failed;
+  existing complete tiles are retained." and that message, as for any render failure. The terrain's casters (at most 61 x 61 x 2 per projector)
+  count against texel tests only.
+
+**Consequences.** A projector's light now stops at what stands in front of it: a box casts its shadow inside the lit rectangle, a wall darkens
+the ground behind it, overlapping projectors shadow each other's light, and a projector under an eave lights the ground beyond the roof's edge
+exactly as without shadows. Every rendered projector casts, including the many a viewer would leave unshadowed, and the map shows no fading
+between them. Scenes without projectors, point lights, `Enabled = false` and projectors with nothing in their frustum render byte for byte as before
+(the P1 review golden is unchanged). Cost: one depth raster per kept projector of the triangles in reach (bounded by the budget) and four depth
+comparisons per lit pixel. Limits, unverified against a viewer: the 256-texel map is coarse for a wide FOV far away (a 2.8 rad FOV at 10 m is
+about 45 cm per texel); translucent faces do not cast; neighbour prims do not cast; the constants are provisional.
+
+**Evidence (P2).** Source: [ProjectorShadow](../../Source/Anaximander/Environment/ProjectorShadow.cs), [Projector](../../Source/Anaximander/Environment/Projector.cs),
+[OBBRenderer](../../Source/Anaximander/Renderers/OBBRenderer/OBBRenderer.cs) and [its plant pass](../../Source/Anaximander/Renderers/OBBRenderer/OBBRenderer.Plants.cs).
+Tests: [shadow maps](../../Source/UnitTests/Environment/ProjectorShadowTests.cs) (near and far, a box between projector and ground and its own
+lit top, no peter-panning at the box's foot, no acne on flat and sloped ground at four tilts, the eave, a caster behind the projector, inside its
+prim, beyond far and crossing the near plane, the own prim, terrain casting, opaque, translucent-face, translucent-texel and masked casters,
+order independence, receivers off the map, tiny casters, both budgets, diffuse-only); [renders](../../Source/UnitTests/Rendering/ProjectorShadowRenderTests.cs)
+(review image `projector-shadows.png`, inspected before its hash was recorded: the textured projector with a box's shadow, the eave lit as without
+shadows, two projectors each shading the other's light, a wall's shadow; determinism across prim and light order; opaque, translucent and invisible
+slabs; the own prim; the budget failure). Development grid, 512 px, rendered read-only with P1 (`bda7e58`) and with this change: Map Lab Night
+(1020,1000) differs only by 339 darker pixels, at lab case 10 (a 3 m box 2.5 m east and 1.5 m north of a projector 12 m up: the shadow falls
+north-east of the box, about 1 m past it) and lab case 3 (a projector 2 m up aimed north at a wall 8 m away: the ground behind the wall darkens);
+case 11 (under the eave) is unchanged, as it must be for a depth map, and no other projector or region changed through this stage (region
+1001,1000 changed between two runs of the same P1 build, a live change on the grid, and was excluded). Cases identified from Halcyon `b0b17690`
+`deploy/compose/maplab/README.md` (positions table) and `tools/Halcyon.SeedBuilder/LabProjectors.cs`. Pending: database counts, the owner's look in a
+viewer at the highest shadow setting.

@@ -92,6 +92,14 @@ internal sealed class SceneLights {
         return new SceneLights(bound, Dropped);
     }
 
+    /// <summary>The same lights with each projector's shadow map, by index into <see cref="Lights"/> (ADR 0047, P2). Set and order are unchanged.</summary>
+    internal SceneLights WithProjectorShadows(Func<int, ProjectorShadowMap> shadow) {
+        if (!_lights.Any(light => light.Projector != null)) return this;
+        var bound = _lights.Select((light, index) => light.Projector is Projector projector
+            ? light with { Projector = projector.WithShadow(shadow(index)) } : light).ToArray();
+        return new SceneLights(bound, Dropped);
+    }
+
     private SceneLights(SceneLight[] lights, int dropped = 0) {
         _lights = lights;
         Dropped = dropped;

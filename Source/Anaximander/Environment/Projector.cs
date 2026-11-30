@@ -141,6 +141,16 @@ internal sealed record Projector {
     internal double Range => Far - Near;
     /// <summary>The image, or null before it is bound: the viewer's grey stands in, as it does for a texture still loading.</summary>
     internal ProjectorTexture Texture { get; init; }
+    /// <summary>The prim's centre (the light's position) and the light's reach, 1.5 x its radius.</summary>
+    internal Vec3 Centre { get; init; }
+    internal double Size { get; init; }
+    /// <summary>The prim that carries the projector: its own triangles never cast into its shadow map (the viewer's SL-11353).</summary>
+    internal Guid Owner { get; init; }
+    /// <summary>The projector's shadow map, or null before it is built (or for a test without one): then nothing shades it (ADR 0047, P2).</summary>
+    internal ProjectorShadowMap Shadow { get; init; }
+    /// <summary>The perspective's horizontal and vertical scale, <c>1 / (aspect tan(fov/2))</c> and <c>1 / tan(fov/2)</c>.</summary>
+    internal double XScale => _xScale;
+    internal double YScale => _yScale;
 
     private double _xScale, _yScale, _depthA, _depthB;
 
@@ -153,7 +163,7 @@ internal sealed record Projector {
     /// (1.5 x the parameter). Null when the frustum is not a number anywhere the viewer would compute one (a FOV of 0 puts the origin at
     /// infinity; a non-finite input; far equal to near), which in the viewer lights nothing.
     /// </summary>
-    internal static Projector Create(Vec3 centre, Vec3 right, Vec3 up, Vec3 forward, Vec3 scale, LightImageParams image, double size) {
+    internal static Projector Create(Vec3 centre, Vec3 right, Vec3 up, Vec3 forward, Vec3 scale, LightImageParams image, double size, Guid owner = default) {
         double fov = image.Fov, tanHalf = Math.Tan(fov * 0.5);
         double near = scale.Y * 0.5 / tanHalf;
         var nearPoint = centre + forward * (scale.Z * 0.5);
@@ -167,13 +177,14 @@ internal sealed record Projector {
             && double.IsFinite(image.Focus) && double.IsFinite(image.Ambiance)) || far == near)
             return null;
         return new Projector {
-            TextureId = image.Texture, Fov = fov, Focus = image.Focus, Ambiance = image.Ambiance,
+            TextureId = image.Texture, Fov = fov, Focus = image.Focus, Ambiance = image.Ambiance, Centre = centre, Size = size, Owner = owner,
             Origin = origin, Right = right, Up = up, Forward = forward, Near = near, Far = far, Aspect = aspect,
             _xScale = xScale, _yScale = yScale, _depthA = depthA, _depthB = depthB,
         };
     }
 
     internal Projector WithTexture(ProjectorTexture texture) => this with { Texture = texture };
+    internal Projector WithShadow(ProjectorShadowMap shadow) => this with { Shadow = shadow };
 
     /// <summary>
     /// The projective texture coordinate of a point (<c>proj_tc</c>: the viewer's projector matrix, which maps the frustum to 0..1 on each
@@ -213,7 +224,9 @@ internal sealed record Projector {
         var (srgb, alpha) = texture.Sample(u, t, lod);
         double fade = EdgeFade(u, t, blur);
         // The fade scales colour and alpha alike, and the colour is then multiplied by the alpha: the fade counts twice.
-        var diffuse = Linear(srgb) * (alpha * fade * fade * lit);
+        // P2: the shadow takes away the diffuse term only (spotLightF.glsl: dlit * lit * diffuse * shadow); the ambiance is never shadowed.
+        double visibility = Shadow?.Visibility(point, normal) ?? 1;
+        var diffuse = Linear(srgb) * (alpha * fade * fade * lit * visibility);
 
         // Ambiance: the coarsest level, faded radially from the frustum centre (again twice), on surfaces facing away from the origin.
         double weight = Math.Max(-normal.Dot(l), 0);
@@ -284,6 +297,7 @@ internal sealed record Projector {
         if (c == 0) c = a.Near.CompareTo(b.Near);
         if (c == 0) c = a.Far.CompareTo(b.Far);
         if (c == 0) c = a.Aspect.CompareTo(b.Aspect);
+        if (c == 0) c = a.Owner.CompareTo(b.Owner);
         return c;
     }
 
