@@ -61,6 +61,10 @@ namespace Anaximander.LiveMap.Relay
         public int SubscriberUpPercent { get; set; } = 40;
         public int SlowSendMilliseconds { get; set; } = 2000;
         public int SubscriberDownIntervalMilliseconds { get; set; } = 2000;
+        /// <summary>A region's need must hold this long before its producer is sent it (review 02, M-2).</summary>
+        public int NeedDwellMilliseconds { get; set; } = 3000;
+        /// <summary>Minimum time between two controls to one producer (review 02, M-2).</summary>
+        public int ControlIntervalMilliseconds { get; set; } = 2000;
     }
 
     public sealed class ListenerSettings
@@ -124,6 +128,12 @@ namespace Anaximander.LiveMap.Relay
         public int OutputBytesPerSecond { get; set; } = 262_144;
         /// <summary>Provisional: over budget this long, or a send that has not completed this long, closes (1008).</summary>
         public int SlowCloseSeconds { get; set; } = 30;
+        /// <summary>Stream starts (joins, Resync, a new kinds filter) one connection may cost per second; more wait (review 02, M-4).</summary>
+        public int StreamStartsPerSecond { get; set; } = 64;
+        /// <summary>Messages (Subscribe and Resync) one connection may send per second, with a burst of four seconds; beyond it closes (4004).</summary>
+        public int MessagesPerSecond { get; set; } = 100;
+        /// <summary>Region streams across all connections; beyond it new regions are not added to subscriptions (review 02, L-4).</summary>
+        public int MaxTotalRegions { get; set; } = 1_000_000;
     }
 
     /// <summary>The validated runtime form of <see cref="RelaySettings"/>, plus the normative timings (fixed outside tests).</summary>
@@ -162,6 +172,10 @@ namespace Anaximander.LiveMap.Relay
         public double SubscriberUpFraction { get; init; } = 0.40;
         public int SlowSendMs { get; init; } = 2000;
         public int SubscriberDownIntervalMs { get; init; } = 2000;
+        public int ControlIntervalMs { get; init; } = 2000;
+        public int StreamStartsPerSecond { get; init; } = 64;
+        public int SubscriberMessagesPerSecond { get; init; } = 100;
+        public int MaxTotalRegions { get; init; } = 1_000_000;
 
         /// <summary>A fresh pressure state machine for one subscriber, from these options.</summary>
         public SubscriberPressure NewPressure() => new SubscriberPressure
@@ -257,6 +271,9 @@ namespace Anaximander.LiveMap.Relay
             Range("Subscribers.PongTimeoutSeconds", sub.PongTimeoutSeconds, 1, 3600);
             Range("Subscribers.OutputBytesPerSecond", sub.OutputBytesPerSecond, 1024, int.MaxValue);
             Range("Subscribers.SlowCloseSeconds", sub.SlowCloseSeconds, 1, 3600);
+            Range("Subscribers.StreamStartsPerSecond", sub.StreamStartsPerSecond, 1, 1_000_000);
+            Range("Subscribers.MessagesPerSecond", sub.MessagesPerSecond, 5, 1_000_000);
+            Range("Subscribers.MaxTotalRegions", sub.MaxTotalRegions, 1, 100_000_000);
 
             var q = s.Quality;
             Range("Quality.EvaluateMilliseconds", q.EvaluateMilliseconds, 100, 60_000);
@@ -281,6 +298,8 @@ namespace Anaximander.LiveMap.Relay
 
             Range("Quality.SlowSendMilliseconds", q.SlowSendMilliseconds, 100, 600_000);
             Range("Quality.SubscriberDownIntervalMilliseconds", q.SubscriberDownIntervalMilliseconds, 100, 600_000);
+            Range("Quality.NeedDwellMilliseconds", q.NeedDwellMilliseconds, 0, 600_000);
+            Range("Quality.ControlIntervalMilliseconds", q.ControlIntervalMilliseconds, 0, 600_000);
 
             return new RelayOptions
             {
@@ -290,7 +309,12 @@ namespace Anaximander.LiveMap.Relay
                     ClearFraction = q.ClearPercent / 100.0, DownFraction = q.DownPercent / 100.0, DownIntervalMs = q.DownIntervalMilliseconds,
                     UpFraction = q.UpPercent / 100.0, UpClearMs = q.UpClearSeconds * 1000L, UpIntervalMs = q.UpIntervalSeconds * 1000L,
                     UnwatchedStep = Ladder.StepOf(q.UnwatchedLevel), UnwatchedDelayMs = q.UnwatchedDelaySeconds * 1000L,
+                    NeedDwellMs = q.NeedDwellMilliseconds,
                 },
+                ControlIntervalMs = q.ControlIntervalMilliseconds,
+                StreamStartsPerSecond = sub.StreamStartsPerSecond,
+                SubscriberMessagesPerSecond = sub.MessagesPerSecond,
+                MaxTotalRegions = sub.MaxTotalRegions,
                 EvaluateMs = q.EvaluateMilliseconds,
                 DeadlineGraceMs = q.DeadlineGraceMilliseconds,
                 SubscriberDownFraction = q.SubscriberDownPercent / 100.0,
@@ -372,6 +396,12 @@ namespace Anaximander.LiveMap.Relay
 
             foreach (var entry in cli.Where(p => p.Key != "config"))
             {
+                // Keys never on the command line (review 02, L-8): the process list shows it. Use the file or the environment.
+                if (entry.Key.Equals("Producers.APIKeys", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new RelayConfigurationException("Producers.APIKeys is not accepted on the command line; set it in the file or in ANAX_RELAY__Producers__APIKeys.");
+                }
+
                 Set(settings, entry.Key, entry.Value, "command line", strict: false);
             }
 
@@ -385,10 +415,20 @@ namespace Anaximander.LiveMap.Relay
                 throw new RelayConfigurationException($"{path}: configuration file not found.");
             }
 
+            string text;
+            try
+            {
+                text = File.ReadAllText(path);
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                throw new RelayConfigurationException($"{path}: configuration file cannot be read ({error.GetType().Name}).");
+            }
+
             try
             {
                 var metadata = new TomlMetadataStore();
-                var table = TomlSerializer.Deserialize<TomlTable>(File.ReadAllText(path), new TomlSerializerOptions { MetadataStore = metadata });
+                var table = TomlSerializer.Deserialize<TomlTable>(text, new TomlSerializerOptions { MetadataStore = metadata });
                 string Location(TomlTable owner, string key) => metadata.TryGetProperties(owner, out var properties) && properties.TryGetProperty(key, out var property)
                     ? $"{path}:{property.Span.Start.Line + 1}:{property.Span.Start.Column + 1}" : path;
                 var settings = new RelaySettings();

@@ -40,11 +40,11 @@ value. The [sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists ever
 | `Listener.Port` | 6480 | Plain HTTP/1.1 port (0 binds an ephemeral port; the bound address is logged) |
 | `Listener.PathBase` | empty | Prefix of the live endpoints, for example `/anax` |
 | `Listener.TrustedProxies` | empty | Proxy IPs whose `X-Forwarded-For` (rightmost entry) names the client for per-address limits |
-| `Producers.APIKeys` | required | Comma-separated raw keys, the same model as the tile server's `/updateregion` |
+| `Producers.APIKeys` | required | Comma-separated raw keys, the same model as the tile server's `/updateregion`. In the file or `ANAX_RELAY__Producers__APIKeys` only: refused on the command line (the process list shows it). Behind a reverse proxy also set `Listener.TrustedProxies`, or every producer shares the proxy's address for the failed-key limit |
 | `Producers.AllowedRegions` | empty (any) | Comma-separated region UUIDs allowed to publish (others get 403) |
 | `Producers.MaxConnections` | 4096 | Producer connections, including handshakes |
 | `Producers.AttemptIntervalSeconds` | 5 | **Provisional**: one upgrade per region per address per interval (0 disables) |
-| `Producers.RejectedKeysPerMinute` | 10 | **Provisional**: rejected keys per address per minute before 429 |
+| `Producers.RejectedKeysPerMinute` | 10 | **Provisional**: failed keys per address per minute before further failures get 429; a valid key is never refused by it |
 | `Control.SnapshotIntervalFrames` | 25 | **Provisional** control default |
 | `Control.StateMinIntervalMs` | 1000 | **Provisional** per-entity state limit |
 | `Control.MaxEntities` | 1000 | **Provisional** per-region dot cap |
@@ -62,6 +62,9 @@ value. The [sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists ever
 | `Subscribers.PongTimeoutSeconds` | 30 | **Provisional**: no pong in time aborts the connection (gap C-03) |
 | `Subscribers.OutputBytesPerSecond` | 262144 | **Provisional** output budget, averaged over 10 s |
 | `Subscribers.SlowCloseSeconds` | 30 | **Provisional**: over budget this long, or a send not completed this long, closes (1008) |
+| `Subscribers.StreamStartsPerSecond` | 64 | **Provisional**: stream starts (joins, Resync, a new kinds filter) per connection per second, burst of four seconds; more wait |
+| `Subscribers.MessagesPerSecond` | 100 | **Provisional**: Subscribe and Resync per connection per second, burst of four seconds; beyond it closes (4004) |
+| `Subscribers.MaxTotalRegions` | 1000000 | Region streams across all connections; beyond it new regions are not added to subscriptions |
 | `Quality.EvaluateMilliseconds` | 1000 | One policy round per interval |
 | `Quality.CpuPercent` | 80 | **Provisional** budget: process CPU as a share of all cores (0 disables) |
 | `Quality.InboundBytesPerSecond` | 52428800 | **Provisional** budget: producer bytes received (0 disables) |
@@ -79,6 +82,8 @@ value. The [sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists ever
 | `Quality.SubscriberUpPercent` | 40 | Below this share (and no stalled send) for `UpClearSeconds`, one step richer per `UpIntervalSeconds` |
 | `Quality.SlowSendMilliseconds` | 2000 | A send pending this long also makes the subscriber coarser |
 | `Quality.SubscriberDownIntervalMilliseconds` | 2000 | At most one subscriber step down per interval |
+| `Quality.NeedDwellMilliseconds` | 3000 | A region's need must hold this long before its producer is sent it |
+| `Quality.ControlIntervalMilliseconds` | 2000 | Minimum time between two controls to one producer |
 
 ### What is not a setting
 
@@ -97,8 +102,8 @@ Resync per region per second. The zoom floor uses the specification's default la
 | `/health/live` | 200 `{"status":"Healthy"}` while the relay runs |
 | `/health/ready` | 200 when accepting connections, 503 before start and while shutting down |
 
-Upgrade checks run in the specification's order: not ready 503; producer key 403 (an address that has used up its
-rejected keys gets 429 first, gap C-02); malformed or nil region UUID 400, unknown path 404; missing subprotocol or not a
+Upgrade checks run in the specification's order: not ready 503; producer key 403 (the key is compared first; an address that
+has used up its failed attempts for the minute gets 429 for further wrong keys, never for a valid one, decision R2-3); malformed or nil region UUID 400, unknown path 404; missing subprotocol or not a
 WebSocket request 400; region not allowed 403; region held by a live session 409; attempt and connection limits 429 with
 `Retry-After`. No WebSocket extension is ever negotiated (`permessage-deflate` offers are ignored, and a frame with a
 reserved bit closes 1002).
@@ -112,15 +117,20 @@ reserved bit closes 1002).
   one is closed 4001. A hello claiming another region's grid coordinates is closed 4005.
 - **Feed.** Per region the relay keeps the current live set (or last aggregate), the messages its delay holds, and a short
   window of recent published frames only until every subscriber of the region has been sent them (at most 64 frames and
-  1 MiB). No history beyond that. A session that ends or is superseded loses its delayed messages; stale and gone count
+  1 MiB). No history beyond that. Streams are built from an immutable view of the region, without its lock, so a producer is
+  never held up by its subscribers; the window is trimmed once per 100 ms tick. A session that ends or is superseded loses its delayed messages; stale and gone count
   from the disconnect. A producer that ends without a clean close leaves its region stale (status 1) for the grace period,
-  then `RegionGone` reason 1; a clean close (1000 or 1001 started by the producer) ends it at once.
+  then `RegionGone` reason 1; a clean close (1000 or 1001 started by the producer) ends it at once. Before any stream shows
+  stale it is sent every end already received (one coalesced delta, whatever its resampling), and the hides and removals in
+  a dropped session's delayed messages are applied at once (decision R2-1).
 - **Subscribers.** The welcome comes first and alone; a Subscribe (zoom 1 to 8, aligned tiles, at most `MaxTiles`)
   selects the regions, at most `MaxRegions` of them, south to north and west to east. The relay numbers every stream
   itself (stream, frame_seq, epoch, t_ms from 0): producer epochs, sequence numbers, clocks, region UUIDs, nonces and
   software strings never reach subscribers, and `hidden` is sent as `removed`. The zoom floor (zoom 3 and 4: 1 s coarse;
   zoom 5 and above: 32 m aggregates every 2 s) and the per-tile dot cap are applied per field; a kinds filter is not a
-  quality reduction. Resync starts a higher stream; a new kinds filter starts every stream again.
+  quality reduction. Resync starts a higher stream; a new kinds filter starts every stream again, within the per-connection
+  stream-start budget. With several frames per update the relay sends batches on its own cadence, so a producer's early-ended
+  batch (an opt-out hide) is never visible as such (decision R2-4).
 - **Slow subscribers.** Nothing is queued for a subscriber. One message is in flight at a time; while it is, regions only
   mark themselves changed, and the next message is built from the current state: a coalesced delta relative to what that
   subscriber last received, or, when that cannot be expressed, a snapshot with the next epoch or an aggregate. A slow
@@ -137,16 +147,22 @@ rows. Every round the relay computes, per region with a live session:
 
 - **Need**: the richest step any of its subscribers can use: each subscriber's zoom ceiling (zoom 1-2 level 0, 3-4 level 3,
   5-8 level 5), made poorer by that subscriber's own raised step. A region nobody watches falls to `UnwatchedLevel` after
-  `UnwatchedDelaySeconds`; a new region starts at level 0. Need changes apply at once.
-- **Load**: when any budget (CPU, inbound or outbound bytes) is exceeded, a round every `DownIntervalMilliseconds` steps
+  `UnwatchedDelaySeconds`; a new region starts at level 0. A changed need applies once it has held for
+  `NeedDwellMilliseconds`, so a subscriber flipping zoom cannot flip a producer.
+- **Load** (decision R2-5): producers are stepped down only on inbound evidence, when the inbound budget is exceeded or CPU
+  is over budget while inbound is above `ClearPercent` of its budget. Then a round every `DownIntervalMilliseconds` steps
   `DownPercent` of the regions one step down, the regions with the fewest subscribers first (then the heaviest inbound).
-  Only after every gauge has been below `ClearPercent` of its budget for `UpClearSeconds` does a round step
-  `UpPercent` of the load-limited regions one step up, the most watched first, each at most once per `UpIntervalSeconds`.
+  Once inbound has been below `ClearPercent` for `UpClearSeconds`, a round every `DownIntervalMilliseconds` steps `UpPercent`
+  of the load-limited regions one step up, the most watched first, each region at most once per `UpIntervalSeconds`.
   Between `ClearPercent` and the budget nothing moves.
+- **Subscriber load**: when the outbound budget is exceeded, or CPU without inbound evidence, every subscriber address (IPv4,
+  or IPv6 /64) sending at least its fair share of the outbound budget gets one step coarser per round; once clear for
+  `UpClearSeconds` each recovers one step per `UpIntervalSeconds`. Producers are not stepped down for subscriber load; a
+  region's need follows only what its (coarser) subscribers can use.
 - The region's step is the poorer of the two; its control is that step's parameters with the `[Control]` values.
 
-Controls go out through the session one at a time: the next is sent only after a data message names the previous one (its
-acknowledgement), and the specification's deadline (2 s plus one frame interval of the older control) is enforced only with
+Controls go out through the session one at a time and at most one per `ControlIntervalMilliseconds`: the next is sent only
+after a data message names the previous one (its acknowledgement), the session forgets controls that can no longer be named, and the specification's deadline (2 s plus one frame interval of the older control) is enforced only with
 `DeadlineGraceMilliseconds` on top, so the relay never closes a producer for a control it just sent. Per-entity state rates
 are the producer's duty and the relay enforces them against the named control's `state_min_interval_ms` (4000); the
 policy never changes that value. The per-region dot cap is `Control.MaxEntities` (the producer aggregates beyond it) and the
@@ -162,8 +178,11 @@ epoch with a snapshot. The budget close (1008 after `SlowCloseSeconds`) remains 
 
 - Keys are stored as SHA-256 digests and compared in fixed time; they are never logged, echoed or put in an error. Use
   `wss://` (TLS at a reverse proxy, as for the tile server) whenever the path from a simulator is not private, because the
-  key travels in the upgrade request. Set `TrustedProxies` behind a proxy, or every subscriber shares the proxy's
-  per-address limit.
+  key travels in the upgrade request. Behind a reverse proxy set `TrustedProxies`: otherwise every producer and subscriber
+  shares the proxy's address for the per-address limits; the relay logs a warning once when forwarding headers arrive from a
+  peer it does not trust. Forwarding chains (`Forwarded` or `X-Forwarded-For`) are walked from the right over trusted proxies.
+- Producer message bounds are token buckets with a 10 s burst allowance (a stalled network delivering a backlog is not a
+  violation), and producer time may not run ahead of the relay's clock (decision R2-2).
 - The relay logs region UUIDs and grid coordinates of producer sessions, their close codes and rules, and the sanitized
   `software` string; refused keys at most once per 10 s, without the value. It never logs subscriber or producer addresses,
   keys, or entity data.
@@ -172,7 +191,9 @@ epoch with a snapshot. The budget close (1008 after `SlowCloseSeconds`) remains 
   up to the delay plus one batch span; for zoomed-out subscribers a hide can also wait for the next resampled frame, up to
   2 s (gap C-17).
 - Decoding is bounded by the message sizes; per-frame counts are checked after decoding, so a hostile keyed producer can
-  make the relay allocate about 40 times a message's size transiently (gap C-13).
+  make the relay allocate about 40 times a message's size transiently (gap C-13). The delay buffer counts decoded size.
+- Anonymous work is budgeted per connection: stream starts and messages per second, a relay-wide cap on region streams, and
+  no rescan or sort for a kinds-only Subscribe.
 
 ## What is provisional
 

@@ -56,6 +56,8 @@ namespace Anaximander.LiveMap.Relay
         /// <summary>The step a region with no subscribers falls to, after <see cref="UnwatchedDelayMs"/>.</summary>
         public int UnwatchedStep { get; init; } = Ladder.StepOf(3);
         public long UnwatchedDelayMs { get; init; } = 10_000;
+        /// <summary>A region's need must hold this long before it changes (review 02, M-2): a subscriber flipping zoom cannot flip a producer.</summary>
+        public long NeedDwellMs { get; init; } = 3_000;
     }
 
     public readonly struct Gauges
@@ -108,6 +110,10 @@ namespace Anaximander.LiveMap.Relay
             public long LastWatchedAt;
             public int LastNeed;
             public int Step;
+            public bool HasNeed;
+            public int Need;
+            public int Candidate = -1;
+            public long CandidateSince;
         }
 
         private readonly QualitySettings _s;
@@ -120,20 +126,28 @@ namespace Anaximander.LiveMap.Relay
 
         public QualitySettings Settings => _s;
 
-        /// <summary>Whether a gauge is over its budget, and whether all are clear (below the clear fraction).</summary>
+        /// <summary>
+        /// What the gauges say about producers (review 02, M-5, decision R2-5): only the inbound gauge is evidence that producers send
+        /// too much; CPU counts against producers only while inbound is above its clear fraction too. Outbound, and CPU without inbound
+        /// evidence, are subscriber load: <see cref="AddressShares"/> answers them by making the heaviest addresses coarser.
+        /// </summary>
         public (bool Over, bool Clear) Classify(Gauges g)
         {
-            bool over = false, clear = true;
-            void Check(double value, double budget)
-            {
-                if (budget <= 0) { return; }
-                if (value > budget) { over = true; }
-                if (value >= budget * _s.ClearFraction) { clear = false; }
-            }
+            bool inboundEvidence = _s.InboundBytesPerSecond > 0 && g.InboundBytesPerSecond >= _s.InboundBytesPerSecond * _s.ClearFraction;
+            bool over = (_s.InboundBytesPerSecond > 0 && g.InboundBytesPerSecond > _s.InboundBytesPerSecond)
+                || (inboundEvidence && _s.CpuFraction > 0 && g.CpuFraction > _s.CpuFraction);
+            bool clear = !inboundEvidence;
+            return (over, clear);
+        }
 
-            Check(g.CpuFraction, _s.CpuFraction);
-            Check(g.InboundBytesPerSecond, _s.InboundBytesPerSecond);
-            Check(g.OutboundBytesPerSecond, _s.OutboundBytesPerSecond);
+        /// <summary>Whether subscribers' load (outbound bytes, or CPU without inbound evidence) is over its budget, and whether it is clear.</summary>
+        public (bool Over, bool Clear) ClassifySubscribers(Gauges g)
+        {
+            bool inboundEvidence = _s.InboundBytesPerSecond > 0 && g.InboundBytesPerSecond >= _s.InboundBytesPerSecond * _s.ClearFraction;
+            bool over = (_s.OutboundBytesPerSecond > 0 && g.OutboundBytesPerSecond > _s.OutboundBytesPerSecond)
+                || (!inboundEvidence && _s.CpuFraction > 0 && g.CpuFraction > _s.CpuFraction);
+            bool clear = (_s.OutboundBytesPerSecond <= 0 || g.OutboundBytesPerSecond < _s.OutboundBytesPerSecond * _s.ClearFraction)
+                && (_s.CpuFraction <= 0 || g.CpuFraction < _s.CpuFraction * _s.ClearFraction);
             return (over, clear);
         }
 
@@ -161,16 +175,42 @@ namespace Anaximander.LiveMap.Relay
                     _regions[d.Region] = st = new RegionState { LastWatchedAt = now, LastNeed = 0 };
                 }
 
+                int raw;
                 if (d.Subscribers > 0)
                 {
                     st.LastWatchedAt = now;
-                    need[d.Region] = st.LastNeed = Math.Clamp(d.NeedStep, 0, Ladder.MaxStep);
+                    raw = st.LastNeed = Math.Clamp(d.NeedStep, 0, Ladder.MaxStep);
                 }
                 else
                 {
                     // Briefly unwatched (a page reload) keeps the last need; then the unwatched step.
-                    need[d.Region] = now - st.LastWatchedAt < _s.UnwatchedDelayMs ? st.LastNeed : _s.UnwatchedStep;
+                    raw = now - st.LastWatchedAt < _s.UnwatchedDelayMs ? st.LastNeed : _s.UnwatchedStep;
                 }
+
+                // A need applies once it has held for the dwell (the first one at once), so a need that never holds still never reaches
+                // the producer (M-2).
+                if (!st.HasNeed)
+                {
+                    st.HasNeed = true;
+                    st.Need = raw;
+                }
+                else if (raw == st.Need)
+                {
+                    st.Candidate = -1;
+                }
+                else if (raw != st.Candidate)
+                {
+                    st.Candidate = raw;
+                    st.CandidateSince = now;
+                }
+
+                if (st.Candidate >= 0 && now - st.CandidateSince >= _s.NeedDwellMs)
+                {
+                    st.Need = st.Candidate;
+                    st.Candidate = -1;
+                }
+
+                need[d.Region] = st.Need;
             }
 
             var (over, clear) = Classify(gauges);
@@ -204,13 +244,17 @@ namespace Anaximander.LiveMap.Relay
                     _lastDownAt = now;
                 }
             }
-            else if (clear && now - _clearSince >= _s.UpClearMs && now - _lastUpAt >= _s.UpIntervalMs)
+            // Up rounds are as frequent as down rounds; the 30 s pacing is per region (LastChangeAt), not a global gate (M-3).
+            else if (clear && now - _clearSince >= _s.UpClearMs && now - _lastUpAt >= _s.DownIntervalMs)
             {
                 // Slow up: the most watched first, one step each, never sooner than the interval after the region's last change.
+                // The share is of every load-limited region, taken from those whose own interval has passed, so a whole grid steps up about
+                // once per UpIntervalMs (M-3).
+                int limitedAll = regions.Count(d => _regions[d.Region].LoadStep > need[d.Region]);
                 var limited = regions.Where(d => _regions[d.Region].LoadStep > need[d.Region] && now - _regions[d.Region].LastChangeAt >= _s.UpIntervalMs)
                     .OrderByDescending(d => d.Subscribers).ThenBy(d => d.InboundBytesPerSecond).ThenBy(d => d.Region)
                     .ToList();
-                int count = Math.Max(1, (int)Math.Ceiling(limited.Count * _s.UpFraction));
+                int count = Math.Max(1, (int)Math.Ceiling(limitedAll * _s.UpFraction));
                 foreach (var d in limited.Take(count))
                 {
                     var st = _regions[d.Region];
@@ -243,6 +287,75 @@ namespace Anaximander.LiveMap.Relay
             }
 
             return result;
+        }
+    }
+
+    /// <summary>
+    /// The relay's answer to subscriber load (review 02, M-5): when outbound bytes (or CPU without inbound evidence) exceed the budget,
+    /// every address (IPv4, or IPv6 /64) sending at least its fair share of the budget gets one step coarser, at most once per round
+    /// interval; once clear for <see cref="QualitySettings.UpClearMs"/>, each recovers one step per <see cref="QualitySettings.UpIntervalMs"/>.
+    /// Producers are not stepped down for it: a subscriber's coarser step lowers its region's need only through what that subscriber can use.
+    /// Pure and deterministic.
+    /// </summary>
+    public sealed class AddressShares
+    {
+        private sealed class Share
+        {
+            public int Step;
+            public long LastChangeAt = long.MinValue / 2;
+        }
+
+        private readonly QualitySettings _s;
+        private readonly Dictionary<string, Share> _shares = new Dictionary<string, Share>();
+        private long _lastRound = long.MinValue / 2;
+        private long _clearSince = long.MinValue;
+
+        public AddressShares(QualitySettings settings) => _s = settings ?? new QualitySettings();
+
+        public int StepOf(string address) => _shares.TryGetValue(address, out var sh) ? sh.Step : 0;
+
+        /// <summary>One round with each address's outbound bytes per second. Addresses not listed are forgotten. Returns their steps.</summary>
+        public IReadOnlyDictionary<string, int> Evaluate(long now, bool over, bool clear, IReadOnlyDictionary<string, double> bytesPerSecond)
+        {
+            foreach (var gone in _shares.Keys.Where(k => !bytesPerSecond.ContainsKey(k)).ToList())
+            {
+                _shares.Remove(gone);
+            }
+
+            foreach (var a in bytesPerSecond.Keys)
+            {
+                if (!_shares.ContainsKey(a)) { _shares[a] = new Share(); }
+            }
+
+            _clearSince = clear ? (_clearSince == long.MinValue ? now : _clearSince) : long.MinValue;
+            if (over && now - _lastRound >= _s.DownIntervalMs && bytesPerSecond.Count > 0)
+            {
+                double share = _s.OutboundBytesPerSecond > 0 ? _s.OutboundBytesPerSecond / bytesPerSecond.Count : bytesPerSecond.Values.Average();
+                foreach (var kv in bytesPerSecond)
+                {
+                    var sh = _shares[kv.Key];
+                    if (kv.Value >= share && sh.Step < Ladder.MaxStep)
+                    {
+                        sh.Step++;
+                        sh.LastChangeAt = now;
+                    }
+                }
+
+                _lastRound = now;
+            }
+            else if (clear && now - _clearSince >= _s.UpClearMs)
+            {
+                foreach (var sh in _shares.Values)
+                {
+                    if (sh.Step > 0 && now - sh.LastChangeAt >= _s.UpIntervalMs)
+                    {
+                        sh.Step--;
+                        sh.LastChangeAt = now;
+                    }
+                }
+            }
+
+            return _shares.ToDictionary(kv => kv.Key, kv => kv.Value.Step);
         }
     }
 

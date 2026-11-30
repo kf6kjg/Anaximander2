@@ -36,23 +36,100 @@ namespace Anaximander.LiveMap.Relay
         }
     }
 
-    /// <summary>Client address for per-address limits: IPv4, or the /64 prefix of an IPv6 address; behind a trusted proxy, the X-Forwarded-For client.</summary>
+    /// <summary>
+    /// Client address for per-address limits: IPv4, or the /64 prefix of an IPv6 address. Behind trusted proxies (review 02, L-7) the
+    /// client is the rightmost address of the forwarding chain that is not itself a trusted proxy, read from <c>Forwarded</c> (RFC 7239
+    /// <c>for=</c>) or else <c>X-Forwarded-For</c>, with ports and brackets stripped; obfuscated or unparsable entries end the walk.
+    /// </summary>
     internal static class ClientAddress
     {
-        public static string Of(HttpContext context, IReadOnlyList<IPAddress> trustedProxies)
+        public static string Of(HttpContext context, IReadOnlyList<IPAddress> trustedProxies) => Of(context, trustedProxies, out _);
+
+        public static string Of(HttpContext context, IReadOnlyList<IPAddress> trustedProxies, out bool untrustedForwarding)
         {
-            var remote = context.Connection.RemoteIpAddress ?? IPAddress.None;
-            if (remote.IsIPv4MappedToIPv6) { remote = remote.MapToIPv4(); }
-            if (trustedProxies.Count > 0 && trustedProxies.Any(p => p.Equals(remote)))
+            var remote = Normal(context.Connection.RemoteIpAddress ?? IPAddress.None);
+            var headers = context.Request.Headers;
+            bool forwarded = headers.ContainsKey("Forwarded") || headers.ContainsKey("X-Forwarded-For");
+            untrustedForwarding = forwarded && !IsTrusted(remote, trustedProxies);
+            if (forwarded && !untrustedForwarding)
             {
-                // The rightmost entry is the one the trusted proxy added.
-                var forwarded = context.Request.Headers["X-Forwarded-For"].ToString().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                if (forwarded.Length > 0 && IPAddress.TryParse(forwarded[^1], out var client))
-                {
-                    remote = client.IsIPv4MappedToIPv6 ? client.MapToIPv4() : client;
-                }
+                var chain = headers.ContainsKey("Forwarded") ? ParseForwarded(headers["Forwarded"].ToString()) : ParseXForwardedFor(headers["X-Forwarded-For"].ToString());
+                remote = Resolve(remote, chain, trustedProxies);
             }
 
+            return Key(remote);
+        }
+
+        /// <summary>Walks the chain from the right over trusted proxies; the first other address is the client (null entries stop the walk).</summary>
+        internal static IPAddress Resolve(IPAddress peer, IReadOnlyList<IPAddress> chain, IReadOnlyList<IPAddress> trusted)
+        {
+            var current = peer;
+            for (int i = chain.Count - 1; i >= 0; i--)
+            {
+                if (!IsTrusted(current, trusted))
+                {
+                    break;
+                }
+
+                if (chain[i] == null)
+                {
+                    break; // obfuscated or unparsable: keep the last trusted hop's view
+                }
+
+                current = chain[i];
+            }
+
+            return current;
+        }
+
+        internal static bool IsTrusted(IPAddress a, IReadOnlyList<IPAddress> trusted) => trusted.Any(p => Normal(p).Equals(a));
+
+        internal static IReadOnlyList<IPAddress> ParseXForwardedFor(string value) =>
+            value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(ParseNode).ToList();
+
+        internal static IReadOnlyList<IPAddress> ParseForwarded(string value)
+        {
+            var list = new List<IPAddress>();
+            foreach (string element in value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            {
+                IPAddress node = null;
+                foreach (string pair in element.Split(';', StringSplitOptions.TrimEntries))
+                {
+                    int eq = pair.IndexOf('=');
+                    if (eq > 0 && pair.Substring(0, eq).Trim().Equals("for", StringComparison.OrdinalIgnoreCase))
+                    {
+                        node = ParseNode(pair.Substring(eq + 1).Trim().Trim('"'));
+                    }
+                }
+
+                list.Add(node);
+            }
+
+            return list;
+        }
+
+        /// <summary>An address from "1.2.3.4", "1.2.3.4:80", "[2001:db8::1]:443" or "2001:db8::1"; null for "unknown", "_hidden" or garbage.</summary>
+        internal static IPAddress ParseNode(string node)
+        {
+            node = node.Trim().Trim('"');
+            if (node.StartsWith('['))
+            {
+                int close = node.IndexOf(']');
+                if (close < 0) { return null; }
+                node = node.Substring(1, close - 1);
+            }
+            else if (node.Count(ch => ch == ':') == 1)
+            {
+                node = node.Substring(0, node.IndexOf(':')); // IPv4 with a port
+            }
+
+            return IPAddress.TryParse(node, out var a) ? Normal(a) : null;
+        }
+
+        private static IPAddress Normal(IPAddress a) => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a;
+
+        internal static string Key(IPAddress remote)
+        {
             if (remote.AddressFamily == AddressFamily.InterNetworkV6)
             {
                 byte[] b = remote.GetAddressBytes();

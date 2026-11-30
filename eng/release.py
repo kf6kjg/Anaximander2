@@ -19,7 +19,10 @@ def collect_notices(assets_path,notices):
             for name in z.namelist():
                 if name.endswith('.nuspec') or re.search(r'(^|/)(license|notice|copying|third.party)',name,re.I):
                     if name.endswith('/'):continue
-                    dest=target/name;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(z.read(name))
+                    # Package entry names are untrusted paths: refuse absolute names and any that leave the notice folder.
+                    rel=Path(name.replace('\\','/'))
+                    if rel.is_absolute() or '..' in rel.parts or ':' in name:raise RuntimeError('Unsafe entry name in '+key)
+                    dest=target/rel;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(z.read(name))
                     if not name.endswith('.nuspec'):found=True
         nuspec=ET.parse(next(base.glob('*.nuspec')));expression=next((n.text for n in nuspec.iter() if n.tag.endswith('}license') and n.attrib.get('type')=='expression'),None)
         if expression:

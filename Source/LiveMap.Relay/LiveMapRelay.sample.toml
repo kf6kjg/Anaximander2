@@ -9,7 +9,7 @@ PathBase = ""                 # e.g. "/anax" serves /anax/live/v1/producer/{uuid
 TrustedProxies = ""           # comma-separated proxy IPs whose X-Forwarded-For names the client for per-address limits
 
 [Producers]
-APIKeys = ""                  # required: comma-separated raw keys, as the tile server's [Server] APIKeys
+APIKeys = ""                  # required: comma-separated raw keys (file or ANAX_RELAY__Producers__APIKeys only, never the command line)
 AllowedRegions = ""           # optional comma-separated region UUIDs; empty allows any region
 MaxConnections = 4096
 AttemptIntervalSeconds = 5    # provisional: 1 upgrade per region per address per interval
@@ -37,6 +37,9 @@ PingIntervalSeconds = 30      # provisional
 PongTimeoutSeconds = 30       # provisional
 OutputBytesPerSecond = 262144 # provisional, averaged over 10 s
 SlowCloseSeconds = 30         # provisional
+StreamStartsPerSecond = 64    # stream starts (joins, Resync, a new kinds filter) per connection per second; more wait
+MessagesPerSecond = 100       # Subscribe and Resync per connection per second (burst of four seconds); beyond it closes 4004
+MaxTotalRegions = 1000000     # region streams across all connections
 
 [Quality]                     # the quality ladder policy; every value provisional (stage E measures them)
 EvaluateMilliseconds = 1000   # one policy round per interval
@@ -56,3 +59,5 @@ SubscriberDownPercent = 75    # a subscriber above this share of its output budg
 SubscriberUpPercent = 40      # and richer again after UpClearSeconds below this share
 SlowSendMilliseconds = 2000   # a send pending this long also makes it coarser
 SubscriberDownIntervalMilliseconds = 2000
+NeedDwellMilliseconds = 3000  # a region's need must hold this long before its producer is sent it
+ControlIntervalMilliseconds = 2000  # minimum time between two controls to one producer

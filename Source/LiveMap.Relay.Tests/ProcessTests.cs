@@ -43,7 +43,7 @@ namespace Anaximander.LiveMap.Relay.Tests
         {
             foreach (var p in _processes) { p.Kill(); }
             _processes.Clear();
-            try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+            try { Directory.Delete(_dir, recursive: true); } catch (Exception) { /* best effort: a disposable directory */ }
         }
 
         public static string RelayDll()
@@ -186,6 +186,24 @@ UpIntervalSeconds = 3"));
         }
 
         [Test]
+        public async Task KeysOnTheCommandLineAndUnreadableFilesExit2()
+        {
+            var cli = Start(Config(), "--Producers.APIKeys", "cli-secret-key");
+            Assert.That(await cli.WaitForExitAsync(15000), Is.EqualTo(2));
+            Assert.That(cli.Output, Does.Contain("not accepted on the command line"));
+            Assert.That(cli.Output, Does.Not.Contain("cli-secret-key"));
+            string locked = Path.Combine(_dir, "locked.toml");
+            File.WriteAllText(locked, Config());
+            if (OperatingSystem.IsWindows()) { Assert.Ignore("POSIX file modes"); return; }
+            File.SetUnixFileMode(locked, UnixFileMode.None); // unreadable (unless the tests run as root)
+            if (Environment.UserName == "root") { Assert.Ignore("root reads any file"); }
+            var unreadable = RelayProcess.Start(_dir, new[] { "--config", locked });
+            _processes.Add(unreadable);
+            Assert.That(await unreadable.WaitForExitAsync(15000), Is.EqualTo(2), unreadable.Output);
+            Assert.That(unreadable.Output, Does.Contain("cannot be read"));
+        }
+
+        [Test]
         public async Task EnvironmentAndCommandLineOverrideTheFile()
         {
             string config = Path.Combine(_dir, "LiveMapRelay.toml");
@@ -210,7 +228,7 @@ UpIntervalSeconds = 3"));
             Uri base_ = await relay.WaitForListenAsync();
             var http = new Uri(base_.ToString().Replace("ws://", "http://"));
             await using var producers = new Producers();
-            producers.Start(base_, Guid.NewGuid(), 3000, 3000, Producers.World(63, 0, 3000, 0, 0), o => o.ApiKey = Key, key: Key);
+            var flood = producers.Start(base_, Guid.NewGuid(), 3000, 3000, Producers.World(63, 0, 3000, 0, 0), o => o.ApiKey = Key, key: Key);
             await using var reader = await TestSubscriber.ConnectAsync(base_);
             await reader.SubscribeAsync(1, 3000, 3000, 3000, 3000);
             Assert.That(await Wait.For(() => reader.Region(3000, 3000)?.Stream.Live.Count > 2500, 15000), Is.True, relay.Output);
@@ -225,16 +243,35 @@ UpIntervalSeconds = 3"));
                 stalled.Add(raw); // never reads
             }
 
-            await Task.Delay(3000);
-            long early = relay.ResidentBytes();
-            int before = reader.Count;
-            await Task.Delay(10000);
-            long late = relay.ResidentBytes();
-            TestContext.Out.WriteLine($"relay resident memory: {early / 1048576} MiB after 3 s, {late / 1048576} MiB after 13 s with 200 stalled subscribers");
-            Assert.That(late - early, Is.LessThan(150L * 1024 * 1024), "no per-subscriber queue grows");
-            Assert.That(reader.Count - before, Is.GreaterThan(30), "a reading subscriber is not held up");
-            Assert.That(reader.Clean, Is.True, reader.Problems);
-            foreach (var r in stalled) { r.Dispose(); }
+            try
+            {
+                await Task.Delay(3000);
+                int before = reader.Count;
+                ulong producedBefore = flood.Core.MessagesTaken;
+                var samples = new List<long>();
+                for (int i = 0; i < 20; i++)
+                {
+                    await Task.Delay(500);
+                    samples.Add(relay.ResidentBytes());
+                }
+
+                long first = (long)samples.Take(10).Average(), second = (long)samples.Skip(10).Average();
+                TestContext.Out.WriteLine($"relay resident memory: mean {first / 1048576} MiB over 3-8 s, {second / 1048576} MiB over 8-13 s, peak {samples.Max() / 1048576} MiB, with 200 stalled subscribers");
+                // A per-subscriber queue grows linearly (megabytes per stalled subscriber per second); the relay holds one message in flight
+                // each and the region's bounded window, so after warm-up the resident size levels off (GC sawtooth aside).
+                Assert.That(second - first, Is.LessThan(150L * 1024 * 1024), "no growth proportional to time: nothing is queued");
+                Assert.That(samples.Max(), Is.LessThan(1024L * 1024 * 1024));
+                // The reader keeps pace with what the producer actually sent (the producer shares this machine's cores with the relay).
+                int received = reader.Count - before;
+                ulong produced = flood.Core.MessagesTaken - producedBefore;
+                TestContext.Out.WriteLine($"reader {received} updates for {produced} producer messages");
+                Assert.That(received, Is.GreaterThanOrEqualTo((int)(produced * 0.5)), "a reading subscriber is not held up");
+                Assert.That(reader.Clean, Is.True, reader.Problems);
+            }
+            finally
+            {
+                foreach (var r in stalled) { r.Dispose(); }
+            }
         }
 
         /// <summary>A relay child process with captured output.</summary>

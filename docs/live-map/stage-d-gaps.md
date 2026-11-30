@@ -6,9 +6,9 @@ What building the relay's quality policy ([ADR 0046](../adr/0046-live-map-qualit
 
 | Id | Sev | Status | Topic |
 | --- | --- | --- | --- |
-| D-01 | Medium | open | "Budget" is never defined |
-| D-02 | Medium | open | Hysteresis for load, but what about needs? |
-| D-03 | Medium | open | "One step at a time": per region, and how many regions per round |
+| D-01 | Medium | open; producer and subscriber load split (R2-5) | "Budget" is never defined |
+| D-02 | Medium | revised (review 02 M-2) | Hysteresis for load, but what about needs? |
+| D-03 | Medium | revised (review 02 M-3) | "One step at a time": per region, and how many regions per round |
 | D-04 | Low | open | Which regions drop first |
 | D-05 | Low | open | Regions nobody watches |
 | D-06 | Medium | open | A subscriber-only kinds change needs a snapshot the text does not name |
@@ -29,6 +29,8 @@ What building the relay's quality policy ([ADR 0046](../adr/0046-live-map-qualit
   producer bytes received per second, subscriber bytes sent per second, smoothed over two rounds. Per-subscriber output is a
   separate, per-subscriber budget (Limits, "Slow subscriber").
 - Suggested: name the budgets the relay may use, or leave them to the relay explicitly.
+- *Review 02 (M-5, decision R2-5): only inbound evidence steps producers down; outbound load, and CPU without inbound evidence,
+  make the heaviest subscriber addresses coarser.*
 
 ### D-02 Hysteresis for load, but what about needs?
 
@@ -38,6 +40,8 @@ What building the relay's quality policy ([ADR 0046](../adr/0046-live-map-qualit
 - Reading: the hysteresis applies to the load-driven step only; the need (zoom ceilings, subscribers' own steps) applies at
   once in both directions, limited by one control in flight. A load step that a richer need would exceed still holds.
 - Suggested: state it.
+- *Review 02 (M-2): a need now applies only after it has held for 3 s (`Quality.NeedDwellMilliseconds`), and a producer gets
+  at most one control per 2 s (`Quality.ControlIntervalMilliseconds`), so a subscriber flipping zoom cannot flip a producer.*
 
 ### D-03 "One step at a time": per region, and how many regions per round
 
@@ -46,6 +50,8 @@ What building the relay's quality policy ([ADR 0046](../adr/0046-live-map-qualit
   round, after 30 s clear, steps 10% of the load-limited regions, each region at most once per 30 s (also counted from its last
   step down). One region per 30 s across a whole grid would never recover; all at once would flap.
 - Suggested: give the fraction or leave it to the relay.
+- *Review 02 (M-3): the global 30 s gate on up rounds is gone; up rounds run every 2 s like down rounds and the 30 s pacing is
+  per region, so 200 regions recover from pause in about 8 x 30 s plus the 30 s clear.*
 
 ### D-04 Which regions drop first
 

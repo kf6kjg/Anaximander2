@@ -30,7 +30,9 @@ namespace Anaximander.LiveMap.Relay
 
         public RegionRegistry(RelayCore core) => _core = core;
 
-        /// <summary>The regions subscribers can see (live or stale), as a snapshot.</summary>
+        private RegionHub[] Sorted() => _byGrid.Values.OrderBy(h => h.GridY).ThenBy(h => h.GridX).ToArray();
+
+        /// <summary>The regions subscribers can see (live or stale), as a snapshot, sorted south to north then west to east.</summary>
         public RegionHub[] Published => _published;
 
         public int ProducerConnections { get { lock (_gate) { return _connections; } } }
@@ -116,7 +118,7 @@ namespace Anaximander.LiveMap.Relay
                 notify = hub.BeginSession(connection.Generation);
                 if (moved != null || appeared)
                 {
-                    _published = _byGrid.Values.ToArray();
+                    _published = Sorted();
                 }
             }
 
@@ -187,7 +189,7 @@ namespace Anaximander.LiveMap.Relay
             var hub = slot.Hub;
             slot.Hub = null;
             _byGrid.Remove((hub.GridX, hub.GridY));
-            _published = _byGrid.Values.ToArray();
+            _published = Sorted();
             hub.MarkGone();
         }
 

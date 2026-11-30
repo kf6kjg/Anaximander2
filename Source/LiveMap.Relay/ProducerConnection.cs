@@ -15,7 +15,8 @@ namespace Anaximander.LiveMap.Relay
         private readonly RelayCore _core;
         private readonly object _modelGate = new object();
         private readonly ProducerSessionModel _model = new ProducerSessionModel();
-        private readonly ProducerRateLimiter _rate = new ProducerRateLimiter();
+        private readonly ProducerRateBudget _rate = new ProducerRateBudget();
+        private long _helloAt;
         private long _lastMessageAt;
 
         public ProducerConnection(RelayCore core, Guid regionId, long generation, long now)
@@ -104,7 +105,7 @@ namespace Anaximander.LiveMap.Relay
                         // Limits, then the session model.
                         if (msg.Data != null)
                         {
-                            v = _rate.OnDataMessage(now, msg.Data);
+                            v = _rate.OnDataMessage(now, _helloAt == 0 ? now : _helloAt, msg.Data);
                             if (v != null)
                             {
                                 Fail(v.CloseCode ?? CloseCodes.RateLimit, v.Rule);
@@ -128,6 +129,7 @@ namespace Anaximander.LiveMap.Relay
                         if (msg.Hello != null)
                         {
                             HelloReceived = true;
+                            _helloAt = now;
                             if (!_core.Registry.Activate(this, msg.Hello))
                             {
                                 _core.Log.LogInformation("Producer for region {Region} refused: grid ({X},{Y}) is held by another region", RegionId, msg.Hello.GridX, msg.Hello.GridY);
@@ -135,18 +137,21 @@ namespace Anaximander.LiveMap.Relay
                                 return;
                             }
 
-                            Active = true;
-                            // The first control is the region's current step under the policy (what its subscribers need now).
+                            // The first control is the region's current step under the policy (what its subscribers need now). The session is
+                            // Active only once its hello is registered and sent, so no policy control can race it (review 02, L-2).
                             int step = _core.InitialStep(RegionId);
                             var hello = new RelayMessage
                             {
                                 Hello = new RelayHello { MinorVersion = 0, Features = 0, Control = Ladder.ControlFor(step, 1, _core.Options.InitialControl) },
                             };
-                            Volatile.Write(ref _currentStep, step);
                             if (!await SendRelayMessageAsync(hello).ConfigureAwait(false))
                             {
                                 return;
                             }
+
+                            Volatile.Write(ref _currentStep, step);
+                            Interlocked.Exchange(ref _lastControlAt, RelayCore.Now);
+                            Active = true;
 
                             _core.Log.LogInformation("Producer session for region {Region} at grid ({X},{Y}), software {Software}",
                                 RegionId, msg.Hello.GridX, msg.Hello.GridY, LogText.Untrusted(msg.Hello.Software));
@@ -217,9 +222,24 @@ namespace Anaximander.LiveMap.Relay
                 return false;
             }
 
-            Volatile.Write(ref _currentStep, step);
-            return await SendControlAsync(Ladder.ControlFor(step, 0, _core.Options.InitialControl)).ConfigureAwait(false);
+            bool sent = await SendControlAsync(Ladder.ControlFor(step, 0, _core.Options.InitialControl)).ConfigureAwait(false);
+            if (sent)
+            {
+                // Only a control the session model accepted and the socket took counts as the producer's step (L-2).
+                Volatile.Write(ref _currentStep, step);
+                Interlocked.Exchange(ref _lastControlAt, RelayCore.Now);
+            }
+
+            return sent;
         }
+
+        private long _lastControlAt;
+
+        /// <summary>When the newest control (or the hello) was sent, on the relay's clock.</summary>
+        public long LastControlAt => Interlocked.Read(ref _lastControlAt);
+
+        /// <summary>Controls the session model still keeps (bounded by the controls in flight, M-2).</summary>
+        public int RetainedControls { get { lock (_modelGate) { return _model.RetainedControls; } } }
 
         private async Task<bool> SendRelayMessageAsync(RelayMessage message)
         {

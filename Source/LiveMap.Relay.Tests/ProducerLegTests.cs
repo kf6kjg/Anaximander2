@@ -72,9 +72,12 @@ namespace Anaximander.LiveMap.Relay.Tests
                 Assert.That((await Http.TryUpgradeAsync(Producer(g), key: "guess-" + i)).Status, Is.EqualTo(403));
             }
 
-            var limited = await Http.TryUpgradeAsync(Producer(g), key: TestRelay.Key);
-            Assert.That(limited.Status, Is.EqualTo(429), "even the right key, until the minute passes");
+            var limited = await Http.TryUpgradeAsync(Producer(g), key: "guess-10");
+            Assert.That(limited.Status, Is.EqualTo(429), "further failures from the address, until the minute passes");
             Assert.That(int.Parse(limited.RetryAfter), Is.InRange(1, 60));
+            var valid = await Http.TryUpgradeAsync(Producer(g), key: TestRelay.Key);
+            Assert.That(valid.Status, Is.EqualTo(101), "a valid key is never refused by the failure limiter (R2-3)");
+            valid.Socket.Abort();
             Assert.That(_relay.Logs.All, Does.Not.Contain("guess-"), "keys are never logged");
             Assert.That(_relay.Logs.Lines.Count(l => l.Contains("invalid key")), Is.LessThanOrEqualTo(1), "refusals are logged at most once per period");
         }
@@ -333,8 +336,9 @@ namespace Anaximander.LiveMap.Relay.Tests
         [Test]
         public async Task FloodOfMessagesCloses4004()
         {
+            // Beyond the 10 s burst allowance of 20 messages per second (R2-2).
             using var raw = await OpenActive(1230, 1230);
-            for (ulong i = 1; i <= 25; i++)
+            for (ulong i = 1; i <= 260; i++)
             {
                 await raw.SendBinaryAsync(Wire.Encode(new ProducerMessage { Data = new RegionData { MessageSeq = i, ControlSeq = 1, Effective = DefaultLadder.Level(0) } }));
             }

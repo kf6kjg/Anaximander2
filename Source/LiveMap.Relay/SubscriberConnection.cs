@@ -43,6 +43,14 @@ namespace Anaximander.LiveMap.Relay
         private volatile int _pressureStep;
         private int _appliedPressureStep;
         private volatile int _floorStep = -1;
+        private volatile int _addressStep;
+        private double _startTokens;
+        private long _startTokensAt;
+        private double _messageTokens;
+        private long _messageTokensAt;
+        private readonly HashSet<SubRegion> _deferred = new HashSet<SubRegion>();
+        private readonly Queue<(long T, int Bytes)> _pressureSent = new Queue<(long, int)>();
+        private static readonly LogThrottle CloseLog = new LogThrottle(10_000);
         private long _overBudgetSince;
         private volatile bool _subscribed;
 
@@ -53,6 +61,22 @@ namespace Anaximander.LiveMap.Relay
             Address = address;
             OpenedAt = now;
             _pressure = core.Options.NewPressure();
+            _startTokens = core.Options.StreamStartsPerSecond * 4.0;
+            _messageTokens = core.Options.SubscriberMessagesPerSecond * 4.0;
+            _startTokensAt = _messageTokensAt = now;
+        }
+
+        /// <summary>The step the relay's address shares give this subscriber's address (M-5); the subscriber uses the coarser of it and its own.</summary>
+        public void SetAddressStep(int step)
+        {
+            if (_addressStep == step)
+            {
+                return;
+            }
+
+            _addressStep = step;
+            _pressureStep = Math.Max(_pressure.Step, step);
+            Wake();
         }
 
         /// <summary>The richest producer step this subscriber can use (its zoom ceiling and its own pressure), or -1 before a Subscribe.</summary>
@@ -118,6 +142,17 @@ namespace Anaximander.LiveMap.Relay
                     }
 
                     long now = RelayCore.Now;
+                    // A cost bound on cheap anonymous messages (review 02, M-4): MessagesPerSecond with a four-second burst.
+                    double rate = _core.Options.SubscriberMessagesPerSecond;
+                    _messageTokens = Math.Min(rate * 4, _messageTokens + (now - _messageTokensAt) * rate / 1000.0);
+                    _messageTokensAt = now;
+                    if (_messageTokens < 1)
+                    {
+                        Close(CloseCodes.RateLimit, "subscriber-message-rate");
+                        return;
+                    }
+
+                    _messageTokens -= 1;
                     if (msg.Subscribe != null)
                     {
                         v = _rate.OnSubscribe(now) ?? SubscribeRules.Validate(msg.Subscribe, _core.Options.MaxTiles);
@@ -251,11 +286,13 @@ namespace Anaximander.LiveMap.Relay
             if (subscribe != null)
             {
                 uint oldKinds = _subscription == null ? uint.MaxValue : _context.OwnKinds;
+                bool sameArea = _subscription != null && _subscription.Zoom == subscribe.Zoom && _subscription.TileXMin == subscribe.TileXMin
+                    && _subscription.TileXMax == subscribe.TileXMax && _subscription.TileYMin == subscribe.TileYMin && _subscription.TileYMax == subscribe.TileYMax;
                 _subscription = subscribe;
                 _appliedPressureStep = pressure;
                 _context = new DeliveryContext(StreamBuilder.FloorForZoom(subscribe.Zoom), subscribe.Kinds, pressure == 0 ? null : Ladder.ParamsOf(pressure));
                 _floorStep = Ladder.FloorStep(subscribe.Zoom);
-                membership = true;
+                membership |= !sameArea; // a kinds-only change keeps the same regions: no rescan (M-4)
                 foreach (var s in _regions.Values)
                 {
                     if (oldKinds != _context.OwnKinds)
@@ -295,6 +332,10 @@ namespace Anaximander.LiveMap.Relay
 
             var updates = new List<RegionUpdate>();
             var again = new List<SubRegion>();
+            long burstBytes = 0;
+            double startRate = _core.Options.StreamStartsPerSecond;
+            _startTokens = Math.Min(startRate * 4, _startTokens + (now - _startTokensAt) * startRate / 1000.0);
+            _startTokensAt = now;
             foreach (var s in work.OrderBy(x => x.Key.Y).ThenBy(x => x.Key.X))
             {
                 if (!_regions.TryGetValue(s.Key, out var current) || current != s)
@@ -302,11 +343,24 @@ namespace Anaximander.LiveMap.Relay
                     continue; // left the subscription in this round
                 }
 
-                RegionUpdate u;
-                lock (s.Hub.Gate)
+                // A stream start (join, Resync, new kinds filter) costs a snapshot: budgeted per connection, the rest wait (M-4).
+                bool start = (!s.Started || s.NeedNewStream || s.OwnKinds != _context.OwnKinds) && s.Hub.View.StreamAvailable && !s.Hub.View.Stale;
+                if (start)
                 {
-                    u = StreamBuilder.Build(s, s.Hub, _context);
-                    s.Hub.Trim();
+                    if (_startTokens < 1)
+                    {
+                        lock (_gate) { _deferred.Add(s); }
+                        continue;
+                    }
+
+                    _startTokens -= 1;
+                }
+
+                // Built from the region's immutable view, without its lock; the region trims its window once per tick (H-2).
+                var u = StreamBuilder.Build(s, s.Hub, _context);
+                if (u != null && start)
+                {
+                    burstBytes += Estimate(u); // the relay's own snapshot bursts do not count as slowness (L-5)
                 }
 
                 if (u != null)
@@ -326,7 +380,7 @@ namespace Anaximander.LiveMap.Relay
                 var messages = Split(gone, updates, oversize);
                 foreach (var key in oversize)
                 {
-                    _core.Log.LogError("Region update over the subscriber message limit; the stream restarts");
+                    if (CloseLog.Allow(now)) { _core.Log.LogError("Region update over the subscriber message limit; the stream restarts"); }
                     if (_regions.TryGetValue(key, out var big))
                     {
                         big.NeedNewStream = true;
@@ -336,7 +390,9 @@ namespace Anaximander.LiveMap.Relay
 
                 foreach (var message in messages)
                 {
-                    if (!await SendAsync(message, ct).ConfigureAwait(false))
+                    int excluded = (int)Math.Min(burstBytes, message.Length);
+                    burstBytes -= excluded;
+                    if (!await SendAsync(message, ct, message.Length - excluded).ConfigureAwait(false))
                     {
                         _stop.Cancel();
                         return false;
@@ -392,7 +448,14 @@ namespace Anaximander.LiveMap.Relay
             return result;
         }
 
-        private async Task<bool> SendAsync(byte[] bytes, CancellationToken ct)
+        private static long Estimate(RegionUpdate u)
+        {
+            long n = 32;
+            foreach (var f in u.Frames) { n += 16 + f.States.Count * 12L + (f.Motion?.Length ?? 0) + (f.Aggregate?.Length ?? 0); }
+            return n;
+        }
+
+        private async Task<bool> SendAsync(byte[] bytes, CancellationToken ct, int pressureBytes = -1)
         {
             bool ok = await _socket.SendAsync(bytes, ct).ConfigureAwait(false);
             if (ok)
@@ -402,6 +465,7 @@ namespace Anaximander.LiveMap.Relay
                 {
                     _sent.Enqueue((now, bytes.Length));
                     _sentBytesWindow += bytes.Length;
+                    _pressureSent.Enqueue((now, pressureBytes < 0 ? bytes.Length : pressureBytes));
                 }
 
                 Interlocked.Increment(ref MessagesSent);
@@ -418,9 +482,9 @@ namespace Anaximander.LiveMap.Relay
             var s = _subscription;
             long step = 1L << (int)(s.Zoom - 1);
             long x0 = s.TileXMin, x1 = s.TileXMax + step - 1, y0 = s.TileYMin, y1 = s.TileYMax + step - 1;
+            // The registry keeps its regions sorted south to north, west to east: no sort per Subscribe (M-4).
             var wanted = _core.Registry.Published
                 .Where(h => !h.Gone && h.GridX >= x0 && h.GridX <= x1 && h.GridY >= y0 && h.GridY <= y1)
-                .OrderBy(h => h.GridY).ThenBy(h => h.GridX)
                 .Take((int)Math.Min(_core.Options.MaxRegions, int.MaxValue))
                 .ToHashSet();
 
@@ -450,17 +514,14 @@ namespace Anaximander.LiveMap.Relay
                 var sub = new SubRegion(h, this);
                 _regions[sub.Key] = sub;
                 _keys[sub.Key] = 0;
-                lock (h.Gate)
+                if (h.Gone || !_core.TryReserveStream())
                 {
-                    if (h.Gone)
-                    {
-                        _regions.Remove(sub.Key);
-                        _keys.TryRemove(sub.Key, out _);
-                        continue;
-                    }
-
-                    h.Subs.Add(sub);
+                    _regions.Remove(sub.Key);
+                    _keys.TryRemove(sub.Key, out _);
+                    continue; // gone, or the relay-wide stream cap is reached (L-4)
                 }
+
+                h.AddSub(sub);
 
                 work.Add(sub);
             }
@@ -468,11 +529,8 @@ namespace Anaximander.LiveMap.Relay
 
         private void Detach(SubRegion s)
         {
-            lock (s.Hub.Gate)
-            {
-                s.Hub.Subs.Remove(s);
-                s.Hub.Trim();
-            }
+            s.Hub.RemoveSub(s);
+            _core.ReleaseStream();
 
             if (_regions.TryGetValue(s.Key, out var current) && current == s)
             {
@@ -486,6 +544,12 @@ namespace Anaximander.LiveMap.Relay
         /// </summary>
         private void CheckTileCaps(HashSet<SubRegion> work)
         {
+            // Nothing to cap when this subscriber is already sent aggregates (a zoom 5-8 floor or its own raised step): skip the scan (M-4).
+            if (_context.Floor.AggregateCellM != 0 || (_context.Pressure?.AggregateCellM ?? 0) != 0 || (_context.Pressure?.Paused ?? false))
+            {
+                return;
+            }
+
             long step = 1L << (int)(_subscription.Zoom - 1);
             int cap = _core.Options.TileDotCap;
             foreach (var tile in _regions.Values.GroupBy(s => (s.Key.X / step, s.Key.Y / step)))
@@ -493,7 +557,7 @@ namespace Anaximander.LiveMap.Relay
                 int dots = 0;
                 foreach (var s in tile)
                 {
-                    lock (s.Hub.Gate) { dots += s.Hub.LiveCount(_context.OwnKinds); }
+                    dots += s.Hub.View.LiveCount(_context.OwnKinds); // per-kind counts kept at publish: O(1)
                 }
 
                 foreach (var s in tile)
@@ -526,7 +590,7 @@ namespace Anaximander.LiveMap.Relay
             long started = _socket.SendStartedAt;
             if (started != 0 && now - started >= o.SlowCloseMs)
             {
-                _core.Log.LogInformation("Subscriber closed: socket not drained for {Seconds} s", o.SlowCloseMs / 1000);
+                if (CloseLog.Allow(now)) { _core.Log.LogInformation("Subscriber closed: socket not drained for {Seconds} s", o.SlowCloseMs / 1000); }
                 Close(CloseCodes.CountLimit, "slow subscriber");
                 _socket.Abort();
                 return;
@@ -541,11 +605,9 @@ namespace Anaximander.LiveMap.Relay
                 }
 
                 window = _sentBytesWindow;
+                while (_pressureSent.Count > 0 && now - _pressureSent.Peek().T >= 2000) { _pressureSent.Dequeue(); }
                 recent = 0;
-                foreach (var (t, b) in _sent)
-                {
-                    if (now - t < 2000) { recent += b; }
-                }
+                foreach (var (_, b) in _pressureSent) { recent += b; }
             }
 
             // Raise this subscriber's levels before the budget closes it (stage D): coarser while it is over most of its budget or its
@@ -553,7 +615,21 @@ namespace Anaximander.LiveMap.Relay
             // step's effect is seen before the next 2 s step.
             if (_subscribed && o.AdaptiveQuality && _pressure.Evaluate(now, recent / 2.0, started == 0 ? 0 : now - started))
             {
-                _pressureStep = _pressure.Step;
+                _pressureStep = Math.Max(_pressure.Step, _addressStep);
+                Wake();
+            }
+
+            // Deferred stream starts go again once the budget has refilled.
+            bool deferred;
+            lock (_gate)
+            {
+                deferred = _deferred.Count > 0;
+                foreach (var d in _deferred) { _dirty.Add(d); }
+                _deferred.Clear();
+            }
+
+            if (deferred)
+            {
                 Wake();
             }
 
@@ -565,7 +641,7 @@ namespace Anaximander.LiveMap.Relay
                 }
                 else if (now - _overBudgetSince >= o.SlowCloseMs)
                 {
-                    _core.Log.LogInformation("Subscriber closed: over the output budget for {Seconds} s", o.SlowCloseMs / 1000);
+                    if (CloseLog.Allow(now)) { _core.Log.LogInformation("Subscriber closed: over the output budget for {Seconds} s", o.SlowCloseMs / 1000); }
                     Close(CloseCodes.CountLimit, "output budget");
                 }
             }

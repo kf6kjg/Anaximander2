@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 
 namespace Anaximander.LiveMap.Relay
@@ -59,8 +60,8 @@ namespace Anaximander.LiveMap.Relay
     }
 
     /// <summary>
-    /// Builds subscriber region updates (protocol.md, "Subscriber streams", "Relay derivations", "Ordering and healing"). Called with the
-    /// region's lock held. Every frame is derived from published state that already includes every hide, so no position for a hidden or
+    /// Builds subscriber region updates (protocol.md, "Subscriber streams", "Relay derivations", "Ordering and healing") from the region's
+    /// immutable <see cref="HubView"/>, without its lock (review 02, H-2). Every frame is derived from published state that already includes every hide, so no position for a hidden or
     /// removed entity can follow its end. A subscriber that has fallen behind gets a coalesced delta relative to the last frame it was sent,
     /// or, when that cannot be expressed (an epoch, mode, layout or kinds change, a reused index, frames no longer held), the current state
     /// as a snapshot with the next epoch or as an aggregate: stale data is replaced, never queued.
@@ -83,9 +84,10 @@ namespace Anaximander.LiveMap.Relay
         }
 
         /// <summary>The next update for a stream, or null when there is nothing to send now.</summary>
-        public static RegionUpdate Build(SubRegion s, RegionHub h, in DeliveryContext c)
+        public static RegionUpdate Build(SubRegion s, RegionHub hub, in DeliveryContext c)
         {
             s.MorePending = false;
+            var h = hub.View;
             if (h.Gone)
             {
                 return null;
@@ -96,20 +98,77 @@ namespace Anaximander.LiveMap.Relay
             {
                 if (h.Stale)
                 {
-                    return s.SentStale ? null : StaleUpdate(s);
+                    // Pending ends first (H-1): every hide or removal already received reaches the subscriber before the stale status.
+                    return s.SentStale ? null : FlushThenStale(s, h.EventsAfter(Volatile.Read(ref s.Cursor)));
                 }
 
-                return Continue(s, h, c);
+                return Continue(s, h, hub, c);
             }
 
             if (!h.StreamAvailable)
             {
-                // The producer session changed and the new one has published no frame yet: the old stream is stale until it does.
-                return s.Started && !s.SentStale && !s.NeedNewStream ? StaleUpdate(s) : null;
+                // The producer session changed and the new one has published no frame yet: the old stream is stale until it does, after
+                // delivering what its own session had published (kept as the retired window).
+                if (s.Started && !s.SentStale && !s.NeedNewStream)
+                {
+                    long cursor = Volatile.Read(ref s.Cursor);
+                    var pending = s.Generation == h.PublishedGen ? h.EventsAfter(cursor) : s.Generation == h.RetiredGen ? h.RetiredAfter(cursor) : null;
+                    return FlushThenStale(s, pending);
+                }
+
+                return null;
             }
 
-            return StartStream(s, h, c);
+            return StartStream(s, h, hub, c);
         }
+
+        /// <summary>
+        /// Before a stream shows stale: one coalesced delta of everything pending, whatever the resampling or batching (so every end already
+        /// received is delivered), then the stale status in the next update. When that cannot be expressed as a delta, the stream restarts
+        /// stale and empty (a higher stream number discards every entity at the subscriber).
+        /// </summary>
+        private static RegionUpdate FlushThenStale(SubRegion s, List<HubEvent> pending)
+        {
+            if (pending != null && pending.Count == 0)
+            {
+                return StaleUpdate(s);
+            }
+
+            if (pending != null && (!s.HasFrame || s.SentMode != ParamsRules.Mode.Dots))
+            {
+                SetCursor(s, pending[^1].Seq); // no dots on this stream: nothing to end
+                return StaleUpdate(s);
+            }
+
+            Frame f = null;
+            if (pending != null && pending.All(e => e.Kind == HubEventKind.Delta))
+            {
+                uint mask = s.LastParams.Kinds & s.OwnKinds;
+                f = MergeDelta(pending, 0, pending.Count - 1, mask, mask, s.SentLayout);
+            }
+
+            if (f == null)
+            {
+                s.StreamNo = s.StreamNo == uint.MaxValue ? 1 : s.StreamNo + 1;
+                s.Epoch = 0;
+                s.FrameSeq = 0;
+                s.HasFrame = false;
+                s.SentMode = ParamsRules.Mode.None;
+                if (pending != null) { SetCursor(s, pending[^1].Seq); }
+                return StaleUpdate(s);
+            }
+
+            f.Epoch = s.Epoch;
+            Stamp(s, f, pending[^1].ProducerT, s.LastParams);
+            SetCursor(s, pending[^1].Seq);
+            s.MorePending = true; // the stale status follows in the next update
+            var u = NewUpdate(s, s.LastParams, 0);
+            u.Frames.Add(f);
+            return u;
+        }
+
+        /// <summary>A copy of the live set when a snapshot from dots is needed; null when the view moved on (build again from the newer one).</summary>
+        private static bool NeedLive(HubView h, Params p) => !(p.Paused || h.Mode != ParamsRules.Mode.Dots || p.AggregateCellM != 0 || !h.HasFrame);
 
         private static RegionUpdate StaleUpdate(SubRegion s)
         {
@@ -132,8 +191,16 @@ namespace Anaximander.LiveMap.Relay
 
         private static void SetCursor(SubRegion s, long seq) => Volatile.Write(ref s.Cursor, seq);
 
-        private static RegionUpdate StartStream(SubRegion s, RegionHub h, in DeliveryContext c)
+        private static RegionUpdate StartStream(SubRegion s, HubView h, RegionHub hub, in DeliveryContext c)
         {
+            var p = Delivered(h.Effective, c, s.Capped);
+            List<(uint Index, EntityState State, MotionRecord Record)> live = null;
+            if (!h.Stale && NeedLive(h, p) && (live = hub.CopyLive(h.Seq)) == null)
+            {
+                s.MorePending = true; // the region moved on while we looked: build from the newer view
+                return null;
+            }
+
             s.StreamNo = s.StreamNo == uint.MaxValue ? 1 : s.StreamNo + 1;
             s.Started = true;
             s.NeedNewStream = false;
@@ -150,14 +217,13 @@ namespace Anaximander.LiveMap.Relay
             s.SentStale = h.Stale;
             SetCursor(s, h.Seq);
 
-            var p = Delivered(h.Effective, c, s.Capped);
             if (h.Stale)
             {
                 return NewUpdate(s, p, 1); // a stale start carries no frames
             }
 
             var u = NewUpdate(s, p, 0);
-            var f = CurrentFrame(s, h, c, p);
+            var f = CurrentFrame(s, h, live, c, p);
             if (f != null)
             {
                 u.Frames.Add(f);
@@ -167,10 +233,17 @@ namespace Anaximander.LiveMap.Relay
         }
 
         /// <summary>Jumps to the current state: a snapshot with the next epoch, an aggregate frame, or a paused update.</summary>
-        private static RegionUpdate Jump(SubRegion s, RegionHub h, in DeliveryContext c)
+        private static RegionUpdate Jump(SubRegion s, HubView h, RegionHub hub, in DeliveryContext c)
         {
-            SetCursor(s, h.Seq);
             var p = Delivered(h.Effective, c, s.Capped);
+            List<(uint Index, EntityState State, MotionRecord Record)> live = null;
+            if (NeedLive(h, p) && !(s.HasFrame && h.LastT <= s.LastProducerT) && (live = hub.CopyLive(h.Seq)) == null)
+            {
+                s.MorePending = true;
+                return null;
+            }
+
+            SetCursor(s, h.Seq);
             if (p.Paused || h.Mode == ParamsRules.Mode.Paused)
             {
                 bool already = s.SentMode == ParamsRules.Mode.Paused && s.LastParams != null && s.LastParams.ValueEquals(p);
@@ -184,7 +257,7 @@ namespace Anaximander.LiveMap.Relay
             }
 
             var u = NewUpdate(s, p, 0);
-            var f = CurrentFrame(s, h, c, p);
+            var f = CurrentFrame(s, h, live, c, p);
             if (f != null)
             {
                 u.Frames.Add(f);
@@ -194,7 +267,7 @@ namespace Anaximander.LiveMap.Relay
         }
 
         /// <summary>A frame from the region's current state: an aggregate frame when the delivered parameters aggregate, otherwise a snapshot with the next epoch.</summary>
-        private static Frame CurrentFrame(SubRegion s, RegionHub h, in DeliveryContext c, Params p)
+        private static Frame CurrentFrame(SubRegion s, HubView h, List<(uint Index, EntityState State, MotionRecord Record)> live, in DeliveryContext c, Params p)
         {
             if (h.Mode == ParamsRules.Mode.Paused || p.Paused || !h.HasFrame)
             {
@@ -217,17 +290,18 @@ namespace Anaximander.LiveMap.Relay
                 bool coarsen = p.Layout == LiveMap.Layout.Coarse && h.Layout == LiveMap.Layout.Full;
                 var states = new List<EntityState>();
                 var records = new List<MotionRecord>();
-                foreach (var kv in h.Live)
+                foreach (var (index, state, record) in live)
                 {
-                    if ((allowed & EntityKind.Bit(kv.Value.State.Kind)) == 0)
+                    if ((allowed & EntityKind.Bit(state.Kind)) == 0)
                     {
                         continue;
                     }
 
-                    var st = kv.Value.State.Clone();
+                    var st = state.Clone();
+                    st.Index = index;
                     st.Op = Op.Added;
                     states.Add(st);
-                    records.Add(coarsen ? Quantizer.Coarsen(kv.Value.Record) : kv.Value.Record);
+                    records.Add(coarsen ? Quantizer.Coarsen(record) : record);
                 }
 
                 f = new Frame { Kind = FrameKind.Snapshot, Epoch = s.Epoch + 1, States = states, Motion = MotionBlob.Write(records, p.Layout) };
@@ -255,17 +329,17 @@ namespace Anaximander.LiveMap.Relay
             s.NextKeepT = (f.TMs / interval + 1) * interval;
         }
 
-        private static RegionUpdate Continue(SubRegion s, RegionHub h, in DeliveryContext c)
+        private static RegionUpdate Continue(SubRegion s, HubView h, RegionHub hub, in DeliveryContext c)
         {
             if (!s.HasFrame && s.SentMode != ParamsRules.Mode.Paused)
             {
-                return h.Seq > Volatile.Read(ref s.Cursor) ? Jump(s, h, c) : null;
+                return h.Seq > Volatile.Read(ref s.Cursor) ? Jump(s, h, hub, c) : null;
             }
 
             var pending = h.EventsAfter(Volatile.Read(ref s.Cursor));
             if (pending == null)
             {
-                return Jump(s, h, c); // fell behind the window of recent frames
+                return Jump(s, h, hub, c); // fell behind the window of recent frames
             }
 
             if (pending.Count == 0)
@@ -295,7 +369,7 @@ namespace Anaximander.LiveMap.Relay
 
             if (!s.HasFrame)
             {
-                return Jump(s, h, c); // resuming a stream that started paused: its first frame
+                return Jump(s, h, hub, c); // resuming a stream that started paused: its first frame
             }
 
             // Which frames to keep (resampling), forcing the last one of the group when other parameters follow.
@@ -343,7 +417,7 @@ namespace Anaximander.LiveMap.Relay
                         : Rebin(e.Counts16, 16, p0.AggregateCellM, allowed);
                     if (counts == null)
                     {
-                        return Jump(s, h, c);
+                        return Jump(s, h, hub, c);
                     }
 
                     var f = new Frame { Kind = FrameKind.Aggregate, Epoch = s.HasFrame ? s.Epoch : 1, Aggregate = counts };
@@ -370,7 +444,26 @@ namespace Anaximander.LiveMap.Relay
 
             if (needSnapshot)
             {
-                return Jump(s, h, c);
+                return Jump(s, h, hub, c);
+            }
+
+            // Batches on the relay's own cadence (review 02, M-7, decision R2-4): with several frames per update, frames are sent in batches of
+            // frames_per_message x frame_interval_ms of producer time, and an incomplete batch waits for its end, so a batch the producer
+            // ended early (an opt-out hide) has the shape and timing of any other.
+            if (p0.FramesPerMessage > 1 && !(moreGroups && kept[^1] == groupEnd - 1))
+            {
+                ulong span = (ulong)p0.FramesPerMessage * step;
+                ulong lastBatch = pending[kept[^1]].ProducerT / span;
+                int inLast = kept.Count(i => pending[i].ProducerT / span == lastBatch);
+                if (inLast < p0.FramesPerMessage)
+                {
+                    kept.RemoveAll(i => pending[i].ProducerT / span == lastBatch);
+                }
+
+                if (kept.Count == 0)
+                {
+                    return null;
+                }
             }
 
             uint startMask = s.LastParams.Kinds & s.OwnKinds;
@@ -384,10 +477,12 @@ namespace Anaximander.LiveMap.Relay
             int from = 0;
             foreach (int k in kept)
             {
-                var f = MergeDelta(pending, from, k, from == 0 ? startMask : endMask, endMask, p0.Layout);
+                var f = from == k
+                    ? SharedDelta(pending[k], from == 0 ? startMask : endMask, endMask, p0.Layout)
+                    : MergeDelta(pending, from, k, from == 0 ? startMask : endMask, endMask, p0.Layout);
                 if (f == null)
                 {
-                    return Jump(s, h, c);
+                    return Jump(s, h, hub, c);
                 }
 
                 frames.Add((f, pending[k].ProducerT));
@@ -407,7 +502,7 @@ namespace Anaximander.LiveMap.Relay
                 var merged = MergeDelta(pending, 0, kept[kept.Count - 1], startMask, endMask, p0.Layout);
                 if (merged == null)
                 {
-                    return Jump(s, h, c);
+                    return Jump(s, h, hub, c);
                 }
 
                 frames = new List<(Frame, ulong)> { (merged, pending[kept[kept.Count - 1]].ProducerT) };
@@ -424,6 +519,13 @@ namespace Anaximander.LiveMap.Relay
             SetCursor(s, pending[kept[kept.Count - 1]].Seq);
             s.MorePending = moreGroups;
             return update;
+        }
+
+        /// <summary>One frame's delta for an up-to-date stream, built once per (masks, layout) and shared; null when not expressible.</summary>
+        private static Frame SharedDelta(HubEvent e, uint startMask, uint endMask, uint layout)
+        {
+            var template = e.Merged.GetOrAdd((startMask, endMask, layout), _ => MergeDelta(new List<HubEvent> { e }, 0, 0, startMask, endMask, layout));
+            return template == null ? null : new Frame { Kind = FrameKind.Delta, States = template.States, Motion = template.Motion };
         }
 
         private sealed class Net

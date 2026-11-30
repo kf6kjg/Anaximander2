@@ -15,12 +15,12 @@ namespace Anaximander.LiveMap.Relay.Tests
 
         private static QualitySettings Settings(double down = 0.10, double up = 0.10) => new QualitySettings
         {
-            CpuFraction = 0, InboundBytesPerSecond = 0, OutboundBytesPerSecond = 1000, ClearFraction = 0.70,
+            CpuFraction = 0, InboundBytesPerSecond = 1000, OutboundBytesPerSecond = 0, ClearFraction = 0.70,
             DownFraction = down, DownIntervalMs = 2000, UpFraction = up, UpClearMs = 30_000, UpIntervalMs = 30_000,
-            UnwatchedStep = Ladder.StepOf(3), UnwatchedDelayMs = 10_000,
+            UnwatchedStep = Ladder.StepOf(3), UnwatchedDelayMs = 10_000, NeedDwellMs = 0,
         };
 
-        private static Gauges Load(double outbound) => new Gauges(0, 0, outbound);
+        private static Gauges Load(double inbound) => new Gauges(0, inbound, 0);
         private static RegionDemand D(Guid g, int subs, int need = 0, double inbound = 0) => new RegionDemand(g, subs, need, inbound);
 
         [Test]
@@ -204,6 +204,61 @@ namespace Anaximander.LiveMap.Relay.Tests
                     Assert.That(p.LoadStepOf(d.Region), Is.InRange(0, Ladder.MaxStep));
                 }
             }
+        }
+
+        [Test]
+        public void ANeedMustHoldForTheDwellBeforeItApplies()
+        {
+            var p = new QualityPolicy(new QualitySettings { CpuFraction = 0, InboundBytesPerSecond = 0, OutboundBytesPerSecond = 0, NeedDwellMs = 3000 });
+            Assert.That(p.Evaluate(0, Load(0), new[] { D(A, 1, need: 0) })[A], Is.EqualTo(0), "the first need applies at once");
+            for (long t = 250; t <= 19_500; t += 250) // ends on need 0
+            {
+                int flip = (t / 250) % 2 == 0 ? 0 : 7;
+                Assert.That(p.Evaluate(t, Load(0), new[] { D(A, 1, need: flip) })[A], Is.EqualTo(0), "a flipping need never holds: no change");
+            }
+
+            long t2 = 20_000;
+            for (; t2 < 23_000; t2 += 250) { Assert.That(p.Evaluate(t2, Load(0), new[] { D(A, 1, need: 7) })[A], Is.EqualTo(0)); }
+            Assert.That(p.Evaluate(t2, Load(0), new[] { D(A, 1, need: 7) })[A], Is.EqualTo(7), "held for 3 s: applied");
+        }
+
+        [Test]
+        public void OutboundAndCpuWithoutInboundEvidenceNeverStepProducers()
+        {
+            // 550 anonymous subscribers each just under their own pressure threshold exceed a 100 MiB/s outbound budget (review 02, M-5).
+            var s = new QualitySettings { CpuFraction = 0.8, InboundBytesPerSecond = 50 * 1024 * 1024, OutboundBytesPerSecond = 100 * 1024 * 1024, NeedDwellMs = 0 };
+            var p = new QualityPolicy(s);
+            var shares = new AddressShares(s);
+            var regions = Enumerable.Range(0, 50).Select(i => D(new Guid(i, 0, 0, new byte[8]), 11, 0, 20_000)).ToList();
+            var perAddress = Enumerable.Range(0, 550).ToDictionary(i => "10.0." + (i / 250) + "." + (i % 250), _ => 190.0 * 1024);
+            var g = new Gauges(0.95, 1_000_000, 550 * 190.0 * 1024);
+            for (long t = 0; t < 600_000; t += 1000)
+            {
+                var steps = p.Evaluate(t, g, regions);
+                Assert.That(steps.Values.All(v => v == 0), Is.True, "t " + t + ": the grid is never paused for subscriber load");
+                var (over, clear) = p.ClassifySubscribers(g);
+                Assert.That(over, Is.True);
+                shares.Evaluate(t, over, clear, perAddress);
+            }
+
+            Assert.That(perAddress.Keys.All(a => shares.StepOf(a) > 0), Is.True, "the subscribers are made coarser instead");
+            // Subscriber load gone: addresses recover one step per 30 s after 30 s clear.
+            var quiet = perAddress.ToDictionary(kv => kv.Key, _ => 1000.0);
+            int before = shares.StepOf("10.0.0.0");
+            for (long t = 600_000; t < 600_000 + 31_000; t += 1000) { shares.Evaluate(t, false, true, quiet); }
+            Assert.That(shares.StepOf("10.0.0.0"), Is.EqualTo(before - 1));
+        }
+
+        [Test]
+        public void OnlyTheHeaviestAddressesAreSqueezed()
+        {
+            var s = new QualitySettings { OutboundBytesPerSecond = 1000, DownIntervalMs = 2000 };
+            var shares = new AddressShares(s);
+            var rates = new Dictionary<string, double> { ["heavy"] = 900, ["light"] = 50, ["mid"] = 400 };
+            var steps = shares.Evaluate(0, true, false, rates);
+            Assert.That((steps["heavy"], steps["mid"], steps["light"]), Is.EqualTo((1, 1, 0)), "above a fair third of the budget");
+            Assert.That(shares.Evaluate(1000, true, false, rates)["heavy"], Is.EqualTo(1), "rounds are 2 s apart");
+            Assert.That(shares.Evaluate(2000, true, false, rates)["heavy"], Is.EqualTo(2));
         }
 
         [Test]

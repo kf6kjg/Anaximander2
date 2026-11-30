@@ -33,6 +33,7 @@ namespace Anaximander.LiveMap.Relay
         private TimeSpan _lastCpu;
         private double _cpuRate, _inRate, _outRate;
         private readonly Dictionary<ProducerConnection, long> _lastRegionBytes = new Dictionary<ProducerConnection, long>();
+        private readonly Dictionary<SubscriberConnection, long> _lastSubscriberBytes = new Dictionary<SubscriberConnection, long>();
         private volatile bool _started;
         private volatile bool _stopping;
 
@@ -45,7 +46,29 @@ namespace Anaximander.LiveMap.Relay
             _subscriberCount = new ConnectionCounter(options.MaxSubscriberConnections, options.MaxSubscribersPerAddress);
             Registry = new RegionRegistry(this);
             Policy = new QualityPolicy(options.Quality);
+            Shares = new AddressShares(options.Quality);
         }
+
+        /// <summary>Subscriber-load shares per address (review 02, M-5).</summary>
+        public AddressShares Shares { get; }
+
+        private long _totalStreams;
+
+        /// <summary>Reserves one region stream against Subscribers.MaxTotalRegions (L-4).</summary>
+        public bool TryReserveStream()
+        {
+            if (Interlocked.Increment(ref _totalStreams) > Options.MaxTotalRegions)
+            {
+                Interlocked.Decrement(ref _totalStreams);
+                return false;
+            }
+
+            return true;
+        }
+
+        public void ReleaseStream() => Interlocked.Decrement(ref _totalStreams);
+
+        public long TotalStreams => Interlocked.Read(ref _totalStreams);
 
         /// <summary>The producer quality policy (pure; evaluated by the watchdog).</summary>
         public QualityPolicy Policy { get; }
@@ -75,8 +98,7 @@ namespace Anaximander.LiveMap.Relay
         /// <summary>The richest step any subscriber of the region can use (-1 without subscribers).</summary>
         private static int NeedOf(RegionHub hub, out int subscribers)
         {
-            List<SubRegion> subs;
-            lock (hub.Gate) { subs = hub.Subs.ToList(); }
+            var subs = hub.SubsSnapshot;
             subscribers = 0;
             int need = int.MaxValue;
             foreach (var s in subs)
@@ -107,7 +129,8 @@ namespace Anaximander.LiveMap.Relay
                 double seconds = Math.Max(0.001, (now - _lastEvaluate) / 1000.0);
                 bool first = _lastEvaluate == 0;
                 _lastEvaluate = now;
-                var cpu = System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime;
+                TimeSpan cpu;
+                using (var process = System.Diagnostics.Process.GetCurrentProcess()) { cpu = process.TotalProcessorTime; } // disposed (N-2)
                 long inbound = Interlocked.Read(ref _inbound), outbound = Interlocked.Read(ref _outbound);
                 if (!first)
                 {
@@ -149,6 +172,28 @@ namespace Anaximander.LiveMap.Relay
                     _lastRegionBytes.Remove(old);
                 }
 
+                // Subscriber load first: the heaviest addresses get coarser (M-5); producers are stepped by inbound evidence only.
+                var perAddress = new Dictionary<string, double>();
+                foreach (var sub in _subscribers.Keys)
+                {
+                    long sent = Interlocked.Read(ref sub.BytesSent);
+                    _lastSubscriberBytes.TryGetValue(sub, out long was);
+                    _lastSubscriberBytes[sub] = sent;
+                    perAddress[sub.Address] = perAddress.GetValueOrDefault(sub.Address) + (sent - was) / seconds;
+                }
+
+                foreach (var old in _lastSubscriberBytes.Keys.Where(k => !_subscribers.ContainsKey(k)).ToList())
+                {
+                    _lastSubscriberBytes.Remove(old);
+                }
+
+                var (subOver, subClear) = Policy.ClassifySubscribers(LastGauges);
+                var shareSteps = Shares.Evaluate(now, subOver, subClear, perAddress);
+                foreach (var sub in _subscribers.Keys)
+                {
+                    sub.SetAddressStep(shareSteps.TryGetValue(sub.Address, out int st) ? st : 0);
+                }
+
                 var steps = Policy.Evaluate(now, LastGauges, demands);
                 foreach (var kv in steps)
                 {
@@ -157,7 +202,8 @@ namespace Anaximander.LiveMap.Relay
                         continue;
                     }
 
-                    if (conn.CurrentStep != kv.Value && !conn.ControlInFlight)
+                    // One control in flight, and at most one per ControlIntervalMs per producer (M-2).
+                    if (conn.CurrentStep != kv.Value && !conn.ControlInFlight && now - conn.LastControlAt >= Options.ControlIntervalMs)
                     {
                         _ = conn.SendStepAsync(kv.Value);
                     }
@@ -225,16 +271,18 @@ namespace Anaximander.LiveMap.Relay
                 return;
             }
 
-            string address = ClientAddress.Of(context, Options.TrustedProxies);
-            // Rejected keys are rate-limited per address: once the limit is reached, attempts are refused before the key is even looked at.
-            if (Attempts.RejectionsExhausted(address, now, out int wait))
-            {
-                Refuse429(context, wait);
-                return;
-            }
-
+            string address = Address(context);
+            // Only failed key attempts are limited (review 02, M-6, decision R2-3, superseding the C-02 reading): a valid key is never
+            // refused by the failure limiter, so nobody sharing an address (a proxy, a NAT) can lock producers out. The key is always
+            // compared in fixed time first; an address past its failures for the minute gets 429 for further wrong keys.
             if (!_keys.Accepts(context.Request))
             {
+                if (Attempts.RejectionsExhausted(address, now, out int wait))
+                {
+                    Refuse429(context, wait);
+                    return;
+                }
+
                 Attempts.RecordRejection(address, now);
                 if (_rejectLog.Allow(now))
                 {
@@ -277,6 +325,8 @@ namespace Anaximander.LiveMap.Relay
                 return;
             }
 
+            // The claim is released on any failure before the session runs (review 02, L-1).
+            bool running = false;
             try
             {
                 var ws = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
@@ -285,12 +335,25 @@ namespace Anaximander.LiveMap.Relay
                     DangerousEnableCompression = false,
                     KeepAliveInterval = TimeSpan.Zero,
                 }).ConfigureAwait(false);
+                AcceptHook?.Invoke();
                 connection.Attach(new RelaySocket(ws, Options.CloseGraceMs));
+                running = true;
             }
-            catch (Exception e) when (e is WebSocketException || e is System.IO.IOException || e is InvalidOperationException)
+            catch (Exception)
             {
-                Registry.End(connection, false, Now);
                 return;
+            }
+            finally
+            {
+                if (!running)
+                {
+                    Registry.End(connection, false, Now);
+                }
+            }
+
+            if (_stopping)
+            {
+                connection.Socket.Close(CloseCodes.GoingAway, "relay shutting down"); // accepted after the shutdown snapshot (N-1)
             }
 
             var run = connection.RunAsync();
@@ -319,7 +382,7 @@ namespace Anaximander.LiveMap.Relay
                 return;
             }
 
-            string address = ClientAddress.Of(context, Options.TrustedProxies);
+            string address = Address(context);
             if (!_subscriberCount.TryAcquire(address))
             {
                 Refuse429(context, 10);
@@ -339,12 +402,17 @@ namespace Anaximander.LiveMap.Relay
                         KeepAliveTimeout = Options.PingIntervalMs > 0 ? TimeSpan.FromMilliseconds(Options.PongTimeoutMs) : System.Threading.Timeout.InfiniteTimeSpan,
                     }).ConfigureAwait(false);
                 }
-                catch (Exception e) when (e is WebSocketException || e is System.IO.IOException || e is InvalidOperationException)
+                catch (Exception)
                 {
                     return;
                 }
 
                 var connection = new SubscriberConnection(this, new RelaySocket(ws, Options.CloseGraceMs), address, Now);
+                if (_stopping)
+                {
+                    connection.Close(CloseCodes.GoingAway, "relay shutting down"); // accepted after the shutdown snapshot (N-1)
+                }
+
                 var run = connection.RunAsync();
                 _subscribers[connection] = run;
                 try
@@ -360,6 +428,24 @@ namespace Anaximander.LiveMap.Relay
             {
                 _subscriberCount.Release(address);
             }
+        }
+
+        /// <summary>Test hook: runs after a producer's upgrade is accepted and before its socket is attached.</summary>
+        internal Action AcceptHook { get; set; }
+
+        private int _forwardedWarned;
+
+        /// <summary>The client's address for limits; warns once when forwarding headers arrive from a peer that is not a trusted proxy.</summary>
+        private string Address(HttpContext context)
+        {
+            string address = ClientAddress.Of(context, Options.TrustedProxies, out bool untrustedForwarding);
+            if (untrustedForwarding && Interlocked.Exchange(ref _forwardedWarned, 1) == 0)
+            {
+                Log.LogWarning("Forwarding headers received from a peer that is not in Listener.TrustedProxies: every client behind it shares one "
+                    + "address for the per-address limits. Set Listener.TrustedProxies when the relay runs behind a reverse proxy.");
+            }
+
+            return address;
         }
 
         private static void Refuse429(HttpContext context, int retryAfterSeconds)
@@ -381,6 +467,7 @@ namespace Anaximander.LiveMap.Relay
                     try
                     {
                         Registry.Tick(now);
+                        foreach (var hub in Registry.Published) { hub.TrimByCursors(); } // once per tick per region (H-2)
                         EvaluateQuality(now);
                         foreach (var p in _producers.Keys) { p.Check(now); }
                         foreach (var s in _subscribers.Keys) { s.Check(now); }

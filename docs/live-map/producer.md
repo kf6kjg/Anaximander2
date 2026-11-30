@@ -232,6 +232,9 @@ cannot establish simulator cost.
 - Sampling never takes priority over simulation: a busy simulator does not
   trade simulation quality for map quality, and never blocks a simulation frame
   on the network.
+- Messages already handed to the socket may reach the relay together after a network stall: the relay's rate bounds allow a
+  10 s burst, but a producer's `t_ms` must never run ahead of its own clock since the hello (R2-2,
+  [protocol.md](protocol.md#messages-and-frames)).
 - Messages that cannot be sent because the connection is slow are replaced, not
   queued. Keep at most one message waiting that has not been handed to the
   socket. Sequence numbers are assigned at hand-over, so discarding that message

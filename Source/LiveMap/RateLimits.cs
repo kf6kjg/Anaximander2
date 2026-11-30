@@ -4,6 +4,8 @@ using System.Collections.Generic;
 namespace Anaximander.LiveMap
 {
     /// <summary>
+    /// The strict sliding-window reading of the producer bounds (stage B). The relay uses <see cref="ProducerRateBudget"/> instead (decision
+    /// R2-2); this class is kept for the stage B rule tests.
     /// The relay's message-rate checks on a producer (protocol.md, "Messages and frames" and Limits): averaged over any 10 s at most
     /// 10 000 / (frame_interval_ms x frames_per_message) + 2 data messages that carry frames, and at most 20 data messages in any second (close 4004).
     /// </summary>
@@ -49,6 +51,98 @@ namespace Anaximander.LiveMap
                 }
             }
 
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The producer message bounds as token buckets (review 02, M-1 and L-6, decision R2-2): a compliant producer whose handed-over messages
+    /// reach the relay as a burst after a network stall is not closed, and the steady-state averages are kept.
+    /// <list type="bullet">
+    /// <item>All data messages: 20 per second, with a burst of <see cref="BurstSeconds"/> seconds (200 messages).</item>
+    /// <item>Messages with frames that carry neither a hide nor a snapshot (B-12): 10 000 / (frame_interval_ms x frames_per_message) per 10 s
+    /// plus 2, as a rate, with the same burst allowance; the rate of each message's own parameters refills the bucket.</item>
+    /// <item>Producer time may not run ahead of the relay's clock: a frame's t_ms minus the session's first t_ms is at most the time since
+    /// the hello arrived plus <see cref="AheadToleranceMs"/>. Frames are spaced by t_ms, so this bounds frames (and hide-only messages) per
+    /// wall second.</item>
+    /// </list>
+    /// Violations close with 4004.
+    /// </summary>
+    public sealed class ProducerRateBudget
+    {
+        public const int BurstSeconds = 10;
+        public const int AheadToleranceMs = 5_000;
+
+        private double _all = Limits.MaxDataMessagesPerSecond * BurstSeconds;
+        private double _withFrames = double.NaN;
+        private long _allAt = long.MinValue;
+        private long _framesAt = long.MinValue;
+        private bool _hasT;
+        private ulong _firstT;
+
+        /// <param name="nowMs">The relay's monotonic clock.</param>
+        /// <param name="helloAtMs">When the session's hello arrived (on the same clock).</param>
+        public Violation OnDataMessage(long nowMs, long helloAtMs, RegionData d)
+        {
+            if (_allAt != long.MinValue)
+            {
+                _all = Math.Min(Limits.MaxDataMessagesPerSecond * BurstSeconds, _all + (nowMs - _allAt) * Limits.MaxDataMessagesPerSecond / 1000.0);
+            }
+
+            _allAt = nowMs;
+            if (_all < 1)
+            {
+                return Violation.RateLimit("rate-per-second", "more than 20 data messages per second beyond the burst allowance");
+            }
+
+            _all -= 1;
+
+            foreach (var f in d.Frames)
+            {
+                if (!_hasT)
+                {
+                    _hasT = true;
+                    _firstT = f.TMs;
+                }
+                else if (f.TMs > _firstT && (double)(f.TMs - _firstT) > Math.Max(0, nowMs - helloAtMs) + AheadToleranceMs)
+                {
+                    return Violation.RateLimit("t-ms-ahead", "producer time runs ahead of the relay's clock");
+                }
+            }
+
+            bool exempt = false;
+            foreach (var f in d.Frames)
+            {
+                if (f.Kind == FrameKind.Snapshot) { exempt = true; }
+                foreach (var st in f.States)
+                {
+                    if (st.Op == Op.Hidden) { exempt = true; }
+                }
+            }
+
+            if (exempt || d.Frames.Count == 0 || d.Effective == null || d.Effective.FrameIntervalMs == 0 || d.Effective.FramesPerMessage == 0)
+            {
+                return null;
+            }
+
+            double perMs = (10_000.0 / ((double)d.Effective.FrameIntervalMs * d.Effective.FramesPerMessage) + 2) / 10_000.0;
+            double capacity = perMs * BurstSeconds * 1000 + 2;
+            if (double.IsNaN(_withFrames))
+            {
+                _withFrames = capacity;
+            }
+            else
+            {
+                _withFrames = Math.Min(capacity, _withFrames + (nowMs - _framesAt) * perMs);
+            }
+
+            _framesAt = nowMs;
+            if (_withFrames < 1)
+            {
+                return Violation.RateLimit("rate-averaged", "more data messages with frames than the averaged bound beyond the burst allowance");
+            }
+
+            _withFrames -= 1;
             return null;
         }
     }

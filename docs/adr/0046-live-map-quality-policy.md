@@ -89,3 +89,19 @@ Verification performed on 2026-11-29 (Linux x64, .NET SDK 11.0.100), in `Source/
 
 Not verified: thresholds or any load or overload number (stage E); behaviour with many hundreds of regions; a Halcyon producer
 applying controls; the CPU gauge under contention from other processes.
+
+### Review 02 amendments (2026-11-29)
+
+From the same review ([dispositions](../live-map/stage-cd-review-dispositions.md)); the policy's direction is unchanged:
+
+- **Needs dwell (M-2).** A region's need applies once it has held for 3 s (`Quality.NeedDwellMilliseconds`); a producer gets
+  at most one control per 2 s (`Quality.ControlIntervalMilliseconds`); the session model forgets controls that can no longer be
+  named. A subscriber flipping zoom 1 and 5 for 20 s now sends the producer no control (it sent 75).
+- **Per-region up pacing (M-3).** Up rounds run every 2 s like down rounds; each takes 10% of all load-limited regions from
+  those whose own 30 s interval has passed. 200 paused regions recover in 309 s (was 8,401 s).
+- **Producer load needs inbound evidence (R2-5, M-5).** Producers are stepped down only when the inbound budget is exceeded, or
+  CPU is over budget while inbound is above its clear fraction. Outbound load, and CPU without inbound evidence, make every
+  subscriber address (IPv4 or IPv6 /64) at or above its fair share of the outbound budget one step coarser per round
+  (`AddressShares`), recovering one step per 30 s after 30 s clear. 550 subscribers near their own budgets no longer walk the
+  grid to pause (pure test over 10 simulated minutes; in-process test with a small outbound budget).
+- **Pressure ignores the relay's own bursts (L-5).**

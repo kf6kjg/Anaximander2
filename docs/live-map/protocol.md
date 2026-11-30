@@ -73,7 +73,9 @@ what they never receive, so every privacy rule is a producer MUST.
   SHA-256 and compares the digest with each stored digest in fixed time.
 - Missing, blank, repeated or incorrect keys get HTTP 403 with a generic body and
   no upgrade. Keys are never logged, echoed or included in errors. Rejections
-  are rate-limited per address ([Limits](#limits)).
+  are rate-limited per address ([Limits](#limits)): only failed attempts count, and a
+  valid key is never refused by that limit, so nobody sharing an address with a
+  producer (a proxy, a NAT) can lock it out (**R2-3**, review 02 M-6).
 - A valid key may publish any region, as with `/updateregion`. A relay MAY
   restrict publication to regions it knows (configured or read from the grid),
   and MAY bind each region UUID to the key that first published it; an unknown
@@ -284,6 +286,13 @@ frame rate.
   the 20 per second bound only: an opt-out hide has to go out at once, and snapshots
   are already spaced by `state_min_interval_ms` (B-12). Heartbeats count toward the
   per-second bound and not toward the average (B-15).
+- **R2-2** (review 02 M-1, L-6): both bounds are measured as token buckets with a
+  burst allowance of 10 s at the relay, so messages a producer handed over in time
+  but that reach the relay together after a network stall are not a violation; the
+  steady-state averages are unchanged. A producer's `t_ms` may not run ahead of the
+  relay's clock: a frame's `t_ms` minus the session's first `t_ms` is at most the time
+  since its hello arrived plus 5 s (4004). Frames are spaced by `t_ms`, so this also
+  bounds frames, and hide-only messages, per wall second.
 
 `RegionData.effective` is required and states the parameters this message's
 frames were produced with. `RegionData.control_seq` names the control the
@@ -443,6 +452,12 @@ What a subscriber receives may be less rich than what the producer sends:
   at or after each multiple of the interval since the stream started and
   coalesces the skipped ones into it. `frames_per_message` on the subscriber
   leg is the most frames one `RegionUpdate` carries.
+- **Batches** (**R2-4**, review 02 M-7): with more than one frame per message the
+  relay sends frames in batches of `frames_per_message` × `frame_interval_ms` of
+  producer time and holds an incomplete batch until it ends. It never passes a
+  producer's batch shape through: a batch the producer ended early for an opt-out
+  hide reaches subscribers with the shape and timing of any other batch (the hide
+  waits at most one batch span, the exposure already accepted below).
 - **Layout**: the relay only coarsens. A coarse record is derived from a full
   one as x, y, z = q >> 8 and v = clamp(floor((q + 2) / 4), -128, 127), with vz
   dropped. Derived values may differ by one unit from what the producer's own
@@ -621,10 +636,18 @@ producer only needs the richest level any of its subscribers can use.
   period (**provisional** 10 s): subscribers get `status` 1 with no frames, then
   `RegionGone` reason 1 if no new session arrives. A clean close (1000 or 1001)
   ends the region at once.
+- **Ends before stale** (**R2-1**, review 02 H-1): every hide or removal the relay
+  has received reaches every subscriber before, or with, the stale status, at every
+  zoom, resampling and batching level, also after a supersession and after a
+  reconnect whose new session has sent only heartbeats. Before a stream shows stale
+  the relay sends it one coalesced delta of everything pending (or, when that cannot
+  be expressed as a delta, restarts the stream stale and empty).
 - **Delay**: an operator delay buffers whole producer messages in order, and
   everything above applies to the delayed stream. When a session ends or is
-  superseded, the relay drops that session's buffered, undelivered messages, and
-  stale and gone count from the disconnect, not from the end of the buffer. Data
+  superseded, the relay applies the hides and removals in that session's buffered,
+  undelivered messages at once (**R2-1**: hides are never delayed beyond the delay
+  window and never lost) and drops the rest of those messages, and stale and gone
+  count from the disconnect, not from the end of the buffer. Data
   sent before an opt-out took effect at the producer is still published up to
   the delay plus one batch span; an operator choosing a delay accepts that.
 
@@ -674,10 +697,10 @@ regions over several messages; one region's `RegionUpdate` is never split.
 | States per frame, motion records per frame, live entities per stream | 4,096 each | 1008 |
 | Frames per message | `frames_per_message`, itself 1 to 10 | 4000 |
 | `software` | 64 bytes on the wire | 4000 |
-| Producer data messages | the averaged bound in [Messages and frames](#messages-and-frames) (messages with frames, with the exemptions and the window rule there), and at most 20 data messages, heartbeats included, in any second (B-12, B-14, B-15) | 4004 |
+| Producer data messages | the averaged bound in [Messages and frames](#messages-and-frames) (messages with frames, with the exemptions and the window rule there), and at most 20 data messages, heartbeats included, per second; both as token buckets with a 10 s burst, and `t_ms` at most 5 s ahead of the relay's clock (B-12, B-14, B-15, R2-2) | 4004 |
 | Producer silence | 15 s | 4003 |
 | Hello deadlines | 5 s each way | 4003 |
-| Producer upgrade attempts (**provisional**) | 1 per region per 5 s per address; rejected keys 10 per minute per address | HTTP 429 |
+| Producer upgrade attempts (**provisional**) | 1 per region per 5 s per address; failed keys 10 per minute per address, a valid key never refused by it (R2-3) | HTTP 429 |
 | Subscription | zoom 1 to 8; aligned tile coordinates; minimum ≤ maximum; at most `max_tiles` tiles, counted as ((x_max - x_min) / 2^(Z-1) + 1) × ((y_max - y_min) / 2^(Z-1) + 1) | 4000 / 1008 |
 | Live regions per subscription (**provisional**) | `SubscriberWelcome.max_regions`, default 4,096 | 1008 |
 | Subscriber messages | 4 Subscribe per second; 1 Resync per region per second; Resync for a region outside the subscription is ignored | 4004 |

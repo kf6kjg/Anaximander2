@@ -13,22 +13,22 @@ mechanical defect in `Source/LiveMap` and is fixed, with a regression test.
 | Id | Sev | Status | Topic |
 | --- | --- | --- | --- |
 | C-01 | Medium | open | A new kinds filter races the updates already in flight |
-| C-02 | Low | open | The rejected-key limit cannot come after the key check |
+| C-02 | Low | superseded by R2-3 | The rejected-key limit cannot come after the key check |
 | C-03 | Low | open | A pong timeout cannot be told with close 4003 |
 | C-04 | Medium | open | Which side enforces `max_regions`, and which regions are kept |
 | C-05 | Low | open | "A region outside the subscription" for Resync |
-| C-06 | Medium | open | Stale streams beyond a dropped connection |
+| C-06 | Medium | open; ends now flushed (R2-1) | Stale streams beyond a dropped connection |
 | C-07 | Low | open | A session that has sent only heartbeats |
 | C-08 | Low | open | What "currently holds" grid coordinates means for 4005 |
 | C-09 | Low | open | Per-tile dot cap: hysteresis, rate and kinds |
-| C-10 | Medium | open | The operator delay buffer has no bound |
+| C-10 | Medium | open; bound by decoded size (review 02 L-3) | The operator delay buffer has no bound |
 | C-11 | Low | open | Epoch of a snapshot after a gap the relay can no longer reconstruct |
 | C-12 | Low | fixed in `Source/LiveMap` | The subscriber model ignored its own kinds for aggregate counts |
 | C-13 | Medium | open | Count limits are enforced after decoding, not before or during |
 | C-14 | Low | open | Unknown groups nested deeper than 512 |
 | C-15 | Low | open | Subscriber-leg batching and resampling corners |
 | C-16 | Low | open | Which close is "clean" |
-| C-17 | Medium | open | Resampling delays a hide for zoomed-out subscribers |
+| C-17 | Medium | open; never lost at a session end (R2-1) | Resampling delays a hide for zoomed-out subscribers |
 
 17 entries: 0 High, 6 Medium, 11 Low.
 
@@ -58,6 +58,9 @@ mechanical defect in `Source/LiveMap` and is fixed, with a regression test.
 - Reading: once an address has used its rejected keys for the minute, every producer upgrade from it gets 429 with
   `Retry-After` before its key is looked at (even a correct key). The other checks keep their order.
 - Suggested: add a row "Producer only: rejected-key limit of the address (HTTP 429)" between "Relay ready" and the key check.
+- *Superseded (review 02, M-6, decision R2-3, [dispositions](stage-cd-review-dispositions.md)): that reading let anyone sharing
+  an address with producers lock them out. The key is now compared first and only failed attempts are limited; a valid key
+  is never refused by the limiter.*
 
 ### C-03 A pong timeout cannot be told with close 4003
 

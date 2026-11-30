@@ -28,6 +28,9 @@ namespace Anaximander.LiveMap
         public Control ControlBySeq(uint seq) => _controls.TryGetValue(seq, out var c) ? c : null;
         public Control NewestControl => ControlBySeq(_newestControlSeq);
 
+        /// <summary>How many sent controls the session still keeps (only those that can still be named).</summary>
+        public int RetainedControls => _controls.Count;
+
         /// <summary>Validates a producer hello (handshake rules).</summary>
         public static Violation ValidateHello(ProducerHello h)
         {
@@ -157,14 +160,16 @@ namespace Anaximander.LiveMap
                 return v;
             }
 
-            if (!_controls.TryGetValue(d.ControlSeq, out var control))
-            {
-                return Violation.Semantic("control-unknown", "control_seq names no control the relay sent");
-            }
-
+            // Going back is checked first: controls older than the last named one are forgotten (review 02, M-2), so a lookup would
+            // call them unknown.
             if (d.ControlSeq < _lastNamedControlSeq)
             {
                 return Violation.Semantic("control-goes-back", "control_seq must not decrease");
+            }
+
+            if (!_controls.TryGetValue(d.ControlSeq, out var control))
+            {
+                return Violation.Semantic("control-unknown", "control_seq names no control the relay sent");
             }
 
             if (nowMs.HasValue)
@@ -235,6 +240,19 @@ namespace Anaximander.LiveMap
             Stream = next;
             LastMessageSeq = d.MessageSeq;
             _lastNamedControlSeq = d.ControlSeq;
+            // Naming never goes back, so a control older than the one just named can never be named again: forget it, keeping the history
+            // bounded by the controls in flight (review 02, M-2).
+            if (_controls.Count > 1)
+            {
+                foreach (uint old in new List<uint>(_controls.Keys))
+                {
+                    if (old < d.ControlSeq)
+                    {
+                        _controls.Remove(old);
+                        _controlSentAt.Remove(old);
+                    }
+                }
+            }
             _previousEffective = e.Clone();
             return null;
         }

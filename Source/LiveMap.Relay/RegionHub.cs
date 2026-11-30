@@ -44,6 +44,76 @@ namespace Anaximander.LiveMap.Relay
         /// <summary>Dots frames: counts per 16 m cell and kind after the frame, for aggregates the relay derives.</summary>
         public byte[] Counts16;
         public int Bytes;
+        /// <summary>A relay-made frame delivering ends at a session's end (H-1).</summary>
+        public bool Flush;
+
+        /// <summary>
+        /// This frame's subscriber delta, shared by every up-to-date stream with the same kinds masks and layout (the states and motion are
+        /// read-only once built; each stream wraps them in its own numbered frame). Built once instead of once per subscriber.
+        /// </summary>
+        public System.Collections.Concurrent.ConcurrentDictionary<(uint Start, uint End, uint Layout), Frame> Merged =
+            new System.Collections.Concurrent.ConcurrentDictionary<(uint, uint, uint), Frame>();
+    }
+
+    /// <summary>
+    /// An immutable view of a region's published state, replaced atomically on every change (review 02, H-2): subscriber streams are built
+    /// from it without the region's lock, so a producer's Accept never waits behind subscriber builds. Only a snapshot from dots copies
+    /// the live set, briefly, under the lock.
+    /// </summary>
+    internal sealed class HubView
+    {
+        public long Seq;
+        public long PublishedGen;
+        public bool HasFrame;
+        public ParamsRules.Mode Mode = ParamsRules.Mode.None;
+        public uint Layout;
+        public Params Effective;
+        public ulong LastT;
+        public byte[] ProducerAggregate;
+        public uint ProducerCell;
+        public byte[] Counts16;
+        public bool Stale;
+        public bool Gone;
+        public HubEvent[] Window = Array.Empty<HubEvent>();
+        /// <summary>The previous generation's unsent frames, kept so its streams can deliver pending ends before they go stale (H-1).</summary>
+        public long RetiredGen;
+        public HubEvent[] Retired = Array.Empty<HubEvent>();
+        /// <summary>Live entities per kind (index kind - 1), for the per-tile dot cap without walking the live set.</summary>
+        public int[] LiveByKind = new int[4];
+
+        public bool StreamAvailable => PublishedGen != 0 && (HasFrame || Mode == ParamsRules.Mode.Paused);
+
+        public int LiveCount(uint kinds)
+        {
+            if (Mode != ParamsRules.Mode.Dots) { return 0; }
+            int n = 0;
+            for (int k = 0; k < 4; k++) { if ((kinds & (1u << k)) != 0) { n += LiveByKind[k]; } }
+            return n;
+        }
+
+        /// <summary>The published frames after a cursor, or null when the window no longer holds them all.</summary>
+        public List<HubEvent> EventsAfter(long cursor) => After(Window, cursor, Seq);
+
+        public List<HubEvent> RetiredAfter(long cursor) =>
+            Retired.Length == 0 ? null : After(Retired, cursor, Retired[^1].Seq);
+
+        private static List<HubEvent> After(HubEvent[] w, long cursor, long last)
+        {
+            if (cursor >= last)
+            {
+                return new List<HubEvent>();
+            }
+
+            if (w.Length == 0 || w[0].Seq > cursor + 1)
+            {
+                return null;
+            }
+
+            int start = (int)(cursor + 1 - w[0].Seq);
+            var list = new List<HubEvent>(w.Length - start);
+            for (int i = start; i < w.Length; i++) { list.Add(w[i]); }
+            return list;
+        }
     }
 
     internal sealed class HubEntity
@@ -103,23 +173,73 @@ namespace Anaximander.LiveMap.Relay
         public long GoneAt { get; private set; } = long.MaxValue;
         public bool Gone { get; private set; }
         public HashSet<SubRegion> Subs { get; } = new HashSet<SubRegion>();
+        private SubRegion[] _subsArray = Array.Empty<SubRegion>();
+        private volatile HubView _view = new HubView();
+        private HubEvent[] _retired = Array.Empty<HubEvent>();
+        private long _retiredGen;
+        private readonly int[] _liveByKind = new int[4];
         public int DelayedCount => _delayed.Count;
+
+        /// <summary>The current published view (lock-free).</summary>
+        public HubView View => _view;
+
+        /// <summary>The region's subscriber streams, as a snapshot (lock-free).</summary>
+        public SubRegion[] SubsSnapshot => Volatile.Read(ref _subsArray);
+
+        public void AddSub(SubRegion s)
+        {
+            lock (Gate)
+            {
+                if (Subs.Add(s)) { Volatile.Write(ref _subsArray, Subs.ToArray()); }
+            }
+        }
+
+        public void RemoveSub(SubRegion s)
+        {
+            lock (Gate)
+            {
+                if (Subs.Remove(s)) { Volatile.Write(ref _subsArray, Subs.ToArray()); }
+            }
+        }
+
+        /// <summary>A copy of the live set if the view <paramref name="seq"/> is still current (otherwise null: build from a newer view).</summary>
+        public List<(uint Index, EntityState State, MotionRecord Record)> CopyLive(long seq)
+        {
+            lock (Gate)
+            {
+                if (Seq != seq)
+                {
+                    return null;
+                }
+
+                var list = new List<(uint, EntityState, MotionRecord)>(Live.Count);
+                foreach (var kv in Live) { list.Add((kv.Key, kv.Value.State, kv.Value.Record)); }
+                return list;
+            }
+        }
+
+        private void PublishView()
+        {
+            _view = new HubView
+            {
+                Seq = Seq, PublishedGen = PublishedGen, HasFrame = HasFrame, Mode = Mode, Layout = Layout, Effective = Effective?.Clone(),
+                LastT = LastT, ProducerAggregate = ProducerAggregate, ProducerCell = ProducerCell, Counts16 = Counts16, Stale = Stale, Gone = Gone,
+                Window = Events.ToArray(), RetiredGen = _retiredGen, Retired = _retired, LiveByKind = (int[])_liveByKind.Clone(),
+            };
+        }
+
+        private void CountKinds()
+        {
+            Array.Clear(_liveByKind);
+            foreach (var e in Live.Values)
+            {
+                uint k = e.State.Kind;
+                if (k >= 1 && k <= 4) { _liveByKind[k - 1]++; }
+            }
+        }
 
         /// <summary>A subscriber stream can start: a frame or a pause was published, or the region is stale with something to show.</summary>
         public bool StreamAvailable => PublishedGen != 0 && (HasFrame || Mode == ParamsRules.Mode.Paused);
-
-        /// <summary>Live entities of the given kinds (for the per-tile dot cap).</summary>
-        public int LiveCount(uint kinds)
-        {
-            if (Mode != ParamsRules.Mode.Dots) { return 0; }
-            int n = 0;
-            foreach (var e in Live.Values)
-            {
-                if ((kinds & EntityKind.Bit(e.State.Kind)) != 0) { n++; }
-            }
-
-            return n;
-        }
 
         // ---- session lifecycle (called under the registry's lock) ----
 
@@ -127,6 +247,7 @@ namespace Anaximander.LiveMap.Relay
         {
             lock (Gate)
             {
+                ApplyBufferedEnds(); // the superseded session's buffered hides and removals are never lost (H-1)
                 CurrentGen = gen;
                 DropDelayed();
                 GoneAt = long.MaxValue;
@@ -135,6 +256,7 @@ namespace Anaximander.LiveMap.Relay
                     Stale = true; // the old stream ends; subscribers see it stale until the new session's data is published
                 }
 
+                PublishView();
                 return Subs.ToList();
             }
         }
@@ -150,16 +272,19 @@ namespace Anaximander.LiveMap.Relay
                     return false;
                 }
 
+                ApplyBufferedEnds(); // buffered hides and removals reach subscribers at once; other buffered data is dropped (H-1)
                 CurrentGen = 0;
                 DropDelayed();
                 if (clean || PublishedGen == 0)
                 {
                     Gone = true;
+                    PublishView();
                     return true;
                 }
 
                 Stale = true;
                 GoneAt = now + _options.StaleGraceMs;
+                PublishView();
                 return false;
             }
         }
@@ -173,6 +298,8 @@ namespace Anaximander.LiveMap.Relay
                 DropDelayed();
                 Events.Clear();
                 _eventBytes = 0;
+                _retired = Array.Empty<HubEvent>();
+                PublishView();
                 return Subs.ToList();
             }
         }
@@ -202,15 +329,96 @@ namespace Anaximander.LiveMap.Relay
                     return true;
                 }
 
-                if (_delayedBytes + bytes > _options.MaxDelayBufferBytes)
+                // Bounded by what is held (decoded objects), not the wire size (review 02, L-3).
+                int held = DecodedEstimate(message, bytes);
+                if (_delayedBytes + held > _options.MaxDelayBufferBytes)
                 {
                     return false;
                 }
 
-                _delayed.Enqueue((gen, now + _options.DelayMs, message, bytes));
-                _delayedBytes += bytes;
+                _delayed.Enqueue((gen, now + _options.DelayMs, message, held));
+                _delayedBytes += held;
                 return true;
             }
+        }
+
+        /// <summary>An estimate of the memory a decoded message holds: about 72 bytes per state, 96 per frame, its blobs and the wire size.</summary>
+        internal static int DecodedEstimate(RegionData d, int wireBytes)
+        {
+            long n = wireBytes + 256;
+            foreach (var f in d.Frames)
+            {
+                n += 96 + f.States.Count * 72L + (f.Motion?.Length ?? 0) + (f.Aggregate?.Length ?? 0);
+            }
+
+            return (int)Math.Min(int.MaxValue, n);
+        }
+
+        /// <summary>
+        /// At the end or supersession of a session, the hides and removals in its delayed, unpublished messages are applied to the
+        /// published state at once, as one relay-made frame that only removes; the rest of those messages is dropped (review 02, H-1,
+        /// spec decision R2-1). A buffered mode change, new epoch or pause ends every published entity.
+        /// </summary>
+        private void ApplyBufferedEnds()
+        {
+            if (_delayed.Count == 0 || PublishedGen == 0 || Mode != ParamsRules.Mode.Dots || Live.Count == 0)
+            {
+                return;
+            }
+
+            var ended = new SortedSet<uint>();
+            var shadowed = new HashSet<uint>(); // indices added inside the buffer: their later ends are not the published entity's
+            bool all = false;
+            uint epoch = Epoch;
+            foreach (var (gen, _, m, _) in _delayed)
+            {
+                if (gen != PublishedGen) { continue; }
+                if (m.Effective.Paused || m.Effective.AggregateCellM != 0 || m.Effective.Layout != Layout) { all = true; break; }
+                foreach (var f in m.Frames)
+                {
+                    if (f.Kind != FrameKind.Delta && (f.Kind != FrameKind.Snapshot || f.Epoch != epoch)) { all = true; break; }
+                    if (f.Kind == FrameKind.Snapshot)
+                    {
+                        var keep = new HashSet<uint>(f.States.Select(x => x.Index));
+                        foreach (var i in Live.Keys) { if (!keep.Contains(i) && !shadowed.Contains(i)) { ended.Add(i); } }
+                        continue;
+                    }
+
+                    foreach (var st in f.States)
+                    {
+                        if (st.Op == Op.Added) { shadowed.Add(st.Index); }
+                        else if ((st.Op == Op.Hidden || st.Op == Op.Removed) && !shadowed.Contains(st.Index) && Live.ContainsKey(st.Index)) { ended.Add(st.Index); }
+                    }
+                }
+
+                if (all) { break; }
+            }
+
+            if (all)
+            {
+                foreach (var i in Live.Keys) { ended.Add(i); }
+            }
+
+            if (ended.Count == 0)
+            {
+                return;
+            }
+
+            var changes = new List<Change>();
+            foreach (uint i in ended)
+            {
+                changes.Add(new Change { Index = i, Op = Op.Removed, OldKind = Live[i].State.Kind });
+                Live.Remove(i);
+            }
+
+            CountKinds();
+            Counts16 = ComputeCounts16();
+            LastT += 1;
+            Add(new HubEvent
+            {
+                Kind = HubEventKind.Delta, Changes = changes, Motion = new List<(MotionRecord, uint)>(), ProducerT = LastT, Effective = Effective.Clone(),
+                Layout = Layout, Counts16 = Counts16, Bytes = 32 + changes.Count * 40 + Counts16.Length, Flush = true,
+            });
         }
 
         /// <summary>Publishes delayed messages that are due. Returns the streams to wake, or null.</summary>
@@ -245,6 +453,9 @@ namespace Anaximander.LiveMap.Relay
                 Layout = 0;
                 ProducerAggregate = null;
                 Counts16 = null;
+                // The old generation's unsent frames stay available to its streams (H-1): they deliver pending ends, then show stale.
+                _retired = Events.ToArray();
+                _retiredGen = PublishedGen;
                 Events.Clear();
                 _eventBytes = 0;
                 PublishedGen = gen;
@@ -273,6 +484,8 @@ namespace Anaximander.LiveMap.Relay
             }
 
             Effective = e.Clone();
+            CountKinds();
+            PublishView();
             return Seq != seqBefore ? Subs.ToList() : null; // a heartbeat changes nothing subscribers see
         }
 
@@ -469,24 +682,50 @@ namespace Anaximander.LiveMap.Relay
             ev.Seq = ++Seq;
             Events.Add(ev);
             _eventBytes += ev.Bytes;
-            Trim();
+            TrimLocked(long.MinValue); // caps only, O(1) per frame; cursors are trimmed per watchdog tick (H-2)
         }
 
         /// <summary>
         /// Drops published frames that every current subscriber stream has been sent, and in any case keeps at most
-        /// <see cref="MaxEvents"/> frames and <see cref="MaxEventBytes"/> bytes (a stream that falls behind that window jumps to the current state).
+        /// <see cref="MaxEvents"/> frames and <see cref="MaxEventBytes"/> bytes (a stream that falls behind that window jumps to the current
+        /// state). Run once per watchdog tick for the whole region (H-2: never per subscriber build); cost proportional to its streams.
         /// </summary>
-        public void Trim()
+        public void TrimByCursors()
         {
-            long min = Seq;
-            foreach (var s in Subs)
+            lock (Gate)
             {
-                if (s.Generation == PublishedGen && s.Started)
+                long min = Seq;
+                bool retiredNeeded = false;
+                foreach (var s in _subsArray)
                 {
-                    min = Math.Min(min, Volatile.Read(ref s.Cursor));
+                    if (s.Generation == PublishedGen && s.Started)
+                    {
+                        min = Math.Min(min, Volatile.Read(ref s.Cursor));
+                    }
+                    else if (_retired.Length > 0 && s.Generation == _retiredGen && s.Started && !s.SentStale)
+                    {
+                        retiredNeeded = true;
+                    }
+                }
+
+                int before = Events.Count;
+                TrimLocked(min);
+                bool changed = Events.Count != before;
+                if (!retiredNeeded && _retired.Length > 0)
+                {
+                    _retired = Array.Empty<HubEvent>();
+                    changed = true;
+                }
+
+                if (changed)
+                {
+                    PublishView();
                 }
             }
+        }
 
+        private void TrimLocked(long min)
+        {
             int drop = 0;
             int bytes = _eventBytes;
             while (drop < Events.Count)
@@ -512,21 +751,6 @@ namespace Anaximander.LiveMap.Relay
 
         public int EventBytes => _eventBytes;
 
-        /// <summary>The published frames after a cursor, or null when the window no longer holds them all.</summary>
-        public List<HubEvent> EventsAfter(long cursor)
-        {
-            if (cursor >= Seq)
-            {
-                return new List<HubEvent>();
-            }
 
-            if (Events.Count == 0 || Events[0].Seq > cursor + 1)
-            {
-                return null;
-            }
-
-            int start = (int)(cursor + 1 - Events[0].Seq);
-            return Events.GetRange(start, Events.Count - start);
-        }
     }
 }

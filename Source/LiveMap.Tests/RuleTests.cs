@@ -259,3 +259,67 @@ namespace Anaximander.LiveMap.Tests
         }
     }
 }
+
+namespace Anaximander.LiveMap.Tests
+{
+    /// <summary>Review 02 regressions in the shared rules: the token-bucket producer budget (M-1, L-6) and the bounded control history (M-2).</summary>
+    [NUnit.Framework.TestFixture]
+    public class ReviewRuleTests
+    {
+        private static RegionData Msg(ulong seq, ulong t, bool frames = true) => new RegionData
+        {
+            MessageSeq = seq, ControlSeq = 1, Effective = DefaultLadder.Level(0),
+            Frames = frames ? new System.Collections.Generic.List<Frame> { new Frame { FrameSeq = seq, TMs = t, Epoch = 1 } } : new System.Collections.Generic.List<Frame>(),
+        };
+
+        [NUnit.Framework.Test]
+        public void ABurstAfterAStallIsNotAViolation()
+        {
+            var b = new ProducerRateBudget();
+            // Hello at 0; five seconds of level-0 messages (5 per second by t_ms) arrive together at 5 s.
+            for (ulong i = 0; i < 25; i++) { NUnit.Framework.Assert.That(b.OnDataMessage(5000, 0, Msg(i + 1, i * 200)), NUnit.Framework.Is.Null, "message " + i); }
+            // Then the steady state at 5 per second.
+            for (ulong i = 25; i < 200; i++) { NUnit.Framework.Assert.That(b.OnDataMessage(5000 + (long)(i - 25) * 200, 0, Msg(i + 1, i * 200)), NUnit.Framework.Is.Null); }
+        }
+
+        [NUnit.Framework.Test]
+        public void TheSteadyStateBoundsAreKept()
+        {
+            var b = new ProducerRateBudget();
+            Violation v = null;
+            int n = 0;
+            for (; n < 2000 && v == null; n++) { v = b.OnDataMessage(n * 20, 0, Msg((ulong)n + 1, (ulong)n * 20, frames: false)); } // 50 heartbeats a second
+            NUnit.Framework.Assert.That(v?.Rule, NUnit.Framework.Is.EqualTo("rate-per-second"));
+            NUnit.Framework.Assert.That(n * 20, NUnit.Framework.Is.InRange(6000, 8000), "the burst (200 messages) lasts about 6.7 s at 50 per second");
+            b = new ProducerRateBudget();
+            v = null;
+            for (n = 0; n < 2000 && v == null; n++) { v = b.OnDataMessage(n * 100, 0, Msg((ulong)n + 1, (ulong)n * 100)); } // frames at twice the control's rate
+            NUnit.Framework.Assert.That(v?.Rule, NUnit.Framework.Is.EqualTo("rate-averaged"));
+        }
+
+        [NUnit.Framework.Test]
+        public void ProducerTimeMayNotRunAheadOfTheRelay()
+        {
+            var b = new ProducerRateBudget();
+            NUnit.Framework.Assert.That(b.OnDataMessage(1000, 0, Msg(1, 0)), NUnit.Framework.Is.Null);
+            NUnit.Framework.Assert.That(b.OnDataMessage(1100, 0, Msg(2, 6000)), NUnit.Framework.Is.Null, "within 5 s of tolerance");
+            NUnit.Framework.Assert.That(b.OnDataMessage(1200, 0, Msg(3, 7000))?.Rule, NUnit.Framework.Is.EqualTo("t-ms-ahead"));
+        }
+
+        [NUnit.Framework.Test]
+        public void TheSessionKeepsOnlyControlsThatCanStillBeNamed()
+        {
+            var m = new ProducerSessionModel();
+            NUnit.Framework.Assert.That(m.OnHello(new ProducerHello { GridX = 1, GridY = 1, RegionSizeM = 256, SessionNonce = 3 }), NUnit.Framework.Is.Null);
+            NUnit.Framework.Assert.That(m.OnRelayMessage(new RelayMessage { Hello = new RelayHello { Control = DefaultLadder.DefaultControl(1) } }), NUnit.Framework.Is.Null);
+            for (uint c = 2; c < 200; c++)
+            {
+                NUnit.Framework.Assert.That(m.OnRelayMessage(new RelayMessage { Control = DefaultLadder.DefaultControl(c) }), NUnit.Framework.Is.Null);
+                var d = new RegionData { MessageSeq = c - 1, ControlSeq = c, Effective = DefaultLadder.Level(0) };
+                NUnit.Framework.Assert.That(m.OnData(d), NUnit.Framework.Is.Null);
+            }
+
+            NUnit.Framework.Assert.That(m.RetainedControls, NUnit.Framework.Is.EqualTo(1), "older controls can never be named again");
+        }
+    }
+}

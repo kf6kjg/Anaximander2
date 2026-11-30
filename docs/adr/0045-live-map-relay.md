@@ -124,3 +124,33 @@ Verification performed on 2026-11-29 (Linux x64, .NET SDK 11.0.100):
 
 Not verified: a release archive built and verified by `eng/release.py --verify`; any Halcyon producer, browser subscriber or
 reverse proxy; load and overload numbers; behaviour over days; macOS or Windows.
+
+### Review 02 amendments (2026-11-29)
+
+A fresh adversarial review (`docs/execution/brief-03-review-02-findings.md`) found 2 high and 7 medium defects; every finding's
+disposition is in [stage-cd-review-dispositions.md](../live-map/stage-cd-review-dispositions.md). Changes to this decision's
+mechanisms, without changing its direction:
+
+- **Ends before stale (R2-1, H-1).** "Drop stale" never drops an end: before a stream shows stale it is sent every pending end
+  as one coalesced delta, whatever its resampling or batching; a new session's first publish keeps the old generation's frames
+  for its streams; at a session's end or supersession the hides and removals in its delayed messages are applied at once and
+  only the rest is dropped.
+- **No region lock in fan-out (H-2).** Streams are built from an immutable per-region view; the window is trimmed once per tick
+  by cursors, never per build, so a producer's messages are never held up by its subscribers (benchmark: 10,000 subscribers on
+  one region, Accept plus trim under 40 ms worst and 5 ms mean per frame with builders running). Each frame's delta is built once
+  per kinds masks and layout and shared by the up-to-date streams, so the per-subscriber cost is numbering and encoding (with 200
+  subscribers on a 3,000-entity region the reading one now receives every producer message; before sharing it got a quarter).
+- **Bursts are not violations (R2-2, M-1, L-6).** Producer bounds are token buckets with a 10 s burst; producer time may not run
+  ahead of the relay's clock by more than 5 s.
+- **Anonymous work is budgeted (M-4, L-4).** Per connection: stream starts and messages per second; relay-wide region streams;
+  no rescan or sort for a kinds-only Subscribe; the tile cap uses counts kept at publish.
+- **Failed keys only (R2-3, M-6).** The key is compared first; only failures are limited per address.
+- **The relay's own batch cadence (R2-4, M-7).** A producer's early-ended batch never reaches subscribers as such.
+- Lows: claims released on any upgrade failure (L-1); a session is Active only after its hello (L-2); the delay buffer counts
+  decoded size (L-3); pressure excludes the relay's own snapshot bursts (L-5); forwarding chains walked from the right over
+  trusted proxies, `Forwarded` and `X-Forwarded-For` (L-7); unreadable configuration exits 2 and keys are refused on the command
+  line (L-8); shutdown race, process disposal, log throttling and test hygiene (N-1, N-2, N-3, N-5); release script entry names (N-6).
+  Accepted: N-4 (the session model's per-message clone) for stage E.
+
+Evidence: `Source/LiveMap.Relay.Tests/ReviewRegressionTests.cs` and `Source/LiveMap.Tests` `ReviewRuleTests`; the eight converted
+probes failed before the fixes (`artifacts/brief-03-c/review-regressions-before-fix.txt`) and pass after.
