@@ -32,7 +32,14 @@ internal static class HalcyonDefaultEnvironment {
         new(1.4, 0.8, 0.45), new(0.5, 0.4, 0.45), new(0.28, 0.33, 0.58), new(0.72, 0.45, 0.38), 0.8, 0.32);
     internal static readonly SkySettings Night = Sky(new(0, 0.707107, 0, 0.707107), new(0, -0.707107, 0, 0.707107), 0.5,
         new(0.1, 0.12, 0.22), new(0.08, 0.1, 0.2), new(0.03, 0.05, 0.12), new(0.05, 0.07, 0.16), 0.4, 0.1);
-    internal static readonly WaterSettings CalmWater = WaterSettings.Create(new(0.03, 0.18, 0.28), 2);
+    /// <summary>
+    /// Halcyon Calm Water: fog colour and density as above, and the surface keys of <c>bin/assets/EnvironmentAssetSet/calm-water.llsd</c>
+    /// and <c>DefaultEnvironments.CalmWater()</c> at Halcyon <c>b8677802</c> (unchanged at <c>df93e6fd</c>), in <see cref="WaterWaves.HalcyonCalm"/>:
+    /// blur_multiplier 0.04, fresnel_offset 0.5, fresnel_scale 0.4, normal_map <c>60c1bc21-3363-5e73-a52b-06e527c48a78</c>, normal_scale
+    /// (2, 2, 2), scale_above 0.03, wave1_direction (1.05, -0.42), wave2_direction (1.1, -1.16). <c>underwater_fog_mod</c>, <c>scale_below</c>
+    /// and <c>transparent_texture</c> only matter under water or for opaque water and are not used by a map (ADR 0050).
+    /// </summary>
+    internal static readonly WaterSettings CalmWater = WaterSettings.Create(new(0.03, 0.18, 0.28), 2, WaterWaves.HalcyonCalm);
 
     /// <summary>Water track: one keyframe at 0. Ground track: sunrise 0, clear day 0.25, sunset 0.5, night 0.75.</summary>
     /// <remarks>The tracks are <see cref="ImmutableArray{T}"/>, so this shared static cannot be altered through its lists.</remarks>

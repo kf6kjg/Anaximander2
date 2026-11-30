@@ -255,12 +255,27 @@ translucent) use the same function. `OceanColor*`, `BeachColor*`, `WaterOverlay`
 (where the overlay is oriented as it has always been painted: the pixel at image row `r` shows overlay row `H - 1 - r`); with
 environments enabled they are ignored, and startup logs one info line naming those set to non-default values. The **void ocean** tile
 (outside every region, also the placeholder of an offline region with no earlier tile) is bottomless water under the grid's default
-environment, drawn by the same functions as a region's pixels: the default water's fog with nothing beneath it, then the default sky's
-haze and display step, one colour (`#0B243A` for Halcyon's default). A default region's deep water tends to the same colour, so a
-default coast meets the ocean with no seam in the water model; a region with custom water meets it at a hard seam, as in-world. Zoomed-out
+environment, drawn by the same functions as a region's pixels: the default water's fog with nothing beneath it, under a flat water
+surface (E7, below), then the default sky's haze and display step, one colour (`#1C2A3C` for Halcyon's default). A default region's deep
+water tends to the same fog, fresnel and sky, so a default coast meets the ocean with no seam in the water model except the glints that
+only region water has (the one ocean tile has no position for waves, [ADR 0050](adr/0050-water-surface-wavelets.md)); a region with custom
+water meets it at a hard seam, as in-world. Zoomed-out
 tiles fill empty grid space with the same void ocean colour (the configured `OceanColor` only when disabled). When `"auto"` resolves
 to a different value at a membership refresh, that update also redraws the ocean tile and every live zoom tile with the new value,
 inside the same serialized update as every other write (region tiles take the new picture when they next render, ADR 0048). Parcel environments and cast shadows are described below.
+
+E7 water surface ([ADR 0050](adr/0050-water-surface-wavelets.md)): with environments enabled every pixel whose top surface is the water
+(terrain or an opaque fragment below the water level) gets the viewer's wavelets (Firestorm 26.5.0 `waterV.glsl`/`waterF.glsl`) at a fixed
+phase (`time = 0`, so re-renders are byte-identical and the wave directions move nothing), in global grid coordinates (waves carry on across
+region edges where the settings agree; seams between different water stay hard). Per sample: the frame's normal map read three times at the
+warped position, the viewer's fresnel `df2` (flat water seen straight down: 0.03 and 0.1), the refracted picture under the water moved by the
+wobble for E3's nominal camera (256 m up, 60-degree view: `110.85 * scale_above` metres per unit of wave slope), the sky above the reflected
+normal (the viewer's legacy sky colour, no scene reflection) and the sun glitter (`pbrPunctual`, metallic 1, roughness `2 * blur_multiplier`,
+times the sunlight and E4's shadow); prim lights and projectors add no specular. The shaded colour is averaged over the pixel's footprint
+(`n x n` jittered samples, `n = clamp(ceil(4 * pixel metres), 1, 8)`), then translucent fragments above the water are composited over it and
+the haze and display step follow. Normal maps come through the texture cache (finest kept level, bilinear, wrapped); a missing or undecodable
+map is the viewer's grey default image (water that is mostly sky reflection, no glitter) with one warning per map. Disabled environments draw
+no surface. Measured cost at 4096 px on a synthetic scene about 85 % water: the pass 4.2 s of a 90.4 s render (86.2 s without it).
 
 E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md), in the absolute terms of ADR 0049): every frame, the default's
 included, lights its surfaces and hazes the picture by its own values. Per pixel the order is surface colour, light, water fog
@@ -352,4 +367,5 @@ projectors that survive the 128-light cap, which ranks a projector as the point 
 
 Fixtures are synthesized ([brief04](../tests/fixtures/brief04/README.md)). Review images
 are written as `environment-*.png` (water, default, default-lit (ADR 0049: the default environment by its own values), void-ocean, noon,
-dusk, night, moonlit, fog, hillshade, water and fog strip, night-small-lamps) and `projector-night*.png` and `projector-shadows.png` (ADR 0047) when `ANAX_RENDER_REVIEW_DIR` is set.
+dusk, night, moonlit, fog, hillshade, water and fog strip, night-small-lamps, deep-default-water), `water-surface-*.png` (ADR 0050: default and
+custom water with and without the surface, the missing map) and `projector-night*.png` and `projector-shadows.png` (ADR 0047) when `ANAX_RENDER_REVIEW_DIR` is set.

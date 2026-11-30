@@ -14,7 +14,8 @@ namespace Anaximander.Eep;
 /// </summary>
 internal sealed class EnvironmentFrame {
     /// <summary>Version of this contract: the fields, their meaning and the resolution rules (midday, overrides, defaults).</summary>
-    internal const int SchemaVersion = 1;
+    /// <para>2: the water surface keys (E7, ADR 0050) joined the frame.</para>
+    internal const int SchemaVersion = 2;
     /// <summary>Two frames whose every value differs by no more than this render the same.</summary>
     internal const double ValueTolerance = 1e-6;
 
@@ -43,6 +44,8 @@ internal sealed class EnvironmentFrame {
     internal double MaxY { get; init; }
     internal Vec3 WaterFogColor { get; init; }
     internal double WaterFogDensity { get; init; }
+    /// <summary>The water surface keys at midday (E7, ADR 0050), the normal maps' blend included.</summary>
+    internal WaterWaves WaterWaves { get; init; } = WaterWaves.HalcyonCalm;
     /// <summary>Diagnostic: the day-cycle position used.</summary>
     internal double DayPosition { get; init; }
     /// <summary>Diagnostic: always 1, the ground track.</summary>
@@ -71,7 +74,7 @@ internal sealed class EnvironmentFrame {
             SunlightColor = sky.SunlightColor, MoonBrightness = sky.MoonBrightness, Ambient = sky.Ambient, Gamma = sky.Gamma,
             CloudShadow = sky.CloudShadow, BlueDensity = sky.BlueDensity, BlueHorizon = sky.BlueHorizon, HazeDensity = sky.HazeDensity,
             HazeHorizon = sky.HazeHorizon, DensityMultiplier = sky.DensityMultiplier, DistanceMultiplier = sky.DistanceMultiplier,
-            MaxY = sky.MaxY, WaterFogColor = water.FogColor, WaterFogDensity = water.FogDensity, DayPosition = position,
+            MaxY = sky.MaxY, WaterFogColor = water.FogColor, WaterFogDensity = water.FogDensity, WaterWaves = water.Waves, DayPosition = position,
             OverridesApplied = overridesApplied,
         };
         return frame;
@@ -82,7 +85,7 @@ internal sealed class EnvironmentFrame {
         MoonUp = MoonUp, LightDirection = LightDirection, SunlightColor = SunlightColor, MoonBrightness = MoonBrightness, Ambient = Ambient,
         Gamma = Gamma, CloudShadow = CloudShadow, BlueDensity = BlueDensity, BlueHorizon = BlueHorizon, HazeDensity = HazeDensity,
         HazeHorizon = HazeHorizon, DensityMultiplier = DensityMultiplier, DistanceMultiplier = DistanceMultiplier, MaxY = MaxY,
-        WaterFogColor = WaterFogColor, WaterFogDensity = WaterFogDensity, DayPosition = DayPosition, SkyTrack = SkyTrack,
+        WaterFogColor = WaterFogColor, WaterFogDensity = WaterFogDensity, WaterWaves = WaterWaves, DayPosition = DayPosition, SkyTrack = SkyTrack,
         OverridesApplied = OverridesApplied,
     };
 
@@ -97,7 +100,8 @@ internal sealed class EnvironmentFrame {
             && Near(CloudShadow, other.CloudShadow) && BlueDensity.Near(other.BlueDensity, e) && BlueHorizon.Near(other.BlueHorizon, e)
             && Near(HazeDensity, other.HazeDensity) && Near(HazeHorizon, other.HazeHorizon)
             && Near(DensityMultiplier, other.DensityMultiplier) && Near(DistanceMultiplier, other.DistanceMultiplier)
-            && Near(MaxY, other.MaxY) && WaterFogColor.Near(other.WaterFogColor, e) && Near(WaterFogDensity, other.WaterFogDensity);
+            && Near(MaxY, other.MaxY) && WaterFogColor.Near(other.WaterFogColor, e) && Near(WaterFogDensity, other.WaterFogDensity)
+            && WaterWaves.Near(other.WaterWaves, e);
     }
 }
 
@@ -135,11 +139,11 @@ internal sealed record EnvironmentInputs(string DayCycle, string ScriptOverrides
 
 /// <summary>
 /// Fixed-layout binary form of a frame, for a cache or published metadata: magic <c>AXEF</c>, schema version, flags, sky
-/// track, 34 little-endian doubles and the 32-byte source hash. Decoding validates length, version, finiteness, unit
+/// track, 34 little-endian doubles, the water surface (two 16-byte map ids and 14 doubles) and the 32-byte source hash. Decoding validates length, version, finiteness, unit
 /// directions, derived flags and ranges; anything else is <see cref="InvalidDataException"/>.
 /// </summary>
 internal static class EnvironmentFrameCodec {
-    internal const int EncodedBytes = 4 + 4 + 1 + 4 + 34 * 8 + 32;
+    internal const int EncodedBytes = 4 + 4 + 1 + 4 + 34 * 8 + 2 * 16 + 14 * 8 + 32;
     private static ReadOnlySpan<byte> Magic => "AXEF"u8;
 
     internal static byte[] Encode(EnvironmentFrame frame) {
@@ -155,6 +159,11 @@ internal static class EnvironmentFrameCodec {
         Put3(frame.SunlightColor); Put(frame.MoonBrightness); Put3(frame.Ambient); Put(frame.Gamma); Put(frame.CloudShadow);
         Put3(frame.BlueDensity); Put3(frame.BlueHorizon); Put(frame.HazeDensity); Put(frame.HazeHorizon);
         Put(frame.DensityMultiplier); Put(frame.DistanceMultiplier); Put(frame.MaxY); Put3(frame.WaterFogColor); Put(frame.WaterFogDensity);
+        var w = frame.WaterWaves;
+        w.NormalMap.TryWriteBytes(bytes.AsSpan(offset)); offset += 16;
+        w.NextNormalMap.TryWriteBytes(bytes.AsSpan(offset)); offset += 16;
+        Put(w.NormalBlend); Put(w.Wave1.X); Put(w.Wave1.Y); Put(w.Wave2.X); Put(w.Wave2.Y); Put3(w.NormalScale);
+        Put(w.FresnelScale); Put(w.FresnelOffset); Put(w.ScaleAbove); Put(w.BlurMultiplier);
         if (frame.SourceHash.IsDefault || frame.SourceHash.Length != 32) throw new InvalidDataException("A frame needs a 32-byte source hash.");
         frame.SourceHash.AsSpan().CopyTo(bytes.AsSpan(offset));
         return bytes;
@@ -182,6 +191,15 @@ internal static class EnvironmentFrameCodec {
         double Range(double value, double min, double max) =>
             value >= min && value <= max ? value : throw new InvalidDataException("Environment frame value out of range.");
         Vec3 Color(Vec3 value, double max) { Range(value.X, 0, max); Range(value.Y, 0, max); Range(value.Z, 0, max); return value; }
+        Guid Id() { var id = new Guid(data.AsSpan(offset, 16)); offset += 16; return id; }
+        WaterWaves Waves() {
+            Guid map = Id(), next = Id();
+            double blend = Range(Get(), 0, 1);
+            var wave1 = new Vec3(Range(Get(), -20, 20), Range(Get(), -20, 20), 0);
+            var wave2 = new Vec3(Range(Get(), -20, 20), Range(Get(), -20, 20), 0);
+            return new WaterWaves(map, next, blend, wave1, wave2, Color(Get3(), 10), Range(Get(), 0, 1), Range(Get(), 0, 1), Range(Get(), 0, 3),
+                Range(Get(), -0.5, 0.5));
+        }
 
         var frame = new EnvironmentFrame {
             IsDefault = (flags & 1) != 0, SunUp = (flags & 2) != 0, MoonUp = (flags & 4) != 0, OverridesApplied = (flags & 8) != 0,
@@ -190,7 +208,7 @@ internal static class EnvironmentFrameCodec {
             CloudShadow = Range(Get(), 0, 1), BlueDensity = Color(Get3(), 3), BlueHorizon = Color(Get3(), 3), HazeDensity = Range(Get(), 0, 5),
             HazeHorizon = Range(Get(), 0, 5), DensityMultiplier = Range(Get(), 0.0000001, 2), DistanceMultiplier = Range(Get(), 0.0001, 1000),
             MaxY = Range(Get(), 0, 10000), WaterFogColor = Color(Get3(), 1), WaterFogDensity = Range(Get(), 0.001, 100),
-            SourceHash = ImmutableArray.Create(data, offset, 32),
+            WaterWaves = Waves(), SourceHash = ImmutableArray.Create(data, offset, 32),
         };
         var expectedLight = frame.SunUp ? frame.SunDirection : frame.MoonUp ? frame.MoonDirection : new Vec3(0, 0, -1);
         if (frame.SunUp != frame.SunDirection.Z >= 0 || frame.MoonUp != frame.MoonDirection.Z >= 0 || frame.LightDirection != expectedLight)

@@ -27,25 +27,29 @@ namespace UnitTests.Rendering {
 		/// shadowed in absolute terms (no gain normalization), its water fogged by the default water settings (no ocean/beach palette, no
 		/// WaterOverlay) and the whole picture hazed by the default sky. Recorded on this renderer after inspecting
 		/// `environment-water-default-lit.png` beside `environment-water-default.png` and the ADR 0043 picture it replaces
-		/// (3445394C..., palette water, flat default ground at its old colour).
+		/// (3445394C..., palette water, flat default ground at its old colour). ADR 0050 (E7) re-recorded it after comparing
+		/// `water-surface-default.png` with `water-surface-default-e1.png` (E6's F363A91D...): only water pixels changed, which now carry the
+		/// default water's surface over the synthetic normal map these tests serve (glints, the wobble of the bed, 3 % sky reflection).
 		/// </summary>
-		private const string GoldenDefault = "F363A91DE37D5AB08180C59E3E8AEF165B81A0CCC5AF9523E9C8F754D46DBFD9";
+		private const string GoldenDefault = "88370437128EBDB6CCECA5B2BB24E699650B246A3944AF9D661A1AB5EBEE60CB";
 
 		private DirectoryInfo _folder;
 		[SetUp] public void CreateFolder() => _folder = Directory.CreateTempSubdirectory("anax-environment-");
 		[TearDown] public void DeleteFolder() => _folder?.Delete(true);
 
-		private static TextureCache EmptyCache() => new((_, _) => Task.FromResult<StratusAsset>(null));
+		// Every texture is missing except Halcyon's default water normal map, a synthetic one (E7, ADR 0050).
+		private static TextureCache EmptyCache() => UnitTests.Eep.WaterTestMaps.Cache();
 		private static EnvironmentFrame Frame(string fixture, string overrides = null) =>
 			EnvironmentResolver.Resolve(new EnvironmentInputs(fixture == null ? null : LlsdNotationTests.Fixture(fixture),
 				overrides == null ? null : LlsdNotationTests.Fixture(overrides)), message => Assert.Fail(message));
 
+		/// <param name="surface">False draws E1's fogged water alone, without E7's surface (ADR 0050), for the tests of E1's own arithmetic.</param>
 		private static async Task<DirectBitmap> RenderAsync(Anaximander.Configuration.AppConfiguration config, EnvironmentFrame frame,
-				Terrain terrain = null, Prim[] prims = null) {
+				Terrain terrain = null, Prim[] prims = null, bool surface = true) {
 			await using var cache = EmptyCache();
 			var image = new DirectBitmap(256, 256);
 			try {
-				await new OBBRenderer(config, cache).RenderAsync(terrain ?? EnvironmentScene.Islands(), new Vector2(1000, 1000),
+				await new OBBRenderer(config, cache) { DrawWaterSurface = surface }.RenderAsync(terrain ?? EnvironmentScene.Islands(), new Vector2(1000, 1000),
 					prims ?? EnvironmentScene.IslandPrims(), image, CancellationToken.None, frame);
 				return image;
 			} catch { image.Dispose(); throw; }
@@ -119,7 +123,7 @@ namespace UnitTests.Rendering {
 			var terrain = Fixtures.Terrain((x, y) => x / 8.0, water: 20);
 			var frame = EnvironmentFrame.Default;
 			var look = new EnvironmentLook(frame, SceneLights.None);
-			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>());
+			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>(), surface: false); // E1 alone
 			var bed = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
 			foreach (int x in new[] { 0, 10, 40, 80, 120, 159 }) {
 				double depth = 20 - terrain.GetBlendedHeight(x, 128);
@@ -148,15 +152,31 @@ namespace UnitTests.Rendering {
 			using (var enabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(true)))
 			using (var tile = enabled.GenerateOceanTile()) {
 				var expected = EnvironmentLook.VoidOcean(EnvironmentFrame.Default);
-				Assert.That(expected, Is.EqualTo(new SKColor(11, 36, 58)));
+				Assert.That(expected, Is.EqualTo(new SKColor(28, 42, 60)));
 				for (int y = 0; y < tile.Height; y += 7)
 					for (int x = 0; x < tile.Width; x += 7) Assert.That(tile.Bitmap.GetPixel(x, y), Is.EqualTo(expected), $"{x},{y}");
 				Fixtures.Review("environment-void-ocean.png", tile.Bitmap);
 			}
-			// A region's bottomless default water is the same colour, so a default coast meets the void ocean without a seam in the water model.
+			// A region's bottomless default water has the same fog, fresnel and sky as the void ocean; its wavelets add glints the void ocean,
+			// one tile for every position, cannot place (ADR 0050). Without its surface it is E1's deep fog, hazed.
 			var deepBasin = Fixtures.Terrain((_, _) => -4000, water: 20);
-			using (var region = await RenderAsync(config, EnvironmentFrame.Default, deepBasin, Array.Empty<Prim>()))
-				Assert.That(region.Bitmap.GetPixel(128, 128), Is.EqualTo(EnvironmentLook.VoidOcean(EnvironmentFrame.Default)));
+			using (var region = await RenderAsync(config, EnvironmentFrame.Default, deepBasin, Array.Empty<Prim>(), surface: false))
+				Assert.That(region.Bitmap.GetPixel(128, 128), Is.EqualTo(new Haze(EnvironmentFrame.Default).Apply(WaterFog.Deep(EnvironmentFrame.Default))));
+			using (var region = await RenderAsync(config, EnvironmentFrame.Default, deepBasin, Array.Empty<Prim>())) {
+				double r = 0, g = 0, b = 0;
+				int darker = 0;
+				var ocean = EnvironmentLook.VoidOcean(EnvironmentFrame.Default);
+				for (int y = 0; y < 256; ++y)
+					for (int x = 0; x < 256; ++x) {
+						var c = region.Bitmap.GetPixel(x, y);
+						r += c.Red; g += c.Green; b += c.Blue;
+						if (c.Red <= ocean.Red && c.Green <= ocean.Green && c.Blue <= ocean.Blue) ++darker;
+					}
+				TestContext.Out.WriteLine($"void ocean {ocean}; deep default region water mean ({r / 65536:F1}, {g / 65536:F1}, {b / 65536:F1}), {darker} of 65536 pixels no brighter");
+				Fixtures.Review("environment-deep-default-water.png", region.Bitmap);
+				// Glints only add light: most pixels are within a level or two of the flat void ocean.
+				Assert.That(darker, Is.GreaterThan(0));
+			}
 			// Disabled: exactly the configured colour and overlay, as before.
 			using (var disabled = new TileGenerator(config, cache, EnvironmentSwitch.FromSetting(false)))
 			using (var tile = disabled.GenerateOceanTile()) {
@@ -209,7 +229,7 @@ namespace UnitTests.Rendering {
 			var terrain = Fixtures.Terrain((x, y) => x / 8.0, water: 20);
 			var frame = Frame(null, "overrides-murky-water.llsd");
 			var haze = new Haze(frame);
-			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>());
+			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, Array.Empty<Prim>(), surface: false); // E1 alone
 			var bed = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
 			foreach (int x in new[] { 0, 10, 40, 80, 120, 159 }) {
 				double depth = 20 - terrain.GetBlendedHeight(x, 128);
@@ -225,7 +245,7 @@ namespace UnitTests.Rendering {
 			var terrain = Fixtures.Terrain((_, _) => 0, water: 20);
 			var frame = Frame(null, "overrides-red-water.llsd");
 			var prims = new[] { EnvironmentScene.Box(64, 128, 10, new Color4(0f, 1f, 0f, 1f)), EnvironmentScene.Box(192, 128, 10, new Color4(0f, 1f, 0f, 0.5f)) };
-			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, prims);
+			using var image = await RenderAsync(EnvironmentScene.Config(), frame, terrain, prims, surface: false); // E1 alone
 			// Every surface is lit by the frame's (default) sun first, fogged, and the finished pixel is hazed (ADR 0049).
 			var grade = new LightGrade(frame, null);
 			var haze = new Haze(frame);

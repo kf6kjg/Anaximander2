@@ -138,7 +138,7 @@ public class EnvironmentResolverTests {
 
     [Test]
     public void UnusedOverrideKeysAndOtherTracksChangeNothing() {
-        var frame = Resolve(null, "{'sky':{'2':{'gamma':r9},'all':{'cloud_color':[r1,r1,r1],'star_brightness':r9}},'water':{'blur_multiplier':r0.25}}");
+        var frame = Resolve(null, "{'sky':{'2':{'gamma':r9},'all':{'cloud_color':[r1,r1,r1],'star_brightness':r9}},'water':{'underwater_fog_mod':r3,'scale_below':r0.9}}");
         Assert.That(frame.IsDefault, Is.True);
         Assert.That(_warnings, Is.Empty);
     }
@@ -210,7 +210,7 @@ public class EnvironmentResolverTests {
         byte[] Changed(Action<byte[]> change) { var copy = (byte[])good.Clone(); change(copy); return copy; }
         void Double(byte[] bytes, int index, double value) => BitConverter.TryWriteBytes(bytes.AsSpan(13 + index * 8), value);
         var corrupt = new[] {
-            good[..^1], good.Concat(new byte[1]).ToArray(), Changed(b => b[0] = (byte)'X'), Changed(b => b[4] = 2), Changed(b => b[8] |= 0x10),
+            good[..^1], good.Concat(new byte[1]).ToArray(), Changed(b => b[0] = (byte)'X'), Changed(b => b[4] = 99), Changed(b => b[8] |= 0x10),
             Changed(b => b[8] ^= 2), Changed(b => b[9] = 2), Changed(b => Double(b, 0, double.NaN)), Changed(b => Double(b, 0, 1.5)),
             Changed(b => Double(b, 1, 2)), Changed(b => Double(b, 33, 0)), Changed(b => Double(b, 30, 1.5)),
         };

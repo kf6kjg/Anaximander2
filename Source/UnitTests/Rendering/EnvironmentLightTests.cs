@@ -46,13 +46,15 @@ namespace UnitTests.Rendering {
 
 		/// <summary>Renders like production does: geometry from <paramref name="prims"/>, lights from <paramref name="lights"/> (the light query's
 		/// answer), which default to what the query would return for <paramref name="prims"/>.</summary>
+		/// <remarks>E7's water surface is off (<see cref="OBBRenderer.DrawWaterSurface"/>): these scenes and their goldens pin E1 to E4; the surface
+		/// is pinned by <see cref="WaterSurfaceRenderTests"/> (ADR 0050).</remarks>
 		internal static async Task<DirectBitmap> RenderAsync(EnvironmentFrame frame, Terrain terrain, IEnumerable<Prim> prims, string overlay = null,
 				IEnumerable<PrimLight> lights = null, bool shadows = true) {
 			await using var cache = EmptyCache();
 			var image = new DirectBitmap(256, 256);
 			try {
 				prims = prims.ToArray();
-				await new OBBRenderer(EnvironmentScene.Config(overlay), cache) { CastShadows = shadows }.RenderAsync(terrain, new Vector2(1000, 1000), prims, image, CancellationToken.None, frame,
+				await new OBBRenderer(EnvironmentScene.Config(overlay), cache) { CastShadows = shadows, DrawWaterSurface = false }.RenderAsync(terrain, new Vector2(1000, 1000), prims, image, CancellationToken.None, frame,
 					lights ?? LightsOf(prims));
 				return image;
 			} catch { image.Dispose(); throw; }

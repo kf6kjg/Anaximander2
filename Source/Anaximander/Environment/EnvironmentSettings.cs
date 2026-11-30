@@ -48,11 +48,59 @@ internal sealed record SkySettings(
     private static Quat Normalized(Quat q) => Quat.TryNormalize(q.X, q.Y, q.Z, q.W) ?? throw new EnvironmentFormatException("Zero-length rotation.");
 }
 
-/// <summary>The water keys a static map uses (Firestorm 26.5.0 <c>llsettingswater.cpp</c>: colour 0..1, density 0.001..100).</summary>
-internal sealed record WaterSettings(Vec3 FogColor, double FogDensity) {
-    internal static WaterSettings Create(Vec3 fogColor, double fogDensity) => new(fogColor.Clamp(0, 1), Math.Clamp(fogDensity, 0.001, 100));
+/// <summary>The water keys a static map uses (Firestorm 26.5.0 <c>llsettingswater.cpp</c>: colour 0..1, density 0.001..100), and the
+/// surface's (E7, ADR 0050) in <see cref="Waves"/>.</summary>
+internal sealed record WaterSettings(Vec3 FogColor, double FogDensity, WaterWaves Waves) {
+    /// <summary>A validated value; the surface keys default to Halcyon's own default water (<see cref="WaterWaves.HalcyonCalm"/>).</summary>
+    internal static WaterSettings Create(Vec3 fogColor, double fogDensity, WaterWaves waves = null) =>
+        new(fogColor.Clamp(0, 1), Math.Clamp(fogDensity, 0.001, 100), waves ?? WaterWaves.HalcyonCalm);
     internal static WaterSettings Blend(WaterSettings a, WaterSettings b, double t) =>
-        new(Vec3.Lerp(a.FogColor, b.FogColor, t), SkySettings.Lerp(a.FogDensity, b.FogDensity, t));
+        new(Vec3.Lerp(a.FogColor, b.FogColor, t), SkySettings.Lerp(a.FogDensity, b.FogDensity, t), WaterWaves.Blend(a.Waves, b.Waves, t));
+}
+
+/// <summary>
+/// The water surface keys the viewer's water shader reads (E7, ADR 0050), validated with the viewer's ranges (Firestorm 26.5.0
+/// <c>llsettingswater.cpp</c> 316-356, which Halcyon's <c>SettingsAsset.Check</c> also applies): <c>normal_map</c> an id,
+/// <c>wave1_direction</c> and <c>wave2_direction</c> -20..20 per component, <c>normal_scale</c> 0..10 per component, <c>fresnel_scale</c> and
+/// <c>fresnel_offset</c> 0..1, <c>scale_above</c> 0..3, <c>blur_multiplier</c> -0.5..0.5. Directions are carried as (x, y, 0).
+/// <para>
+/// <see cref="NextNormalMap"/> and <see cref="NormalBlend"/> are the day-cycle blend of the normal maps (<c>LLSettingsWater::blend</c> keeps
+/// the earlier keyframe's map and names the later one's as the next, with the blend factor; <c>lldrawpoolwater.cpp</c> 87-93 and 213-240
+/// mix the two textures by it). A settings frame read on its own has no next map (<see cref="Guid.Empty"/>) and a factor of 0.
+/// </para>
+/// </summary>
+internal sealed record WaterWaves(Guid NormalMap, Guid NextNormalMap, double NormalBlend, Vec3 Wave1, Vec3 Wave2, Vec3 NormalScale,
+        double FresnelScale, double FresnelOffset, double ScaleAbove, double BlurMultiplier) {
+    /// <summary>Halcyon's own default water normal map, <c>DefaultEnvironments.WaterNormalMap</c> (<c>texture:water-normal:1</c>).</summary>
+    internal static readonly Guid HalcyonNormalMap = Guid.Parse("60c1bc21-3363-5e73-a52b-06e527c48a78");
+
+    /// <summary>
+    /// The surface keys of Halcyon's default water, <c>bin/assets/EnvironmentAssetSet/calm-water.llsd</c> and
+    /// <c>DefaultEnvironments.CalmWater()</c> (Halcyon <c>b8677802</c>, unchanged at <c>df93e6fd</c>): blur 0.04, fresnel offset 0.5 and
+    /// scale 0.4, normal scale (2, 2, 2), scale above 0.03, waves (1.05, -0.42) and (1.1, -1.16), Halcyon's own normal map. Values only.
+    /// </summary>
+    internal static readonly WaterWaves HalcyonCalm = Create(HalcyonNormalMap, new Vec3(1.05, -0.42, 0), new Vec3(1.1, -1.16, 0),
+        new Vec3(2, 2, 2), 0.4, 0.5, 0.03, 0.04);
+
+    internal static WaterWaves Create(Guid normalMap, Vec3 wave1, Vec3 wave2, Vec3 normalScale, double fresnelScale, double fresnelOffset,
+            double scaleAbove, double blurMultiplier) =>
+        new(normalMap, Guid.Empty, 0, Direction(wave1), Direction(wave2), normalScale.Clamp(0, 10), Math.Clamp(fresnelScale, 0, 1),
+            Math.Clamp(fresnelOffset, 0, 1), Math.Clamp(scaleAbove, 0, 3), Math.Clamp(blurMultiplier, -0.5, 0.5));
+
+    private static Vec3 Direction(Vec3 value) => new(Math.Clamp(value.X, -20, 20), Math.Clamp(value.Y, -20, 20), 0);
+
+    /// <summary>The viewer's blend: numbers linearly, the normal map of <paramref name="a"/> with <paramref name="b"/>'s as the next map.</summary>
+    internal static WaterWaves Blend(WaterWaves a, WaterWaves b, double t) => new(a.NormalMap, b.NormalMap, t,
+        Vec3.Lerp(a.Wave1, b.Wave1, t), Vec3.Lerp(a.Wave2, b.Wave2, t), Vec3.Lerp(a.NormalScale, b.NormalScale, t),
+        SkySettings.Lerp(a.FresnelScale, b.FresnelScale, t), SkySettings.Lerp(a.FresnelOffset, b.FresnelOffset, t),
+        SkySettings.Lerp(a.ScaleAbove, b.ScaleAbove, t), SkySettings.Lerp(a.BlurMultiplier, b.BlurMultiplier, t));
+
+    /// <summary>Every value agrees within <paramref name="tolerance"/> and the map ids are equal.</summary>
+    internal bool Near(WaterWaves other, double tolerance) =>
+        NormalMap == other.NormalMap && NextNormalMap == other.NextNormalMap && Math.Abs(NormalBlend - other.NormalBlend) <= tolerance
+        && Wave1.Near(other.Wave1, tolerance) && Wave2.Near(other.Wave2, tolerance) && NormalScale.Near(other.NormalScale, tolerance)
+        && Math.Abs(FresnelScale - other.FresnelScale) <= tolerance && Math.Abs(FresnelOffset - other.FresnelOffset) <= tolerance
+        && Math.Abs(ScaleAbove - other.ScaleAbove) <= tolerance && Math.Abs(BlurMultiplier - other.BlurMultiplier) <= tolerance;
 }
 
 internal readonly record struct Keyframe<T>(double Position, T Frame);
@@ -146,9 +194,35 @@ internal sealed record DayCycle(IReadOnlyList<Keyframe<WaterSettings>> Water, IR
             Real(Required(frame, "max_y")), Real(Required(frame, "gamma")), Real(Required(frame, "cloud_shadow")));
     }
 
+    /// <summary>
+    /// A water frame. The fog keys are required. The surface keys (E7) are required by the viewer and by Halcyon's check too, so a frame
+    /// Halcyon wrote always has them; a hand-edited frame without one takes the value of Halcyon's default water for that key (an accepted
+    /// divergence, as for the optional haze keys, ADR 0050) rather than refusing a cycle the map drew before E7. A key of the wrong shape
+    /// refuses the cycle.
+    /// </summary>
     internal static WaterSettings ParseWater(LlsdMap frame) {
         if (frame["type"] is not LlsdString { Value: "water" }) throw new EnvironmentFormatException("The water track names a frame that is not water.");
-        return WaterSettings.Create(Color(Required(frame, "water_fog_color")), Real(Required(frame, "water_fog_density")));
+        var d = WaterWaves.HalcyonCalm;
+        var waves = WaterWaves.Create(
+            frame["normal_map"] is { } map ? Id(map) : d.NormalMap,
+            frame["wave1_direction"] is { } wave1 ? Pair(wave1) : d.Wave1, frame["wave2_direction"] is { } wave2 ? Pair(wave2) : d.Wave2,
+            frame["normal_scale"] is { } scale ? Color(scale) : d.NormalScale,
+            OptionalReal(frame["fresnel_scale"], d.FresnelScale), OptionalReal(frame["fresnel_offset"], d.FresnelOffset),
+            OptionalReal(frame["scale_above"], d.ScaleAbove), OptionalReal(frame["blur_multiplier"], d.BlurMultiplier));
+        return WaterSettings.Create(Color(Required(frame, "water_fog_color")), Real(Required(frame, "water_fog_density")), waves);
+    }
+
+    /// <summary>A texture id: an LLSD UUID, or a string holding one (Halcyon's check accepts either and stores the UUID).</summary>
+    internal static Guid Id(LlsdValue value) => value switch {
+        LlsdUuid id => id.Value,
+        LlsdString { Value: var text } when Guid.TryParseExact(text, "D", out var parsed) => parsed,
+        _ => throw new EnvironmentFormatException("A texture id is not a UUID.")
+    };
+
+    /// <summary>A direction is a list of 2 to 4 numbers (Halcyon's check); the first two count.</summary>
+    internal static Vec3 Pair(LlsdValue value) {
+        if (value is not LlsdArray { Items.Count: >= 2 and <= 4 } array) throw new EnvironmentFormatException("A direction is not a list of 2 numbers.");
+        return new Vec3(Component(array.Items[0]), Component(array.Items[1]), 0);
     }
 
     private static LlsdValue Required(LlsdMap map, string key) => map[key] ?? throw new EnvironmentFormatException($"Missing required setting {key}.");
@@ -198,9 +272,19 @@ internal sealed record SkyOverlay(Quat? SunRotation = null, Quat? MoonRotation =
         Gamma ?? frame.Gamma, CloudShadow ?? frame.CloudShadow);
 }
 
-internal sealed record WaterOverlay(Vec3? FogColor = null, double? FogDensity = null) {
-    internal bool IsEmpty => FogColor == null && FogDensity == null;
-    internal WaterSettings ApplyTo(WaterSettings frame) => IsEmpty ? frame : WaterSettings.Create(FogColor ?? frame.FogColor, FogDensity ?? frame.FogDensity);
+internal sealed record WaterOverlay(Vec3? FogColor = null, double? FogDensity = null, Guid? NormalMap = null, Vec3? Wave1 = null,
+        Vec3? Wave2 = null, Vec3? NormalScale = null, double? FresnelScale = null, double? FresnelOffset = null, double? ScaleAbove = null,
+        double? BlurMultiplier = null) {
+    internal bool IsEmpty => this == new WaterOverlay();
+
+    /// <summary>The layer on one water keyframe (before the midday blend), clamped as parsing clamps.</summary>
+    internal WaterSettings ApplyTo(WaterSettings frame) {
+        if (IsEmpty) return frame;
+        var w = frame.Waves;
+        var waves = WaterWaves.Create(NormalMap ?? w.NormalMap, Wave1 ?? w.Wave1, Wave2 ?? w.Wave2, NormalScale ?? w.NormalScale,
+            FresnelScale ?? w.FresnelScale, FresnelOffset ?? w.FresnelOffset, ScaleAbove ?? w.ScaleAbove, BlurMultiplier ?? w.BlurMultiplier);
+        return WaterSettings.Create(FogColor ?? frame.FogColor, FogDensity ?? frame.FogDensity, waves);
+    }
 }
 
 /// <summary>
@@ -240,9 +324,14 @@ internal sealed record ScriptOverrides(SkyOverlay Ground, WaterOverlay Water) {
                 }
             } else if (key == "water") {
                 if (value is not LlsdMap values) throw new EnvironmentFormatException("Script water overrides are not a map.");
+                double? Real(string name) => values[name] is { } v ? DayCycle.Real(v) : null;
                 water = new WaterOverlay(
-                    values["water_fog_color"] is { } color ? DayCycle.Color(color) : null,
-                    values["water_fog_density"] is { } density ? DayCycle.Real(density) : null);
+                    values["water_fog_color"] is { } color ? DayCycle.Color(color) : null, Real("water_fog_density"),
+                    values["normal_map"] is { } normalMap ? DayCycle.Id(normalMap) : null,
+                    values["wave1_direction"] is { } wave1 ? DayCycle.Pair(wave1) : null,
+                    values["wave2_direction"] is { } wave2 ? DayCycle.Pair(wave2) : null,
+                    values["normal_scale"] is { } scale ? DayCycle.Color(scale) : null,
+                    Real("fresnel_scale"), Real("fresnel_offset"), Real("scale_above"), Real("blur_multiplier"));
             } else throw new EnvironmentFormatException("Unknown script override section.");
         }
         return new ScriptOverrides(all.Under(own), water);

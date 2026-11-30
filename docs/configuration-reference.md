@@ -66,8 +66,9 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 
 `Environment.Enabled` controls region environments (EEP); see
 [region environments](configuration-and-lifecycle.md#region-environments). With it on every region, the default
-environment included, is lit, shadowed, hazed and its water fogged by its own environment, and the void ocean tile is the
-grid's default water and sky ([ADR 0043](adr/0043-light-and-shadow-every-region.md), [ADR 0049](adr/0049-the-default-environment-follows-eep.md));
+environment included, is lit, shadowed, hazed and its water fogged and given the viewer's wavelets by its own environment, and the void
+ocean tile is the grid's default water and sky ([ADR 0043](adr/0043-light-and-shadow-every-region.md), [ADR 0049](adr/0049-the-default-environment-follows-eep.md),
+[ADR 0050](adr/0050-water-surface-wavelets.md)); a water normal map is read through the texture cache like any texture;
 with it off tiles are as `MapTileInfo` describes. It takes `true`, `false` or the string `"auto"` (any case), and its default, also an absent
 key, is `"auto"`: on when the grid is set up for EEP, that is when at least one region database the current regions use has
 Halcyon's `region_environment` table, off otherwise ([ADR 0048](adr/0048-environment-auto-detects-eep.md)). An explicit

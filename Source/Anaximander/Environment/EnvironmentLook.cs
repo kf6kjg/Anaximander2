@@ -28,9 +28,11 @@ internal sealed class EnvironmentLook {
         Haze = new Haze(frame);
     }
 
-    /// <summary>The void ocean (outside every region) under a frame: bottomless water (<see cref="WaterFog.Deep"/>) hazed and displayed as any
-    /// pixel of that frame is (ADR 0049). Without waves (E7) it has no position, so it is one colour.</summary>
-    internal static SKColor VoidOcean(EnvironmentFrame frame) => new Haze(frame).Apply(WaterFog.Deep(frame));
+    /// <summary>The void ocean (outside every region) under a frame: bottomless water (<see cref="WaterFog.Deep"/>) under a flat water surface
+    /// (<see cref="WaterSurface.FlatOver"/>: the viewer's fresnel, sky reflection and glitter for flat water seen straight down), hazed and displayed
+    /// as any pixel of that frame is (ADR 0049, 0050). The one void ocean tile serves every empty grid position, so it has no position for waves
+    /// to follow and stays one colour; region water keeps its wavelets.</summary>
+    internal static SKColor VoidOcean(EnvironmentFrame frame) => new Haze(frame).Apply(WaterSurface.FlatOver(WaterFog.Deep(frame), frame));
 
     /// <summary>E2, E1 and E3 for one surface. <paramref name="waterDepth"/> is the water above it in metres, or null for a dry surface.</summary>
     internal SKColor Compose(SKColor surface, double? waterDepth, in SurfacePoint point) {

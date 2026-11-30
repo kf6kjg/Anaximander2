@@ -46,7 +46,8 @@ namespace UnitTests.Rendering {
 			await using var cache = EmptyCache();
 			var image = new DirectBitmap(size, size);
 			try {
-				var renderer = new OBBRenderer(EnvironmentScene.Config(overlay), cache) { CastShadows = shadows };
+				// E7's water surface is off: these scenes pin E4 over E1's water; the surface is pinned by WaterSurfaceRenderTests (ADR 0050).
+				var renderer = new OBBRenderer(EnvironmentScene.Config(overlay), cache) { CastShadows = shadows, DrawWaterSurface = false };
 				await renderer.RenderAsync(terrain, new Vector2(1000, 1000), prims.ToArray(), image, CancellationToken.None, frame, lights ?? Array.Empty<PrimLight>());
 				if (used != null) used[0] = renderer;
 				return image;

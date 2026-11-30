@@ -40,7 +40,9 @@ namespace UnitTests.Rendering {
 			await using var cache = EmptyCache();
 			var image = new DirectBitmap(size, size);
 			try {
-				var renderer = new OBBRenderer(EnvironmentScene.Config(overlay), cache) { CastShadows = shadows };
+				// E7's water surface is off: these scenes pin E1 to E5 per pixel; the surface's own hard seams are pinned by
+				// WaterSurfaceRenderTests (its refraction never crosses a seam, so a pixel near one is not its frame's uniform render, ADR 0050).
+				var renderer = new OBBRenderer(EnvironmentScene.Config(overlay), cache) { CastShadows = shadows, DrawWaterSurface = false };
 				await renderer.RenderAsync(terrain ?? EnvironmentScene.Islands(), new Vector2(1000, 1000), (prims ?? EnvironmentScene.IslandPrims()).ToArray(), image,
 					CancellationToken.None, field, Array.Empty<PrimLight>());
 				if (used != null) used[0] = renderer;

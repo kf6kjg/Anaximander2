@@ -22,6 +22,7 @@ internal sealed class PixelEnvironment {
     private readonly int[] _rowBase;
     private readonly EnvironmentLook[] _looks;
     private readonly HeightShadow[] _shadows;
+    private readonly WaterSurface[] _surfaces;
 
     internal EnvironmentField Field { get; }
     internal int Width { get; }
@@ -33,6 +34,7 @@ internal sealed class PixelEnvironment {
         int count = field.Frames.Count;
         _looks = new EnvironmentLook[count];
         _shadows = new HeightShadow[count];
+        _surfaces = new WaterSurface[count];
         if (field.IsUniform) return;
         var cells = new byte[ParcelBitmap.CellCount];
         for (int y = 0; y < ParcelBitmap.CellsPerSide; ++y)
@@ -59,6 +61,14 @@ internal sealed class PixelEnvironment {
     internal LightGrade LightAt(int x, int y) => _looks[IndexAt(x, y)]?.Light;
     /// <summary>The cast shadow at a pixel, or null.</summary>
     internal HeightShadow ShadowAt(int x, int y) => _shadows[IndexAt(x, y)];
+
+    /// <summary>The water surface at a pixel (null before <see cref="BuildWaterSurfaces"/>).</summary>
+    internal WaterSurface SurfaceAt(int x, int y) => _surfaces[IndexAt(x, y)];
+
+    /// <summary>E7 (ADR 0050): the water surface of every frame, built once its normal maps are bound.</summary>
+    internal void BuildWaterSurfaces(Func<EnvironmentFrame, WaterSurface> build) {
+        for (int i = 0; i < _surfaces.Length; ++i) _surfaces[i] = build(Field.Frames[i]);
+    }
 
     /// <summary>Step 2: the look of every frame, the default's included, all with the same lights.</summary>
     internal void BuildLooks(SceneLights lights) {

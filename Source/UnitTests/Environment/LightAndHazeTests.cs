@@ -496,9 +496,13 @@ public class LightAndHazeTests {
     public void TheVoidOceanIsBottomlessDefaultWaterHazedAndDisplayedByTheDefaultSky() {
         var frame = EnvironmentFrame.Default;
         var ocean = EnvironmentLook.VoidOcean(frame);
-        Assert.That(ocean, Is.EqualTo(new Haze(frame).Apply(WaterFog.Deep(frame))));
-        Assert.That(ocean, Is.EqualTo(new EnvironmentLook(frame, SceneLights.None).Compose(new SKColor(255, 0, 0), 5000, SurfacePoint.Flat(1, 1, -4980))));
-        Assert.That(ocean, Is.EqualTo(new SKColor(11, 36, 58)));
+        // ADR 0050: under a flat water surface (the viewer's fresnel, sky and glitter for flat water seen straight down).
+        Assert.That(ocean, Is.EqualTo(new Haze(frame).Apply(WaterSurface.FlatOver(WaterFog.Deep(frame), frame))));
+        var look = new EnvironmentLook(frame, SceneLights.None);
+        var bottomless = WaterFog.Shade(look.Light.Shade(new SKColor(255, 0, 0), SurfacePoint.Flat(1, 1, -4980)), 5000, frame);
+        Assert.That(bottomless, Is.EqualTo(WaterFog.Deep(frame)));
+        Assert.That(ocean, Is.EqualTo(new SKColor(28, 42, 60)));
+        Assert.That(ocean, Is.Not.EqualTo(new Haze(frame).Apply(WaterFog.Deep(frame))), "E6's surface-less (11, 36, 58) is gone");
         Assert.That(ocean.Alpha, Is.EqualTo(255));
         // Another environment's ocean differs: a custom region meets the void ocean at a hard seam.
         Assert.That(EnvironmentLook.VoidOcean(TestFrames.Edited(water: w => WaterSettings.Create(new Vec3(0.5, 0.1, 0.1), 9))), Is.Not.EqualTo(ocean));

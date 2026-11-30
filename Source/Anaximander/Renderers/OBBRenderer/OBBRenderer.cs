@@ -61,6 +61,8 @@ namespace Anaximander {
 		private readonly ConcurrentDictionary<Guid, string> _textWarned = new();
 		private readonly ConcurrentDictionary<Guid, ParcelEnvironmentStatus> _parcelSchemaWarned = new();
 		private readonly ConcurrentDictionary<Guid, string> _parcelWarned = new();
+		// E7: water normal maps already warned about (missing or undecodable), so a grid without one warns once per renderer, not per render.
+		private readonly ConcurrentDictionary<Guid, bool> _waterMapWarned = new();
 		/// <summary>Test seam: where a region's parcel environments (the parcels with a day cycle of their own, with their land bitmaps) come from.
 		/// Production reads them from the region database on every render, and only when environments are enabled and the region allows
 		/// parcel overrides; a disabled or disallowing region never calls it (ADR 0036).</summary>
@@ -74,6 +76,8 @@ namespace Anaximander {
 		internal bool CastShadows { get; set; } = true;
 		/// <summary>Test seam: false renders projectors without their shadows (the ADR 0047 P1 picture). Production always casts.</summary>
 		internal bool CastProjectorShadows { get; set; } = true;
+		/// <summary>Test seam: E7's water surface (ADR 0050) on water pixels when environments are enabled. Off, water is E1's fog alone, as before E7.</summary>
+		internal bool DrawWaterSurface { get; set; } = true;
 		/// <summary>Test/diagnostic: the projector shadow work of the most recent render that had projectors (last writer wins, as for
 		/// <see cref="LastShadowMilliseconds"/>).</summary>
 		internal ProjectorShadowStats LastProjectorShadows { get; private set; }
@@ -86,6 +90,9 @@ namespace Anaximander {
 		/// (atomically, never torn), and a reader sees the figure of whichever render finished that step last. A test that needs its own
 		/// render's figure uses a renderer of its own.</summary>
 		internal long LastShadowMilliseconds => Volatile.Read(ref _lastShadowMilliseconds);
+		private long _lastWaterSurfaceMilliseconds;
+		/// <summary>Diagnostic: milliseconds the most recent water surface pass took (E7), 0 when none ran.</summary>
+		internal long LastWaterSurfaceMilliseconds => Volatile.Read(ref _lastWaterSurfaceMilliseconds);
 		/// <summary>Test seam: receives the light-read warnings that would be logged.</summary>
 		internal Action<string> LightWarning { get; set; }
 		/// <summary>Test seam: receives the environment warnings that would be logged.</summary>
@@ -300,7 +307,7 @@ namespace Anaximander {
 			// the prims (and so the lights) are known. Only a render without environments allocates nothing.
 			var terrainColors = pixels == null ? null : new SKColor[checked(bitmap.Width * bitmap.Height)];
 			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, pixels, terrainColors).ConfigureAwait(false);
-			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, pixels, terrainColors, lights).ConfigureAwait(false);
+			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, pixels, terrainColors, lights, location).ConfigureAwait(false);
 			return bitmap;
 		}
 
@@ -460,7 +467,7 @@ namespace Anaximander {
 		}
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights) {
+				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
 			long assetTriangles = 0; int shareOmitted = 0;
 			// Render-local only: (asset, detail) pairs already judged unusable in THIS render. Never persisted, never carried to the
@@ -667,7 +674,9 @@ namespace Anaximander {
 				}
 			}
 			Volatile.Write(ref _lastShadowMilliseconds, shadowMilliseconds);
-			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, cancellationToken);
+			// E7 (ADR 0050): which pixels show the water surface on top, from the terrain pass and then the rasterizer's opaque tops.
+			var surface = environment != null && DrawWaterSurface ? new WaterSurfaceMask(mapbmp.Width, mapbmp.Height) : null;
+			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken);
 			// The overlay is indexed as the terrain pass has always indexed it: by the south-up row, the loop's `y`, while the rasterizer speaks
 			// image rows (row 0 north). Both must read the same overlay texel at the same image pixel. With environments there is no overlay
 			// (ADR 0049): the water is the frame's.
@@ -675,7 +684,15 @@ namespace Anaximander {
 			rasterizer.Draw(terrain, mapbmp, cancellationToken, _waterOverlay == null || environment != null ? null : (x, row, fogged) => {
 				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, lastRow - row);
 				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
-			}, environment);
+			}, environment, surface);
+			cancellationToken.ThrowIfCancellationRequested();
+			if (surface != null && surface.Any) {
+				// The terrain colours are no longer needed: they become the pass's copy of the picture under the water.
+				await BindWaterSurfacesAsync(environment, cancellationToken).ConfigureAwait(false);
+				var clock = System.Diagnostics.Stopwatch.StartNew();
+				WaterSurfacePass.Apply(mapbmp.Bitmap, surface, environment, location.X, location.Y, terrain.WaterHeight, terrainColors, cancellationToken);
+				Volatile.Write(ref _lastWaterSurfaceMilliseconds, clock.ElapsedMilliseconds);
+			}
 			cancellationToken.ThrowIfCancellationRequested();
 			environment?.ApplyHaze(mapbmp.Bitmap, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
@@ -780,10 +797,61 @@ namespace Anaximander {
 			return lights.WithProjectorTextures(id => images[id]);
 		}
 
+		/// <summary>The viewer's built-in default water normal map, which it binds for a null <c>normal_map</c> (<c>indra_constants.cpp</c> 73,
+		/// <c>lldrawpoolwater.cpp</c> 87-93). Halcyon names its own map instead and does not serve this id, so on a Halcyon grid it is usually missing.</summary>
+		internal static readonly Guid ViewerDefaultWaterNormalMap = Guid.Parse("822ded49-9a6c-f61c-cb89-6df54f42cdf4");
+
+		/// <summary>The two maps the viewer binds for a frame (<c>LLDrawPoolWater::setNormalMaps</c>, <c>lldrawpoolwater.cpp</c> 87-93): a null map is the
+		/// viewer's default; a null next map is the map itself. The same id twice means one map and no blend (213-223).</summary>
+		internal static (Guid Map, Guid Next) WaterNormalMapIds(WaterWaves waves) {
+			var map = waves.NormalMap == Guid.Empty ? ViewerDefaultWaterNormalMap : waves.NormalMap;
+			var next = waves.NextNormalMap != Guid.Empty ? waves.NextNormalMap : map;
+			return (map, next);
+		}
+
+		/// <summary>
+		/// E7 (ADR 0050): every frame's water surface, its normal maps read through the texture cache as projector images are, with the caller's
+		/// cancellation (a read finishing after every caller cancelled never persists, as for any texture). A missing map, one that does not decode and
+		/// an asset that is not a texture bind the viewer's default grey image, as the viewer does for a texture without data; each such id warns once.
+		/// Other read failures (the cache's deadline) fail the tile, as for any texture.
+		/// </summary>
+		private async Task BindWaterSurfacesAsync(PixelEnvironment environment, CancellationToken cancellationToken) {
+			var maps = new Dictionary<Guid, WaterNormalMap>();
+			async Task<WaterNormalMap> Map(Guid id) {
+				if (maps.TryGetValue(id, out var known)) return known;
+				cancellationToken.ThrowIfCancellationRequested();
+				WaterNormalMap map;
+				try {
+					var texture = await _textures.GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false);
+					if (texture == null && _waterMapWarned.TryAdd(id, true))
+						WarnEnvironment($"Water normal map {id} is missing; drawing its water with the viewer's default grey image as the viewer does (no glitter, mostly sky reflection).");
+					map = texture == null ? WaterNormalMap.Grey : WaterNormalMap.From(texture);
+				}
+				catch (TextureDecodeException error) {
+					if (_waterMapWarned.TryAdd(id, true))
+						LOG.Warn($"Cannot decode water normal map {id}; drawing its water with the viewer's default grey image without caching the failure.", error);
+					map = WaterNormalMap.Grey;
+				}
+				maps[id] = map;
+				return map;
+			}
+			var surfaces = new Dictionary<EnvironmentFrame, WaterSurface>(ReferenceEqualityComparer.Instance);
+			foreach (var frame in environment.Field.Frames) {
+				if (surfaces.ContainsKey(frame)) continue;
+				var (first, second) = WaterNormalMapIds(frame.WaterWaves);
+				var map = await Map(first).ConfigureAwait(false);
+				var next = second == first ? map : await Map(second).ConfigureAwait(false);
+				surfaces[frame] = new WaterSurface(frame, map, next);
+			}
+			cancellationToken.ThrowIfCancellationRequested();
+			environment.BuildWaterSurfaces(frame => surfaces[frame]);
+		}
+
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,
 		// then the frame's water fog for submerged pixels, every frame alike (ADR 0049). The viewer lights a surface first and fogs it afterwards.
 		// E4: a terrain pixel is shadowed by the caster field at the water-clamped height of the same terrain sample the field used.
-		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, CancellationToken cancellationToken) {
+		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, WaterSurfaceMask surface,
+				CancellationToken cancellationToken) {
 			int width = mapbmp.Width, height = mapbmp.Height;
 			for (int x = 0; x < width; ++x) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -802,6 +870,7 @@ namespace Anaximander {
 					var point = new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
 					var lit = look.Light.Shade(terrainColors[yr * width + x], point);
 					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, lit); continue; }
+					if (surface != null) surface.Water[yr * width + x] = true;
 					var fogged = WaterFog.Shade(lit, terrain.WaterHeight - ground, look.Frame);
 					mapbmp.Bitmap.SetPixel(x, yr, new SKColor(fogged.Red, fogged.Green, fogged.Blue, lit.Alpha));
 				}

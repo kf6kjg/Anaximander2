@@ -133,8 +133,10 @@ namespace Anaximander {
 		// water settings (E1); the renderer passes no overlay then. Every frame grades each fragment's own colour from its face normal and cast
 		// shadow before any water fog, the viewer's order: lit surface, then fog (ADR 0034, 0043). Each pixel asks the environment for its own
 		// frame, light and shadow, so seams between parcels are hard (ADR 0036).
+		/// <param name="surface">With environments (E7, ADR 0050): records which pixels show the water surface on top and keeps their translucent
+		/// fragments above the water out of the picture, for the water surface pass to composite over the shaded surface. Null draws as before.</param>
 		internal void Draw(Terrain terrain, DirectBitmap bitmap, CancellationToken cancellationToken, WaterOverlay overlay = null,
-				PixelEnvironment environment = null) {
+				PixelEnvironment environment = null, WaterSurfaceMask surface = null) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (_triangles.Count == 0) return;
 
@@ -156,7 +158,7 @@ namespace Anaximander {
 				Array.Clear(layerCounts);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: true, cancellationToken);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: false, cancellationToken);
-				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, overlay, environment);
+				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, overlay, environment, surface);
 			}
 		}
 
@@ -271,12 +273,16 @@ namespace Anaximander {
 		}
 
 		private void CompositeRow(SKBitmap bitmap, double waterHeight, int y, ReadOnlySpan<Fragment> baseDepth,
-				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, WaterOverlay overlay, PixelEnvironment environment) {
+				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, WaterOverlay overlay, PixelEnvironment environment, WaterSurfaceMask surface) {
 			for (int x = 0; x < _width; ++x) {
 				var opaque = baseDepth[x];
 				int count = counts[x];
 				// Over the layer budget the composite is uncertain, so keep the original terrain/water pixel.
 				if (count > MaxTranslucentLayers || (count == 0 && opaque.Color.Alpha == 0)) continue;
+
+				// E7: an opaque fragment on top decides whether the water surface shows here; with the terrain on top the terrain pass decided.
+				int pixel = y * _width + x;
+				if (surface != null && opaque.Color.Alpha != 0) surface.Water[pixel] = opaque.Depth < waterHeight;
 
 				if (count == 0 && opaque.Depth >= waterHeight) {
 					bitmap.SetPixel(x, y, Grade(opaque, environment?.LightAt(x, y), environment?.ShadowAt(x, y), waterHeight, x, y));
@@ -286,8 +292,15 @@ namespace Anaximander {
 				var background = bitmap.GetPixel(x, y);
 				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, environment?.WaterAt(x, y), overlay, environment?.LightAt(x, y), environment?.ShadowAt(x, y), x, y);
 				int offset = x * MaxTranslucentLayers;
-				for (int i = 0; i < count; ++i)
-					color = SourceOver(ApplyWaterFog(layers[offset + i], background, waterHeight, environment?.WaterAt(x, y), overlay, environment?.LightAt(x, y), environment?.ShadowAt(x, y), x, y), color);
+				bool split = surface != null && surface.Water[pixel];
+				List<SKColor> above = null;
+				for (int i = 0; i < count; ++i) {
+					var layer = ApplyWaterFog(layers[offset + i], background, waterHeight, environment?.WaterAt(x, y), overlay, environment?.LightAt(x, y), environment?.ShadowAt(x, y), x, y);
+					// Above a water surface, a translucent fragment above the water waits for the shaded surface (layers run bottom up).
+					if (split && layers[offset + i].Depth >= waterHeight) (above ??= new List<SKColor>()).Add(layer);
+					else color = SourceOver(layer, color);
+				}
+				if (above != null) surface.Above[pixel] = above.ToArray();
 				bitmap.SetPixel(x, y, color);
 			}
 		}
