@@ -47,7 +47,14 @@ namespace Anaximander {
 		public int CachedCount { get { lock (_gate) return _colors.Count; } }
 		public int PendingCount { get { lock (_gate) return _pending.Count; } }
 
-		public async Task<Texture> GetAsync(Guid id, Color? fallback = null, CancellationToken cancellationToken = default) {
+		public async Task<Texture> GetAsync(Guid id, Color? fallback = null, CancellationToken cancellationToken = default) =>
+			await GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false) ?? new Texture(fallback);
+
+		/// <summary>
+		/// As <see cref="GetAsync"/>, but null instead of a fallback when the id is null or the asset store has no such asset (a miss is never
+		/// memoized). A projector needs to tell a missing image from a real one of any colour (ADR 0047).
+		/// </summary>
+		internal async Task<Texture> GetIfPresentAsync(Guid id, CancellationToken cancellationToken = default) {
 			cancellationToken.ThrowIfCancellationRequested();
 			var scope = _regionScope.Value;
 			if (scope != null && scope.TryGet(id, out var processed)) {
@@ -61,7 +68,7 @@ namespace Anaximander {
 			List<CancellationToken> waiters;
 			lock (_gate) {
 				ObjectDisposedException.ThrowIf(_disposal != null, this);
-				if (id == Guid.Empty) return new Texture(fallback);
+				if (id == Guid.Empty) return null;
 				if (_colors.TryGetValue(id, out var cached)) {
 					_lru.Remove(cached.Node); _lru.AddFirst(cached.Node);
 					scope?.Use(id, cached.Texture);
@@ -85,7 +92,7 @@ namespace Anaximander {
 				var result = await operation.WaitAsync(cancellationToken).ConfigureAwait(false);
 				cancellationToken.ThrowIfCancellationRequested();
 				if (result != null) scope?.Use(id, result);
-				return result ?? new Texture(fallback);
+				return result;
 			}
 			finally { lock (_gate) waiters.Remove(cancellationToken); }
 		}

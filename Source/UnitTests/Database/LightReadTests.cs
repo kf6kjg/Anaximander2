@@ -153,6 +153,52 @@ namespace UnitTests.Database {
         }
 
         [Test]
+        public async Task LightQueryReadsAProjectorsOwnRotationAndScaleAndAChildKeepsItsRootsRotationApart() {
+            // ADR 0047: a projector's blob holds the light parameter and the light image, so the byte pattern still finds it; its frustum needs
+            // the prim's own rotation and scale, which are read for every row.
+            byte[] projector = ExtraParamsLightImageTests.ProjectorBlob(ExtraParamsLightImageTests.Quadrants, 1.2f, 3f, 0.5f);
+            Guid root = Lamp(), child = Lamp(), point = Lamp(), imageOnly = Lamp(), nullRotation = Lamp();
+            await AddLamp(_local, _localId, root, root, 1, 2, projector);
+            await AddLamp(_local, _localId, child, root, 2, 0.5, projector, child: true);
+            await AddLamp(_local, _localId, point, point, 1, 0.5, WhiteLamp);
+            // A light image without a light parameter is no light, and the query does not even return it.
+            await AddLamp(_local, _localId, imageOnly, imageOnly, 1, 0.5,
+                ExtraParamsLightTests.Blob((0x40, ExtraParamsLightImageTests.ImageValue(ExtraParamsLightImageTests.Quadrants, 1f, 0f, 0f))));
+            // prims.Rotation* are nullable in the schema: a NULL leaves a point light readable and its rotation unknown.
+            await AddLamp(_local, _localId, nullRotation, nullRotation, 1, 0.5, WhiteLamp);
+            await Execute(_local, "UPDATE prims SET RotationX=NULL WHERE UUID=@id", ("id", nullRotation.ToString()));
+            await Execute(_local, "UPDATE primshapes SET ScaleX=4, ScaleY=2, ScaleZ=0.25 WHERE UUID=@id", ("id", root.ToString()));
+
+            var lights = (await new RDBMap(_config).GetRegionByUUID(_localId).GetLightPrimsAsync()).Lights;
+            Assert.That(lights.Select(l => l.Id), Is.EquivalentTo(new[] { root, child, point, nullRotation }));
+            var rootLight = lights.Single(l => l.Id == root);
+            Assert.That(rootLight.ExtraParams, Is.EqualTo(projector));
+            Assert.That(rootLight.Scale, Is.EqualTo(new Vector3(4, 2, 0.25f)));
+            Assert.That(rootLight.Rotation.Value.Z, Is.EqualTo((float)Math.Sin(Math.PI / 4)).Within(1e-6));
+            Assert.That(rootLight.Rotation.Value.W, Is.EqualTo((float)Math.Cos(Math.PI / 4)).Within(1e-6));
+            Assert.That(rootLight.RootRotation, Is.Null);
+            var childLight = lights.Single(l => l.Id == child);
+            Assert.That(childLight.Scale, Is.EqualTo(new Vector3(0.5f, 0.5f, 0.5f)));
+            Assert.That(childLight.Rotation.Value.Z, Is.EqualTo((float)Math.Sin(Math.PI / 8)).Within(1e-6), "the child's own rotation");
+            Assert.That(childLight.RootRotation.Value.Z, Is.EqualTo((float)Math.Sin(Math.PI / 4)).Within(1e-6), "the root's, joined from its row");
+            Assert.That(lights.Single(l => l.Id == nullRotation).Rotation, Is.Null);
+            Assert.That(lights.Single(l => l.Id == point).Rotation, Is.Not.Null);
+
+            // The renderer turns them into one point light each for the lamp and the NULL-rotation row, and two projectors: the root yawed 90
+            // degrees and the child yawed 90 + 45 degrees about z, both pointing straight down.
+            var scene = OBBRenderer.SceneLightsOf(lights, 10_000, default).ToArray();
+            Assert.That(scene, Has.Length.EqualTo(4));
+            Assert.That(scene.Count(l => l.Projector != null), Is.EqualTo(2));
+            var rootFrustum = scene.Single(l => l.Projector != null && Math.Abs(l.X - 100) < 1e-3 && Math.Abs(l.Y - 120) < 1e-3).Projector;
+            Assert.That(rootFrustum.Forward.Near(new Vec3(0, 0, -1), 1e-6));
+            Assert.That(rootFrustum.Right.Near(new Vec3(0, 1, 0), 1e-6));
+            Assert.That(rootFrustum.Aspect, Is.EqualTo(2).Within(1e-6));
+            var childFrustum = scene.Single(l => l.Projector != null && l != scene.Single(s => s.Projector == rootFrustum)).Projector;
+            double angle = 3 * Math.PI / 4;
+            Assert.That(childFrustum.Right.Near(new Vec3(Math.Cos(angle), Math.Sin(angle), 0), 1e-6), $"{childFrustum.Right}");
+        }
+
+        [Test]
         public async Task ANightRenderOfARegionLitOnlyByATinyUntexturedPhantomLampLightsTheMapAndADisabledOneReadsNothingNew() {
             var flat = new byte[256 * 256 * 8];
             for (int i = 0; i < 256 * 256; ++i) BitConverter.TryWriteBytes(flat.AsSpan(i * 8), 30d);

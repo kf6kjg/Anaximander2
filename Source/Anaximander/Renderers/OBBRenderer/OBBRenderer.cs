@@ -584,7 +584,10 @@ namespace Anaximander {
 				LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) were omitted because the asset-derived triangles of this render reached their share of {AssetTriangleShare} triangles.");
 			// E2 then E3 for every pixel, whatever its frame: the default's frame is lit and shadowed too (ADR 0043). Only a haze map that is the
 			// identity (the default's, by construction) is skipped.
-			environment?.BuildLooks(SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken)));
+			if (environment != null) {
+				var sceneLights = SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken));
+				environment.BuildLooks(await BindProjectorTexturesAsync(sceneLights, cancellationToken).ConfigureAwait(false));
+			}
 			// E4: a frame whose sun (or moon) is up and bright casts shadows, the default's included. The caster field
 			// is the picture's own top surface, so it is captured from the rasterizer after every prim has been submitted. Frames sharing a
 			// light direction share one sweep; each distinct direction (at most EnvironmentField.MaxShadowDirections) costs one pass over the
@@ -637,24 +640,65 @@ namespace Anaximander {
 		/// <summary>
 		/// The map's lights from the light query: one per usable light parameter, placed exactly as the geometry loop places a prim (finite
 		/// group position, usable root rotation normalized for a child, the same altitude bound) so a lamp that is also drawn is lit from
-		/// where it is drawn. A blob that <see cref="ExtraParams.TryRead(ReadOnlySpan{byte}, out SculptReference?, out PrimLightParams?)"/>
-		/// refuses, or without a light parameter, adds nothing. Order does not matter: <see cref="SceneLights.Create"/> ranks and sorts.
+		/// where it is drawn. A blob that <see cref="ExtraParams.TryReadLight"/> refuses, or without a light parameter, adds nothing. A
+		/// projector (ADR 0047) also needs the prim's render rotation, composed with the root's for a child exactly as the geometry loop
+		/// composes it, and a finite scale; without them, or with a frustum that is not a number, it gives no light. Order does not matter:
+		/// <see cref="SceneLights.Create"/> ranks and sorts.
 		/// </summary>
-		private static IEnumerable<SceneLight> SceneLightsOf(IEnumerable<PrimLight> lights, double maxPrimHeight, CancellationToken cancellationToken) {
+		internal static IEnumerable<SceneLight> SceneLightsOf(IEnumerable<PrimLight> lights, double maxPrimHeight, CancellationToken cancellationToken) {
 			if (lights == null) yield break;
 			foreach (var light in lights) {
 				cancellationToken.ThrowIfCancellationRequested();
 				if (light == null || !IsFinite(light.GroupPosition)) continue;
 				var pos = light.GroupPosition;
+				Quaternion? root = null;
 				if (light.RootRotation is Quaternion rootRotation) {
 					if (!IsUsable(rootRotation) || !IsFinite(light.Position)) continue;
-					pos += light.Position * Normalize(rootRotation);
+					root = Normalize(rootRotation);
+					pos += light.Position * root.Value;
 				}
 				if (!IsFinite(pos)) continue;
 				if (pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight) continue;
-				if (ExtraParams.TryRead(light.ExtraParams, out _, out var parameters) && parameters is PrimLightParams found)
-					yield return SceneLight.From(pos.X, pos.Y, pos.Z, found);
+				if (!ExtraParams.TryReadLight(light.ExtraParams, out var found, out var image)) continue;
+				var sceneLight = SceneLight.From(pos.X, pos.Y, pos.Z, found);
+				if (image is LightImageParams projector) {
+					if (light.Rotation is not Quaternion own || !IsUsable(own) || light.Scale is not Vector3 scale || !IsFinite(scale)) continue;
+					var rot = Normalize(own);
+					if (root is Quaternion parent) rot = Normalize(parent * rot);
+					var frustum = Projector.Create(new Vec3(pos.X, pos.Y, pos.Z), ToVec3(new Vector3(1, 0, 0) * rot), ToVec3(new Vector3(0, 1, 0) * rot),
+						ToVec3(new Vector3(0, 0, -1) * rot), ToVec3(scale), projector, sceneLight.Size);
+					if (frustum == null) continue;
+					sceneLight = sceneLight with { Projector = frustum };
+				}
+				yield return sceneLight;
 			}
+		}
+
+		private static Vec3 ToVec3(Vector3 value) => new(value.X, value.Y, value.Z);
+
+		/// <summary>
+		/// Binds each kept projector's image (ADR 0047): through the texture cache, like a face texture, so the processed store keeps the same
+		/// colour summary for it. A missing asset, one that does not decode and one that is not a texture project the viewer's grey; other read
+		/// failures (a deadline) fail the tile as for any texture. Only the lights that survived the cap are looked up.
+		/// </summary>
+		private async Task<SceneLights> BindProjectorTexturesAsync(SceneLights lights, CancellationToken cancellationToken) {
+			var ids = lights.ProjectorTextureIds;
+			if (ids.Count == 0) return lights;
+			var images = new Dictionary<Guid, ProjectorTexture>();
+			foreach (var id in ids) {
+				cancellationToken.ThrowIfCancellationRequested();
+				Texture texture = null;
+				try { texture = await _textures.GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false); }
+				catch (TextureDecodeException error) {
+					LOG.Warn($"Cannot decode projector texture {id}; projecting the viewer's grey without caching the failure.", error);
+					images.Add(id, ProjectorTexture.Grey);
+					continue;
+				}
+				if (texture == null) LOG.Debug($"Projector texture {id} is missing; projecting the viewer's grey.");
+				images.Add(id, texture == null ? ProjectorTexture.Grey : ProjectorTexture.From(texture));
+			}
+			cancellationToken.ThrowIfCancellationRequested();
+			return lights.WithProjectorTextures(id => images[id]);
 		}
 
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,

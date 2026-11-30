@@ -118,9 +118,13 @@ namespace DataReader {
         //    LOCATE on a longblob compares bytes.
         // ObjectFlags 0x40000 (ObjectGroupOwned) and 0x20000 (ObjectTransfer) and phantom (0x400) say who owns or may take a prim and whether
         // it collides, not whether it shines, so they are not filtered. A world position needs the root rotation for a child, joined from the
-        // root's own row exactly like the geometry query.
+        // root's own row exactly like the geometry query. A projector (a light whose ExtraParams also hold a light-image parameter with a
+        // texture, ADR 0047) also needs the prim's own rotation and scale: its frustum points along the prim's -Z turned by the render rotation
+        // (the root's composed with the child's) and takes its shape from the scale. They are read for every row; a point light ignores them.
+        // A projector's blob also holds the light parameter, so the byte pattern still finds it, and a 0x40 parameter alone is no light.
         internal const string LightQuery = @"SELECT pr.UUID, pr.SceneGroupID, pr.LinkNumber,
             pr.PositionX,pr.PositionY,pr.PositionZ,pr.GroupPositionX,pr.GroupPositionY,pr.GroupPositionZ,
+            pr.RotationX,pr.RotationY,pr.RotationZ,pr.RotationW,ps.ScaleX,ps.ScaleY,ps.ScaleZ,
             root.RotationX AS RootX,root.RotationY AS RootY,root.RotationZ AS RootZ,root.RotationW AS RootW,
             ps.ExtraParams
             FROM prims pr INNER JOIN primshapes ps USING(UUID)
@@ -286,7 +290,8 @@ namespace DataReader {
     /// <summary>
     /// What a light needs of a prim (Brief 04 E2, ADR 0034): where it is and its ExtraParams, nothing about its geometry. The position
     /// semantics are those of <see cref="Prim.ComputeWorldPosition"/>: a root or childless prim sits at its group position, a child at the
-    /// group position plus its offset rotated by the root's rotation.
+    /// group position plus its offset rotated by the root's rotation. A projector also needs the prim's own <see cref="Rotation"/> and
+    /// <see cref="Scale"/> (ADR 0047).
     /// </summary>
     public sealed class PrimLight {
         public Guid Id { get; private init; }
@@ -296,9 +301,18 @@ namespace DataReader {
         /// <summary>Null for a root or childless prim.</summary>
         public Quaternion? RootRotation { get; private init; }
         public byte[] ExtraParams { get; private init; }
+        /// <summary>The prim's own rotation (a child's is relative to its root), or null when a column is NULL or out of range.</summary>
+        public Quaternion? Rotation { get; private init; }
+        /// <summary>The prim's scale, or null when a column is NULL or out of range.</summary>
+        public Vector3? Scale { get; private init; }
 
-        internal PrimLight(Guid id, Vector3 groupPosition, Vector3 position, Quaternion? rootRotation, byte[] extraParams) {
+        /// <summary>A light placed by position only, without rotation or scale: enough for a point light, never a projector.</summary>
+        internal PrimLight(Guid id, Vector3 groupPosition, Vector3 position, Quaternion? rootRotation, byte[] extraParams)
+            : this(id, groupPosition, position, rootRotation, extraParams, null, null) { }
+
+        internal PrimLight(Guid id, Vector3 groupPosition, Vector3 position, Quaternion? rootRotation, byte[] extraParams, Quaternion? rotation, Vector3? scale) {
             Id = id; GroupPosition = groupPosition; Position = position; RootRotation = rootRotation; ExtraParams = extraParams;
+            Rotation = rotation; Scale = scale;
         }
 
         internal static PrimLight FromRecord(IDataRecord reader) {
@@ -310,10 +324,22 @@ namespace DataReader {
                 if (reader.IsDBNull(reader.GetOrdinal("RootX"))) return null;
                 root = new Quaternion(DBHelpers.Single(reader, "RootX"), DBHelpers.Single(reader, "RootY"), DBHelpers.Single(reader, "RootZ"), DBHelpers.Single(reader, "RootW"));
             }
+            // Rotation and scale matter only to a projector, so a NULL or out-of-range value makes them unknown (that projector gives no light)
+            // instead of failing the read, which would block every tile over a point light that never needed them.
+            Quaternion? rotation = OptionalSingle(reader, "RotationX") is float rx && OptionalSingle(reader, "RotationY") is float ry
+                && OptionalSingle(reader, "RotationZ") is float rz && OptionalSingle(reader, "RotationW") is float rw ? new Quaternion(rx, ry, rz, rw) : null;
+            Vector3? scale = OptionalSingle(reader, "ScaleX") is float sx && OptionalSingle(reader, "ScaleY") is float sy
+                && OptionalSingle(reader, "ScaleZ") is float sz ? new Vector3(sx, sy, sz) : null;
             return new PrimLight(DBHelpers.Id(reader, "UUID"),
                 new Vector3(DBHelpers.Single(reader, "GroupPositionX"), DBHelpers.Single(reader, "GroupPositionY"), DBHelpers.Single(reader, "GroupPositionZ")),
                 new Vector3(DBHelpers.Single(reader, "PositionX"), DBHelpers.Single(reader, "PositionY"), DBHelpers.Single(reader, "PositionZ")),
-                root, reader["ExtraParams"] is byte[] bytes ? bytes : throw new InvalidDataException("Invalid prim ExtraParams blob."));
+                root, reader["ExtraParams"] is byte[] bytes ? bytes : throw new InvalidDataException("Invalid prim ExtraParams blob."), rotation, scale);
+        }
+
+        private static float? OptionalSingle(IDataRecord reader, string name) {
+            if (DBHelpers.Optional<double>(reader, name) is not double value) return null;
+            float single = (float)value;
+            return float.IsFinite(single) ? single : null;
         }
 
         /// <summary>Same arithmetic as <see cref="Prim.ComputeWorldPosition"/> (the renderer additionally normalizes the root rotation).</summary>

@@ -266,7 +266,14 @@ irradiance of flat ground in the shipped default, so flat ground in the default 
 slopes are hillshaded from the terrain normal (prim faces use their own normal), and a darker sun
 darkens everything with no floor. Fullbright and glowing faces skip the light grade; prim lights
 (`ExtraParams` 0x20, colour bytes read as linear like the viewer, radius up to 20 m, at most 128 per
-render) add light with the viewer's radius and falloff. Haze blends toward the
+render) add light with the viewer's radius and falloff. A light whose prim also carries a light-image parameter
+(`ExtraParams` 0x40) with a non-null texture is a **projector** ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)):
+it lights only the frustum along the prim's local -Z (vertical FOV from the parameter, aspect `scale.x / scale.y`,
+origin behind the -Z face) within the same 1.5 x radius sphere, with the texture's colours (linear, blurred from the
+focus distance toward the far plane, faded at the border; a missing or undecodable image projects the viewer's
+constant `0x7f` grey) and the viewer's legacy ambiance, which reaches only surfaces facing away from it. A null texture
+is an ordinary point light; a light image without a light parameter, or with a non-finite value, is no light. Projectors
+cast no shadow yet (Brief 04 P2). Haze blends toward the
 frame's haze colour for a camera 256 m (or `max_y`) above every point, calibrated to the default, so dense
 fog greys the region out. The light grade runs for every frame; only a haze map equal to the default's is skipped,
 which is the identity by construction (the calibration ratios are exactly 1 and 0), so a water-only frame is the E1
@@ -320,7 +327,10 @@ prims (`PCode` 9, not attachments) whose `ExtraParams` contain a light parameter
 1024 bytes of `ExtraParams` each) per region database, neighbours included and shifted like prims, and
 runs for every render with `[Environment] Enabled`, the default frame included (ADR 0043; the earlier gate that
 skipped default-lighting frames is replaced); with `Enabled = false` nothing extra is read. The geometry query is unchanged by it.
+It also returns each prim's own rotation and scale, which only a projector uses (ADR 0047); a projector's image is read
+through the texture cache like a face texture (its existing colour summary, no new processed content), and only for the
+projectors that survive the 128-light cap, which ranks a projector as the point light it would be.
 
 Fixtures are synthesized ([brief04](../tests/fixtures/brief04/README.md)). Review images
 are written as `environment-*.png` (water, default, default-lit (ADR 0043), noon, dusk, night, moonlit, fog, hillshade, water
-and fog strip, night-small-lamps) when `ANAX_RENDER_REVIEW_DIR` is set.
+and fog strip, night-small-lamps) and `projector-night*.png` (ADR 0047) when `ANAX_RENDER_REVIEW_DIR` is set.

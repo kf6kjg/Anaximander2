@@ -10,8 +10,9 @@ namespace Anaximander.Eep;
 /// is the linear colour times the intensity, <see cref="Size"/> the light radius the viewer draws (1.5 times the parameter, as
 /// <c>pipeline.cpp</c> does) and <see cref="Falloff"/> its falloff as the shader receives it (0.5 times the parameter, the viewer's
 /// <c>DEFERRED_LIGHT_FALLOFF</c>). The parameter's cutoff is not used: the viewer stores it but its shaders never read it.
+/// A <see cref="Projector"/> makes it a textured frustum light within the same sphere (ADR 0047); null is an ordinary point light.
 /// </summary>
-internal readonly record struct SceneLight(double X, double Y, double Z, Vec3 Color, double Size, double Falloff) {
+internal readonly record struct SceneLight(double X, double Y, double Z, Vec3 Color, double Size, double Falloff, Projector Projector = null) {
     internal const double SizeScale = 1.5, FalloffScale = 0.5;
 
     internal static SceneLight From(double x, double y, double z, PrimLightParams light) {
@@ -23,7 +24,11 @@ internal readonly record struct SceneLight(double X, double Y, double Z, Vec3 Co
         && double.IsFinite(Size) && double.IsFinite(Falloff) && Size > 0 && Falloff >= 0
         && (Color.X > 0 || Color.Y > 0 || Color.Z > 0) && Color.X >= 0 && Color.Y >= 0 && Color.Z >= 0;
 
-    /// <summary>Rank key when more lights exist than may be kept: peak colour times the lit area.</summary>
+    /// <summary>
+    /// Rank key when more lights exist than may be kept: peak colour times the lit area. A projector ranks as the point light it would be
+    /// (ADR 0047): it is as bright where it shines, which lights are kept is the same as before projectors were drawn, and its texture is
+    /// never consulted, so the ranking cannot depend on whether an asset could be read.
+    /// </summary>
     internal double Power => Math.Max(Color.X, Math.Max(Color.Y, Color.Z)) * Size * Size;
 
     /// <summary>
@@ -46,6 +51,7 @@ internal readonly record struct SceneLight(double X, double Y, double Z, Vec3 Co
         if (c == 0) c = a.Color.Z.CompareTo(b.Color.Z);
         if (c == 0) c = a.Size.CompareTo(b.Size);
         if (c == 0) c = a.Falloff.CompareTo(b.Falloff);
+        if (c == 0) c = Projector.Compare(a.Projector, b.Projector);
         return c;
     }
 }
@@ -73,6 +79,18 @@ internal sealed class SceneLights {
     internal int Count => _lights.Length;
     /// <summary>Lights offered that were unusable, out of reach of the region or beyond the cap.</summary>
     internal int Dropped { get; }
+
+    /// <summary>The distinct texture ids of the kept projectors, in order.</summary>
+    internal IReadOnlyList<Guid> ProjectorTextureIds =>
+        _lights.Where(light => light.Projector != null).Select(light => light.Projector.TextureId).Distinct().OrderBy(id => id).ToArray();
+
+    /// <summary>The same lights with each projector's image bound (ADR 0047). The kept set and the order are unchanged.</summary>
+    internal SceneLights WithProjectorTextures(Func<Guid, ProjectorTexture> texture) {
+        if (!_lights.Any(light => light.Projector != null)) return this;
+        var bound = _lights.Select(light => light.Projector is Projector projector
+            ? light with { Projector = projector.WithTexture(texture(projector.TextureId) ?? ProjectorTexture.Grey) } : light).ToArray();
+        return new SceneLights(bound, Dropped);
+    }
 
     private SceneLights(SceneLight[] lights, int dropped = 0) {
         _lights = lights;
@@ -106,7 +124,8 @@ internal sealed class SceneLights {
 
     /// <summary>
     /// Irradiance the lights add at a surface point with a unit <paramref name="normal"/>: the sum over lights, in canonical order, of
-    /// colour x attenuation(distance) x max(n . direction to the light, 0). Linear light, in the same units as <see cref="SkyLight"/>.
+    /// colour x attenuation(distance) x max(n . direction to the light, 0) for a point light, and colour x the projector's factor
+    /// (<see cref="Projector.Factor"/>) for a projector. Linear light, in the same units as <see cref="SkyLight"/>.
     /// </summary>
     internal Vec3 Irradiance(double x, double y, double z, Vec3 normal) {
         if (_lights.Length == 0) return default;
@@ -118,6 +137,11 @@ internal sealed class SceneLights {
             double distance = Math.Sqrt(dx * dx + dy * dy + dz * dz);
             double atten = light.Attenuation(distance);
             if (atten <= 0) continue;
+            if (light.Projector is Projector projector) {
+                var factor = projector.Factor(new Vec3(x, y, z), normal, new Vec3(light.X, light.Y, light.Z), atten);
+                r += light.Color.X * factor.X; g += light.Color.Y * factor.Y; b += light.Color.Z * factor.Z;
+                continue;
+            }
             // A point at the light's own position is lit head-on.
             double facing = distance < 1e-9 ? 1 : Math.Max((normal.X * dx + normal.Y * dy + normal.Z * dz) / distance, 0);
             double scale = atten * facing;

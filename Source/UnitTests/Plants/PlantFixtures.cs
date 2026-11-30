@@ -81,7 +81,7 @@ internal static class PlantFixtures {
     }
 
     /// <summary>The raw codestream of an encoded JP2 (its contiguous codestream box): the form the strict decoder preflight reads without a wrapper.</summary>
-    private static byte[] Codestream(byte[] jp2) {
+    internal static byte[] Codestream(byte[] jp2) {
         int position = 0;
         while (position + 8 <= jp2.Length) {
             uint length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(jp2.AsSpan(position));
