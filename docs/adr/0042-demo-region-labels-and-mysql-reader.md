@@ -95,3 +95,44 @@ This is not Brief 03's live subscriber and claims no real-time simulator count.
 - Python compilation, JavaScript syntax checks and `git diff --check` passed.
   Main-solution builds and its service integration suite were not rerun: this
   extension changes the isolated demo, not the application service.
+
+## Amendment 2026-11-30 (Brief 04): ocean ring, ocean tile and 1024 px output
+
+The renderer now writes ring tiles around every region, a repeating ocean tile
+and 1024 px tiles ([0051](0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)).
+The decisions above stand; the demo follows the output:
+
+- Ring tiles, found by position in the hidden `.anaximander.ocean-ring` (version 2),
+  are served as tiles and are not regions: not in the catalog's `regions`, sidebar,
+  search or labels (tiles carry `ring: true`). The manifest is read by the catalog
+  only through a descriptor-relative, no-symlink open with a size cap, and is never
+  served; every `.`-prefixed name stays a 404. Registered regions override a stale
+  line; an unrecognised manifest hides nothing and warns.
+- The browser paints the repeating ocean image under and around tiles, measures
+  the tile pixel size for native zoom and canvas resolution, and the layer is
+  unbounded (panning is limited instead). Regions the database lists without a
+  tile are shown as ocean.
+- An estate member with no `regions` row and no `region_definitions` row (the offline
+  member of an older core, which the renderer treats as offline and places from
+  `by_uuid/<id>`) has no location in MySQL. The helper reports such members as
+  `unlocated` (id, name if known, routed rating) to the launcher only; the launcher
+  reads `by_uuid/<id>` (`X,Y` text, no symlink, regular file, 64 bytes, 0..16777215)
+  and lists the member as an offline region (users 0, name unknown unless defined).
+  Membership stays the authority for "is a region"; without a lookup file the member
+  is not shown. Neither the id nor the lookup folder is sent to browsers or served.
+  The legacy query now left-joins `regions` for the same reason.
+- Responses carry ETag/Last-Modified with `no-cache` and conditional 304s; the
+  default port falls back to the next free one. Name search accepts a partial name.
+
+Evidence, 2026-11-30: against the development grid's fresh 152-entry output
+(13 regions, 64 ring tiles, 150 tiles at 1024 px) `mise run demo` listed exactly
+the 13 non-ring tiles as regions, served ring, zoom and ocean tiles and refused
+the manifest and `by_uuid`. Headless Chrome 156 (one browser, no real viewer
+comparison) rendered the overview, coast, magnified view at device scale 2,
+selection, search, boundaries and unrendered/corrupt tile notice with no script
+errors and no non-loopback request. `mise run test:demo` passes (15 HTTP tests,
+8 coordinate tests). `mise run test:demo:database` passed with a member lacking a `regions`
+row (reported as unlocated) and in the legacy schema. On the development grid the
+region at 1022,1000 (Map Lab Offline) now shows as `Unknown region (offline)`,
+`(0 - Mature)`, with 13 regions and 64 ring tiles; headless Chrome showed it in the
+sidebar, label and selection card with no errors.

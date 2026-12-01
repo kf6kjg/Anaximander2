@@ -31,19 +31,17 @@ try {
         LEFT JOIN RdbHosts h ON h.id = m.rdb_host_id
         LEFT JOIN (SELECT currentRegion, COUNT(*) AS users FROM agents
             WHERE agentOnline <> 0 GROUP BY currentRegion) a ON a.currentRegion = e.RegionID
-        WHERE COALESCE(r.locX, d.locX) IS NOT NULL AND COALESCE(r.locY, d.locY) IS NOT NULL
         ORDER BY e.RegionID LIMIT 100001
         """;
     const string legacy = """
         SELECT e.RegionID AS id, m.rdb_host_id AS mapped, h.host_name AS host,
-            r.regionName AS name, r.locX AS x, r.locY AS y, 1 AS online,
-            COALESCE(a.users, 0) AS users
-        FROM estate_map e JOIN regions r ON r.uuid = e.RegionID
+            r.regionName AS name, r.locX AS x, r.locY AS y, r.uuid IS NOT NULL AS online,
+            CASE WHEN r.uuid IS NULL THEN 0 ELSE COALESCE(a.users, 0) END AS users
+        FROM estate_map e LEFT JOIN regions r ON r.uuid = e.RegionID
         LEFT JOIN RegionRdbMapping m ON m.region_id = e.RegionID
         LEFT JOIN RdbHosts h ON h.id = m.rdb_host_id
         LEFT JOIN (SELECT currentRegion, COUNT(*) AS users FROM agents
             WHERE agentOnline <> 0 GROUP BY currentRegion) a ON a.currentRegion = e.RegionID
-        WHERE r.locX IS NOT NULL AND r.locY IS NOT NULL
         ORDER BY e.RegionID LIMIT 100001
         """;
 
@@ -53,11 +51,14 @@ try {
         await using var command = new MySqlCommand(sql, connection, transaction) { CommandTimeout = 5 };
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct)) {
-            uint x = Convert.ToUInt32(reader["x"]), y = Convert.ToUInt32(reader["y"]);
-            if (!coordinates.Add((x, y)) || result.Count == 100000) throw new InvalidDataException();
+            // Members with no registration or definition have no location here (an offline
+            // member of an older core): the caller places them from the renderer's by_uuid lookup.
+            uint? x = reader["x"] is DBNull ? null : Convert.ToUInt32(reader["x"]);
+            uint? y = reader["y"] is DBNull ? null : Convert.ToUInt32(reader["y"]);
+            if (result.Count == 100000 || (x.HasValue && y.HasValue && !coordinates.Add((x.Value, y.Value)))) throw new InvalidDataException();
             string host = reader["host"] is DBNull ? null : (string)reader["host"];
             if (reader["mapped"] is not DBNull && host == null) throw new InvalidDataException();
-            result.Add(new RegionRow { Id = reader.GetGuid("id"), Host = host, X = x, Y = y,
+            result.Add(new RegionRow { Id = reader.GetGuid("id"), Host = host, X = x.HasValue && y.HasValue ? x : null, Y = x.HasValue && y.HasValue ? y : null,
                 Name = reader["name"] is DBNull ? null : (string)reader["name"],
                 Online = Convert.ToBoolean(reader["online"]), Users = Convert.ToInt64(reader["users"]) });
         }
@@ -110,9 +111,13 @@ try {
         await readOnly.RollbackAsync(ct);
     }
     await transaction.RollbackAsync(ct);
-    Console.WriteLine(JsonSerializer.Serialize(new { regions = regions.Select(r => new {
-        x = r.X, y = r.Y, name = r.Name, online = r.Online, users = r.Users, rating = r.Rating
-    }) }));
+    // `unlocated` carries region ids for the launcher process only; it never reaches browsers.
+    Console.WriteLine(JsonSerializer.Serialize(new {
+        regions = regions.Where(r => r.X.HasValue).Select(r => new {
+            x = r.X, y = r.Y, name = r.Name, online = r.Online, users = r.Users, rating = r.Rating }),
+        unlocated = regions.Where(r => !r.X.HasValue).Select(r => new {
+            id = r.Id.ToString("D"), name = r.Name, rating = r.Rating })
+    }));
 }
 catch (Exception error) {
     // Driver/config errors can contain credentials, hosts or private schema details.
@@ -126,7 +131,7 @@ return 0;
 sealed class RegionRow {
     public Guid Id;
     public string Host, Name, Rating;
-    public uint X, Y;
+    public uint? X, Y;
     public bool Online;
     public long Users;
 }

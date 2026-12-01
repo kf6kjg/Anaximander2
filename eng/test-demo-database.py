@@ -48,7 +48,8 @@ def main():
                 CREATE TABLE region_definitions (id char(36) PRIMARY KEY, name varchar(32) NOT NULL,
                     locX int unsigned NOT NULL, locY int unsigned NOT NULL);
                 INSERT INTO estate_map VALUES ('00000000-0000-0000-0000-000000000001',1),
-                    ('00000000-0000-0000-0000-000000000002',1);
+                    ('00000000-0000-0000-0000-000000000002',1),
+                    ('00000000-0000-0000-0000-000000000003',1);
                 INSERT INTO regions (uuid,regionHandle,regionName,locX,locY,access)
                     VALUES ('00000000-0000-0000-0000-000000000001',0,'Harbor',10,20,0);
                 INSERT INTO region_definitions VALUES
@@ -83,6 +84,9 @@ def main():
                 assert "currentRegion" not in result.stdout and "UUID" not in result.stdout
                 return json.loads(result.stdout)
 
+            # Member 3 is an offline member of an older core: no registration, no definition. It has
+            # no location here; the launcher places it from the renderer's by_uuid lookup file.
+            assert read()["unlocated"] == [dict(id="00000000-0000-0000-0000-000000000003", name=None, rating=None)]
             rows = read()["regions"]
             assert rows == [dict(x=10, y=20, name="Harbor", online=True, users=2, rating="Mature"),
                             dict(x=11, y=20, name="Quiet Island", online=False, users=0, rating="PG")]
@@ -91,12 +95,14 @@ def main():
             assert read()["regions"][0]["rating"] == "Adult"
             assert read()["regions"][0]["users"] == 1
             sql("DROP TABLE demo_core.region_definitions;")
-            assert len(read()["regions"]) == 1  # Legacy online-only discovery remains usable.
+            legacy = read()
+            assert len(legacy["regions"]) == 1  # Legacy discovery: online regions only have a location,
+            assert len(legacy["unlocated"]) == 2  # the offline members are placed by the lookup files.
             sql("RENAME TABLE demo_core.agents TO demo_core.unavailable_agents;")
             failure = read(False)
             assert failure["regions"] == [] and failure["warning"]
             print("MySQL demo checks passed: SELECT-only credentials, routed maturity, offline definitions, "
-                  "aggregate users, refresh changes, legacy schema and sanitized failure.")
+                  "aggregate users, location-less offline members, refresh changes, legacy schema and sanitized failure.")
         finally:
             if container:
                 subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, check=True)

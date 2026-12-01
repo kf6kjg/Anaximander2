@@ -79,3 +79,12 @@ The two-viewer stage G remains incomplete by deliberate owner scope reduction.
 - `git diff --check`, Python compilation and JavaScript syntax checks passed.
   The .NET builds and Docker integration suite were not run: no solution or
   service code/dependencies changed. This is browser-demo evidence only.
+
+## Amendment 2026-11-30 (Brief 04)
+
+"Use existing ocean images" is refined: the ocean image is now painted repeating
+once per region under and around tiles instead of being a fixed-size background,
+and ring tiles are ocean imagery rather than regions. The tile server adds
+ETag/Last-Modified conditional responses and a port fallback; the file boundary
+(fixed assets, recognized tile names, hidden names refused) is unchanged. Details
+and evidence: [0042 amendment](0042-demo-region-labels-and-mysql-reader.md#amendment-2026-11-30-brief-04-ocean-ring-ocean-tile-and-1024-px-output).

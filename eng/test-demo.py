@@ -55,6 +55,125 @@ class DemoTests(unittest.TestCase):
         self.assertEqual((status, data), (200, b""))
         self.assertEqual(int(headers["Content-Length"]), len(self.image))
 
+    def test_validators_and_conditional_requests(self):
+        status, headers, _ = self.request("/tiles/" + self.name)
+        self.assertTrue(headers["ETag"].startswith('"'))
+        self.assertIn("GMT", headers["Last-Modified"])
+        for conditional in ({"If-None-Match": headers["ETag"]},
+                            {"If-None-Match": "W/" + headers["ETag"]},
+                            {"If-Modified-Since": headers["Last-Modified"]}):
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            connection.request("GET", "/tiles/" + self.name, headers=conditional)
+            response = connection.getresponse()
+            self.assertEqual((response.status, response.read()), (304, b""), conditional)
+            connection.close()
+        # A changed validator, or a replaced file, sends the new bytes.
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        connection.request("GET", "/tiles/" + self.name, headers={"If-None-Match": '"other"'})
+        self.assertEqual(connection.getresponse().status, 200)
+        connection.close()
+
+    def write_ring(self, *positions, header="anaximander-ocean-ring 2"):
+        lines = [header, "scheme 0 PNG map-{Z}-{X}-{Y}-objects", "key 0 ABCDEF"]
+        lines += [f"{x},{y} 128 0 0" for x, y in positions] + ["not a ring line", "../../etc,5 1 0 0"]
+        (self.root / demo.RING_MANIFEST).write_text("\n".join(lines) + "\n")
+
+    def test_ring_tiles_are_ocean_imagery_not_regions(self):
+        (self.root / "map-1-999-1001-objects.png").write_bytes(b"ring")
+        (self.root / "map-2-998-1000-objects.png").write_bytes(b"zoom")
+        (self.root / "ocean.png").write_bytes(b"ocean")
+        self.write_ring((999, 1001))
+        catalog = json.loads(self.request("/api/map")[2])
+        self.assertEqual([(r["x"], r["y"]) for r in catalog["regions"]], [(1000, 1001)])
+        self.assertEqual(catalog["ringTiles"], 1)
+        self.assertEqual(sum(1 for t in catalog["tiles"] if t.get("ring")), 1)
+        self.assertIn("map-1-999-1001-objects.png", [t["file"] for t in catalog["tiles"]])
+        self.assertIsNone(catalog["ringWarning"])
+        self.assertEqual(json.loads(self.request("/api/regions")[2])["regions"][0]["x"], 1000)
+        # Ring and zoom tiles and the ocean are served as images; the record never is.
+        for name in ("map-1-999-1001-objects.png", "map-2-998-1000-objects.png", "ocean.png"):
+            self.assertEqual(self.request("/tiles/" + name)[0], 200, name)
+        for path in ("/tiles/" + demo.RING_MANIFEST, "/" + demo.RING_MANIFEST, "/tiles/%2Eanaximander.ocean-ring",
+                     "/api/" + demo.RING_MANIFEST):
+            self.assertEqual(self.request(path)[0], 404, path)
+        with self.assertRaises(FileNotFoundError):
+            demo.open_public(self.root, demo.RING_MANIFEST)
+        self.assertNotIn(demo.RING_MANIFEST, json.dumps(catalog))
+
+    def test_ring_record_is_read_defensively(self):
+        (self.root / "map-1-999-1001-objects.png").write_bytes(b"ring")
+        self.write_ring((999, 1001), header="anaximander-ocean-ring 9")
+        catalog = json.loads(self.request("/api/map")[2])
+        self.assertEqual(len(catalog["regions"]), 2)  # not understood: nothing hidden on a guess
+        self.assertIn("not recognised", catalog["ringWarning"])
+        (self.root / demo.RING_MANIFEST).unlink()
+        self.assertIsNone(json.loads(self.request("/api/map")[2])["ringWarning"])  # absent is normal
+        (self.root / demo.RING_MANIFEST).symlink_to(self.private)
+        self.assertEqual(demo.read_ring(self.root)[0], set())
+        (self.root / demo.RING_MANIFEST).unlink()
+        (self.root / demo.RING_MANIFEST).mkdir()
+        self.assertEqual(demo.read_ring(self.root)[0], set())
+
+    def test_registered_region_beats_a_stale_ring_line_and_unrendered_regions_are_listed(self):
+        (self.root / "map-1-999-1001-objects.png").write_bytes(b"newly a region")
+        self.write_ring((999, 1001))
+        metadata = Mock()
+        metadata.read.return_value = {"regions": [
+            dict(x=999, y=1001, name="Newcomer", online=True, users=2, rating="PG"),
+            dict(x=1005, y=1005, name="Not yet drawn", online=False, users=0, rating=None)]}
+        self.server.source.metadata = metadata
+        regions = json.loads(self.request("/api/map")[2])["regions"]
+        by = {(r["x"], r["y"]): r for r in regions}
+        self.assertEqual(by[(999, 1001)]["name"], "Newcomer")
+        self.assertIsNone(by[(1005, 1005)]["file"])
+        self.assertEqual(by[(1000, 1001)]["name"], None)  # a tile the database does not know
+        self.assertEqual(len(regions), 3)
+
+    def test_offline_member_without_location_is_placed_by_the_lookup_file(self):
+        member = "5d8a2c10-0000-4000-8000-0000000c0009"
+        (self.root / "by_uuid").mkdir()
+        (self.root / "by_uuid" / member).write_text("1022,1000")
+        (self.root / "map-1-1022-1000-objects.png").write_bytes(b"placeholder")
+        metadata = Mock()
+        metadata.read.return_value = {"regions": [], "unlocated": [
+            dict(id=member, name=None, rating="Mature"),
+            dict(id="00000000-0000-4000-8000-000000000002", name="Lost", rating=None),  # no lookup file
+            dict(id="../../private.toml", name="Hostile", rating=None)]}
+        self.server.source.metadata = metadata
+        body = self.request("/api/map")[2]
+        regions = {(r["x"], r["y"]): r for r in json.loads(body)["regions"]}
+        offline = regions[(1022, 1000)]
+        self.assertEqual((offline["online"], offline["users"], offline["rating"], offline["name"]),
+                         (False, 0, "Mature", None))
+        self.assertEqual(offline["file"], "map-1-1022-1000-objects.png")
+        self.assertEqual(len(regions), 2)  # the tile of 1000,1001 is a region the database does not know
+        self.assertNotIn(member.encode(), body)  # the id stays inside the launcher
+        self.assertNotIn(member.encode(), self.request("/api/regions")[2])
+        self.assertEqual(self.request("/tiles/by_uuid/" + member)[0], 404)
+
+    def test_lookup_file_is_read_defensively(self):
+        member = "5d8a2c10-0000-4000-8000-0000000c0009"
+        folder = self.root / "by_uuid"
+        folder.mkdir()
+        path = folder / member
+        for text, expected in (("10,20", (10, 20)), ("10,20\n", (10, 20)), ("16777216,1", None), ("-1,2", None),
+                               ("1,2,3", None), ("x,y", None), ("1, 2", None), ("1" * 70 + ",2", None), ("", None)):
+            path.write_text(text)
+            self.assertEqual(demo.read_lookup(self.root, member), expected, text)
+        path.unlink()
+        path.symlink_to(self.private)
+        self.assertIsNone(demo.read_lookup(self.root, member))
+        path.unlink()
+        os.mkfifo(path)
+        self.assertIsNone(demo.read_lookup(self.root, member))
+        path.unlink()
+        folder.rmdir()
+        folder.symlink_to(self.root, target_is_directory=True)
+        (self.root / member).write_text("1,2")
+        self.assertIsNone(demo.read_lookup(self.root, member))
+        for hostile in ("../private.toml", "", None, "a/b", member + "/x"):
+            self.assertIsNone(demo.read_lookup(self.root, hostile))
+
     def test_catalog_is_public_and_refreshes(self):
         catalog = json.loads(self.request("/api/map")[2])
         self.assertEqual(catalog["regions"], [dict(z=1, x=1000, y=1001, file=self.name)])
@@ -118,6 +237,15 @@ class DemoTests(unittest.TestCase):
         image = demo.MapSource().image("map-3-1000-1000-objects.png")
         self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(self.private.read_bytes(), b"operator secrets")
+
+    def test_default_port_falls_back_when_busy(self):
+        busy = demo.listen(demo.MapSource(), None)
+        other = demo.listen(demo.MapSource(), None)
+        try:
+            self.assertNotEqual(busy.server_port, other.server_port)
+        finally:
+            busy.server_close()
+            other.server_close()
 
     def test_vendored_leaflet_hashes(self):
         root = demo.WEB / "vendor/leaflet"

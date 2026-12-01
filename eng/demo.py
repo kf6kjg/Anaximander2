@@ -2,6 +2,8 @@
 """Read-only, loopback-only Leaflet demo. No application or simulator dependencies."""
 
 import argparse
+import email.utils
+import errno
 import functools
 import json
 import math
@@ -13,6 +15,7 @@ import struct
 import sys
 import subprocess
 import threading
+import uuid
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
@@ -21,6 +24,10 @@ import zlib
 ROOT = Path(__file__).resolve().parent.parent
 WEB = Path(__file__).resolve().parent / "map-demo"
 DEFAULT_PATTERN = "map-{Z}-{X}-{Y}-objects"
+# The renderer's hidden record of ocean-ring tiles (ADR 0051). Read for the catalog, never served.
+RING_MANIFEST = ".anaximander.ocean-ring"
+LOOKUP_FOLDER = "by_uuid"
+RING_LINE = re.compile(r"([0-9]{1,10}),([0-9]{1,10}) [0-9]+ [0-9]+ [0-9]+\Z")
 STATIC = {"index.html", "app.js", "coordinates.js", "labels.js", "style.css"}
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
@@ -52,10 +59,14 @@ def tile_coordinates(match):
     return (z, x, y) if x % span == 0 and y % span == 0 else None
 
 
-def open_public(root, relative):
-    """Open below root without following symlinks, including during replacement."""
+def open_public(root, relative, allow=()):
+    """Open below root without following symlinks, including during replacement.
+
+    Hidden names are refused unless the caller names one in `allow`; request
+    handlers never do.
+    """
     parts = relative.split("/")
-    if any(p in ("", ".", "..") or p.startswith(".") or "\\" in p or "\x00" in p for p in parts):
+    if any(p in ("", ".", "..") or (p.startswith(".") and p not in allow) or "\\" in p or "\x00" in p for p in parts):
         raise FileNotFoundError()
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -76,6 +87,50 @@ def open_public(root, relative):
             os.close(fd)
 
 
+def read_ring(root):
+    """Ring tile positions from the hidden manifest: (positions, warning).
+
+    A missing manifest is normal (environments disabled). One this demo does not
+    understand yields no positions and a warning, never a guess.
+    """
+    try:
+        with open_public(root, RING_MANIFEST, allow=(RING_MANIFEST,)) as stream:
+            raw = stream.read(8 * 1024 * 1024 + 1)
+    except FileNotFoundError:
+        return set(), None
+    except OSError:
+        return set(), "Ocean ring record unreadable: ring tiles may be listed as regions."
+    lines = raw.decode("utf-8", "replace").splitlines()
+    if len(raw) > 8 * 1024 * 1024 or not lines or lines[0].strip() != "anaximander-ocean-ring 2":
+        return set(), "Ocean ring record not recognised: ring tiles may be listed as regions."
+    positions = set()
+    for line in lines[1:]:
+        match = RING_LINE.fullmatch(line.strip())
+        if match:
+            positions.add((int(match[1]), int(match[2])))
+    return positions, None
+
+
+def read_lookup(root, region_id):
+    """(x, y) from the renderer's by_uuid/<id> text file ("X,Y"), or None.
+
+    The renderer remembers where an offline member was drawn (RDBMap): a member
+    with no registration has no location in the database. Same safety as the
+    manifest: no symlinks, regular files only, tiny size cap, strict parsing.
+    """
+    try:
+        name = str(uuid.UUID(str(region_id)))
+        with open_public(root, f"{LOOKUP_FOLDER}/{name}") as stream:
+            raw = stream.read(65)
+        match = re.fullmatch(r"([0-9]{1,8}),([0-9]{1,8})", raw.decode("ascii").strip())
+    except (OSError, ValueError, UnicodeError):
+        return None
+    if match is None or len(raw) > 64:
+        return None
+    x, y = int(match[1]), int(match[2])
+    return (x, y) if x <= 16777215 and y <= 16777215 else None
+
+
 class MetadataReader:
     """The HTTP server shares only a short-lived, public projection of MySQL data."""
     WARNING = "Region details unavailable. Check database configuration and refresh."
@@ -90,7 +145,7 @@ class MetadataReader:
         try:
             print("Preparing read-only MySQL region details…", flush=True)
             subprocess.run(["dotnet", "build", str(WEB / "backend/DemoMetadata.csproj"), "-c", "Release",
-                            "--nologo", "-v", "quiet", f"-p:ArtifactsPath={output}"],
+                            "--nologo", "-v", "quiet", "--disable-build-servers", f"-p:ArtifactsPath={output}"],
                            check=True, capture_output=True, timeout=120)
             self.dll = output / "bin/DemoMetadata/release/DemoMetadata.dll"
         except (OSError, subprocess.SubprocessError):
@@ -140,21 +195,49 @@ class MapSource:
         tiles.sort(key=lambda t: (t["z"], t["x"], t["y"], t["file"]))
         base = [t for t in tiles if t["z"] == 1]
         warning = None
+        ring_warning = None
+        details = {}
         if self.root is None:
             for region in base:
                 region.update(name=f"Pelican {region['x'] - 999}-{region['y'] - 999}",
                               online=(region["x"], region["y"]) != (1000, 1000), users=0, rating="PG")
         elif self.metadata is not None:
-            details = self.metadata.read()
-            warning = details.get("warning")
-            by_coordinate = {(r["x"], r["y"]): r for r in details["regions"]}
-            for region in base:
-                detail = by_coordinate.get((region["x"], region["y"]), {})
+            snapshot = self.metadata.read()
+            warning = snapshot.get("warning")
+            details = {(r["x"], r["y"]): r for r in snapshot["regions"]}
+            # Estate members with no location in the database are the grid's offline regions;
+            # membership makes them regions, the renderer's lookup file places them.
+            for member in snapshot.get("unlocated", []):
+                position = read_lookup(self.root, member.get("id"))
+                if position is not None and position not in details:
+                    details[position] = dict(x=position[0], y=position[1], name=member.get("name"),
+                                             online=False, users=0, rating=member.get("rating"))
+        ring = set()
+        if self.root is not None:
+            ring, ring_warning = read_ring(self.root)
+            # Registered regions win over a stale manifest line: a region may have
+            # appeared at a ring position since the ring was written.
+            ring -= details.keys()
+        regions = []
+        for tile in base:
+            if (tile["x"], tile["y"]) in ring:
+                tile["ring"] = True  # Ocean imagery: served as a tile, never a region.
+            else:
+                regions.append(tile)
+        if self.metadata is not None:
+            for region in regions:
+                detail = details.get((region["x"], region["y"]), {})
                 # Explicit projection: never serialize connection settings or agent records.
                 for key in ("name", "online", "users", "rating"):
                     region[key] = detail.get(key)
+            # Registered regions with no rendered tile yet are still on the map (as ocean).
+            drawn = {(r["x"], r["y"]) for r in regions}
+            for (x, y), detail in sorted(details.items()):
+                if (x, y) not in drawn:
+                    regions.append(dict(z=1, x=x, y=y, file=None, **{k: detail.get(k) for k in ("name", "online", "users", "rating")}))
         return dict(sample=self.root is None, title="Pelican Islands" if self.root is None else "Local grid",
-                    tiles=tiles, regions=base, ocean=ocean, metadataWarning=warning)
+                    tiles=tiles, regions=regions, ocean=ocean, ringTiles=sum(1 for t in base if t.get("ring")),
+                    metadataWarning=warning, ringWarning=ring_warning)
 
     def image(self, filename):
         if self.root is not None and filename in self.ocean_names:
@@ -215,6 +298,7 @@ class DemoServer(ThreadingHTTPServer):
 
 class DemoHandler(BaseHTTPRequestHandler):
     server_version = "AnaxDemo/1"
+    protocol_version = "HTTP/1.1"  # keep-alive: a view fetches dozens of tiles
 
     def do_HEAD(self):
         self.do_GET()
@@ -232,7 +316,7 @@ class DemoHandler(BaseHTTPRequestHandler):
                 result = self.server.source.image(filename)
                 mime = "image/png" if filename.lower().endswith(".png") else "image/jpeg"
                 if isinstance(result, bytes):
-                    self.respond(result, mime)
+                    self.respond(result, mime, validators=(f'"{zlib.crc32(result):08x}"', None))
                 else:
                     with result:
                         self.respond_file(result, mime)
@@ -248,30 +332,71 @@ class DemoHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError, UnicodeError):
             self.respond(b"Not found\n", "text/plain", 404)
 
-    def send_headers(self, length, mime, status=200):
+    def send_headers(self, length, mime, status=200, validators=None):
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(length))
+        if status != 304:
+            self.send_header("Content-Length", str(length))
+        # Tiles are replaced atomically while the renderer runs: always revalidate (a
+        # cheap 304 on loopback) rather than guess a lifetime. PNG is already compressed.
         self.send_header("Cache-Control", "no-cache")
+        if validators:
+            etag, modified = validators
+            self.send_header("ETag", etag)
+            if modified:
+                self.send_header("Last-Modified", modified)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
 
-    def respond(self, data, mime, status=200):
-        self.send_headers(len(data), mime, status)
+    def not_modified(self, etag, modified_seconds):
+        """Conditional GET: If-None-Match wins over If-Modified-Since (RFC 9110)."""
+        match = self.headers.get("If-None-Match")
+        if match is not None:
+            return match.strip() == "*" or etag in [c.strip().removeprefix("W/") for c in match.split(",")]
+        since = self.headers.get("If-Modified-Since")
+        if since and modified_seconds is not None:
+            try:
+                return modified_seconds <= email.utils.parsedate_to_datetime(since).timestamp()
+            except (TypeError, ValueError):
+                return False
+        return False
+
+    def respond(self, data, mime, status=200, validators=None):
+        if validators and status == 200 and self.not_modified(validators[0], None):
+            return self.send_headers(0, mime, 304, validators)
+        self.send_headers(len(data), mime, status, validators)
         if self.command != "HEAD":
             self.wfile.write(data)
 
     def respond_file(self, stream, mime):
-        self.send_headers(os.fstat(stream.fileno()).st_size, mime)
+        info = os.fstat(stream.fileno())
+        etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}-{info.st_ino:x}"'
+        modified = email.utils.formatdate(info.st_mtime, usegmt=True)
+        if self.not_modified(etag, int(info.st_mtime)):
+            return self.send_headers(0, mime, 304, (etag, modified))
+        self.send_headers(info.st_size, mime, 200, (etag, modified))
         if self.command != "HEAD":
             while data := stream.read(64 * 1024):
                 self.wfile.write(data)
 
     def log_message(self, fmt, *args):
         # Only errors; avoid a line of terminal noise for every tile.
-        if args[1] != "200":
+        if args[1] not in ("200", "304"):
             super().log_message(fmt, *args)
+
+
+def listen(source, port):
+    """Bind loopback. Without an explicit port, try 8765 upward so a second demo can run."""
+    if port is not None:
+        return DemoServer(("127.0.0.1", port), source)
+    for candidate in range(8765, 8785):
+        try:
+            return DemoServer(("127.0.0.1", candidate), source)
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+    return DemoServer(("127.0.0.1", 0), source)
 
 
 def main():
@@ -282,9 +407,9 @@ def main():
     parser.add_argument("--no-database", action="store_true", help="Serve image tiles without MySQL details")
     parser.add_argument("--tile-name", default=DEFAULT_PATTERN, help="TileNameFormat without extension")
     parser.add_argument("--ocean-name", default="ocean", help="OceanTileName without extension")
-    parser.add_argument("--port", type=int, default=8765, help="Loopback port; 0 chooses a free port")
+    parser.add_argument("--port", type=int, help="Loopback port (default 8765, or the next free one); 0 chooses a free port")
     args = parser.parse_args()
-    if not 0 <= args.port <= 65535:
+    if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("Port must be 0..65535.")
     maps = args.maps
     dev_root = Path(os.environ.get("ANAX_DEV_ROOT", ROOT / "artifacts/dev"))
@@ -303,7 +428,7 @@ def main():
             config = dev_root / "config/Anaximander.toml"
         metadata = MetadataReader(Path(config).expanduser().absolute()) if maps is not None and config and not args.no_database else None
         source = MapSource(maps, args.tile_name, args.ocean_name, metadata)
-        with DemoServer(("127.0.0.1", args.port), source) as server:
+        with listen(source, args.port) as server:
             print(f"Map demo: http://127.0.0.1:{server.server_port}", flush=True)
             print(f"Read-only tiles: {maps}" if maps else "Built-in synthetic sample; no map output selected.", flush=True)
             print("Press Ctrl+C to stop.", flush=True)
