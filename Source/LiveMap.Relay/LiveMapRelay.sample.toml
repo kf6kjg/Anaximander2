@@ -44,9 +44,9 @@ MaxTotalRegions = 1000000     # region streams across all connections
 
 [Quality]                     # the quality ladder policy; every value provisional (stage E measures them)
 EvaluateMilliseconds = 1000   # one policy round per interval
-CpuPercent = 80               # budgets: any one exceeded steps regions down; 0 disables a gauge
-InboundBytesPerSecond = 52428800
-OutboundBytesPerSecond = 104857600
+CpuPercent = 60               # budgets for a relay on 4 cores (docs/live-map-load.md): any one exceeded acts; 0 disables a gauge
+InboundBytesPerSecond = 25165824   # 24 MiB/s: about 0.1 core per MB/s received; 20 MB/s was sustained on 4 cores, 29 MB/s was not; scale with cores
+OutboundBytesPerSecond = 104857600  # 100 MiB/s: not reached; see the CPU budget (the relay was fine at 84 MiB/s and failed on CPU, not bytes)
 ClearPercent = 70             # clear = every gauge below this share of its budget (nothing moves in between)
 DownPercent = 10              # share of regions stepped down per round, fewest subscribers first
 DownIntervalMilliseconds = 2000

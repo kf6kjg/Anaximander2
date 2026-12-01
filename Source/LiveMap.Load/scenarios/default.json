@@ -1,0 +1,1224 @@
+{
+ "scenarios": [
+  {
+   "name": "inbound-by-entities",
+   "description": "(a) Inbound bytes per entity per frame and per region, level 0, no subscribers (regions stay at level 0 through Quality.UnwatchedLevel = 0), policy budgets off.",
+   "reps": 3,
+   "warmupSec": 8,
+   "durationSec": 15,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Quality.CpuPercent": 0,
+     "Quality.InboundBytesPerSecond": 0,
+     "Quality.OutboundBytesPerSecond": 0
+    }
+   },
+   "producers": {
+    "regions": 8,
+    "entities": 100,
+    "startupSpreadMs": 1000
+   },
+   "sweep": {
+    "producers/entities": [
+     25,
+     100,
+     500,
+     1000
+    ]
+   },
+   "report": [
+    "prod_in_bps_per_region",
+    "prod_fps_per_region",
+    "prod_bytes_per_entity_frame",
+    "prod_bytes_per_message",
+    "relay_cpu_cores_mean",
+    "relay_rss_mb_max",
+    "lat_n"
+   ]
+  },
+  {
+   "name": "inbound-by-level",
+   "description": "(a) Inbound bytes per region at each ladder level, live: Quality.UnwatchedLevel sets the level of 8 unwatched regions of 250 entities (4 = kinds 7, 5 = aggregates, 6 = paused).",
+   "reps": 2,
+   "warmupSec": 14,
+   "durationSec": 15,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Quality.UnwatchedDelaySeconds": 1,
+     "Quality.CpuPercent": 0,
+     "Quality.InboundBytesPerSecond": 0,
+     "Quality.OutboundBytesPerSecond": 0
+    }
+   },
+   "producers": {
+    "regions": 8,
+    "entities": 250,
+    "startupSpreadMs": 1000
+   },
+   "sweep": {
+    "relay/config/Quality.UnwatchedLevel": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "report": [
+    "prod_in_bps_per_region",
+    "prod_fps_per_region",
+    "prod_bytes_per_message",
+    "relay_cpu_cores_mean",
+    "step0_mean",
+    "step1_mean",
+    "step2_mean",
+    "step3_mean",
+    "step4_mean",
+    "step7_mean",
+    "step8_mean"
+   ]
+  },
+  {
+   "name": "knee-inbound",
+   "description": "(b)(c) Producer leg only: regions x entities (zip), default policy budgets (CPU 80% of the 4 pinned cores, inbound 50 MiB/s), Quality.UnwatchedLevel = 0 so every region stays at level 0 unless the policy steps it. step_down > 0 means a gauge tripped. Run with the pre-stage-E budgets (CPU 80%, inbound 50 MiB/s, outbound 100 MiB/s) written out, so the result does not move with the defaults.",
+   "reps": 2,
+   "warmupSec": 10,
+   "durationSec": 15,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Quality.CpuPercent": 80,
+     "Quality.InboundBytesPerSecond": 52428800,
+     "Quality.OutboundBytesPerSecond": 104857600
+    }
+   },
+   "producers": {
+    "regions": 100,
+    "entities": 100,
+    "startupSpreadMs": 6000
+   },
+   "sweep": {
+    "producers/regions": [
+     100,
+     100,
+     200,
+     400,
+     400,
+     800,
+     800
+    ],
+    "producers/entities": [
+     100,
+     500,
+     500,
+     500,
+     1000,
+     500,
+     1000
+    ]
+   },
+   "sweepMode": "zip",
+   "report": [
+    "prod_active_mean",
+    "prod_in_bps",
+    "prod_fps_per_region",
+    "relay_cpu_cores_mean",
+    "relay_cpu_cores_p95",
+    "relay_cpu_us_per_kB_in",
+    "relay_rss_mb_max",
+    "step_down",
+    "step0_frac",
+    "load_cpu_cores_mean",
+    "loadgen_saturated"
+   ]
+  },
+  {
+   "name": "fanout-zoom",
+   "description": "(b)(c) Cost per subscriber at each zoom (so level): 200 subscribers, 64 regions of 100 entities, budgets off and the per-subscriber output budget raised so nothing is coarsened for pressure. Zoom 1 and 2 view 16 regions at level 0, zoom 3 view 16 regions at level 3, zoom 4 and above view all 64 (zoom 4 level 3, zoom 5 and 8 level 5, aggregates).",
+   "reps": 3,
+   "warmupSec": 12,
+   "durationSec": 20,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Subscribers.OutputBytesPerSecond": 1000000000,
+     "Quality.CpuPercent": 0,
+     "Quality.InboundBytesPerSecond": 0,
+     "Quality.OutboundBytesPerSecond": 0
+    }
+   },
+   "producers": {
+    "regions": 64,
+    "entities": 100,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "s",
+     "count": 200,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 3000,
+     "checked": 3
+    }
+   ],
+   "sweep": {
+    "subscribers/0/zoom": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     8
+    ],
+    "subscribers/0/tilesX": [
+     4,
+     2,
+     1,
+     1,
+     1,
+     1
+    ],
+    "subscribers/0/tilesY": [
+     4,
+     2,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   "sweepMode": "zip",
+   "report": [
+    "sub_connected_mean",
+    "sub_bps_per_sub",
+    "sub_msgs_ps_per_sub",
+    "relay_cpu_cores_mean",
+    "relay_cpu_us_per_msg_out",
+    "relay_cpu_us_per_kB_out",
+    "lat_p50",
+    "lat_p99",
+    "lat_n",
+    "ready_p50",
+    "ready_max",
+    "violations",
+    "stream_restarts"
+   ]
+  },
+  {
+   "name": "knee-subscribers",
+   "description": "(b)(c) Subscribers x regions: 64 regions of 100 entities, default policy and default subscriber budget, a mix of 50% zoom 1 (16 regions), 30% zoom 3 (16 regions, level 3), 20% zoom 5 (aggregates), growing from 100 to 4,000 connections. Run with the pre-stage-E budgets (CPU 80%, inbound 50 MiB/s, outbound 100 MiB/s) written out, so the result does not move with the defaults.",
+   "reps": 2,
+   "warmupSec": 16,
+   "durationSec": 20,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.CpuPercent": 80,
+     "Quality.InboundBytesPerSecond": 52428800,
+     "Quality.OutboundBytesPerSecond": 104857600
+    }
+   },
+   "producers": {
+    "regions": 64,
+    "entities": 100,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "z1",
+     "count": 50,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 6000,
+     "checked": 3
+    },
+    {
+     "name": "z3",
+     "count": 30,
+     "zoom": 3,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 4,
+     "spreadMs": 6000
+    },
+    {
+     "name": "z5",
+     "count": 20,
+     "zoom": 5,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 4,
+     "spreadMs": 6000
+    }
+   ],
+   "sweep": {
+    "subscribers/0/count": [
+     50,
+     150,
+     500,
+     1000,
+     2000
+    ],
+    "subscribers/1/count": [
+     30,
+     90,
+     300,
+     600,
+     1200
+    ],
+    "subscribers/2/count": [
+     20,
+     60,
+     200,
+     400,
+     800
+    ]
+   },
+   "sweepMode": "zip",
+   "report": [
+    "sub_connected_mean",
+    "sub_out_bps",
+    "sub_msgs_ps",
+    "relay_cpu_cores_mean",
+    "relay_cpu_cores_p95",
+    "relay_rss_mb_max",
+    "lat_p50",
+    "lat_p99",
+    "lat_p999",
+    "step_down",
+    "grp_z1_coarsened_clients",
+    "connect_failures",
+    "violations",
+    "loadgen_saturated"
+   ]
+  },
+  {
+   "name": "gc-mode",
+   "description": "Workstation (framework default) against server GC at a heavy producer load (400 regions of 500 entities), relay pinned to 4 CPUs.",
+   "reps": 2,
+   "warmupSec": 10,
+   "durationSec": 15,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0
+    }
+   },
+   "producers": {
+    "regions": 400,
+    "entities": 500,
+    "startupSpreadMs": 4000
+   },
+   "sweep": {
+    "relay/gc": [
+     "default",
+     "server"
+    ]
+   },
+   "report": [
+    "relay_cpu_cores_mean",
+    "relay_cpu_cores_p95",
+    "relay_rss_mb_max",
+    "relay_threads_max",
+    "prod_in_bps",
+    "step_down"
+   ]
+  },
+  {
+   "name": "soak",
+   "description": "(d) Memory boundedness: 100 regions of 100 entities (70% moving, 5 flickering, 1 replaced per second, 6 opt-outs per minute per region), 330 subscribers (zoom 1, 3, 5, ten slow readers), default relay settings, 6 minutes after warm-up. Run with the pre-stage-E budgets (CPU 80%, inbound 50 MiB/s, outbound 100 MiB/s) written out, so the result does not move with the defaults.",
+   "reps": 1,
+   "warmupSec": 20,
+   "durationSec": 360,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.CpuPercent": 80,
+     "Quality.InboundBytesPerSecond": 52428800,
+     "Quality.OutboundBytesPerSecond": 104857600
+    }
+   },
+   "producers": {
+    "regions": 100,
+    "entities": 100,
+    "movingFraction": 0.7,
+    "flicker": 5,
+    "churnPerSec": 1,
+    "optOutPerMin": 6,
+    "startupSpreadMs": 4000
+   },
+   "subscribers": [
+    {
+     "name": "z1",
+     "count": 100,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 5,
+     "spreadMs": 6000,
+     "checked": 3
+    },
+    {
+     "name": "z3",
+     "count": 100,
+     "zoom": 3,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 5,
+     "spreadMs": 6000
+    },
+    {
+     "name": "z5",
+     "count": 100,
+     "zoom": 5,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 5,
+     "spreadMs": 6000
+    },
+    {
+     "name": "slow",
+     "count": 10,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 5,
+     "readDelayMs": 300
+    }
+   ],
+   "report": [
+    "relay_rss_mb_start",
+    "relay_rss_mb_end",
+    "relay_rss_mb_max",
+    "relay_rss_slope_mb_min",
+    "relay_cpu_cores_mean",
+    "relay_threads_max",
+    "relay_fds_max",
+    "sub_connected_mean",
+    "lat_p50",
+    "lat_p99",
+    "step_changes",
+    "violations",
+    "sub_closed"
+   ]
+  },
+  {
+   "name": "slow-stalled",
+   "description": "(d) Slow and stalled subscribers: 50 normal readers, 20 slow readers (250 ms pause per message), 10 that stop reading for 45 s and 10 for 80 s, zoom 1 over 16 regions of 200 entities, default relay settings (output budget 256 KiB/s, close after 30 s, pings every 30 s with a 30 s pong timeout). Producers must not stall; slow readers get coarser; long-stalled ones are closed; the age of what a resumed client reads shows what the kernel buffers held. Run with the pre-stage-E budgets (CPU 80%, inbound 50 MiB/s, outbound 100 MiB/s) written out, so the result does not move with the defaults.",
+   "reps": 3,
+   "warmupSec": 8,
+   "durationSec": 85,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.CpuPercent": 80,
+     "Quality.InboundBytesPerSecond": 52428800,
+     "Quality.OutboundBytesPerSecond": 104857600
+    }
+   },
+   "producers": {
+    "regions": 32,
+    "entities": 200,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "normal",
+     "count": 50,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 2000,
+     "checked": 3
+    },
+    {
+     "name": "slow",
+     "count": 20,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 2000,
+     "readDelayMs": 250
+    },
+    {
+     "name": "stalled45",
+     "count": 10,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 2000,
+     "stalled": true,
+     "stallSec": 45
+    },
+    {
+     "name": "stalled80",
+     "count": 10,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 2000,
+     "stalled": true,
+     "stallSec": 80
+    }
+   ],
+   "report": [
+    "prod_fps_per_region",
+    "prod_in_bps_per_region",
+    "relay_rss_mb_start",
+    "relay_rss_mb_max",
+    "relay_cpu_cores_mean",
+    "grp_normal_bps_per_client",
+    "grp_slow_bps_per_client",
+    "grp_slow_coarsened_clients",
+    "grp_stalled45_closed_clients",
+    "grp_stalled80_closed_clients",
+    "lat_slow_p50",
+    "lat_slow_p99",
+    "close_1008",
+    "close_1001",
+    "violations",
+    "step_changes"
+   ]
+  },
+  {
+   "name": "ladder-inbound-ramp",
+   "description": "(e) Inbound overload: the inbound budget is cut to 3 MiB/s; 40 regions of 200 entities grow by 40 every 10 s to 400 (about 4.2 MB/s at level 0), hold, then 300 regions leave at 130 s and the rest recover (16 watchers at zoom 1). Read levels over time from the series file.",
+   "reps": 1,
+   "warmupSec": 5,
+   "durationSec": 325,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Quality.InboundBytesPerSecond": 3145728,
+     "Quality.CpuPercent": 0,
+     "Quality.OutboundBytesPerSecond": 0
+    }
+   },
+   "producers": {
+    "regions": 40,
+    "entities": 200,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "watch",
+     "count": 16,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 6,
+     "spreadMs": 3000
+    }
+   ],
+   "events": [
+    {
+     "atSec": 10,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 20,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 30,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 40,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 50,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 60,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 70,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 80,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 90,
+     "action": "addRegions",
+     "count": 40,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 130,
+     "action": "stopRegions",
+     "count": 300,
+     "mode": "clean"
+    }
+   ],
+   "report": [
+    "prod_active_mean",
+    "prod_in_bps",
+    "step0_frac",
+    "step_down",
+    "step_up",
+    "relay_cpu_cores_mean",
+    "relay_rss_mb_max"
+   ]
+  },
+  {
+   "name": "ladder-outbound-ramp",
+   "description": "(e) Anonymous-subscriber overload: outbound budget 4 MiB/s; six groups of 60 zoom-1 viewers (16 regions of 100 entities each, 8 per address) join every 20 s from 10 s, 95% leave at 160 s. Levels seen by clients and bytes per client over time are in the series file.",
+   "reps": 1,
+   "warmupSec": 5,
+   "durationSec": 325,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Quality.OutboundBytesPerSecond": 4194304,
+     "Quality.CpuPercent": 0,
+     "Quality.InboundBytesPerSecond": 0
+    }
+   },
+   "producers": {
+    "regions": 32,
+    "entities": 100,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "g0",
+     "count": 60,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 10,
+     "spreadMs": 3000
+    },
+    {
+     "name": "g1",
+     "count": 60,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 30,
+     "spreadMs": 3000
+    },
+    {
+     "name": "g2",
+     "count": 60,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 50,
+     "spreadMs": 3000
+    },
+    {
+     "name": "g3",
+     "count": 60,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 70,
+     "spreadMs": 3000
+    },
+    {
+     "name": "g4",
+     "count": 60,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 90,
+     "spreadMs": 3000
+    },
+    {
+     "name": "g5",
+     "count": 60,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 110,
+     "spreadMs": 3000
+    }
+   ],
+   "events": [
+    {
+     "atSec": 160,
+     "action": "stopSubscribers",
+     "fraction": 0.95
+    }
+   ],
+   "report": [
+    "sub_connected_mean",
+    "sub_out_bps",
+    "step_down",
+    "relay_cpu_cores_mean",
+    "lvlupd0_ps",
+    "lvlupd1_ps",
+    "lvlupd2_ps",
+    "lvlupd3_ps",
+    "lvlupd4_ps",
+    "lvlupd5_ps",
+    "lvlupd6_ps",
+    "sub_closed"
+   ]
+  },
+  {
+   "name": "ladder-cpu-gauge",
+   "description": "(e) CPU gauge without inbound evidence: CPU budget 8% of the 4 pinned cores (0.32 core; 400 viewers cost about 0.47 core), 400 zoom-1 viewers of 16 of 64 regions; inbound and outbound budgets off. The heaviest addresses should be coarsened (producers are never stepped), then recover after 380 of them leave at 100 s.",
+   "reps": 1,
+   "warmupSec": 5,
+   "durationSec": 260,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Quality.CpuPercent": 8,
+     "Quality.InboundBytesPerSecond": 0,
+     "Quality.OutboundBytesPerSecond": 0
+    }
+   },
+   "producers": {
+    "regions": 64,
+    "entities": 100,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "v",
+     "count": 400,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 6,
+     "spreadMs": 6000
+    }
+   ],
+   "events": [
+    {
+     "atSec": 140,
+     "action": "stopSubscribers",
+     "count": 380
+    }
+   ],
+   "report": [
+    "sub_connected_mean",
+    "sub_out_bps",
+    "relay_cpu_cores_mean",
+    "step_down",
+    "lvlupd0_ps",
+    "lvlupd1_ps",
+    "lvlupd2_ps",
+    "lvlupd3_ps",
+    "lvlupd5_ps",
+    "lvlupd6_ps"
+   ]
+  },
+  {
+   "name": "pause-resume",
+   "description": "(e) Pause and resume: 20 regions of 100 entities, unwatched regions pause (Quality.UnwatchedLevel = 6 after 1 s); 40 zoom-1 viewers arrive at 25 s (resume, time to a snapshot of every region = ready), leave at 55 s, and 40 more arrive at 80 s.",
+   "reps": 3,
+   "warmupSec": 5,
+   "durationSec": 100,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 6,
+     "Quality.UnwatchedDelaySeconds": 1,
+     "Quality.CpuPercent": 0,
+     "Quality.InboundBytesPerSecond": 0,
+     "Quality.OutboundBytesPerSecond": 0
+    }
+   },
+   "producers": {
+    "regions": 20,
+    "entities": 100,
+    "startupSpreadMs": 1000
+   },
+   "subscribers": [
+    {
+     "name": "a",
+     "count": 40,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 25,
+     "spreadMs": 1000,
+     "perAddress": 8
+    },
+    {
+     "name": "b",
+     "count": 40,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 80,
+     "spreadMs": 1000
+    }
+   ],
+   "events": [
+    {
+     "atSec": 55,
+     "action": "stopSubscribers",
+     "group": "a",
+     "fraction": 1.0
+    }
+   ],
+   "report": [
+    "ready_n",
+    "ready_p50",
+    "ready_p95",
+    "ready_max",
+    "ttfs_p50",
+    "ttfs_max",
+    "step8_mean",
+    "step0_mean",
+    "step_down",
+    "step_up",
+    "violations"
+   ]
+  },
+  {
+   "name": "reconnect-storm",
+   "description": "(f) Reconnect storms: 1,000 subscribers (600 zoom 1, 400 zoom 3) connect within 5 s, then 20%, 50% and all reconnect within 2-3 s (at 30, 55, 85 s); at 120 s half the producers restart cleanly and at 145 s half drop their connection (snapshot healing). ev_* metrics give each event's time to a consistent state (ready: every viewport region has a snapshot; heal: a restarted region's snapshot reaches a subscriber). Run with the pre-stage-E budgets (CPU 80%, inbound 50 MiB/s, outbound 100 MiB/s) written out, so the result does not move with the defaults.",
+   "reps": 2,
+   "warmupSec": 5,
+   "durationSec": 175,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.CpuPercent": 80,
+     "Quality.InboundBytesPerSecond": 52428800,
+     "Quality.OutboundBytesPerSecond": 104857600
+    }
+   },
+   "producers": {
+    "regions": 50,
+    "entities": 100,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "z1",
+     "count": 600,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 5000,
+     "perAddress": 6,
+     "checked": 3
+    },
+    {
+     "name": "z3",
+     "count": 400,
+     "zoom": 3,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 4,
+     "spreadMs": 5000,
+     "perAddress": 6
+    }
+   ],
+   "events": [
+    {
+     "atSec": 25,
+     "action": "markReady"
+    },
+    {
+     "atSec": 30,
+     "action": "reconnectSubscribers",
+     "fraction": 0.2,
+     "spreadMs": 2000
+    },
+    {
+     "atSec": 55,
+     "action": "reconnectSubscribers",
+     "fraction": 0.5,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 85,
+     "action": "reconnectSubscribers",
+     "fraction": 1.0,
+     "spreadMs": 3000
+    },
+    {
+     "atSec": 120,
+     "action": "restartProducers",
+     "fraction": 0.5,
+     "spreadMs": 2000,
+     "mode": "clean"
+    },
+    {
+     "atSec": 145,
+     "action": "restartProducers",
+     "fraction": 0.5,
+     "spreadMs": 2000,
+     "mode": "abort"
+    }
+   ],
+   "report": [
+    "sub_connected_mean",
+    "relay_cpu_cores_max",
+    "relay_rss_mb_max",
+    "connect_failures",
+    "violations",
+    "stream_restarts",
+    "producer_reconnects",
+    "close_1008",
+    "close_4004"
+   ]
+  },
+  {
+   "name": "state-rate",
+   "description": "(g) The per-entity state rate limit: 20 regions of 200 entities, 100 entities per region change colour four times per second (a flickering-texture script), 20 zoom-1 viewers; Control.StateMinIntervalMs of 250, 500, 1000 and 4000 ms (4/s, 2/s, 1/s, one per 4 s). The per-subscriber output budget is raised so that the viewers' own pressure steps do not confound the byte counts.",
+   "reps": 3,
+   "warmupSec": 8,
+   "durationSec": 20,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Quality.CpuPercent": 0,
+     "Quality.InboundBytesPerSecond": 0,
+     "Quality.OutboundBytesPerSecond": 0,
+     "Subscribers.OutputBytesPerSecond": 1000000000
+    }
+   },
+   "producers": {
+    "regions": 20,
+    "entities": 200,
+    "flicker": 100,
+    "flickerPeriodMs": 250,
+    "startupSpreadMs": 1000
+   },
+   "subscribers": [
+    {
+     "name": "v",
+     "count": 20,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 2000,
+     "checked": 2
+    }
+   ],
+   "sweep": {
+    "relay/config/Control.StateMinIntervalMs": [
+     250,
+     500,
+     1000,
+     4000
+    ]
+   },
+   "report": [
+    "prod_in_bps_per_region",
+    "prod_bytes_per_message",
+    "sub_bps_per_sub",
+    "relay_cpu_cores_mean",
+    "violations"
+   ]
+  },
+  {
+   "name": "state-rate-baseline",
+   "description": "(g) The same regions without the flicker script (the cost of motion alone), state limit 1 s. The per-subscriber output budget is raised so that the viewers' own pressure steps do not confound the byte counts.",
+   "reps": 3,
+   "warmupSec": 8,
+   "durationSec": 20,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0,
+     "Quality.CpuPercent": 0,
+     "Quality.InboundBytesPerSecond": 0,
+     "Quality.OutboundBytesPerSecond": 0,
+     "Subscribers.OutputBytesPerSecond": 1000000000
+    }
+   },
+   "producers": {
+    "regions": 20,
+    "entities": 200,
+    "flicker": 0,
+    "startupSpreadMs": 1000
+   },
+   "subscribers": [
+    {
+     "name": "v",
+     "count": 20,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 2000,
+     "checked": 2
+    }
+   ],
+   "report": [
+    "prod_in_bps_per_region",
+    "prod_bytes_per_message",
+    "sub_bps_per_sub",
+    "relay_cpu_cores_mean",
+    "violations"
+   ]
+  },
+  {
+   "name": "defaults-check-subscribers",
+   "description": "The 2,000 and 4,000-connection points of knee-subscribers (88 MB/s outbound at 2,000) with the stage E defaults (CPU 60%, inbound 24 MiB/s, outbound 100 MiB/s kept): the CPU gauge should leave the 2,000 point alone and act at 4,000.",
+   "reps": 2,
+   "warmupSec": 16,
+   "durationSec": 20,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {}
+   },
+   "producers": {
+    "regions": 64,
+    "entities": 100,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "z1",
+     "count": 50,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 6000,
+     "checked": 3
+    },
+    {
+     "name": "z3",
+     "count": 30,
+     "zoom": 3,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 4,
+     "spreadMs": 6000
+    },
+    {
+     "name": "z5",
+     "count": 20,
+     "zoom": 5,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 4,
+     "spreadMs": 6000
+    }
+   ],
+   "sweep": {
+    "subscribers/0/count": [
+     1000,
+     2000
+    ],
+    "subscribers/1/count": [
+     600,
+     1200
+    ],
+    "subscribers/2/count": [
+     400,
+     800
+    ]
+   },
+   "sweepMode": "zip",
+   "report": [
+    "sub_connected_mean",
+    "sub_out_bps",
+    "relay_cpu_cores_mean",
+    "relay_cpu_cores_p95",
+    "lat_p50_lvl0",
+    "lat_p99_lvl0",
+    "step_down",
+    "step0_frac",
+    "lvlupd0_ps",
+    "lvlupd1_ps",
+    "lvlupd2_ps",
+    "lvlupd3_ps",
+    "lvlupd4_ps",
+    "lvlupd5_ps",
+    "grp_z1_coarsened_clients",
+    "violations"
+   ]
+  },
+  {
+   "name": "defaults-check-inbound",
+   "description": "Producers only at 400 regions of 1,000 entities (20 MB/s) and 800 of 500 (20 MB/s), which the relay carried at 50% CPU: they should stay under the stage E inbound budget (24 MiB/s) and keep level 0.",
+   "reps": 2,
+   "warmupSec": 10,
+   "durationSec": 15,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.UnwatchedLevel": 0
+    }
+   },
+   "producers": {
+    "regions": 100,
+    "entities": 100,
+    "startupSpreadMs": 6000
+   },
+   "sweep": {
+    "producers/regions": [
+     400,
+     800
+    ],
+    "producers/entities": [
+     1000,
+     500
+    ]
+   },
+   "sweepMode": "zip",
+   "report": [
+    "prod_active_mean",
+    "prod_in_bps",
+    "prod_fps_per_region",
+    "relay_cpu_cores_mean",
+    "relay_cpu_cores_p95",
+    "relay_cpu_us_per_kB_in",
+    "relay_rss_mb_max",
+    "step_down",
+    "step0_frac",
+    "load_cpu_cores_mean",
+    "loadgen_saturated"
+   ]
+  },
+  {
+   "name": "trial-outbound-64",
+   "description": "A rejected candidate: the same 2,000 and 4,000-connection points with the outbound budget cut to 64 MiB/s (CPU 60%, inbound 24 MiB/s written out). The outbound gauge coarsened every zoom-1 viewer at 2,000 connections, where the relay was healthy, and the age of frames rose to 1.7 s (level 2 batching) for no gain.",
+   "reps": 2,
+   "warmupSec": 16,
+   "durationSec": 20,
+   "relay": {
+    "cpus": "8-11",
+    "gc": "default",
+    "config": {
+     "Quality.CpuPercent": 60,
+     "Quality.InboundBytesPerSecond": 25165824,
+     "Quality.OutboundBytesPerSecond": 67108864
+    }
+   },
+   "producers": {
+    "regions": 64,
+    "entities": 100,
+    "startupSpreadMs": 2000
+   },
+   "subscribers": [
+    {
+     "name": "z1",
+     "count": 50,
+     "zoom": 1,
+     "tilesX": 4,
+     "tilesY": 4,
+     "startAtSec": 4,
+     "spreadMs": 6000,
+     "checked": 3
+    },
+    {
+     "name": "z3",
+     "count": 30,
+     "zoom": 3,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 4,
+     "spreadMs": 6000
+    },
+    {
+     "name": "z5",
+     "count": 20,
+     "zoom": 5,
+     "tilesX": 1,
+     "tilesY": 1,
+     "startAtSec": 4,
+     "spreadMs": 6000
+    }
+   ],
+   "sweep": {
+    "subscribers/0/count": [
+     1000,
+     2000
+    ],
+    "subscribers/1/count": [
+     600,
+     1200
+    ],
+    "subscribers/2/count": [
+     400,
+     800
+    ]
+   },
+   "sweepMode": "zip",
+   "report": [
+    "sub_connected_mean",
+    "sub_out_bps",
+    "relay_cpu_cores_mean",
+    "relay_cpu_cores_p95",
+    "lat_p50_lvl0",
+    "lat_p99_lvl0",
+    "step_down",
+    "step0_frac",
+    "lvlupd0_ps",
+    "lvlupd1_ps",
+    "lvlupd2_ps",
+    "lvlupd3_ps",
+    "lvlupd4_ps",
+    "lvlupd5_ps",
+    "grp_z1_coarsened_clients",
+    "violations"
+   ]
+  }
+ ]
+}

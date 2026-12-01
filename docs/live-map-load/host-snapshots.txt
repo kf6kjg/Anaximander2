@@ -1,0 +1,285 @@
+## defaults-check-inbound.log
+defaults-check-inbound[regions=400,entities=1000] rep 1: host before: load 4.97 3.26 3.08 3/5140 2575251; busy 0.71 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 plasmashell(136345)=0.06 dotnet(970697)=0.06 dotnet(970759)=0.06
+  host after: load 7.59 3.97 3.32 1/5184 2579250; busy 0.72 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(971146)=0.07 plasmashell(136345)=0.06 dotnet(970697)=0.06
+defaults-check-inbound[regions=400,entities=1000] rep 2: host before: load 7.06 3.92 3.31 1/5186 2579343; busy 1.02 cores of 16: dotnet(2575229)=0.15 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(971146)=0.06
+  host after: load 7.90 4.36 3.47 29/5224 2583566; busy 3.12 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.08 code(138433)=0.07 dotnet(970633)=0.07 dotnet(970759)=0.07
+defaults-check-inbound[regions=800,entities=500] rep 1: host before: load 7.90 4.36 3.47 2/5168 2583650; busy 1.01 cores of 16: dotnet(2575229)=0.13 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.06 dotnet(971146)=0.06
+  host after: load 6.53 4.40 3.51 2/5182 2587457; busy 0.96 cores of 16: dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(970498)=0.06 dotnet(970633)=0.06 dotnet(971146)=0.06
+defaults-check-inbound[regions=800,entities=500] rep 2: host before: load 6.53 4.40 3.51 7/5187 2587562; busy 1.59 cores of 16: code(138433)=0.73 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970697)=0.06
+  host after: load 7.72 4.85 3.69 3/5139 2591290; busy 0.85 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.05 dotnet(970633)=0.05
+## defaults-check-subscribers.log
+defaults-check-subscribers[0.count=1000,1.count=600,2.count=400] rep 1: host before: load 5.90 4.69 3.68 11/5260 2597446; busy 5.32 cores of 16: MSBuild(2536363)=1.05 VBCSCompiler(2536689)=1.05 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08
+  host after: load 4.23 4.42 3.62 2/5145 2602834; busy 0.84 cores of 16: dotnet(2596942)=0.08 dotnet(970510)=0.07 dotnet(970498)=0.06 dotnet(970697)=0.06 dotnet(970759)=0.06
+defaults-check-subscribers[0.count=1000,1.count=600,2.count=400] rep 2: host before: load 4.23 4.42 3.62 3/5143 2602878; busy 0.81 cores of 16: dotnet(2596942)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07
+  host after: load 4.34 4.38 3.64 1/5145 2608202; busy 0.93 cores of 16: dotnet(2596942)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.07 dotnet(971146)=0.07
+defaults-check-subscribers[0.count=2000,1.count=1200,2.count=800] rep 1: host before: load 4.34 4.38 3.64 3/5162 2608756; busy 3.20 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(2596942)=0.08 plasmashell(136345)=0.07
+  host after: load 3.81 4.26 3.63 1/5171 2614102; busy 0.95 cores of 16: dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970697)=0.07 chrome(1379230)=0.07
+defaults-check-subscribers[0.count=2000,1.count=1200,2.count=800] rep 2: host before: load 3.81 4.26 3.63 1/5171 2614174; busy 1.04 cores of 16: dotnet(970510)=0.09 claude(3510658)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+  host after: load 3.62 4.16 3.62 1/5159 2619691; busy 0.89 cores of 16: dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06 dotnet(970510)=0.06 dotnet(970633)=0.06
+## fanout-zoom.log
+fanout-zoom[0.zoom=1,0.tilesX=4,0.tilesY=4] rep 1: host before: load 6.06 5.74 4.81 1/5287 1803230; busy 1.27 cores of 16: chrome(1069083)=0.16 dotnet(970510)=0.08 dotnet(970759)=0.07 dotnet(971146)=0.07 kwin_wayland(136214)=0.06
+  host after: load 4.59 5.41 4.73 2/5325 1808238; busy 1.44 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.11 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07
+fanout-zoom[0.zoom=1,0.tilesX=4,0.tilesY=4] rep 2: host before: load 4.59 5.41 4.73 1/5332 1808313; busy 1.22 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.10 dotnet(1803118)=0.09 dotnet(970510)=0.08 dotnet(970498)=0.07
+  host after: load 3.80 5.13 4.66 3/5341 1813221; busy 2.03 cores of 16: kwin_wayland(136214)=0.15 chrome(1069083)=0.13 dotnet(1803118)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08
+fanout-zoom[0.zoom=1,0.tilesX=4,0.tilesY=4] rep 3: host before: load 3.80 5.13 4.66 2/5345 1813377; busy 1.65 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.13 dotnet(1803118)=0.10 dotnet(970498)=0.08 dotnet(970510)=0.08
+  host after: load 3.39 4.92 4.61 2/5307 1818078; busy 3.45 cores of 16: code(138436)=1.23 chrome(1069083)=0.14 dotnet(1803118)=0.13 kwin_wayland(136214)=0.10 dotnet(970498)=0.08
+fanout-zoom[0.zoom=2,0.tilesX=2,0.tilesY=2] rep 1: host before: load 3.76 4.97 4.63 2/5307 1818160; busy 1.91 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.11 dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970633)=0.07
+  host after: load 4.26 4.96 4.63 6/5303 1823040; busy 1.42 cores of 16: kwin_wayland(136214)=0.12 chrome(1069083)=0.12 dotnet(970498)=0.08 chrome(1629454)=0.08 dotnet(970510)=0.07
+fanout-zoom[0.zoom=2,0.tilesX=2,0.tilesY=2] rep 2: host before: load 4.24 4.95 4.63 2/5300 1823262; busy 1.84 cores of 16: kwin_wayland(136214)=0.16 chrome(1069083)=0.14 chrome(1069027)=0.10 dotnet(970498)=0.08 dotnet(970510)=0.08
+  host after: load 4.19 4.87 4.62 13/5308 1828135; busy 2.39 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.12 chrome(1629454)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.07
+fanout-zoom[0.zoom=2,0.tilesX=2,0.tilesY=2] rep 3: host before: load 4.19 4.87 4.62 1/5305 1828214; busy 1.24 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07
+  host after: load 3.59 4.64 4.54 2/5305 1832935; busy 1.08 cores of 16: chrome(1069083)=0.12 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+fanout-zoom[0.zoom=3,0.tilesX=1,0.tilesY=1] rep 1: host before: load 3.59 4.64 4.54 6/5300 1833169; busy 2.23 cores of 16: chrome(1069083)=0.14 dotnet(970510)=0.08 kwin_wayland(136214)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07
+  host after: load 3.30 4.43 4.48 6/5271 1837922; busy 1.39 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.12 dotnet(970498)=0.08 dotnet(970510)=0.08 chrome(1629454)=0.08
+fanout-zoom[0.zoom=3,0.tilesX=1,0.tilesY=1] rep 2: host before: load 3.30 4.43 4.48 3/5268 1838036; busy 1.41 cores of 16: kwin_wayland(136214)=0.12 chrome(1069083)=0.12 dotnet(970510)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07
+  host after: load 3.19 4.28 4.43 2/5276 1842911; busy 1.56 cores of 16: kwin_wayland(136214)=0.14 chrome(1069083)=0.13 chrome(1069027)=0.09 dotnet(970510)=0.08 chrome(1629454)=0.08
+fanout-zoom[0.zoom=3,0.tilesX=1,0.tilesY=1] rep 3: host before: load 3.19 4.28 4.43 2/5276 1843018; busy 1.59 cores of 16: chrome(1069083)=0.18 kwin_wayland(136214)=0.13 chrome(1069027)=0.13 dotnet(970759)=0.08 plasmashell(136345)=0.07
+  host after: load 2.33 3.94 4.30 16/5312 1847799; busy 1.65 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.10 dotnet(970510)=0.08 dotnet(971146)=0.08 dotnet(970498)=0.07
+fanout-zoom[0.zoom=4,0.tilesX=1,0.tilesY=1] rep 1: host before: load 2.33 3.94 4.30 2/5298 1848030; busy 2.21 cores of 16: chrome(1069083)=0.13 dotnet(970498)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08 kwin_wayland(136214)=0.07
+  host after: load 2.68 3.82 4.25 2/5266 1852711; busy 2.01 cores of 16: chrome(1069083)=0.21 chrome(1069027)=0.12 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07
+fanout-zoom[0.zoom=4,0.tilesX=1,0.tilesY=1] rep 2: host before: load 2.68 3.82 4.25 1/5259 1852808; busy 1.32 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.10 kcompactd0(221)=0.09 dotnet(971146)=0.08 dotnet(970498)=0.07
+  host after: load 4.34 4.09 4.32 2/5249 1857710; busy 1.18 cores of 16: kwin_wayland(136214)=0.14 chrome(1069083)=0.13 dotnet(970759)=0.09 dotnet(971146)=0.08 chrome(1069027)=0.08
+fanout-zoom[0.zoom=4,0.tilesX=1,0.tilesY=1] rep 3: host before: load 4.07 4.03 4.30 6/5256 1857907; busy 1.89 cores of 16: kwin_wayland(136214)=0.16 chrome(1069083)=0.14 chrome(1069027)=0.09 chrome(1629454)=0.09 plasmashell(136345)=0.08
+  host after: load 3.02 3.78 4.21 8/5257 1862709; busy 2.49 cores of 16: kwin_wayland(136214)=0.17 chrome(1069083)=0.16 chrome(1069027)=0.11 dotnet(970498)=0.07 dotnet(970510)=0.07
+fanout-zoom[0.zoom=5,0.tilesX=1,0.tilesY=1] rep 1: host before: load 3.01 3.76 4.20 1/5248 1862806; busy 2.12 cores of 16: chrome(1069083)=0.19 kwin_wayland(136214)=0.18 chrome(1069027)=0.15 chrome(1629454)=0.09 dotnet(970510)=0.08
+  host after: load 2.78 3.63 4.14 3/5262 1867553; busy 1.47 cores of 16: kwin_wayland(136214)=0.16 chrome(1069083)=0.12 chrome(1629454)=0.11 chrome(1069027)=0.09 dotnet(970498)=0.08
+fanout-zoom[0.zoom=5,0.tilesX=1,0.tilesY=1] rep 2: host before: load 2.78 3.63 4.14 6/5269 1867762; busy 1.82 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.08 dotnet(970498)=0.08 dotnet(970759)=0.08 dotnet(970510)=0.07
+  host after: load 3.04 3.59 4.11 3/5265 1872434; busy 1.46 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.09 plasmashell(136345)=0.07 dotnet(970498)=0.07 dotnet(970510)=0.07
+fanout-zoom[0.zoom=5,0.tilesX=1,0.tilesY=1] rep 3: host before: load 3.04 3.59 4.11 2/5266 1872596; busy 1.82 cores of 16: chrome(1629454)=0.16 chrome(1069083)=0.14 kwin_wayland(136214)=0.09 dotnet(970510)=0.09 chrome(1069027)=0.08
+  host after: load 2.45 3.38 4.02 2/5273 1877474; busy 2.17 cores of 16: kwin_wayland(136214)=0.17 chrome(1069083)=0.14 chrome(1069027)=0.10 dotnet(970498)=0.08 dotnet(970510)=0.08
+fanout-zoom[0.zoom=8,0.tilesX=1,0.tilesY=1] rep 1: host before: load 2.45 3.38 4.02 3/5256 1877606; busy 1.44 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07
+  host after: load 3.33 3.51 4.04 1/5212 1882383; busy 1.44 cores of 16: chrome(1069083)=0.17 kwin_wayland(136214)=0.15 chrome(1069027)=0.12 dotnet(970498)=0.08 dotnet(970510)=0.07
+fanout-zoom[0.zoom=8,0.tilesX=1,0.tilesY=1] rep 2: host before: load 3.33 3.51 4.04 1/5205 1882652; busy 2.42 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.11 dotnet(970498)=0.08 dotnet(970759)=0.08 plasmashell(136345)=0.07
+  host after: load 2.93 3.38 3.97 3/5217 1887396; busy 1.61 cores of 16: kwin_wayland(136214)=0.14 chrome(1069083)=0.14 dotnet(970498)=0.08 dotnet(970510)=0.08 chrome(1069027)=0.08
+fanout-zoom[0.zoom=8,0.tilesX=1,0.tilesY=1] rep 3: host before: load 2.93 3.38 3.97 2/5210 1887464; busy 1.22 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.10 dotnet(970498)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07
+  host after: load 2.33 3.16 3.88 2/5199 1892410; busy 1.72 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.12 dotnet(970759)=0.08 plasmashell(136345)=0.07 dotnet(970498)=0.07
+## gc-mode.log
+gc-mode[gc=default] rep 1: host before: load 7.00 5.76 4.75 3/5194 1948276; busy 1.71 cores of 16: kwin_wayland(136214)=0.15 chrome(1069083)=0.13 chrome(1069027)=0.09 dotnet(970510)=0.08 dotnet(970498)=0.07
+  host after: load 6.09 5.65 4.74 2/5217 1952296; busy 2.34 cores of 16: kwin_wayland(136214)=0.20 chrome(1069083)=0.17 chrome(1069027)=0.15 chrome(1629454)=0.10 dotnet(970510)=0.08
+gc-mode[gc=default] rep 2: host before: load 5.68 5.57 4.72 2/5219 1952441; busy 2.45 cores of 16: kded6(136310)=0.75 kwin_wayland(136214)=0.15 dotnet(1948169)=0.15 chrome(1069083)=0.12 chrome(1069027)=0.09
+  host after: load 5.25 5.48 4.71 10/5244 1956322; busy 1.62 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.11 dotnet(1948169)=0.09 dotnet(970510)=0.08 dotnet(970498)=0.07
+gc-mode[gc=server] rep 1: host before: load 5.25 5.48 4.71 2/5246 1956442; busy 1.65 cores of 16: chrome(1069083)=0.16 dotnet(1948169)=0.13 kwin_wayland(136214)=0.12 chrome(1069027)=0.10 dotnet(970510)=0.09
+  host after: load 4.64 5.34 4.69 1/5270 1960213; busy 1.13 cores of 16: kwin_wayland(136214)=0.15 chrome(1069083)=0.12 chrome(1069027)=0.10 dotnet(1948169)=0.10 plasmashell(136345)=0.07
+gc-mode[gc=server] rep 2: host before: load 4.35 5.27 4.67 6/5271 1960486; busy 2.18 cores of 16: kwin_wayland(136214)=0.14 chrome(1069083)=0.13 dotnet(970510)=0.09 chrome(1069027)=0.09 chrome(1629454)=0.09
+  host after: load 5.18 5.39 4.72 3/5235 1964228; busy 2.17 cores of 16: kwin_wayland(136214)=0.17 chrome(1069083)=0.17 chrome(1069027)=0.13 chrome(1629454)=0.09 dotnet(970510)=0.08
+## inbound-by-entities.log
+inbound-by-entities[entities=25] rep 1: host before: load 1.98 1.95 2.37 1/5193 1520969; busy 1.44 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07 dotnet(970633)=0.06
+  host after: load 1.37 1.81 2.32 1/5182 1524567; busy 1.10 cores of 16: dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07 plasmashell(136345)=0.06
+inbound-by-entities[entities=25] rep 2: host before: load 1.37 1.81 2.32 1/5182 1524819; busy 1.86 cores of 16: dotnet(1520677)=0.13 dockerd(5090)=0.12 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07
+  host after: load 1.33 1.76 2.28 3/5208 1528410; busy 1.49 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07 dotnet(970697)=0.06
+inbound-by-entities[entities=25] rep 3: host before: load 1.33 1.76 2.28 1/5207 1528624; busy 1.58 cores of 16: dotnet(970498)=0.08 dotnet(1520677)=0.08 dotnet(970510)=0.07 dotnet(970633)=0.06 dotnet(970697)=0.06
+  host after: load 1.40 1.73 2.26 3/5200 1532316; busy 2.93 cores of 16: code(2406394)=0.58 kwin_wayland(136214)=0.17 chrome(1379230)=0.12 chrome(1069027)=0.10 dotnet(970498)=0.08
+inbound-by-entities[entities=100] rep 1: host before: load 1.40 1.73 2.26 2/5209 1532549; busy 2.05 cores of 16: kwin_wayland(136214)=0.11 chrome(1069027)=0.09 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(971146)=0.07
+  host after: load 1.21 1.66 2.22 2/5177 1535921; busy 1.05 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970633)=0.07 plasmashell(136345)=0.06 dotnet(970759)=0.06
+inbound-by-entities[entities=100] rep 2: host before: load 1.21 1.66 2.22 11/5211 1536182; busy 1.78 cores of 16: plasmashell(136345)=0.07 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07
+  host after: load 1.26 1.64 2.20 3/5193 1539643; busy 1.46 cores of 16: chrome(1379230)=0.11 kwin_wayland(136214)=0.08 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07
+inbound-by-entities[entities=100] rep 3: host before: load 1.26 1.64 2.20 1/5156 1539775; busy 1.99 cores of 16: chrome(1379230)=0.42 chrome(1069085)=0.12 dotnet(970759)=0.08 chrome(1069083)=0.08 dotnet(970498)=0.07
+  host after: load 1.14 1.57 2.16 2/5164 1543372; busy 1.47 cores of 16: chrome(1069083)=0.09 dotnet(970498)=0.08 chrome(1379230)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.06
+inbound-by-entities[entities=500] rep 1: host before: load 1.14 1.57 2.16 1/5162 1543495; busy 1.41 cores of 16: chrome(1069083)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08 plasmashell(136345)=0.07 dotnet(970498)=0.07
+  host after: load 1.17 1.54 2.14 2/5167 1547060; busy 1.05 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(971146)=0.07 plasmashell(136345)=0.06 dotnet(970633)=0.06
+inbound-by-entities[entities=500] rep 2: host before: load 1.17 1.54 2.14 3/5173 1547217; busy 1.22 cores of 16: plasmashell(136345)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(970498)=0.06 dotnet(971146)=0.06
+  host after: load 1.63 1.64 2.15 2/5213 1550902; busy 1.16 cores of 16: dotnet(970498)=0.08 dotnet(970759)=0.08 dotnet(970510)=0.07 dotnet(971146)=0.07 dotnet(970633)=0.06
+inbound-by-entities[entities=500] rep 3: host before: load 1.63 1.64 2.15 2/5199 1550963; busy 1.01 cores of 16: kcompactd0(221)=0.11 dotnet(970510)=0.08 dotnet(970498)=0.07 plasmashell(136345)=0.06 dotnet(970633)=0.06
+  host after: load 1.53 1.63 2.14 3/5191 1554670; busy 0.61 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07 dotnet(970697)=0.06
+inbound-by-entities[entities=1000] rep 1: host before: load 1.53 1.63 2.14 2/5201 1554794; busy 1.08 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.06 dotnet(970759)=0.06 dotnet(971146)=0.06
+  host after: load 1.75 1.67 2.14 1/5182 1558334; busy 0.97 cores of 16: dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 dotnet(970697)=0.06 dotnet(971146)=0.06
+inbound-by-entities[entities=1000] rep 2: host before: load 1.75 1.67 2.14 3/5189 1558464; busy 1.33 cores of 16: dotnet(970510)=0.07 dotnet(980523)=0.07 plasmashell(136345)=0.06 dotnet(970498)=0.06 dotnet(970633)=0.06
+  host after: load 1.27 1.57 2.09 2/5194 1562104; busy 1.33 cores of 16: dotnet(970498)=0.08 dotnet(980523)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07
+inbound-by-entities[entities=1000] rep 3: host before: load 1.27 1.57 2.09 1/5192 1562202; busy 0.98 cores of 16: dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06 dotnet(970510)=0.06 dotnet(971146)=0.06
+  host after: load 1.10 1.51 2.06 5/5166 1565887; busy 1.09 cores of 16: dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(971146)=0.07 plasmashell(136345)=0.06
+## inbound-by-level.log
+inbound-by-level[Quality.UnwatchedLevel=0] rep 1: host before: load 1.57 1.60 2.08 4/5155 1566122; busy 1.17 cores of 16: dotnet(970498)=0.09 dotnet(970510)=0.07 dotnet(971146)=0.07 dotnet(970697)=0.06 dotnet(970759)=0.06
+  host after: load 1.21 1.51 2.04 2/5175 1570584; busy 1.15 cores of 16: dotnet(970510)=0.08 dotnet(1565996)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+inbound-by-level[Quality.UnwatchedLevel=0] rep 2: host before: load 1.21 1.51 2.04 4/5209 1570677; busy 1.02 cores of 16: dotnet(1565996)=0.13 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 plasmashell(136345)=0.06
+  host after: load 1.21 1.48 2.01 1/5168 1575077; busy 1.05 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970697)=0.07 dotnet(970759)=0.07 dotnet(980523)=0.06
+inbound-by-level[Quality.UnwatchedLevel=1] rep 1: host before: load 1.21 1.48 2.01 1/5170 1575307; busy 1.54 cores of 16: dotnet(970510)=0.08 dotnet(970759)=0.07 dotnet(1565996)=0.07 plasmashell(136345)=0.06 dotnet(970498)=0.06
+  host after: load 1.00 1.40 1.96 2/5167 1579724; busy 1.34 cores of 16: dotnet(970498)=0.08 plasmashell(136345)=0.07 dotnet(970759)=0.07 dotnet(970510)=0.06 dotnet(970697)=0.06
+inbound-by-level[Quality.UnwatchedLevel=1] rep 2: host before: load 1.00 1.40 1.96 2/5163 1579862; busy 1.23 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(980523)=0.06 plasmashell(136345)=0.05
+  host after: load 1.64 1.51 1.98 2/5123 1584330; busy 1.77 cores of 16: kcompactd0(221)=0.11 dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07
+inbound-by-level[Quality.UnwatchedLevel=2] rep 1: host before: load 1.51 1.48 1.97 2/5118 1584519; busy 1.53 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.07 dotnet(971146)=0.07 plasmashell(136345)=0.06
+  host after: load 1.55 1.50 1.96 1/5131 1588806; busy 0.95 cores of 16: dotnet(1565996)=0.10 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970697)=0.07 dotnet(970633)=0.06
+inbound-by-level[Quality.UnwatchedLevel=2] rep 2: host before: load 1.55 1.50 1.96 13/5138 1589057; busy 1.79 cores of 16: kcompactd0(221)=0.10 dotnet(970510)=0.09 dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+  host after: load 2.02 1.61 1.99 1/5143 1593602; busy 1.81 cores of 16: plasmashell(136345)=0.07 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 kwin_wayland(136214)=0.06
+inbound-by-level[Quality.UnwatchedLevel=3] rep 1: host before: load 2.02 1.61 1.99 1/5150 1593734; busy 1.79 cores of 16: kwin_wayland(136214)=0.11 plasmashell(136345)=0.07 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07
+  host after: load 1.66 1.55 1.95 3/5153 1598223; busy 1.48 cores of 16: dotnet(970510)=0.07 dotnet(980523)=0.07 plasmashell(136345)=0.06 dotnet(970498)=0.06 dotnet(970633)=0.06
+inbound-by-level[Quality.UnwatchedLevel=3] rep 2: host before: load 1.66 1.55 1.95 1/5136 1598352; busy 1.45 cores of 16: kwin_wayland(136214)=0.12 dotnet(970498)=0.08 chrome(1379230)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07
+  host after: load 1.06 1.42 1.90 1/5161 1602931; busy 1.31 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07 dotnet(970633)=0.06
+inbound-by-level[Quality.UnwatchedLevel=4] rep 1: host before: load 1.06 1.41 1.89 4/5192 1603063; busy 1.50 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+  host after: load 1.24 1.42 1.88 2/5149 1607460; busy 1.53 cores of 16: kwin_wayland(136214)=0.12 dotnet(970498)=0.08 chrome(1379230)=0.08 dotnet(970759)=0.07 chrome(1069027)=0.07
+inbound-by-level[Quality.UnwatchedLevel=4] rep 2: host before: load 1.24 1.42 1.88 2/5162 1607600; busy 1.32 cores of 16: kwin_wayland(136214)=0.12 dotnet(970498)=0.08 plasmashell(136345)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07
+  host after: load 1.73 1.50 1.89 2/5132 1612113; busy 2.21 cores of 16: code(136925)=0.47 kwin_wayland(136214)=0.11 chrome(1379230)=0.10 dotnet(970510)=0.09 dotnet(970498)=0.08
+inbound-by-level[Quality.UnwatchedLevel=5] rep 1: host before: load 1.73 1.50 1.89 1/5123 1612224; busy 1.21 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06 dotnet(970633)=0.06
+  host after: load 1.67 1.52 1.89 1/5134 1616720; busy 1.14 cores of 16: kwin_wayland(136214)=0.09 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970697)=0.07 plasmashell(136345)=0.06
+inbound-by-level[Quality.UnwatchedLevel=5] rep 2: host before: load 1.67 1.52 1.89 2/5135 1616936; busy 1.58 cores of 16: kwin_wayland(136214)=0.10 dotnet(970510)=0.08 dotnet(970759)=0.07 dotnet(970498)=0.06 dotnet(970633)=0.06
+  host after: load 1.83 1.59 1.90 5/5161 1621344; busy 1.11 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(980523)=0.07 plasmashell(136345)=0.06
+inbound-by-level[Quality.UnwatchedLevel=6] rep 1: host before: load 1.83 1.59 1.90 6/5135 1621432; busy 0.98 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970633)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07
+  host after: load 1.51 1.55 1.87 2/5124 1625887; busy 1.44 cores of 16: dotnet(970498)=0.08 dotnet(970697)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07 dotnet(980523)=0.07
+inbound-by-level[Quality.UnwatchedLevel=6] rep 2: host before: load 1.51 1.55 1.87 2/5121 1626083; busy 1.47 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.06 plasmashell(136345)=0.05
+  host after: load 1.33 1.50 1.85 5/5279 1630569; busy 0.76 cores of 16: dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07 dotnet(970498)=0.06 dotnet(980523)=0.06
+## knee-inbound.log
+knee-inbound[regions=100,entities=100] rep 1: host before: load 6.29 6.56 4.68 5/5365 1747737; busy 3.76 cores of 16: MSBuild(1731678)=1.04 VBCSCompiler(1731952)=1.03 claude(3510658)=0.17 chrome(1069083)=0.15 kwin_wayland(136214)=0.09
+  host after: load 4.98 6.24 4.62 3/5328 1751546; busy 2.56 cores of 16: chrome(1069083)=0.36 kwin_wayland(136214)=0.14 chrome(1069027)=0.12 chrome(1629454)=0.09 dotnet(970510)=0.08
+knee-inbound[regions=100,entities=100] rep 2: host before: load 4.98 6.24 4.62 1/5316 1751654; busy 2.25 cores of 16: chrome(1069083)=0.28 kwin_wayland(136214)=0.19 dotnet(1747575)=0.14 chrome(1069027)=0.11 chrome(1629454)=0.10
+  host after: load 4.36 5.96 4.58 2/5303 1755362; busy 1.83 cores of 16: chrome(1069083)=0.24 kwin_wayland(136214)=0.15 chrome(1069027)=0.09 chrome(1629454)=0.09 dotnet(1747575)=0.09
+knee-inbound[regions=100,entities=500] rep 1: host before: load 4.36 5.96 4.58 3/5302 1755635; busy 2.89 cores of 16: chrome(1069083)=0.24 kwin_wayland(136214)=0.15 dotnet(1747575)=0.13 chrome(1069027)=0.10 dotnet(970498)=0.08
+  host after: load 3.47 5.62 4.50 1/5294 1759370; busy 1.55 cores of 16: chrome(1069083)=0.13 dotnet(1747575)=0.10 kwin_wayland(136214)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07
+knee-inbound[regions=100,entities=500] rep 2: host before: load 3.47 5.62 4.50 1/5301 1759474; busy 1.26 cores of 16: chrome(1069083)=0.11 dotnet(970498)=0.09 dotnet(970510)=0.08 kwin_wayland(136214)=0.07 dotnet(970697)=0.07
+  host after: load 3.01 5.33 4.44 3/5323 1763368; busy 1.96 cores of 16: chrome(1069083)=0.19 kwin_wayland(136214)=0.14 chrome(1069027)=0.13 dotnet(970498)=0.09 dotnet(970759)=0.08
+knee-inbound[regions=200,entities=500] rep 1: host before: load 2.77 5.24 4.41 3/5316 1763406; busy 0.96 cores of 16: chrome(1069083)=0.15 kwin_wayland(136214)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08 chrome(1069027)=0.08
+  host after: load 3.61 5.24 4.43 10/5300 1767217; busy 1.71 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.12 chrome(1069027)=0.08 plasmashell(136345)=0.07 dotnet(970498)=0.07
+knee-inbound[regions=200,entities=500] rep 2: host before: load 3.61 5.24 4.43 1/5313 1767529; busy 2.54 cores of 16: dotnet(970759)=0.18 dotnet(971146)=0.18 chrome(1069083)=0.18 dotnet(970697)=0.17 chrome(1069027)=0.10
+  host after: load 3.24 5.01 4.38 1/5303 1771279; busy 2.04 cores of 16: chrome(1069083)=0.23 kwin_wayland(136214)=0.12 dotnet(970498)=0.08 dotnet(970759)=0.08 chrome(1069027)=0.07
+knee-inbound[regions=400,entities=500] rep 1: host before: load 3.30 5.00 4.38 4/5302 1771395; busy 2.02 cores of 16: kwin_wayland(136214)=0.13 chrome(1069083)=0.12 dotnet(980523)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.08
+  host after: load 4.28 5.07 4.42 1/5313 1775217; busy 1.93 cores of 16: chrome(1069083)=0.18 chrome(1069027)=0.11 kwin_wayland(136214)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08
+knee-inbound[regions=400,entities=500] rep 2: host before: load 4.28 5.07 4.42 1/5307 1775291; busy 1.20 cores of 16: chrome(1069083)=0.15 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 chrome(1069027)=0.07
+  host after: load 4.29 5.00 4.41 3/5327 1779185; busy 2.12 cores of 16: chrome(1069083)=0.19 kwin_wayland(136214)=0.13 chrome(1069027)=0.13 dotnet(970510)=0.09 dotnet(970498)=0.07
+knee-inbound[regions=400,entities=1000] rep 1: host before: load 4.18 4.97 4.40 5/5324 1779318; busy 2.56 cores of 16: code(138433)=0.79 chrome(1629454)=0.18 chrome(1069083)=0.16 kwin_wayland(136214)=0.14 kded6(136310)=0.12
+  host after: load 4.42 4.95 4.41 2/5341 1783076; busy 1.44 cores of 16: chrome(1069083)=0.15 dotnet(970759)=0.08 kwin_wayland(136214)=0.07 dotnet(970510)=0.07 chrome(1069027)=0.07
+knee-inbound[regions=400,entities=1000] rep 2: host before: load 4.42 4.95 4.41 4/5365 1783304; busy 1.72 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.10 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07
+  host after: load 6.40 5.39 4.57 2/5339 1787073; busy 1.93 cores of 16: kwin_wayland(136214)=0.15 chrome(1069083)=0.12 dotnet(970510)=0.08 chrome(1629454)=0.08 dotnet(970498)=0.07
+knee-inbound[regions=800,entities=500] rep 1: host before: load 5.97 5.32 4.55 7/5378 1787238; busy 2.12 cores of 16: kwin_wayland(136214)=0.12 chrome(1069083)=0.12 chrome(1069027)=0.09 dotnet(970498)=0.08 dotnet(970759)=0.08
+  host after: load 7.38 5.69 4.70 1/5339 1791031; busy 1.65 cores of 16: kwin_wayland(136214)=0.17 chrome(1069083)=0.12 chrome(1069027)=0.11 chrome(1629454)=0.08 dotnet(970498)=0.07
+knee-inbound[regions=800,entities=500] rep 2: host before: load 7.38 5.69 4.70 1/5325 1791205; busy 2.27 cores of 16: code(242064)=0.59 chrome(1069083)=0.17 dotnet(970498)=0.08 dotnet(970510)=0.08 chrome(1069027)=0.08
+  host after: load 7.03 5.77 4.75 4/5329 1795014; busy 1.96 cores of 16: chrome(1069083)=0.16 chrome(1069027)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.06
+knee-inbound[regions=800,entities=1000] rep 1: host before: load 7.03 5.77 4.75 2/5330 1795106; busy 1.30 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.08 dotnet(970498)=0.08 dotnet(970759)=0.08 dotnet(970510)=0.07
+  host after: load 6.82 5.82 4.80 1/5304 1798963; busy 1.98 cores of 16: chrome(1629454)=0.18 chrome(1069083)=0.14 kwin_wayland(136214)=0.12 dotnet(970498)=0.07 dotnet(970510)=0.07
+knee-inbound[regions=800,entities=1000] rep 2: host before: load 6.82 5.82 4.80 2/5322 1799138; busy 1.69 cores of 16: dockerd(5090)=0.14 chrome(1069083)=0.13 kwin_wayland(136214)=0.12 containerd(3193)=0.08 dotnet(970498)=0.08
+  host after: load 6.06 5.74 4.81 3/5291 1802990; busy 1.84 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.11 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970697)=0.07
+## knee-subscribers.log
+knee-subscribers[0.count=50,1.count=30,2.count=20] rep 1: host before: load 2.33 3.16 3.88 6/5187 1892712; busy 2.24 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.11 dockerd(5090)=0.10 dotnet(970510)=0.08 dotnet(970498)=0.07
+  host after: load 2.59 3.13 3.84 2/5222 1898127; busy 1.38 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.09 dotnet(970498)=0.08 dotnet(970759)=0.08 dotnet(1892478)=0.08
+knee-subscribers[0.count=50,1.count=30,2.count=20] rep 2: host before: load 2.46 3.09 3.82 3/5225 1898380; busy 2.19 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.11 dotnet(1892478)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08
+  host after: load 2.97 3.15 3.81 1/5223 1903622; busy 1.41 cores of 16: kwin_wayland(136214)=0.15 chrome(1069083)=0.12 dotnet(970510)=0.08 chrome(1629454)=0.08 dotnet(1892478)=0.08
+knee-subscribers[0.count=150,1.count=90,2.count=60] rep 1: host before: load 2.97 3.15 3.81 2/5241 1903871; busy 2.26 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.08 dotnet(970498)=0.08 dotnet(970759)=0.08 dotnet(1892478)=0.08
+  host after: load 5.53 3.74 3.98 1/5147 1909119; busy 1.07 cores of 16: kwin_wayland(136214)=0.12 chrome(1069083)=0.12 dotnet(1892478)=0.11 dotnet(970510)=0.09 dotnet(970759)=0.08
+knee-subscribers[0.count=150,1.count=90,2.count=60] rep 2: host before: load 5.53 3.74 3.98 3/5172 1909388; busy 2.01 cores of 16: kwin_wayland(136214)=0.16 chrome(1069083)=0.12 chrome(1069027)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.08
+  host after: load 5.02 3.80 3.99 1/5198 1914749; busy 1.21 cores of 16: kwin_wayland(136214)=0.18 chrome(1069083)=0.12 chrome(1069027)=0.11 dotnet(970498)=0.08 dotnet(970759)=0.08
+knee-subscribers[0.count=500,1.count=300,2.count=200] rep 1: host before: load 4.77 3.77 3.98 9/5260 1914958; busy 1.62 cores of 16: kwin_wayland(136214)=0.16 chrome(1069083)=0.13 chrome(1069027)=0.09 plasmashell(136345)=0.07 dotnet(970498)=0.07
+  host after: load 5.62 4.08 4.08 5/5204 1920243; busy 1.72 cores of 16: chrome(1069083)=0.14 kwin_wayland(136214)=0.08 dotnet(970498)=0.08 dotnet(970633)=0.07 dotnet(970759)=0.07
+knee-subscribers[0.count=500,1.count=300,2.count=200] rep 2: host before: load 5.62 4.08 4.08 1/5207 1920433; busy 2.14 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.09 dotnet(970510)=0.08 plasmashell(136345)=0.07 dotnet(970498)=0.07
+  host after: load 3.64 3.78 3.98 1/5230 1925754; busy 1.16 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.10 plasmashell(136345)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07
+knee-subscribers[0.count=1000,1.count=600,2.count=400] rep 1: host before: load 3.64 3.78 3.98 2/5224 1925874; busy 1.39 cores of 16: kwin_wayland(136214)=0.13 chrome(1069083)=0.11 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08
+  host after: load 8.35 4.95 4.36 1/5191 1931257; busy 1.28 cores of 16: chrome(1069083)=0.13 kwin_wayland(136214)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07
+knee-subscribers[0.count=1000,1.count=600,2.count=400] rep 2: host before: load 7.68 4.86 4.34 1/5192 1931495; busy 2.05 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.11 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07
+  host after: load 9.52 5.65 4.62 6/5216 1936790; busy 1.96 cores of 16: kwin_wayland(136214)=0.15 chrome(1069083)=0.12 dotnet(970498)=0.08 dotnet(970759)=0.08 chrome(1069027)=0.08
+knee-subscribers[0.count=2000,1.count=1200,2.count=800] rep 1: host before: load 9.52 5.65 4.62 5/5234 1937001; busy 2.30 cores of 16: chrome(1069083)=0.19 chrome(1069027)=0.13 kwin_wayland(136214)=0.12 dotnet(970510)=0.09 dotnet(970498)=0.08
+  host after: load 8.49 5.83 4.72 1/5237 1942489; busy 1.96 cores of 16: chrome(1069083)=0.12 kwin_wayland(136214)=0.10 dockerd(5090)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08
+knee-subscribers[0.count=2000,1.count=1200,2.count=800] rep 2: host before: load 8.49 5.83 4.72 3/5247 1942603; busy 1.37 cores of 16: kwin_wayland(136214)=0.16 chrome(1069083)=0.13 chrome(1069027)=0.09 dotnet(970498)=0.07 dotnet(970510)=0.07
+  host after: load 7.00 5.76 4.75 1/5212 1948101; busy 2.31 cores of 16: chrome(1069083)=0.19 kwin_wayland(136214)=0.13 chrome(1069027)=0.13 dotnet(970498)=0.08 dotnet(971146)=0.08
+## ladder-cpu-gauge.first.log
+ladder-cpu-gauge rep 1: host before: load 3.19 3.54 3.55 1/5022 2174726; busy 2.45 cores of 16: code(138566)=0.70 code(136862)=0.12 dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07
+  host after: load 3.13 3.49 3.54 1/5012 2207712; busy 2.57 cores of 16: code(138566)=1.27 dotnet(2174508)=0.11 dotnet(970759)=0.09 dotnet(970510)=0.07 dotnet(970697)=0.07
+## ladder-cpu-gauge.log
+ladder-cpu-gauge rep 1: host before: load 1.94 2.85 3.30 1/5052 2476352; busy 0.73 cores of 16: dotnet(970510)=0.07 dotnet(970498)=0.06 dotnet(970633)=0.06 dotnet(970759)=0.06 dotnet(971146)=0.06
+  host after: load 2.24 2.47 3.03 1/5061 2515538; busy 1.15 cores of 16: dotnet(2476301)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(970633)=0.06
+## ladder-inbound-ramp.log
+ladder-inbound-ramp rep 1: host before: load 3.13 3.49 3.54 2/4996 2207860; busy 1.17 cores of 16: code(138566)=0.29 dotnet(971146)=0.08 code(138433)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07
+  host after: load 3.54 3.38 3.46 1/4996 2256554; busy 1.45 cores of 16: code(138566)=0.34 dotnet(970498)=0.08 dotnet(970510)=0.08 plasmashell(136345)=0.06 dotnet(970633)=0.06
+## ladder-outbound-ramp.log
+ladder-outbound-ramp rep 1: host before: load 3.54 3.38 3.46 5/4991 2256753; busy 3.12 cores of 16: code(138566)=1.63 code(136862)=0.10 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08
+  host after: load 2.87 2.44 2.96 6/5012 2305295; busy 2.49 cores of 16: code(138566)=1.21 dotnet(2256651)=0.10 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07
+## offline.log
+host before: load 1.39 2.15 2.87 3/5016 2526278; busy 1.09 cores of 4: plasmashell(136345)=0.07 code(138433)=0.07 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970697)=0.06
+host after: load 1.33 2.11 2.85 1/5020 2527755; busy 0.93 cores of 4: dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06 dotnet(970633)=0.06
+## pause-resume.log
+pause-resume rep 1: host before: load 2.83 3.83 4.21 3/5032 2006378; busy 1.73 cores of 16: code(138566)=0.28 dotnet(970498)=0.08 dotnet(970510)=0.08 code(136862)=0.07 dotnet(970697)=0.07
+  host after: load 2.12 3.28 3.97 10/5062 2022002; busy 3.22 cores of 16: code(138566)=1.22 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(2006236)=0.08 dotnet(970498)=0.07
+pause-resume rep 2: host before: load 2.12 3.28 3.97 3/5054 2022057; busy 1.30 cores of 16: code(138566)=0.33 dotnet(970510)=0.08 dotnet(2006236)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07
+  host after: load 3.31 3.31 3.90 2/5006 2037681; busy 2.49 cores of 16: code(138566)=0.65 code(136862)=0.09 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07
+pause-resume rep 3: host before: load 3.20 3.29 3.89 3/5007 2037816; busy 1.64 cores of 16: code(138566)=0.43 dotnet(970498)=0.08 dotnet(2006236)=0.08 code(136862)=0.07 dotnet(970510)=0.07
+  host after: load 3.26 3.20 3.79 6/5068 2053396; busy 2.40 cores of 16: code(138566)=0.27 dotnet(970510)=0.08 dotnet(970759)=0.08 plasmashell(136345)=0.07 dotnet(970498)=0.07
+## reconnect-storm.log
+reconnect-storm rep 1: host before: load 1.87 2.59 3.27 5/5017 2121190; busy 3.63 cores of 16: code(138566)=0.87 kwin_wayland(136214)=0.25 code(136925)=0.21 code(136862)=0.15 code(136765)=0.14
+  host after: load 2.76 3.31 3.48 1/5026 2147814; busy 2.62 cores of 16: code(138566)=1.30 code(136862)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07
+reconnect-storm rep 2: host before: load 2.76 3.31 3.48 1/5025 2147882; busy 1.36 cores of 16: code(138566)=0.32 dotnet(2121038)=0.10 dotnet(970510)=0.08 code(136862)=0.07 dotnet(970498)=0.07
+  host after: load 3.19 3.54 3.55 2/5045 2174420; busy 2.85 cores of 16: code(138566)=0.40 code(136862)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07
+## slow-stalled.first.log
+slow-stalled rep 1: host before: load 5.18 5.39 4.72 8/5230 1964461; busy 2.10 cores of 16: kwin_wayland(136214)=0.18 chrome(1069083)=0.13 chrome(1069027)=0.10 plasmashell(136345)=0.08 dotnet(970498)=0.08
+  host after: load 2.56 4.50 4.47 1/5146 1978054; busy 1.32 cores of 16: dotnet(971146)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(1964330)=0.07
+slow-stalled rep 2: host before: load 2.56 4.50 4.47 1/5149 1978300; busy 1.89 cores of 16: dotnet(970498)=0.08 dotnet(1964330)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+  host after: load 2.67 4.01 4.30 6/5170 1991923; busy 1.32 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.07 dotnet(970633)=0.06 dotnet(970697)=0.06
+slow-stalled rep 3: host before: load 2.67 4.01 4.30 2/5148 1992051; busy 1.18 cores of 16: dotnet(1964330)=0.09 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(971146)=0.07 dotnet(980523)=0.07
+  host after: load 2.99 3.88 4.23 3/5048 2006148; busy 2.88 cores of 16: code(138566)=0.63 code(136862)=0.12 dockerd(5090)=0.11 dotnet(1964330)=0.09 dotnet(970759)=0.08
+## slow-stalled.log
+slow-stalled rep 1: host before: load 4.00 3.89 3.52 2/5119 2366572; busy 2.62 cores of 16: MSBuild(2365606)=0.65 code(138566)=0.54 MSBuild(2365992)=0.42 dotnet(970498)=0.08 dotnet(970510)=0.08
+  host after: load 4.30 3.99 3.59 4/5101 2380777; busy 1.51 cores of 16: code(138566)=0.40 code(136862)=0.08 dotnet(2366460)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07
+slow-stalled rep 2: host before: load 4.30 3.99 3.59 13/5100 2380857; busy 1.75 cores of 16: code(138566)=0.51 dotnet(970510)=0.09 code(136862)=0.08 dotnet(970759)=0.08 dotnet(2366460)=0.08
+  host after: load 3.16 3.61 3.49 3/5227 2394677; busy 1.34 cores of 16: code(138566)=0.30 dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06 dotnet(970633)=0.06
+slow-stalled rep 3: host before: load 3.16 3.61 3.49 3/5227 2395108; busy 3.64 cores of 16: code(138566)=0.72 code(136862)=0.09 dotnet(970697)=0.08 dockerd(5090)=0.07 dotnet(970498)=0.07
+  host after: load 4.35 3.95 3.62 3/5222 2408761; busy 1.45 cores of 16: code(138566)=0.38 dotnet(2366460)=0.09 chrome(2389064)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.08
+## soak.log
+soak rep 1: host before: load 2.87 2.44 2.96 1/4994 2305460; busy 1.38 cores of 16: code(138566)=0.36 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(971146)=0.07
+  host after: load 4.65 4.00 3.54 16/5041 2361262; busy 3.34 cores of 16: code(242064)=0.56 code(138566)=0.35 dotnet(970498)=0.08 dotnet(2305372)=0.08 dotnet(970510)=0.07
+## state-rate-baseline.first.log
+state-rate-baseline rep 1: host before: load 3.11 2.98 3.46 3/5007 2107648; busy 1.73 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970697)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07
+  host after: load 2.18 2.78 3.38 10/5014 2111993; busy 4.27 cores of 16: code(138566)=1.29 kwin_wayland(136214)=0.14 code(136925)=0.14 code(136765)=0.10 code(138433)=0.10
+state-rate-baseline rep 2: host before: load 2.18 2.78 3.38 3/5011 2112095; busy 1.58 cores of 16: code(138566)=0.15 kcompactd0(221)=0.09 dotnet(970510)=0.08 dotnet(2107335)=0.08 dotnet(970498)=0.07
+  host after: load 2.08 2.69 3.33 1/5004 2116477; busy 2.62 cores of 16: code(138566)=0.34 code(136862)=0.09 plasmashell(136345)=0.08 dotnet(970498)=0.08 dotnet(970510)=0.08
+state-rate-baseline rep 3: host before: load 2.08 2.69 3.33 6/5023 2116580; busy 1.88 cores of 16: code(138566)=0.50 code(136862)=0.11 dotnet(2107335)=0.09 dotnet(970510)=0.08 dotnet(970633)=0.07
+  host after: load 1.87 2.59 3.27 2/5004 2120762; busy 1.41 cores of 16: code(138566)=0.34 code(136862)=0.09 dotnet(2107335)=0.09 dotnet(970759)=0.08 dotnet(970510)=0.07
+## state-rate-baseline.log
+state-rate-baseline rep 1: host before: load 2.21 3.27 3.47 1/5072 2462709; busy 1.08 cores of 16: dotnet(970510)=0.08 dotnet(970759)=0.08 plasmashell(136345)=0.07 dotnet(970498)=0.07 dotnet(971146)=0.07
+  host after: load 2.00 3.14 3.42 3/5084 2467237; busy 0.90 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07 dotnet(2462604)=0.07
+state-rate-baseline rep 2: host before: load 1.92 3.10 3.41 4/5087 2467310; busy 0.96 cores of 16: dotnet(970759)=0.08 dotnet(2462604)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 plasmashell(136345)=0.06
+  host after: load 1.41 2.88 3.33 8/5095 2471692; busy 0.80 cores of 16: dotnet(2462604)=0.09 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.07
+state-rate-baseline rep 3: host before: load 1.29 2.83 3.31 1/5095 2471770; busy 0.91 cores of 16: dotnet(2462604)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.06 dotnet(980523)=0.06
+  host after: load 1.94 2.85 3.30 1/5071 2476194; busy 0.92 cores of 16: dotnet(2462604)=0.10 dotnet(970510)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07 dotnet(980523)=0.07
+## state-rate.first.log
+state-rate[Control.StateMinIntervalMs=250] rep 1: host before: load 3.26 3.20 3.79 5/4992 2053606; busy 3.35 cores of 16: code(138436)=1.20 code(138566)=1.02 dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.07
+  host after: load 2.48 3.02 3.71 4/5010 2058030; busy 2.10 cores of 16: code(138566)=0.27 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(2053499)=0.07 plasmashell(136345)=0.06
+state-rate[Control.StateMinIntervalMs=250] rep 2: host before: load 2.48 3.02 3.71 3/5020 2058117; busy 1.46 cores of 16: code(138566)=0.32 dotnet(2053499)=0.10 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.07
+  host after: load 2.15 2.87 3.64 2/5006 2062282; busy 1.18 cores of 16: code(138566)=0.26 dotnet(2053499)=0.09 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07
+state-rate[Control.StateMinIntervalMs=250] rep 3: host before: load 2.15 2.87 3.64 4/5006 2062539; busy 3.73 cores of 16: code(138566)=1.46 dockerd(5090)=0.12 dotnet(2053499)=0.10 dotnet(970510)=0.08 dotnet(970498)=0.07
+  host after: load 2.47 2.90 3.62 3/5042 2066771; busy 1.25 cores of 16: code(138566)=0.31 dotnet(2053499)=0.10 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07
+state-rate[Control.StateMinIntervalMs=500] rep 1: host before: load 2.47 2.90 3.62 2/5022 2067015; busy 2.48 cores of 16: code(138566)=0.59 code(136862)=0.10 dotnet(970510)=0.08 dotnet(971146)=0.08 dotnet(970498)=0.07
+  host after: load 2.18 2.79 3.56 3/5009 2071195; busy 1.18 cores of 16: code(138566)=0.31 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(971146)=0.07
+state-rate[Control.StateMinIntervalMs=500] rep 2: host before: load 2.18 2.79 3.56 3/5003 2071258; busy 2.70 cores of 16: code(138566)=1.69 code(136862)=0.13 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07
+  host after: load 3.19 2.93 3.58 13/5034 2075802; busy 2.46 cores of 16: code(138436)=0.85 code(138566)=0.11 code(136925)=0.10 kwin_wayland(136214)=0.09 code(136765)=0.09
+state-rate[Control.StateMinIntervalMs=500] rep 3: host before: load 3.19 2.93 3.58 7/5031 2075858; busy 5.87 cores of 16: code(138566)=1.76 code(138436)=1.56 code(136912)=1.09 kwin_wayland(136214)=0.15 code(136862)=0.14
+  host after: load 3.08 2.94 3.56 4/5006 2080250; busy 1.89 cores of 16: code(138566)=0.35 code(136862)=0.10 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07
+state-rate[Control.StateMinIntervalMs=1000] rep 1: host before: load 3.08 2.94 3.56 3/5015 2080302; busy 2.04 cores of 16: code(138566)=0.72 code(136862)=0.14 dotnet(970510)=0.08 dotnet(970759)=0.07 dotnet(971146)=0.07
+  host after: load 2.50 2.82 3.50 3/5015 2084698; busy 2.37 cores of 16: code(138566)=0.44 code(136862)=0.12 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07
+state-rate[Control.StateMinIntervalMs=1000] rep 2: host before: load 2.38 2.79 3.49 3/5011 2084761; busy 2.03 cores of 16: code(138566)=0.57 code(136862)=0.08 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08
+  host after: load 3.01 2.93 3.52 1/5005 2089212; busy 1.42 cores of 16: dotnet(970510)=0.07 dotnet(971146)=0.07 dotnet(980523)=0.07 dotnet(970498)=0.06 dotnet(970697)=0.06
+state-rate[Control.StateMinIntervalMs=1000] rep 3: host before: load 3.01 2.93 3.51 2/5005 2089312; busy 1.50 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+  host after: load 3.12 2.95 3.51 11/5038 2093646; busy 2.42 cores of 16: code(138566)=0.42 kwin_wayland(136214)=0.14 code(136765)=0.10 code(136925)=0.08 dotnet(970498)=0.08
+state-rate[Control.StateMinIntervalMs=4000] rep 1: host before: load 4.23 3.18 3.58 2/5032 2093829; busy 2.11 cores of 16: code(138566)=0.32 kwin_wayland(136214)=0.10 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970633)=0.07
+  host after: load 3.08 3.01 3.51 1/4995 2098152; busy 1.52 cores of 16: dotnet(970498)=0.08 dotnet(970759)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.06 dotnet(971146)=0.06
+state-rate[Control.StateMinIntervalMs=4000] rep 2: host before: load 3.08 3.01 3.51 1/4992 2098322; busy 1.95 cores of 16: code(136862)=0.17 chrome(1069083)=0.15 chrome(1379230)=0.13 dotnet(970510)=0.09 dotnet(971146)=0.07
+  host after: load 2.46 2.86 3.44 3/5022 2102723; busy 1.92 cores of 16: code(138566)=0.09 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07 plasmashell(136345)=0.06
+state-rate[Control.StateMinIntervalMs=4000] rep 3: host before: load 2.46 2.86 3.44 2/5022 2102881; busy 1.76 cores of 16: code(138566)=0.10 dotnet(970498)=0.09 kwin_wayland(136214)=0.08 dotnet(970759)=0.08 plasmashell(136345)=0.07
+  host after: load 3.11 2.98 3.46 1/5016 2107215; busy 2.08 cores of 16: dotnet(970498)=0.08 code(138433)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+## state-rate.log
+state-rate[Control.StateMinIntervalMs=250] rep 1: host before: load 4.24 3.94 3.62 3/5214 2408964; busy 2.12 cores of 16: code(138566)=0.97 code(136862)=0.11 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07
+  host after: load 4.00 3.91 3.62 3/5200 2413543; busy 1.99 cores of 16: code(138566)=0.60 code(136862)=0.10 dotnet(2408889)=0.08 dotnet(970498)=0.07 dotnet(970510)=0.07
+state-rate[Control.StateMinIntervalMs=250] rep 2: host before: load 3.92 3.89 3.62 3/5195 2413587; busy 1.61 cores of 16: code(138566)=0.58 dotnet(2408889)=0.09 code(136862)=0.08 dotnet(970510)=0.08 dotnet(970498)=0.07
+  host after: load 2.96 3.66 3.55 2/5129 2417994; busy 1.84 cores of 16: code(138566)=0.68 code(136862)=0.10 dotnet(2408889)=0.10 dotnet(970498)=0.08 dotnet(970510)=0.08
+state-rate[Control.StateMinIntervalMs=250] rep 3: host before: load 2.96 3.66 3.55 2/5139 2418076; busy 1.64 cores of 16: code(138566)=0.45 dotnet(2408889)=0.10 code(136862)=0.08 dotnet(970510)=0.08 dotnet(970498)=0.07
+  host after: load 2.63 3.52 3.50 2/5123 2422558; busy 2.03 cores of 16: code(138566)=0.93 code(136862)=0.13 dotnet(2408889)=0.10 plasmashell(136345)=0.08 dotnet(970498)=0.07
+state-rate[Control.StateMinIntervalMs=500] rep 1: host before: load 2.63 3.52 3.50 3/5128 2422610; busy 1.35 cores of 16: code(138566)=0.41 code(136862)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08
+  host after: load 6.27 4.30 3.77 3/5144 2427063; busy 2.13 cores of 16: code(138566)=0.75 code(136925)=0.13 code(136862)=0.12 kwin_wayland(136214)=0.10 dotnet(970510)=0.09
+state-rate[Control.StateMinIntervalMs=500] rep 2: host before: load 6.27 4.30 3.77 3/5141 2427120; busy 1.36 cores of 16: code(138566)=0.34 kwin_wayland(136214)=0.18 code(136925)=0.13 code(136765)=0.12 dotnet(970510)=0.08
+  host after: load 5.26 4.28 3.78 2/5126 2431534; busy 3.63 cores of 16: code(138566)=0.52 dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970633)=0.07
+state-rate[Control.StateMinIntervalMs=500] rep 3: host before: load 5.26 4.28 3.78 2/5116 2431595; busy 1.28 cores of 16: code(138566)=0.30 plasmashell(136345)=0.07 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970697)=0.06
+  host after: load 4.15 4.11 3.73 2/5138 2436013; busy 3.28 cores of 16: code(138566)=0.40 dotnet(970510)=0.08 dotnet(970759)=0.08 dotnet(970498)=0.07 dotnet(970697)=0.07
+state-rate[Control.StateMinIntervalMs=1000] rep 1: host before: load 4.15 4.11 3.73 4/5136 2436060; busy 1.14 cores of 16: code(138566)=0.34 plasmashell(136345)=0.08 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(980523)=0.07
+  host after: load 3.37 3.92 3.68 15/5167 2440358; busy 3.10 cores of 16: code(138566)=1.23 dotnet(970510)=0.08 dotnet(970697)=0.08 dotnet(970759)=0.08 plasmashell(136345)=0.06
+state-rate[Control.StateMinIntervalMs=1000] rep 2: host before: load 3.37 3.92 3.68 2/5136 2440565; busy 2.10 cores of 16: code(138566)=0.37 dotnet(970498)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07 dotnet(980523)=0.07
+  host after: load 3.32 3.85 3.67 3/5126 2444574; busy 2.02 cores of 16: code(138566)=1.27 dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.07 plasmashell(136345)=0.06
+state-rate[Control.StateMinIntervalMs=1000] rep 3: host before: load 3.32 3.85 3.67 7/5140 2445060; busy 3.42 cores of 16: code(138566)=0.35 dotnet(970759)=0.09 dotnet(970498)=0.08 dotnet(970510)=0.07 dockerd(5090)=0.06
+  host after: load 2.58 3.62 3.60 1/5110 2449083; busy 0.94 cores of 16: code(138566)=0.34 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(970633)=0.06
+state-rate[Control.StateMinIntervalMs=4000] rep 1: host before: load 2.58 3.62 3.60 7/5145 2449592; busy 4.79 cores of 16: code(138566)=1.29 dotnet(970759)=0.08 plasmashell(136345)=0.07 dotnet(970498)=0.07 dotnet(970510)=0.07
+  host after: load 2.08 3.40 3.52 2/5131 2453596; busy 0.92 cores of 16: dotnet(970510)=0.08 dotnet(970498)=0.07 plasmashell(136345)=0.06 dotnet(970697)=0.06 dotnet(970759)=0.06
+state-rate[Control.StateMinIntervalMs=4000] rep 2: host before: load 2.08 3.40 3.52 2/5131 2453655; busy 0.87 cores of 16: dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06 dotnet(970510)=0.06 dotnet(970633)=0.06
+  host after: load 3.96 3.68 3.61 2/5085 2458066; busy 1.04 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07 dotnet(971146)=0.06
+state-rate[Control.StateMinIntervalMs=4000] rep 3: host before: load 3.96 3.68 3.61 1/5074 2458105; busy 1.08 cores of 16: kcompactd0(221)=0.21 dotnet(970510)=0.08 dotnet(971146)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07
+  host after: load 2.40 3.33 3.49 2/5088 2462528; busy 0.90 cores of 16: dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06 dotnet(970697)=0.06
+## trial-outbound-64.log
+defaults-check-subscribers[0.count=1000,1.count=600,2.count=400] rep 1: host before: load 2.67 2.33 2.81 6/5191 2552395; busy 3.76 cores of 16: MSBuild(2536363)=1.04 VBCSCompiler(2536689)=1.03 MSBuild(2536422)=0.65 plasmashell(136345)=0.08 dotnet(970510)=0.08
+  host after: load 3.46 2.58 2.87 1/5137 2557937; busy 0.98 cores of 16: dotnet(2552295)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+defaults-check-subscribers[0.count=1000,1.count=600,2.count=400] rep 2: host before: load 3.46 2.58 2.87 1/5135 2557970; busy 0.90 cores of 16: dotnet(980523)=0.17 dotnet(2552295)=0.09 dotnet(970498)=0.07 dotnet(970510)=0.07 dotnet(970759)=0.07
+  host after: load 3.41 2.66 2.89 2/5146 2563784; busy 3.24 cores of 16: dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 containerd(3193)=0.06 dockerd(5090)=0.06
+defaults-check-subscribers[0.count=2000,1.count=1200,2.count=800] rep 1: host before: load 3.22 2.63 2.88 7/5148 2563839; busy 0.76 cores of 16: dotnet(2552295)=0.09 dotnet(970510)=0.07 dotnet(970759)=0.07 dotnet(970498)=0.06 dotnet(970633)=0.06
+  host after: load 3.11 2.68 2.89 3/5162 2569196; busy 1.13 cores of 16: kcompactd0(221)=0.18 dotnet(970510)=0.08 dotnet(970498)=0.07 dotnet(970759)=0.07 plasmashell(136345)=0.06
+defaults-check-subscribers[0.count=2000,1.count=1200,2.count=800] rep 2: host before: load 3.11 2.68 2.89 1/5152 2569217; busy 0.66 cores of 16: dotnet(970498)=0.08 dotnet(970759)=0.08 dotnet(970510)=0.07 dotnet(970697)=0.06 dotnet(980523)=0.06
+  host after: load 4.97 3.26 3.08 1/5160 2575094; busy 2.93 cores of 16: dotnet(970498)=0.08 dotnet(970510)=0.08 dotnet(970759)=0.08 dockerd(5090)=0.07 dotnet(971146)=0.07

@@ -170,3 +170,15 @@ found regressions in four of the review 02 fixes; mechanisms changed again, dire
 
 Evidence: `Source/LiveMap.Relay.Tests/Review03RegressionTests.cs` (P1 to P8 failed before, pass after; plus mirror, proxy,
 recovery, drift and pause cases).
+
+### Stage E amendment (2026-12-01): load measurement
+
+The relay was load-tested as a published process against the stand-in producer ([live-map-load.md](../live-map-load.md); harness
+`Source/LiveMap.Load`; loopback only, four pinned cores, Halcyon and browsers not involved). Findings that bear on this decision, none
+changing it: per-subscriber coalescing keeps producers and relay memory unaffected by stalled and slow subscribers (peak 180 MB with 40
+of them; 444 MB at 4,000 connections; 181 MB flat over a 6-minute soak), a reconnect storm of 1,000 subscribers is served in 47 ms
+at worst and a restarted producer heals in about 35 ms; but "drops stale data" holds only above the socket: the kernel's send
+buffers delivered frames up to 41 s old to a reader that resumed, and slow or long-stalled readers were removed as dropped
+connections, not with 1008 ([E-01, E-02](../live-map/stage-e-gaps.md)). Not sharing encoded frames costs about 25 us of CPU per kB sent;
+a relay on four cores serves about 2,000 full-detail-heavy connections (88 MB/s). Server GC used a third less CPU than the default
+workstation GC at the same load for 40 MB more memory (not applied). The budgets are in [ADR 0046](0046-live-map-quality-policy.md).

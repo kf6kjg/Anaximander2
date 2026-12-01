@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>LiveMap.Load</AssemblyName>
+    <RootNamespace>Anaximander.LiveMap.Load</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Description>Load harness for the live map relay (docs/live-map-load.md): launches the published relay as a process and drives it with stand-in producers and subscriber clients. No simulator dependency.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LiveMap/LiveMap.csproj" />
+    <ProjectReference Include="../LiveMap.StandIn/LiveMap.StandIn.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="scenarios/*.json" CopyToOutputDirectory="PreserveNewest" LinkBase="scenarios" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LiveMap.Relay.Tests" />
+  </ItemGroup>
+</Project>

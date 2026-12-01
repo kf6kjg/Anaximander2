@@ -17,6 +17,7 @@
     <ProjectReference Include="../LiveMap/LiveMap.csproj" />
     <ProjectReference Include="../LiveMap.StandIn/LiveMap.StandIn.csproj" />
     <ProjectReference Include="../LiveMap.Relay/LiveMap.Relay.csproj" />
+    <ProjectReference Include="../LiveMap.Load/LiveMap.Load.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- Process tests run the relay's own build output (LIVEMAP_RELAY_DLL selects another, for example an extracted release archive). -->

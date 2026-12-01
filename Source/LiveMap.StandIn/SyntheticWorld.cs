@@ -18,6 +18,8 @@ namespace Anaximander.LiveMap.StandIn
         public float Vz { get; set; }
         public bool Visible { get; set; } = true;
         public bool Moving { get; set; } = true;
+        /// <summary>Load hook: when set, the object's x position at each sample is this clock (milliseconds, low 16 bits) in 1/256 m: see <see cref="ClockProbe"/>.</summary>
+        public Func<long> ClockX { get; set; }
         public EntityState Appearance { get; set; }
         public UserFlag UserOptOut { get; set; } = UserFlag.Off;
         public List<SyntheticObject> Seated { get; } = new List<SyntheticObject>();
@@ -36,6 +38,18 @@ namespace Anaximander.LiveMap.StandIn
 
         public List<SyntheticObject> Objects { get; } = new List<SyntheticObject>();
         public OptOutWorld OptOuts { get; set; } = Sample.OpenWorld();
+
+        /// <summary>Load hook: called at the end of every <see cref="Step"/> with the step in milliseconds, on the producer's thread, so a script may change the world.</summary>
+        public Action<SyntheticWorld, int> AfterStep { get; set; }
+
+        /// <summary>Load hook: an avatar that carries the producer's clock in its position (see <see cref="ClockProbe"/>), so a subscriber can measure age.</summary>
+        public SyntheticObject AddClockProbe(Func<long> clockMs)
+        {
+            var o = AddAvatar(0, 128, ClockProbe.AltitudeM);
+            o.Moving = false;
+            o.ClockX = clockMs;
+            return o;
+        }
 
         public SyntheticObject AddAvatar(float x, float y, float z = 25f)
         {
@@ -117,6 +131,8 @@ namespace Anaximander.LiveMap.StandIn
                     o.Vy = (float)(_random.NextDouble() * 8 - 4);
                 }
             }
+
+            AfterStep?.Invoke(this, dtMs);
         }
 
         public Sample TakeSample()
@@ -124,6 +140,7 @@ namespace Anaximander.LiveMap.StandIn
             var s = new Sample { OptOuts = OptOuts };
             foreach (var o in Objects)
             {
+                if (o.ClockX != null) { o.X = (o.ClockX() & 0xFFFF) / 256f; }
                 var c = new Candidate
                 {
                     Id = o.Id, X = o.X, Y = o.Y, Z = o.Z, Vx = o.Vx, Vy = o.Vy, Vz = o.Vz,
@@ -140,5 +157,27 @@ namespace Anaximander.LiveMap.StandIn
 
             return s;
         }
+    }
+}
+
+namespace Anaximander.LiveMap.StandIn
+{
+    /// <summary>
+    /// The load harness's age probe: one avatar at 250 m altitude whose x position is the producer's clock in milliseconds (low 16 bits, 1/256 m
+    /// per millisecond), so any subscriber that decodes the motion record can tell how old the frame it holds is. Layout 1 keeps every millisecond;
+    /// layout 2 (x in whole metres) keeps the clock in 256 ms steps. No other synthetic entity is at that altitude (the world places them below 62 m).
+    /// </summary>
+    public static class ClockProbe
+    {
+        public const float AltitudeM = 250f;
+        public const int FullZ = 4000;   // floor(250 * 16)
+        public const int CoarseZ = 15;   // floor(250 / 16)
+
+        public static bool IsProbe(uint layout, int z) => layout == Layout.Full ? z == FullZ : layout == Layout.Coarse && z == CoarseZ;
+
+        /// <summary>The age in milliseconds of a probe record seen at <paramref name="nowMs"/> (layout 2: the middle of its 256 ms step).</summary>
+        public static long AgeMs(uint layout, int x, long nowMs) => layout == Layout.Full
+            ? ((nowMs & 0xFFFF) - x) & 0xFFFF
+            : ((((nowMs >> 8) & 0xFF) - x) & 0xFF) * 256 + 128;
     }
 }

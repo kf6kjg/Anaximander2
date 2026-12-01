@@ -37,14 +37,14 @@ namespace Anaximander.LiveMap.Relay
     }
 
     /// <summary>
-    /// The quality policy (docs/live-map-relay.md, "Quality policy"). Every value is provisional, chosen to act late (high budgets,
-    /// wide hysteresis) until stage E measures the thresholds. A budget of 0 disables that gauge.
+    /// The quality policy (docs/live-map-relay.md, "Quality policy"). The CPU and inbound budgets are set from the stage E measurements
+    /// (docs/live-map-load.md) for a relay on 4 cores; the other values are still the specification's. A budget of 0 disables that gauge.
     /// </summary>
     public sealed class QualityTomlSettings
     {
         public int EvaluateMilliseconds { get; set; } = 1000;
-        public int CpuPercent { get; set; } = 80;
-        public int InboundBytesPerSecond { get; set; } = 50 * 1024 * 1024;
+        public int CpuPercent { get; set; } = 60;
+        public int InboundBytesPerSecond { get; set; } = 24 * 1024 * 1024;
         public int OutboundBytesPerSecond { get; set; } = 100 * 1024 * 1024;
         public int ClearPercent { get; set; } = 70;
         public int DownPercent { get; set; } = 10;

@@ -7,7 +7,7 @@
 - Implementation: Brief 03 stage D: `Source/LiveMap.Relay/QualityPolicy.cs` (pure policy), wired in `RelayCore`,
   `ProducerConnection` and `SubscriberConnection`; settings `[Quality]` in the relay's TOML
   ([docs/live-map-relay.md](../live-map-relay.md#quality-policy)); readings where the specification is open in
-  [docs/live-map/stage-d-gaps.md](../live-map/stage-d-gaps.md). Thresholds are provisional; no load measurement (stage E)
+  [docs/live-map/stage-d-gaps.md](../live-map/stage-d-gaps.md). CPU and inbound budgets measured in stage E ([live-map-load.md](../live-map-load.md)), the rest provisional
 - Supersedes: None; completes the policy that [0045](0045-live-map-relay.md) left fixed
 - Superseded by: None
 
@@ -87,7 +87,7 @@ Verification performed on 2026-11-29 (Linux x64, .NET SDK 11.0.100), in `Source/
   level, the other region keeps level 0, nobody is closed, SIGTERM exits 130.
 - Every stage C test still passes with the policy on (tests that drive controls by hand turn it off).
 
-Not verified: thresholds or any load or overload number (stage E); behaviour with many hundreds of regions; a Halcyon producer
+Not verified: thresholds or any load or overload number (stage E, below); behaviour with many hundreds of regions; a Halcyon producer
 applying controls; the CPU gauge under contention from other processes.
 
 ### Review 02 amendments (2026-11-29)
@@ -113,3 +113,35 @@ From the same review ([dispositions](../live-map/stage-cd-review-dispositions.md
   hysteresis and recovery; producers are still never stepped down for CPU unless the inbound gauge supports it. Test: CPU at 97%
   for 120 rounds steps the heaviest addresses, bounded, and they recover when clear.
 - **Shares survive reconnects; IPv6 counts per /56 (L-4).** A disconnected address keeps its step and recovers like the others.
+
+### Stage E amendment (2026-12-01): measured thresholds
+
+Measured with the load harness `Source/LiveMap.Load` against the published relay executable (relay pinned to four physical cores of a
+Ryzen 9 5950X, stand-in producers and subscribers on loopback, strictly sequential runs); full tables, host, method and limitations in
+[live-map-load.md](../live-map-load.md), gaps in [stage-e-gaps.md](../live-map/stage-e-gaps.md). The direction of the policy is
+unchanged. Not verified: Halcyon's sampling cost or simulation impact (the producer frame budget is a proposal only), a real network,
+browsers, TLS or a proxy, container limits, other core counts.
+
+- **Costs.** A moving entity is 10.5 bytes per frame inbound (52 KB/s for a 1,000-entity region at 4.9 fps); the relay costs about 0.1
+  core per MB/s received (linear to 20 MB/s, 2 of 4 cores) and about 2 ms of CPU per second per full-detail viewer of 16 busy regions
+  (78 KB/s, 25 us per kB sent), 0.5 to 0.8 ms/s for a zoomed-out viewer (10 KB/s). Level 1 saves messages not bytes; level 2 halves
+  bytes, level 3 is 1/8, level 5 about 1/350, paused 5 B/s. Memory: 120 MB base, about 1.3 KB per live entity, 75 KB per connection.
+- **Knees.** 2,000 mixed connections (88 MB/s out) at 55% of four cores: full-detail age 47 ms median, 114 ms 99th percentile. 4,000
+  at 72%: 494 / 898 ms, new viewers wait 0.6 s, coalescing sends 6 k messages/s instead of 45 k. 20 MB/s inbound at 50% CPU is carried;
+  800 regions of 1,000 entities (25-29 MB/s) is not (start-up closes producers 4003, E-03).
+- **Defaults changed.** `Quality.CpuPercent` 80 to **60**: the old budget (3.2 cores) was never reached before the age collapsed
+  at 4,000 connections; at 60% the gauge leaves 2,000 connections alone and acts at 4,000 (viewers coarsened, CPU 1.5-1.7 cores).
+  `Quality.InboundBytesPerSecond` 50 to **24 MiB/s**, between the 20 MB/s carried and the 29 MB/s that failed. **Not changed:**
+  `Quality.OutboundBytesPerSecond` (a 64 MiB/s trial squeezed a healthy 2,000-connection relay and raised the age to 1.7 s), `ClearPercent`,
+  the round and pacing intervals (the specification's), `UnwatchedLevel`/delay, the subscriber thresholds, the caps and the control values
+  (state limit 1 s: +15% inbound against none in a worst-case flicker, +37% at 250 ms).
+- **Ladder under overload (scaled budgets).** Inbound: first step 1 s after the budget was crossed, balanced at 85-93% of the budget in the
+  band without movement or flapping, back to step 0 in 134 s once the load left (30 s clear, per-region 30 s steps). CPU gauge: all
+  regions stepped within about 23 s of the first step, outbound fell from 31 to 3-4 MB/s, recovered in 63 s. Anonymous subscribers: squeezed to levels 1 to 5
+  within 8 s, recovered in 155 s; each join wave returned producers to full detail for about 10 s (E-04). Pause to the first snapshot
+  of a viewport 3.0 s median (the need dwell). Reconnect storm of 1,000 viewers: 1 ms median, 47 ms worst; restarted producer healed
+  in about 35 ms.
+- **Gaps found, not fixed** (stage-e-gaps.md): stale data in kernel buffers delivered after a stall (35 s median age) and slow readers
+  dropped without a close frame (E-01, E-02), producer start-up storms at the CPU limit (E-03), join waves (E-04), steps that save no bytes
+  (E-05), hysteresis freezing a squeeze inside the band (E-06), a long tail at level 3 during a squeeze (E-08).
+- Evidence: `mise run load:live-map` and `Source/LiveMap.Relay.Tests` (`LoadHarnessTests`, `StageEDefaultsArePinnedAndTheSampleFileAgrees`).

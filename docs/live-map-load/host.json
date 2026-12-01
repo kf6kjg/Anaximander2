@@ -1,0 +1,11 @@
+{
+  "cpuModel": "AMD Ryzen 9 5950X 16-Core Processor",
+  "logicalCpus": "16",
+  "memTotalMiB": "128711",
+  "os": "Ubuntu 26.04.1 LTS",
+  "kernel": "7.0.0-44-generic",
+  "runtime": ".NET 11.0.0",
+  "cpuGovernor": "powersave",
+  "transparentHugepage": "always [madvise] never",
+  "clockTicksPerSecond": "100"
+}

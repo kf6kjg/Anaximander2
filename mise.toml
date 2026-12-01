@@ -49,6 +49,15 @@ run = ["dotnet test Source/LiveMap.Tests/LiveMap.Tests.csproj", "dotnet test Sou
 description = "Run typed configuration, conversion and validation tests"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~UnitTests.Configuration"
 
+[tasks."load:live-map"]
+description = "Load-test the published live map relay with stand-in producers and subscribers (about 2 hours on a quiet machine; results in artifacts/brief-03-e/results; see docs/live-map-load.md)"
+run = [
+  "dotnet publish Source/LiveMap.Relay/LiveMap.Relay.csproj -c Release -r linux-x64 --self-contained false -o artifacts/brief-03-e/relay",
+  "dotnet build Source/LiveMap.Load/LiveMap.Load.csproj -c Release",
+  "DOTNET_TieredCompilation=0 dotnet run --no-build -c Release --project Source/LiveMap.Load -- offline --out artifacts/brief-03-e/results/offline",
+  "dotnet run --no-build -c Release --project Source/LiveMap.Load -- run --relay-dll artifacts/brief-03-e/relay/LiveMap.Relay.dll --scenarios default --out artifacts/brief-03-e/results --self-cpus 0-7,16-23",
+]
+
 [tasks."test:integration"]
 description = "Fresh Linux publish, isolated process and real MySQL/WHIP integration (Docker required)"
 run = "python3 eng/test-integration.py"

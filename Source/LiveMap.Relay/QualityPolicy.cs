@@ -39,8 +39,8 @@ namespace Anaximander.LiveMap.Relay
     public sealed class QualitySettings
     {
         /// <summary>Budgets; 0 disables a gauge. CPU is a fraction of all cores.</summary>
-        public double CpuFraction { get; init; } = 0.80;
-        public double InboundBytesPerSecond { get; init; } = 50 * 1024 * 1024;
+        public double CpuFraction { get; init; } = 0.60;
+        public double InboundBytesPerSecond { get; init; } = 24 * 1024 * 1024;
         public double OutboundBytesPerSecond { get; init; } = 100 * 1024 * 1024;
         /// <summary>Clear means every gauge below this fraction of its budget (the hysteresis band lies between it and 1).</summary>
         public double ClearFraction { get; init; } = 0.70;

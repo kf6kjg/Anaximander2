@@ -293,8 +293,26 @@ namespace Anaximander.LiveMap.Relay.Tests
             s.Quality.UnwatchedLevel = 6;
             var o = RelayOptions.FromSettings(s);
             Assert.That(o.Quality.UnwatchedStep, Is.EqualTo(8));
-            Assert.That(o.Quality.CpuFraction, Is.EqualTo(0.8));
+            Assert.That(o.Quality.CpuFraction, Is.EqualTo(0.6), "stage E default");
             Assert.That(o.Quality.UpClearMs, Is.EqualTo(30_000));
+        }
+
+        [Test]
+        public void StageEDefaultsArePinnedAndTheSampleFileAgrees()
+        {
+            // Set from the stage E load measurements (docs/live-map-load.md) for a relay on 4 cores (outbound is the earlier 100 MiB/s, kept); a change needs new evidence and an ADR 0046 amendment.
+            var d = new QualityTomlSettings();
+            Assert.That((d.CpuPercent, d.InboundBytesPerSecond, d.OutboundBytesPerSecond), Is.EqualTo((60, 24 * 1024 * 1024, 100 * 1024 * 1024)));
+            Assert.That((d.ClearPercent, d.DownPercent, d.DownIntervalMilliseconds, d.UpPercent, d.UpClearSeconds, d.UpIntervalSeconds, d.UnwatchedLevel, d.UnwatchedDelaySeconds),
+                Is.EqualTo((70, 10, 2000, 10, 30, 30, 3, 10)), "unchanged by stage E");
+            var q = new QualitySettings();
+            Assert.That((q.CpuFraction, q.InboundBytesPerSecond, q.OutboundBytesPerSecond), Is.EqualTo((0.6, 24.0 * 1024 * 1024, 100.0 * 1024 * 1024)));
+
+            string sample = System.IO.Path.Combine(System.AppContext.BaseDirectory, "LiveMapRelay.sample.toml");
+            Assert.That(System.IO.File.Exists(sample), Is.True, sample);
+            var settings = RelayConfigLoader.ReadFile(sample);
+            Assert.That((settings.Quality.CpuPercent, settings.Quality.InboundBytesPerSecond, settings.Quality.OutboundBytesPerSecond),
+                Is.EqualTo((d.CpuPercent, d.InboundBytesPerSecond, d.OutboundBytesPerSecond)), "the sample file shows the defaults");
         }
     }
 }

@@ -35,6 +35,8 @@ namespace Anaximander.LiveMap.StandIn
         public Func<CancellationToken, Task> BeforeSend { get; set; }
         /// <summary>The producer's monotonic clock; milliseconds.</summary>
         public Func<long> Clock { get; set; }
+        /// <summary>Load hook: wake at multiples of <see cref="TickMs"/> of the session clock instead of a fixed delay after each pass, so frames keep their interval.</summary>
+        public bool AlignToTick { get; set; }
     }
 
     /// <summary>
@@ -55,6 +57,13 @@ namespace Anaximander.LiveMap.StandIn
             _o = options;
             _o.World ??= new SyntheticWorld();
         }
+
+        private long _bytesSent, _messagesSent, _framesSent;
+
+        /// <summary>Load hooks: producer messages handed to the socket, their encoded bytes and the frames in them, across all sessions.</summary>
+        public long BytesSent => Interlocked.Read(ref _bytesSent);
+        public long MessagesSent => Interlocked.Read(ref _messagesSent);
+        public long FramesSent => Interlocked.Read(ref _framesSent);
 
         public int Connections { get; private set; }
         public int ActiveSessions { get; private set; }
@@ -234,7 +243,7 @@ namespace Anaximander.LiveMap.StandIn
                     }
 
                     lastTick = now;
-                    await Task.Delay(_o.TickMs, ct);
+                    await Task.Delay(_o.AlignToTick ? Math.Max(1, _o.TickMs - (int)(Now() % _o.TickMs)) : _o.TickMs, ct);
                 }
 
                 if (_stopRequested && ws.State == WebSocketState.Open && active)
@@ -276,6 +285,9 @@ namespace Anaximander.LiveMap.StandIn
             }
 
             await ws.SendAsync(bytes, WebSocketMessageType.Binary, true, ct);
+            Interlocked.Add(ref _bytesSent, bytes.Length);
+            Interlocked.Increment(ref _messagesSent);
+            Interlocked.Add(ref _framesSent, data.Frames.Count);
         }
 
         private async Task<int> ReceiveLoop(ClientWebSocket ws, BlockingCollection<RelayMessage> inbox, CancellationToken ct)

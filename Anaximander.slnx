@@ -14,5 +14,6 @@
     <Project Path="Source/LiveMap.Tests/LiveMap.Tests.csproj" />
     <Project Path="Source/LiveMap.Relay/LiveMap.Relay.csproj" />
     <Project Path="Source/LiveMap.Relay.Tests/LiveMap.Relay.Tests.csproj" />
+    <Project Path="Source/LiveMap.Load/LiveMap.Load.csproj" />
   </Folder>
 </Solution>

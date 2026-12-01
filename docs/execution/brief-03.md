@@ -13,7 +13,7 @@
 | B codec and stand-in producer | A reviewed | verified for scope (394 tests Debug+Release, 259 vector cases; 23 gaps found and written back into the spec; two vector defects fixed in the generator; no real relay, simulator or browser) | fresh Sonnet, spec only | executable conformance; gap list written back into the spec |
 | C relay project and ADR | B + corrected spec | verified for scope except stage E numbers (reviews 02 and 03 fixed; see Reviews); previously: implemented (`d1205fa`, `6b16da2`; build 0 warnings; LiveMap 395, Relay 80 incl. 4 process tests, full container-free suite exit 0; 17 spec gaps C-01..C-17 logged, C-12 fixed; ADR 0045; ADR 0040 accepted; release.py publishes the relay but release verification is NOT done) | Opus, streak with D | separate executable, bounded drop-stale fan-out, auth; wiring |
 | D quality ladder, control channel | C | verified for scope (ADR 0046; provisional constants; no load numbers) | same | ladder, hysteresis, overload tests; combined C+D fresh review |
-| E load measurement | D + stand-in | ON HOLD until the owner gives the go-ahead (needs a quiet machine; the owner's other process is using the system) | Sonnet | numbers recorded in-tree; no claim about simulator cost |
+| E load measurement | D + stand-in | verified for scope (docs/live-map-load.md; harness `LiveMap.Load`, `mise run load:live-map`; 4-core relay on loopback vs stand-in producers, scenarios sequential; defaults changed: Quality.CpuPercent 80->60, InboundBytesPerSecond 50->24 MiB/s; 8 relay gaps E-01..E-08 logged not fixed; not verified: real Halcyon producer cost, real network/browsers/TLS; machine was not fully quiet, runs over 3 foreign cores discarded) | Sonnet | numbers recorded in-tree; no claim about simulator cost |
 
 ## Contracts and decisions
 
@@ -28,6 +28,8 @@ Process: stage A spec cold-read review (fresh Opus) found blocker 1, high 9, med
 Stage C checkpoint 2026-11-29: relay and tests committed; packaging change is in `eng/release.py` (`publish_relay`, relay process tests under `--verify`), unverified as a release. Open owner-ish note C-17: resampling for zoomed-out subscribers can delay a hide by 1-2 s (dots at that zoom are sub-pixel); accepted as provisional.
 
 ## Reviews
+
+Stage E measured numbers and proposals: see `docs/live-map-load.md`; producer frame budget is a PROPOSAL (protocol encode cost only: 0.37 ms per frame at 1,000 entities, linear) pending Halcyon verification.
 
 - Review 01 (spec cold read, fresh Opus): blocker 1, high 9, medium 12, low 12, nit 5; all fixed or dispositioned (`brief-03-review-01-findings.md`, README dispositions).
 - Review 02 (relay C+D adversarial, fresh Opus, `b96eae8`): 0 blocker, 2 high, 7 medium, 8 low, 6 nit (`brief-03-review-02-findings.md`); all fixed except nit N-4 (stage E); dispositions in `docs/live-map/stage-cd-review-dispositions.md`; commit `b3fd3b4`.
