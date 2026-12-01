@@ -224,15 +224,15 @@ namespace UnitTests.Database {
                 await on.RenderTileFromAsync(region, shown);
                 await off.RenderTileFromAsync(region, plain);
                 Assert.That(enabledReads, Is.EqualTo(1)); Assert.That(disabledReads, Is.Zero, "no parcel row is read with environments off");
-                // The east half is the default's, the west half is the parcel's night.
-                Assert.That(shown.Bitmap.GetPixel(200, 100), Is.EqualTo(plain.Bitmap.GetPixel(200, 100)));
-                Assert.That(shown.Bitmap.GetPixel(50, 100), Is.Not.EqualTo(plain.Bitmap.GetPixel(50, 100)));
-
-                // The estate switch off: the row says so, no parcel row is read, and the picture is the region's (the default's).
+                // The estate switch off: the row says so, no parcel row is read, and the picture is the region's own (the default environment's,
+                // lit by its own values since ADR 0049: it is no longer equal to the environment-off picture).
                 await Execute(_local, "INSERT INTO region_environment(region_id,env_version,day_cycle,allow_parcel_override) VALUES(@id,1,NULL,0)", ("id", _localId.ToString()));
                 await on.RenderTileFromAsync(region, hidden);
                 Assert.That(enabledReads, Is.EqualTo(1), "allow_parcel_override = 0: the parcel tables are not read");
-                Assert.That(EnvironmentScene.Hash(hidden), Is.EqualTo(EnvironmentScene.Hash(plain)));
+                Assert.That(EnvironmentScene.Hash(hidden), Is.Not.EqualTo(EnvironmentScene.Hash(plain)), "environments on light the default; off draws the classic picture");
+                // The east half is the region's default (the same as with parcel overrides disallowed), the west half is the parcel's night.
+                Assert.That(shown.Bitmap.GetPixel(200, 100), Is.EqualTo(hidden.Bitmap.GetPixel(200, 100)));
+                Assert.That(shown.Bitmap.GetPixel(50, 100), Is.Not.EqualTo(hidden.Bitmap.GetPixel(50, 100)));
                 // Switched back on: the parcel's rows were kept and show again.
                 await Execute(_local, "UPDATE region_environment SET allow_parcel_override=1 WHERE region_id=@id", ("id", _localId.ToString()));
                 using var again = new DirectBitmap(256, 256);
