@@ -1,9 +1,25 @@
 # Assets, rendering and tile output
 
+## Current rendering rules at a glance
+
+The sections below give the detail and the evidence; the linked ADRs are the authority.
+
+- **One renderer, one switch.** `[Environment] Enabled` (`true`, `false` or `"auto"`, default `"auto"` = on when a region database has `region_environment`, [ADR 0048](adr/0048-environment-auto-detects-eep.md)) chooses the picture. **Resolved true: the resolved environment (EEP) always wins** over the classic look, for the default environment too, with no calibration to it ([ADR 0049](adr/0049-the-default-environment-follows-eep.md)). **Resolved false: the classic picture only**: `OceanColor*`, `BeachColor*`, `OceanOverlay` and `WaterOverlay`, flat water, no lighting, no shadows, no wavelets, no ocean ring; byte-identical to the starting renderer. The palette and overlay keys are ignored when enabled (one startup info line names those set to non-default values).
+- **What is drawn, in order.** Terrain; opaque prims through the top-down depth buffer, then translucent faces; Linden trees and grass (always, no setting); the water surface. Per pixel when enabled: surface colour, light (sun or moon, shadow, prim lights, projectors), water fog if submerged, haze, display step ([ADR 0034](adr/0034-environment-light-and-haze.md), ADR 0049). Every frame, the default's included, is lit, shadowed and hazed by its own values ([ADR 0043](adr/0043-light-and-shadow-every-region.md), ADR 0049).
+- **Water.** Submerged terrain and prims are seen through the frame's water fog; there is no beach colour. Every water pixel gets the viewer's wavelets, fresnel, refraction, sky reflection and sun glitter at a fixed phase ([ADR 0050](adr/0050-water-surface-wavelets.md)). Parcels with their own environment show it on 4 m cells with hard seams ([ADR 0036](adr/0036-parcel-environments-as-a-per-pixel-frame-field.md)).
+- **Ocean.** The void ocean is bottomless water under the grid's default environment (Halcyon's built-in day), not a flat colour: the `OceanTileName` tile is a seamlessly repeating **far tile**; each empty position next to a region (diagonals included, one tile) is a real **ring tile** whose waves continue from the neighbouring water and crossfade into the far tile; zoom tiles fill other empty space with the far tile. No new keys; above 2048 ring positions the ring is not drawn ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)).
+- **Lights, shadows, projectors.** Sun (else moon) shadows come from a per-render height field of the picture's own top surface, swept along the light direction ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)); they remove the direct term only. Prim lights (PCode 9 only, at most 128 per render, not plants) have their own query. A light with a non-null light image is a **projector**: a textured frustum light with its own 256 x 256 depth-map shadow over the visible opaque triangles, never the height field ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)).
+- **Plants.** Trees (PCode 255, 111) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)).
+- **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
+- **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts.
+
+## Overview
+
 The terrain, coarse prim surface and zoom pipeline uses SkiaSharp/CoreJ2K
 and the verified Chattel library snapshot. Parametric surfaces use viewer shape
 inputs, face ordinals and a top-down height buffer, including hollow/cut shapes,
-combined alpha, terrain occlusion and default water fog. Unsupported or uncertain
+combined alpha, terrain occlusion and water fog (the viewer's default fog on the
+classic path, the frame's own with environments enabled). Unsupported or uncertain
 geometry is omitted. System.Drawing Color/Point value types remain, without a
 System.Drawing.Common runtime dependency.
 
@@ -16,9 +32,10 @@ rasterizer samples pixel centres, so a 0.1 m pole at 2 px per metre is hit only 
 
 ## Ownership, failures and deadlines
 
-The renderer consumes only average texture colors. TextureCache shares one
-in-flight task per ID and retains at most 4096 decoded color summaries in LRU
-order. Decoded SKBitmaps are immediately disposed; no cached native bitmap lease
+The renderer samples small area-averaged RGBA mip levels of each texture (at most
+32 pixels per axis, the 1x1 mean being the terrain and summary level, [ADR 0027](adr/0027-area-averaged-texture-mips.md)).
+TextureCache shares one in-flight task per ID and retains at most 4096 decoded
+textures (their mip levels) in LRU order. Decoded SKBitmaps are immediately disposed; no cached native bitmap lease
 can outlive an eviction. Up to four decodes run concurrently by default. Misses,
 corrupt assets and per-caller fallback colors are never memoized under a real ID.
 A missing asset can be found later. Zero IDs return the caller's fallback.
@@ -50,7 +67,7 @@ The following settings are available in [TOML configuration](configuration-and-l
 | --- | --- | --- |
 | AssetsRead / ReadTimeoutSeconds | 60 | Shared texture read/decode budget |
 | AssetsRead / ReadGroupTimeoutSeconds | 30 | Chattel deadline for each parallel upstream group |
-| AssetsRead / DecodedColorCacheEntries | 4096 | Maximum retained decoded colors |
+| AssetsRead / DecodedColorCacheEntries | 4096 | Maximum retained decoded textures (the name predates the mip levels) |
 | AssetsRead / MaxConcurrentTextureDecodes | 4 | Maximum concurrent texture and sculpt-map decodes. Each can use about 200-250 MB at the 4096x1024 bound (pooled buffers stay until trimmed), so plan memory for roughly this value times 250 MB |
 | MapTileInfo / RenderTimeoutSeconds | 120 | Cancellation budget propagated through a render |
 
@@ -150,7 +167,7 @@ Prim faces whose texture-entry mapping is spherical or cylindrical are omitted
 Earlier versions painted such faces with the texture's average color.
 
 The historical altitude filter still uses locally owned prim centers and the
-region minimum plus256m. An adjacent unequal-terrain fixture characterizes its
+region minimum plus 256 m. An adjacent unequal-terrain fixture characterizes its
 boundary behavior: a crossing object's owner can omit it while a neighboring
 region draws its translated portion. This known limitation is retained, not a
 claim that issues19/23 are fixed by replacing bounds geometry. See
@@ -278,7 +295,7 @@ and `N` more public files of textured water (the development grid: 64 ring tiles
 warning. While environments are enabled the ring tiles, the far ocean tile and zoom tiles holding the far fill are written as PNG at zlib level 1
 with the Sub filter (about 4.5 times faster to encode than Skia's default for 3 to 6 % more bytes; classic output keeps the default encoder).
 `ImageFormat = "JPEG"` makes this water about eight times smaller.
-That match holds only where nothing shows beneath the water: a sea bed still visible through the default water (its fog density 2 lets 45 %
+The match between a region's water and the void ocean holds only where nothing shows beneath the water: a sea bed still visible through the default water (its fog density 2 lets 45 %
 of the bed through at 20 m) meets the void ocean at a visible step, which the viewer shows too, since its void water has nothing beneath it. A
 region with custom water meets it at a hard seam, as in-world. Zoomed-out
 tiles fill empty grid space with the far tile (the configured `OceanColor` only when disabled). When `"auto"` resolves
@@ -346,8 +363,8 @@ viewer's blend `surface * atten.r + srgb_to_linear(2 * haze colour)` for a camer
 same for every sky (the default sky hazes too, a little: black ground shows as `(7, 11, 21)`), so dense fog greys the region out. A
 water-only frame is the default's light and haze over its own water.
 
-Shadows ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)): in every frame, the default's included,
-whose sun (else moon) is up, structures and terrain relief shade what lies away from the light. The rasterizer captures a
+Sun and moon shadows ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md); projector shadows use depth maps, above): in every frame, the default's included,
+whose sun (else moon) is up, structures, plants and terrain relief shade what lies away from the light. The rasterizer captures a
 **height field** of the picture's own top surface (metres at each pixel centre, row 0 north: the terrain, or the highest visibly
 opaque fragment found by the picture's own depth test, so translucent, alpha-masked, invisible and omitted surfaces do not cast (a plant's alpha-mask texels are the exception: a sampled alpha of 128 or more is opaque, see the plant mask cutoff above);
 clamped up to the water surface), and `HeightShadow` sweeps it once along the light's horizontal direction (a running shadow height
@@ -355,7 +372,7 @@ per ray falling by `tan(elevation)` per metre, so cost is linear in pixels at an
 measured in a Debug build, and cancellable within a step; capped at 256 m, with a 0.3 m soft edge; no shadow for a light at or below the horizon, a vertical light or a light with no colour). A shadowed pixel loses the sun's
 direct term only: the ambient, prim lights and emissive faces are untouched. Order per pixel: surface colour, light with shadow,
 water fog, haze; a shadowed shallow-water pixel is darker, in deep water the fog colour hides it. A night with no body up
-and `Enabled = false` cast nothing; `Enabled = false` is byte-identical to before. The height
+casts nothing, and with `Enabled = false` nothing is cast and the picture is the classic one, byte-identical to before. The height
 field is not an output; it exists only during the render, and is the server reference for a later browser shader (stage F, deferred).
 
 Parcel environments ([ADR 0036](adr/0036-parcel-environments-as-a-per-pixel-frame-field.md)): a parcel with its own day cycle

@@ -31,7 +31,7 @@ reports and test-run logs are available through [Git history](history.md).
 | Guide | Covers |
 | --- | --- |
 | [Architecture](architecture.md) | Data flow, project boundaries and resource ownership |
-| [Rendering](rendering.md) | Assets, image output, zoom caches and pixel verification |
+| [Rendering](rendering.md) | Current rendering rules, assets, environments, water and ocean, lights and shadows, plants, image output, zoom caches and pixel verification |
 | [Database compatibility](database-compatibility.md) | Routing, persisted formats and authoritative cleanup |
 | [Architecture decisions](adr/README.md) | Decisions and their rationale, including historical context |
 | [History](history.md) | Project lineage and access to previous documentation |

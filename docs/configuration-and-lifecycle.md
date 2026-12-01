@@ -119,7 +119,7 @@ The coordinator retains last successfully rendered locations separately from the
 latest DB snapshot. New/moved/removed members and notified regions affect both old
 and new neighborhoods because adjacent prim bounds can cross region borders. It
 regenerates the union of affected ancestors bottom-up exactly once per coordinate,
-composing all live children onto ocean. Current child lossless caches avoid another
+composing all live children onto the ocean (the repeating far tile while environments are enabled). Current child lossless caches avoid another
 JPEG generation in unchanged sibling quadrants; missing/corrupt child caches fall
 back to their public tiles. It never retains a vacated parent raw-cache quadrant.
 Unrelated ancestors are not rewritten. Failed updates retain pending old/intermediate
@@ -193,12 +193,13 @@ text containing a multi-line string is left as serialized because whitespace is 
 environment-driven rendering (Brief 04). Off, no environment row is read and tiles are exactly as configured. On,
 each render reads the region's `region_environment` row from its region database and
 resolves one midday frame and draws the region by it: hillshade, prim faces,
-cast shadows, prim lights, haze and water fog, on Halcyon's default environment too, by the default's own values with no
+cast shadows, prim lights and projectors, haze, water fog and the viewer's water wavelets, on Halcyon's default environment too, by the default's own values with no
 calibration to it ([ADR 0043](adr/0043-light-and-shadow-every-region.md), [ADR 0049](adr/0049-the-default-environment-follows-eep.md)).
 EEP wins over the classic look with no exceptions: the `MapTileInfo` ocean and beach colours and the `OceanOverlay` and
 `WaterOverlay` images apply only while environments are off, and the void ocean tile is bottomless water under the grid's default
 environment (Halcyon's built-in default day; Halcyon stores no grid-level default to read). When environments resolve to on and any of
-those keys is set to a non-default value, startup logs one info line saying they are ignored. The ocean tile and the empty
+those keys is set to a non-default value, startup logs one info line saying they are ignored. The ocean tile (a repeating wavelet tile), the
+ring of ocean tiles around the regions ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md), written only while enabled) and the empty
 space of zoom tiles follow the resolved value; when a membership refresh changes it, that update redraws them. A
 region database without the table (Halcyon upgrade 2 not run) renders the default with
 one warning; unusable stored text falls back to the default with a warning and never
