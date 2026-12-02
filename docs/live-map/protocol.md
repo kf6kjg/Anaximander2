@@ -3,8 +3,9 @@
 Status: Accepted with [ADR 0040](../adr/0040-live-map-wire-protocol.md),
 revised after review 01. The relay side is implemented by `Source/LiveMap.Relay`
 ([ADR 0045](../adr/0045-live-map-relay.md)), with the readings listed in
-[stage-c-gaps.md](stage-c-gaps.md) where this text is open; no simulator producer
-or browser subscriber exists yet. The [conformance vectors](README.md#conformance-vectors)
+[stage-c-gaps.md](stage-c-gaps.md) where this text is open. The
+[2D map demos](../map-demo.md) implement a shared browser subscriber. The
+[conformance vectors](README.md#conformance-vectors)
 remain the normative executable form. Values marked **provisional** are defaults to be
 set by measurement or owner decision; everything else is normative.
 

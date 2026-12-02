@@ -218,7 +218,9 @@ Every value marked provisional above is the specification's default until a meas
 - The policy does not share encoded frames between subscribers and does not change `state_min_interval_ms`,
   `snapshot_interval_frames`, `max_entities` or the rotation interval.
 - No container image, health-check command, systemd unit or TLS listener of its own; TLS is a reverse proxy's.
-- Not run against a Halcyon producer or a browser subscriber; the load numbers are loopback, stand-in only (the producer frame budget is a proposal for Halcyon to verify).
+- The [2D demos](map-demo.md) have browser verification against the relay and
+  stand-in. The load numbers come from loopback with stand-in producers, and
+  the producer frame budget for Halcyon remains a proposal.
 
 ## Tests
 

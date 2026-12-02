@@ -55,6 +55,35 @@ class DemoTests(unittest.TestCase):
         self.assertEqual((status, data), (200, b""))
         self.assertEqual(int(headers["Content-Length"]), len(self.image))
 
+    def test_both_viewer_routes_and_static_connection_policy(self):
+        root = self.request("/")
+        classic = self.request("/classic")
+        self.assertEqual((root[0], classic[0]), (200, 200))
+        self.assertEqual(root[2], classic[2])
+        self.assertIn("connect-src 'self';", classic[1]["Content-Security-Policy"])
+        self.assertEqual(json.loads(self.request("/api/demo")[2]), {"gridAuthority": None, "live": None})
+        for path in ("/classic-view.js", "/leaflet-view.js", "/live-subscriber.js", "/destination.js"):
+            self.assertEqual(self.request(path)[0], 200)
+        self.assertEqual(self.request("/live-host/Program.cs")[0], 404)
+
+    def test_starts_with_one_configured_subscriber_origin(self):
+        endpoint = demo.relay_endpoint("wss://[::1]:6480/anax/live/v1/subscriber")
+        self.server.options.update(gridAuthority=demo.grid_authority("http://Grid.example:8002/"),
+                                   live={"url": endpoint, "synthetic": False, "focus": []})
+        with demo.DemoServer(("127.0.0.1", 0), self.server.source, self.server.options) as server:
+            self.assertEqual(server.connect_sources, "'self' wss://[::1]:6480")
+        self.assertEqual(json.loads(self.request("/api/demo")[2]), {
+            "gridAuthority": "grid.example:8002",
+            "live": {"url": endpoint, "synthetic": False, "focus": []},
+        })
+        for unsafe in ("ws://user@example/live/v1/subscriber", "ws://example;bad/live/v1/subscriber",
+                       "ws://example/live/v1/producer", "wss://example/live/v1/subscriber?key=value",
+                       "ws://[fe80::1%25eth0]/live/v1/subscriber"):
+            with self.assertRaises(ValueError, msg=unsafe):
+                demo.relay_endpoint(unsafe)
+        with self.assertRaises(ValueError):
+            demo.grid_authority("https://grid.example/private")
+
     def test_validators_and_conditional_requests(self):
         status, headers, _ = self.request("/tiles/" + self.name)
         self.assertTrue(headers["ETag"].startswith('"'))

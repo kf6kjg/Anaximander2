@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../Source/LiveMap.Relay/LiveMap.Relay.csproj" />
+    <ProjectReference Include="../../../Source/LiveMap.StandIn/LiveMap.StandIn.csproj" />
+  </ItemGroup>
+</Project>

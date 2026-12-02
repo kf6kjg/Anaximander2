@@ -105,18 +105,24 @@ mise run demo
 # Explicit output, or a built-in synthetic sample:
 mise run demo -- --maps /absolute/path/to/public/maptiles
 mise run demo -- --sample
+mise run demo -- --sample --live
+mise run demo -- --relay-url ws://127.0.0.1:6480/live/v1/subscriber
+mise run demo -- --grid-url http://127.0.0.1:8002/
 ```
 
-Open the printed loopback URL. This independent, read-only Leaflet demo has
-bundled browser assets and needs no application build. It selects
+Open the printed loopback URL to start in Leaflet and use **Demo viewers** to
+switch to Classic World Map. The demos have bundled browser assets and work
+without an application build. The launcher selects
 existing local/dev output or falls back to a labeled sample. See the
 [map demo guide](map-demo.md) for filename overrides, controls and isolation.
 The sample and `--no-database` need only Python. For real region names, user
 counts, ratings and registration status, the launcher uses `--config`,
 `ANAX_CONFIG` or the default dev configuration and automatically builds an
-isolated .NET MySQL reader; no Halcyon snapshot is needed. Run
-`mise run test:demo` for Python/Node checks, or `mise run test:demo:database`
-for its owned Docker-backed MySQL fixture.
+isolated .NET MySQL reader. The synthetic live mode also builds an isolated
+.NET helper. Both helpers build without a Halcyon snapshot. Run
+`mise run test:demo` for Python/Node checks, `mise run test:demo:database`
+for the owned Docker-backed MySQL fixture, or `mise run test:demo:browser` for
+the two viewers and live relay in an owned headless Chrome profile.
 
 ## Publish locally
 

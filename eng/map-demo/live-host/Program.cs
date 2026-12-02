@@ -1,0 +1,93 @@
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using Anaximander.LiveMap;
+using Anaximander.LiveMap.Relay;
+using Anaximander.LiveMap.StandIn;
+using Anaximander.LiveMap.Visibility;
+
+internal static class Program
+{
+    private static async Task<int> Main(string[] args)
+    {
+        using var stop = new CancellationTokenSource();
+        using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal =>
+        {
+            signal.Cancel = true;
+            stop.Cancel();
+        });
+
+        try
+        {
+            var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            var relaySettings = new RelaySettings();
+            relaySettings.Listener.Port = 0;
+            relaySettings.Producers.APIKeys = key;
+            await using var relay = new RelayHost(RelayOptions.FromSettings(relaySettings), _ => { });
+            await relay.StartAsync(stop.Token);
+
+            var producers = args.Select((coordinate, index) =>
+            {
+                var parts = coordinate.Split(',');
+                return new StandInProducer(new StandInOptions
+                {
+                    ApiKey = key,
+                    RelayBaseUri = relay.LiveBaseUri,
+                    GridX = uint.Parse(parts[0], CultureInfo.InvariantCulture),
+                    GridY = uint.Parse(parts[1], CultureInfo.InvariantCulture),
+                    Software = "demo-stand-in/1",
+                    World = Scene(index),
+                }).RunAsync(stop.Token);
+            }).ToArray();
+
+            try
+            {
+                Console.WriteLine(new Uri(relay.LiveBaseUri, Constants.SubscriberPath));
+                // Losing the launcher's pipe also stops the relay and producers.
+                await Task.Run(Console.ReadLine).WaitAsync(stop.Token);
+            }
+            finally
+            {
+                await stop.CancelAsync();
+                await Task.WhenAll(producers);
+            }
+            return 0;
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Synthetic live map failed ({error.GetType().Name}).");
+            return 1;
+        }
+    }
+
+    private static SyntheticWorld Scene(int index)
+    {
+        var world = new SyntheticWorld(index + 1);
+        var avatar = world.AddAvatar(32, 192);
+        var vehicle = world.AddVehicle(64, 128, 25);
+        var objectInMotion = world.AddPhysical(192, 80, 25);
+        world.AddEmitter(192, 192, 25);
+        var elapsed = 0L;
+        world.AfterStep = (_, dt) =>
+        {
+            elapsed += dt;
+            var angle = elapsed * (Math.Tau / 8000);
+            avatar.X = 64 + 32 * (float)Math.Cos(angle);
+            avatar.Y = 192 + 24 * (float)Math.Sin(angle);
+            avatar.UserOptOut = elapsed / 8000 % 2 == 0 ? UserFlag.Off : UserFlag.On;
+            vehicle.X = 128 + 64 * (float)Math.Cos(angle / 2);
+            vehicle.Y = 128 + 16 * (float)Math.Sin(angle / 2);
+            objectInMotion.X = 176 + 16 * (float)Math.Sin(angle);
+            objectInMotion.Y = 64 + 16 * (float)Math.Cos(angle);
+        };
+        return world;
+    }
+}

@@ -8,14 +8,13 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/style.css">
-  <script defer src="/vendor/leaflet/leaflet.js"></script>
+  <link rel="stylesheet" href="/classic.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header>
     <a class="brand" href="/" aria-label="Anaximander map explorer"><span class="brand-icon" aria-hidden="true">a</span><span>Anaximander<small>MAP EXPLORER</small></span></a>
-    <span class="header-note">Local grid cartography.</span>
-    <span class="demo-tag">2D DEMO <span>·</span> LEAFLET</span>
+    <nav aria-label="Demo viewers" id="viewer-links"></nav>
   </header>
   <main>
     <aside aria-label="Map tools">
@@ -32,14 +31,44 @@
         <label class="toggle-row"><span><strong>Region boundaries</strong><small>The 256 × 256 meter grid</small></span><input id="grid-toggle" type="checkbox" role="switch" checked></label>
         <label class="toggle-row"><span><strong>Region labels</strong><small>Name, users, rating and coordinates</small></span><input id="labels-toggle" type="checkbox" role="switch" checked></label>
       </div>
+      <section id="live-controls" class="live-controls" aria-label="Live activity" hidden>
+        <div class="live-heading">
+          <label><input id="activity-toggle" type="checkbox" checked> <span id="live-source">Live activity</span></label>
+          <button id="show-live" type="button" hidden>Show live scene</button>
+        </div>
+        <div id="live-status" role="status">Connecting</div>
+        <div id="live-quality"></div>
+        <div class="live-legend" aria-label="Activity symbols">
+          <span><i></i> People</span><span><i></i> Objects</span><span><i></i> Vehicles</span><span><i></i> Emitters</span>
+        </div>
+      </section>
       <div class="sidebar-bottom"><span class="north-small">↑ N</span><p>Local grid coordinates. North up.<br>256 meters per region.</p></div>
     </aside>
     <section id="map-shell" class="map-shell" aria-label="Interactive map">
       <div id="map" tabindex="0" aria-label="Grid map. Use arrow keys to pan and plus or minus to zoom."></div>
+      <canvas id="activity" aria-hidden="true" hidden></canvas>
       <div class="map-top"><div class="map-title"><span class="map-icon" aria-hidden="true">⌘</span><div><strong id="map-title">Your grid</strong><small id="map-subtitle">Loading map tiles…</small></div></div><button id="fit" class="fit-button">⌗ <span>Fit all regions</span></button></div>
-      <div class="map-buttons"><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button><span class="compass" aria-label="North is up">N<br>↑</span></div>
+      <div class="map-buttons"><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button><label id="zoom-slider-label" hidden><span class="sr-only">Map zoom</span><input id="zoom-slider" type="range" min="-10" max="4" step="any"></label><span class="compass" aria-label="North is up">N<br>↑</span></div>
       <div id="notice" role="status" hidden></div>
-      <div id="selection" class="selection-card" hidden><div><span class="eyebrow">SELECTED REGION</span><strong id="selection-title"></strong><small id="selection-detail"></small></div><button id="close-selection" aria-label="Clear selected region">×</button></div>
+      <section id="selection" class="selection-card" aria-label="Destination" hidden>
+        <div class="destination-heading">
+          <div><strong id="selection-title"></strong><small id="selection-detail"></small></div>
+          <button id="close-selection" type="button" aria-label="Clear selected region">×</button>
+        </div>
+        <form id="destination-form">
+          <div class="destination-coordinates">
+            <label>X <input id="local-x" type="number" min="0" max="255" step="1" required></label>
+            <label>Y <input id="local-y" type="number" min="0" max="255" step="1" required></label>
+            <label>Z <input id="local-z" type="number" min="0" max="10000" step="1" required></label>
+          </div>
+          <div class="destination-actions">
+            <button type="submit">Show destination</button>
+            <a id="open-viewer" role="link" aria-disabled="true">Open in viewer</a>
+            <button id="copy-location" type="button" disabled>Copy location link</button>
+          </div>
+        </form>
+        <small id="handoff-status" role="status"></small>
+      </section>
       <footer class="map-footer"><span><span class="status-dot"></span> <span id="tile-state">Preparing tiles</span></span><span id="position">Move over the map to inspect coordinates</span><span id="scale"></span></footer>
     </section>
   </main>

@@ -1,0 +1,262 @@
+// Headless browser acceptance with an owned map launcher, relay and Chrome profile.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
+
+const workspace = await mkdtemp(join(tmpdir(), 'anax-demo-browser-'));
+const children = new Set();
+
+function child(command, args) {
+  const process = spawn(command, args, {stdio: ['ignore', 'pipe', 'inherit']});
+  children.add(process);
+  return process;
+}
+
+async function stop(process) {
+  if (process.exitCode === null && process.signalCode === null) {
+    const exited = once(process, 'exit');
+    process.kill('SIGTERM');
+    const timeout = setTimeout(() => process.kill('SIGKILL'), 8000);
+    try { await exited; } finally { clearTimeout(timeout); }
+  }
+  children.delete(process);
+}
+
+async function ready(process, prefix) {
+  let output = '';
+  const lines = createInterface({input: process.stdout});
+  const timeout = setTimeout(() => lines.close(), 45000);
+  try {
+    for await (const line of lines) {
+      if (line.startsWith(prefix)) return line.slice(prefix.length);
+      output += line + '\n';
+    }
+    throw new Error('Process did not announce its address.\n' + output);
+  } finally {
+    clearTimeout(timeout);
+    lines.close();
+    process.stdout.resume();
+  }
+}
+
+async function until(check, label, ms = 12000) {
+  const deadline = Date.now() + ms;
+  do {
+    const value = await check();
+    if (value) return value;
+    await delay(125);
+  } while (Date.now() < deadline);
+  throw new Error('Timed out waiting for ' + label);
+}
+
+async function channel(url) {
+  const socket = new WebSocket(url);
+  const pending = new Map(), events = [];
+  let sequence = 0;
+  await new Promise((ok, bad) => {
+    socket.addEventListener('open', ok, {once: true});
+    socket.addEventListener('error', bad, {once: true});
+  });
+  socket.addEventListener('message', ({data}) => {
+    const message = JSON.parse(data);
+    const reply = pending.get(message.id);
+    if (!reply) { events.push(message); return; }
+    pending.delete(message.id);
+    if (message.error) reply.reject(new Error(message.error.message));
+    else reply.resolve(message.result);
+  });
+  return {
+    events,
+    async call(method, params = {}) {
+      const id = ++sequence;
+      let rejectReply;
+      const reply = new Promise((resolve, reject) => {
+        pending.set(id, {resolve, reject});
+        rejectReply = reject;
+      });
+      socket.send(JSON.stringify({id, method, params}));
+      const timeout = setTimeout(() => rejectReply(new Error('Chrome did not answer ' + method)), 10000);
+      try { return await reply; } finally { clearTimeout(timeout); pending.delete(id); }
+    },
+    close: () => socket.close(),
+  };
+}
+
+const chrome = child(process.env.ANAX_DEMO_CHROME || 'google-chrome', [
+  '--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking',
+  '--disable-component-update', '--disable-default-apps', '--remote-debugging-port=0',
+  '--user-data-dir=' + join(workspace, 'chrome'), 'about:blank',
+]);
+let tab, browser;
+try {
+  const port = await until(async () => {
+    try { return (await readFile(join(workspace, 'chrome', 'DevToolsActivePort'), 'utf8')).split('\n')[0]; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }, 'Chrome');
+  const devtools = 'http://127.0.0.1:' + port;
+  const list = () => fetch(devtools + '/json/list').then(response => response.json());
+  const version = await fetch(devtools + '/json/version').then(response => response.json());
+  browser = await channel(version.webSocketDebuggerUrl);
+  const first = (await list()).find(target => target.type === 'page');
+  tab = await channel(first.webSocketDebuggerUrl);
+  await tab.call('Runtime.enable');
+  await tab.call('Network.enable');
+
+  async function js(expression, session = tab) {
+    const result = await session.call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+    return result.result.value;
+  }
+  const find = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
+  const read = (selector, prop = 'textContent', session = tab) => js(find(selector) + '?.' + prop, session);
+  const click = selector => js(find(selector) + '.click()');
+  const live = () => until(async () => await read('#live-status') === 'Live', 'live subscriber');
+  const navigate = async url => {
+    await tab.call('Page.navigate', {url});
+    const expected = new URL(url).href;
+    await until(async () => await js('location.href') === expected &&
+      String(await read('#map-subtitle')).includes('regions'), url);
+  };
+  const switchLink = '#viewer-links a:not([aria-current])';
+  const camera = (selector, session) => read(selector, 'href', session).then(href => new URL(href).hash);
+  const status = () => js(`(() => {
+    const canvas = ${find('#activity')};
+    if (canvas.hidden) return null;
+    const {data} = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    let people = 0, hash = 0, activity = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3]) activity++;
+      if (data[i] === 150 && data[i + 1] === 235 && data[i + 2] === 107 && data[i + 3] === 255) {
+        people++; hash += i;
+      }
+    }
+    return {people, hash, activity};
+  })()`);
+
+  const demo = child('python3', ['eng/demo.py', '--sample', '--live', '--port', '0']);
+  const base = await ready(demo, 'Map demo: ');
+  const {live: source} = await fetch(base + '/api/demo').then(response => response.json());
+  assert.equal(source.synthetic, true);
+  await tab.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 850, deviceScaleFactor: 1, mobile: false});
+  await navigate(base);
+  await live();
+  await click('#show-live');
+  await click('.region[data-key="1000,1001"]');
+  await js(`const altitude = ${find('#local-z')}; altitude.value = 375; altitude.dispatchEvent(new Event('input'));`);
+  const saved = await camera(switchLink);
+  assert.match(saved, /destination=1000%2C1001%2C128%2C128%2C375/);
+  assert.match(await read('#handoff-status'), /sample/i);
+
+  // An ordinary viewer link opens at the same location in an independent tab.
+  const other = await browser.call('Target.createTarget', {url: await read(switchLink, 'href')});
+  const opened = await until(async () => (await list()).find(target => target.id === other.targetId), 'second viewer tab');
+  const second = await channel(opened.webSocketDebuggerUrl);
+  try {
+    await second.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 850, deviceScaleFactor: 1, mobile: false});
+    await until(async () => await read('#local-z', 'value', second) === '375', 'destination in new tab');
+    assert.equal(saved, await camera(switchLink, second));
+    assert.equal(await js('typeof window.L', second), 'undefined');
+    await until(() => js('document.hidden'), 'the original tab to become hidden');
+  } finally {
+    second.close();
+    await browser.call('Target.closeTarget', {targetId: other.targetId});
+  }
+  await until(async () => !await js('document.hidden'), 'the original tab to resume');
+  await live();
+
+  await click(switchLink);
+  await until(() => js("location.pathname === '/classic'"), 'Classic route');
+  await live();
+  assert.equal(saved, await camera(switchLink));
+  assert.equal(await read('#local-z', 'value'), '375');
+  await js(find(switchLink) + '.focus()');
+  await tab.call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+  await tab.call('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+  await until(async () => await js("location.pathname === '/'") &&
+    await read('#local-z', 'value') === '375', 'keyboard navigation back to Leaflet');
+  assert.equal(saved, await camera(switchLink));
+  const firstDot = await until(async () => { const sample = await status(); return sample?.people && sample; }, 'a known avatar marker', 18000);
+  await until(async () => { const sample = await status(); return sample.people && sample.hash !== firstDot.hash; }, 'avatar movement', 18000);
+  await until(async () => { const sample = await status(); return sample.activity && !sample.people; }, 'avatar opt-out', 18000);
+
+  await tab.call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
+  assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'), true);
+  assert.equal(await js(`${find(switchLink)}.getBoundingClientRect().width > 0`), true);
+  await click('#close-selection');
+  await navigate(base);
+  await navigate(base + '/classic#x=256384&y=256384&zoom=-4');
+  await live();
+  await until(async () => /density/.test(await read('#live-quality')), 'overview aggregation');
+  assert.ok((await status()).activity);
+
+  // A second launcher takes an explicit endpoint from a separately started relay.
+  const plain = child('python3', ['eng/demo.py', '--sample', '--relay-url', source.url, '--port', '0']);
+  const external = await ready(plain, 'Map demo: ');
+  for (const pathname of ['/', '/classic']) {
+    await navigate(external + pathname);
+    await live();
+    assert.equal(await read('#live-source'), 'Configured relay');
+  }
+  await stop(demo);
+  await until(async () => ['Connecting', 'Disconnected'].includes(await read('#live-status')), 'relay outage');
+  const relay = new URL(source.url);
+  await assert.rejects(fetch('http://' + relay.host + '/health/live'));
+  await click(switchLink);
+  await until(() => js("location.pathname === '/'"), 'Leaflet navigation during outage');
+  await until(async () => String(await read('#map-subtitle')).includes('regions'), 'raster after outage');
+
+  const named = child('python3', ['-c', `
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, 'eng')
+from demo import MapSource, listen, sample_tile
+root = Path(sys.argv[1])
+name = 'Map Lab Matériaux 🎨'
+(root / 'map-1-0-0-objects.png').write_bytes(sample_tile(1, 1000, 1000))
+metadata = SimpleNamespace(read=lambda: dict(regions=[
+    dict(x=0, y=0, name=name, online=True, users=2, rating='Mature'),
+    dict(x=1, y=0, name='Offline Region', online=False, users=0, rating='PG'),
+]))
+with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:8002', 'live': None}) as server:
+    print(f'Map demo: http://127.0.0.1:{server.server_port}', flush=True)
+    server.serve_forever()
+`, workspace]);
+  const grid = await ready(named, 'Map demo: ');
+  const hop = 'hop://127.0.0.1:8002/Map%20Lab%20Mat%C3%A9riaux%20%F0%9F%8E%A8/3/254/450';
+  await navigate(grid + '/');
+  await click('.region[data-key="0,0"]');
+  await js(`[3, 254, 450].forEach((value, i) => {
+    const input = document.querySelector('#local-' + 'xyz'[i]);
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  });`);
+  assert.equal(await read('#open-viewer', 'href'), hop);
+  await click(switchLink);
+  await until(async () => await read('#open-viewer', 'href') === hop, 'identical Firestorm location on Classic');
+  // Capture the browser clipboard call without replacing the user's clipboard.
+  await js(`Object.defineProperty(navigator, 'clipboard', {value: {
+    async writeText(text) { window.copiedLocation = text; },
+  }});`);
+  await click('#copy-location');
+  assert.equal(await js('window.copiedLocation'), hop);
+  assert.equal(await read('#handoff-status'), 'Location link copied.');
+  await click('.region[data-key="1,0"]');
+  assert.equal(await read('#open-viewer', 'href'), '');
+  assert.match(await read('#handoff-status'), /offline/i);
+  assert.equal(tab.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+  console.log(`Both 2D viewers passed navigation, live motion, opt-out, density, tab resume, external-endpoint and teleport-link checks in ${version.Browser}.`);
+} finally {
+  tab?.close();
+  if (browser) {
+    try { await browser.call('Browser.close'); } catch { /* It may close the socket before replying. */ }
+    browser.close();
+  }
+  for (const process of [...children].reverse()) await stop(process);
+  await rm(workspace, {recursive: true, force: true});
+}

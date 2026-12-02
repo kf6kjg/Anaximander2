@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only, loopback-only Leaflet demo. No application or simulator dependencies."""
+"""Read-only, loopback-only 2D map demos."""
 
 import argparse
 import email.utils
@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import struct
 import sys
@@ -20,6 +21,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 import zlib
+from contextlib import nullcontext
+
+from demo_live import grid_authority, relay_endpoint, synthetic_feed
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = Path(__file__).resolve().parent / "map-demo"
@@ -29,6 +33,8 @@ RING_MANIFEST = ".anaximander.ocean-ring"
 LOOKUP_FOLDER = "by_uuid"
 RING_LINE = re.compile(r"([0-9]{1,10}),([0-9]{1,10}) [0-9]+ [0-9]+ [0-9]+\Z")
 STATIC = {"index.html", "app.js", "coordinates.js", "labels.js", "style.css"}
+STATIC.update({"leaflet-view.js", "classic-view.js", "classic.css", "destination.js",
+               "live-overlay.js", "live-subscriber.js", "live-wire.js"})
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
     "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
@@ -291,8 +297,12 @@ def sample_tile(z, x, y):
 class DemoServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, source):
+    def __init__(self, address, source, options=None):
         self.source = source
+        self.options = options or {"gridAuthority": None, "live": None}
+        live = self.options["live"]
+        endpoint = urlsplit(live["url"]) if live else None
+        self.connect_sources = "'self'" + (f" {endpoint.scheme}://{endpoint.netloc}" if endpoint else "")
         super().__init__(address, DemoHandler)
 
 
@@ -308,6 +318,8 @@ class DemoHandler(BaseHTTPRequestHandler):
             path = unquote(urlsplit(self.path).path, errors="strict")
             if path == "/api/map":
                 self.respond(json.dumps(self.server.source.catalog()).encode(), "application/json")
+            elif path == "/api/demo":
+                self.respond(json.dumps(self.server.options).encode(), "application/json")
             elif path == "/api/regions":
                 catalog = self.server.source.catalog()
                 self.respond(json.dumps({"regions": catalog["regions"], "metadataWarning": catalog["metadataWarning"]}).encode(), "application/json")
@@ -321,7 +333,7 @@ class DemoHandler(BaseHTTPRequestHandler):
                     with result:
                         self.respond_file(result, mime)
             else:
-                relative = path.lstrip("/") if path != "/" else "index.html"
+                relative = "index.html" if path in ("/", "/classic") else path.lstrip("/")
                 if relative not in STATIC:
                     raise FileNotFoundError()
                 mime = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -346,7 +358,8 @@ class DemoHandler(BaseHTTPRequestHandler):
             if modified:
                 self.send_header("Last-Modified", modified)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         f"img-src 'self' data:; connect-src {self.server.connect_sources}; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
 
     def not_modified(self, etag, modified_seconds):
@@ -386,17 +399,17 @@ class DemoHandler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
-def listen(source, port):
+def listen(source, port, options=None):
     """Bind loopback. Without an explicit port, try 8765 upward so a second demo can run."""
     if port is not None:
-        return DemoServer(("127.0.0.1", port), source)
+        return DemoServer(("127.0.0.1", port), source, options)
     for candidate in range(8765, 8785):
         try:
-            return DemoServer(("127.0.0.1", candidate), source)
+            return DemoServer(("127.0.0.1", candidate), source, options)
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
                 raise
-    return DemoServer(("127.0.0.1", 0), source)
+    return DemoServer(("127.0.0.1", 0), source, options)
 
 
 def main():
@@ -407,10 +420,19 @@ def main():
     parser.add_argument("--no-database", action="store_true", help="Serve image tiles without MySQL details")
     parser.add_argument("--tile-name", default=DEFAULT_PATTERN, help="TileNameFormat without extension")
     parser.add_argument("--ocean-name", default="ocean", help="OceanTileName without extension")
+    parser.add_argument("--grid-url", help="Public HTTP(S) grid login origin for Open in viewer")
+    live = parser.add_mutually_exclusive_group()
+    live.add_argument("--live", action="store_true", help="Start a local relay and synthetic activity")
+    live.add_argument("--relay-url", help="WebSocket endpoint of an existing relay, ending in /live/v1/subscriber")
     parser.add_argument("--port", type=int, help="Loopback port (default 8765, or the next free one); 0 chooses a free port")
     args = parser.parse_args()
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("Port must be 0..65535.")
+    try:
+        grid = grid_authority(args.grid_url)
+        remote_relay = relay_endpoint(args.relay_url)
+    except ValueError as error:
+        parser.error(str(error))
     maps = args.maps
     dev_root = Path(os.environ.get("ANAX_DEV_ROOT", ROOT / "artifacts/dev"))
     if not args.sample and maps is None:
@@ -422,18 +444,31 @@ def main():
         maps = maps.expanduser().absolute()
         if not maps.is_dir() or maps.is_symlink():
             parser.error("Map directory must exist and must not be a symlink.")
+    # SIGTERM gets the same cleanup as Ctrl+C, including while a feed is starting.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         config = args.config or os.environ.get("ANAX_CONFIG")
         if config is None and args.maps is None and (dev_root / "config/Anaximander.toml").is_file():
             config = dev_root / "config/Anaximander.toml"
         metadata = MetadataReader(Path(config).expanduser().absolute()) if maps is not None and config and not args.no_database else None
         source = MapSource(maps, args.tile_name, args.ocean_name, metadata)
-        with listen(source, args.port) as server:
-            print(f"Map demo: http://127.0.0.1:{server.server_port}", flush=True)
-            print(f"Read-only tiles: {maps}" if maps else "Built-in synthetic sample; no map output selected.", flush=True)
-            print("Press Ctrl+C to stop.", flush=True)
-            server.serve_forever()
-    except (OSError, ValueError) as error:
+        regions = []
+        if args.live:
+            regions = [region for region in source.catalog()["regions"] if region.get("file") and region.get("online") is not False][:4]
+            if not regions:
+                raise ValueError("Synthetic live activity needs a rendered region. Try --sample --live.")
+        feed = synthetic_feed(ROOT, regions) if args.live else nullcontext(remote_relay)
+        with feed as endpoint:
+            live_options = None
+            if endpoint:
+                live_options = {"url": endpoint, "synthetic": args.live,
+                                "focus": [{"x": region["x"], "y": region["y"]} for region in regions]}
+            with listen(source, args.port, {"gridAuthority": grid, "live": live_options}) as server:
+                print(f"Map demo: http://127.0.0.1:{server.server_port}", flush=True)
+                print(f"Read-only tiles: {maps}" if maps else "Built-in synthetic sample; no map output selected.", flush=True)
+                print("Press Ctrl+C to stop.", flush=True)
+                server.serve_forever()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Demo could not start: {error}")
     except KeyboardInterrupt:
         pass

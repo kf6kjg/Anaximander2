@@ -1,0 +1,78 @@
+const kinds = ['#96eb6b', '#ffc16b', '#75dbff', '#e8a6ff'];
+
+function mark(ctx, x, y, kind) {
+  ctx.beginPath();
+  ctx.fillStyle = kinds[kind - 1] || '#fff';
+  ctx.strokeStyle = '#172720';
+  ctx.lineWidth = 1.5;
+  if (kind === 2) {
+    ctx.rect(x - 3.5, y - 3.5, 7, 7);
+  } else if (kind === 3) {
+    ctx.moveTo(x, y - 5);
+    ctx.lineTo(x + 5, y);
+    ctx.lineTo(x, y + 5);
+    ctx.lineTo(x - 5, y);
+    ctx.closePath();
+  } else {
+    ctx.arc(x, y, kind === 1 ? 4.5 : 3, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.stroke();
+}
+
+export function paintActivity(canvas, project, regions) {
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  const ratio = Math.min(2, window.devicePixelRatio || 1);
+  const pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio);
+  if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+  if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  for (const region of regions) {
+    const wx = region.x * 256, wy = region.y * 256;
+    const northwest = project(wx, wy + 256), southeast = project(wx + 256, wy);
+    if (southeast.x < 0 || southeast.y < 0 || northwest.x > width || northwest.y > height) continue;
+    ctx.globalAlpha = region.stale ? .45 : 1;
+    for (const dot of region.dots) {
+      const point = project(wx + dot.x, wy + dot.y);
+      mark(ctx, point.x, point.y, dot.kind);
+    }
+    for (const cell of region.cells) {
+      const count = cell.counts.reduce((sum, next) => sum + next, 0);
+      if (!count) continue;
+      const start = project(wx + cell.x, wy + cell.y + cell.size);
+      const end = project(wx + cell.x + cell.size, wy + cell.y);
+      ctx.fillStyle = '#b1eb71';
+      ctx.globalAlpha = Math.min(.75, .24 + Math.log2(count) * .13) * (region.stale ? .45 : 1);
+      ctx.fillRect(start.x, start.y, Math.max(1, end.x - start.x), Math.max(1, end.y - start.y));
+    }
+    ctx.globalAlpha = 1;
+    const state = region.stale ? 'Stale' : region.level === 6 ? 'Paused' :
+      region.level === 5 ? 'Density' : region.level > 0 ? 'Reduced' : '';
+    const size = southeast.x - northwest.x;
+    if (!state || size < 9) continue;
+    ctx.strokeStyle = '#f0c783';
+    ctx.setLineDash([3, 3]);
+    ctx.strokeRect(northwest.x, northwest.y, size, southeast.y - northwest.y);
+    ctx.setLineDash([]);
+    if (size < 50) continue;
+    ctx.font = 'bold 11px system-ui';
+    ctx.fillStyle = '#13292be6';
+    ctx.fillRect(northwest.x + 3, northwest.y + 3, ctx.measureText(state).width + 10, 16);
+    ctx.fillStyle = '#fff6da';
+    ctx.fillText(state, northwest.x + 8, northwest.y + 15);
+  }
+}
+
+export function activitySummary(regions) {
+  const groups = {stale: 0, paused: 0, density: 0, reduced: 0};
+  for (const region of regions) {
+    if (region.stale) groups.stale++;
+    else if (region.level === 6) groups.paused++;
+    else if (region.level === 5) groups.density++;
+    else if (region.level > 0) groups.reduced++;
+  }
+  const counts = Object.entries(groups).filter(([, count]) => count).map(([label, count]) => `${count} ${label}`);
+  return counts.join(' · ');
+}

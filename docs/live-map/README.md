@@ -123,7 +123,10 @@ every subscriber stream itself; its tests (`Source/LiveMap.Relay.Tests`) check e
 in process and against the relay executable, with the stand-in producer. That found the gaps in
 [stage-c-gaps.md](stage-c-gaps.md), one of them a defect in the subscriber model's aggregate check (C-12, fixed).
 
-Nothing has been run against a simulator or a browser, and no simulator or relay load has been measured.
+Stage E [measured relay load](../live-map-load.md) with stand-in producers. The
+[linked 2D demos](../adr/0052-linked-2d-map-demos.md) later verified the browser
+subscriber against the relay and stand-in. Simulator producer measurements are
+pending.
 
 ## Review 01 dispositions
 

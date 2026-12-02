@@ -1,12 +1,16 @@
 # Local 2D map demo
 
-Start the independent Leaflet viewer from the repository root:
+Start the local 2D map demos from the repository root:
 
 ```sh
 mise run demo
 ```
 
-Open the printed `http://127.0.0.1:8765` URL. Leaflet 1.9.4 is bundled locally.
+Open the printed `http://127.0.0.1:8765` URL. It starts in **Leaflet**. Use
+**Demo viewers** to switch to **Classic World Map**, a separate Canvas 2D
+viewer with Firestorm-style controls. The links on both pages carry the map
+center, fractional zoom and selected destination in the URL fragment.
+Leaflet 1.9.4 is bundled locally.
 The sample and image-only mode need Python 3.12+. MySQL labels also use the
 pinned .NET SDK: the launcher builds its small metadata reader automatically
 under ignored `artifacts/demo-metadata`. It references only Configuration and
@@ -136,14 +140,61 @@ This is database registration/presence status, not a reachability probe: stale
 registrations or agent rows have the same limitations as the grid's own DB
 state. A database error shows a warning and unknown status/counts, while the map
 images remain usable. `/api/regions` refreshes the labels every 15 seconds while
-the page is visible, with a five-second in-memory backend cache. It does not
-reload the map raster or implement Brief 03's live overlay.
+the page is visible, with a five-second in-memory backend cache. The map raster
+reloads on **Refresh**. See [Live activity](#live-activity) for moving entities.
 
-The adapter uses Leaflet's `CRS.Simple` in grid meters: east is +X, north is +Y,
+## Destinations and Firestorm
+
+Click the map or find a region by name or grid coordinates. Edit local
+**X**, **Y** and **Z**, then select **Show destination** to center on the marker.
+A search starts at `128,128,128`. A map click picks local X/Y and keeps the
+selected altitude. The ocean ring has no selectable destinations.
+
+Supply the grid's login origin explicitly to enable **Open in viewer** and
+**Copy location link** in either map. For the local Halcyon dev grid:
+
+```sh
+mise run demo -- --grid-url http://127.0.0.1:8002/
+```
+
+The launcher publishes the supplied host and port to the page. The page builds
+a Firestorm OpenSim `hop://` location from that authority, the known region's
+name, and the local coordinates. **Open in viewer** uses the browser and OS
+protocol handler. If your system has no `hop://` handler, copy the location
+and use Firestorm's address bar. Handoff is available for a named real region
+with a configured grid URL and no known offline status.
+
+## Live activity
+
+```sh
+# Start a local synthetic feed and show it over the sample
+mise run demo -- --sample --live
+
+# Connect either viewer to another running relay
+mise run demo -- --relay-url ws://127.0.0.1:6480/live/v1/subscriber
+```
+
+**Show live scene** centers an owned synthetic feed on its first region.
+The launcher builds a .NET helper in a temporary workspace. It hosts the relay
+on an ephemeral loopback port and runs stand-ins for up to four rendered
+regions. At detail zoom, look for a green person dot that moves and
+alternates between visible and opted out every eight seconds. Objects, vehicles
+and emitters have separate symbols. Zoom out for density cells. The feed
+identifies its source and marks reduced, stale and paused regions. Closing or
+hiding a tab drops its stream so reopening starts from fresh state.
+
+The relay URL mode connects directly to the supplied `ws://` or `wss://`
+subscriber endpoint. It accepts a path prefix and uses an anonymous
+subscriber. Use `--live` or `--relay-url` as separate modes. The browser
+enforces the relay limits up to 4,096 tracked regions.
+
+## Coordinates and server boundaries
+
+Both viewers use grid meters. East is +X, north is +Y,
 and Leaflet zoom 0 corresponds to Anax zoom 1. For a Leaflet tile `(x, y, z)`,
 Anax zoom is `1-z`, the region span is `2^-z`, grid X is `x * span`, and grid Y
-is `(-y-1) * span`. Native zoom stops at region detail, with higher zooms
-magnifying the rendered tile. Missing pyramid levels use an available ancestor
+is `(-y-1) * span`. Zoom beyond native resolution magnifies the rendered tile.
+Missing pyramid levels use an available ancestor
 or compose available descendants, preserving north-up placement. Overview
 framing uses base-region extents rather than the ocean padding of ancestors.
 
@@ -153,8 +204,8 @@ tile the renderer replaced is picked up at once; responses are never compressed
 (PNG already is) and the connection is kept alive. A 1024 px tile is about 2 MB,
 so the development grid's overview loads about 20 MB over loopback.
 
-The server binds only to loopback. It serves the page's fixed asset list,
-`/api/map` (a public tile catalog), `/api/regions` (label fields), recognized public tile filenames and the
+The server binds only to loopback. It serves the demo pages from a fixed asset list,
+`/api/demo` (public demo options), `/api/map` (a public tile catalog), `/api/regions` (label fields), recognized public tile filenames and the
 configured ocean image. No directory listings, arbitrary output files, UUID
 lookups, raw caches or configuration files are exposed. Requests open regular
 files read-only with descriptor-relative traversal and no symlink following;
@@ -163,15 +214,12 @@ no renderer connection, output lease or write endpoint. Database credentials,
 raw errors, region routes and private configuration are never sent to browsers.
 This is local development tooling, outside the solution and published service.
 
-Only the Leaflet 2D viewer is implemented. The custom viewer, 3D output and
-Brief 03 live subscription remain outside this change. No activity dots are
-fabricated, and this demo makes no claim that those pipelines are verified.
-
-Verification:
+## Verification
 
 ```sh
 mise run test:demo
 mise run test:demo:database  # Docker: owned, disposable pinned MySQL fixture
+mise run test:demo:browser   # installed Google Chrome and the pinned .NET SDK
 ```
 
 This uses Python's standard library and Node 20.12+ for the coordinate tests;
@@ -179,10 +227,11 @@ Node is only needed for tests, not the launcher. The checks exercise HTTP
 read-only access, traversal/symlink/FIFO denial, tile discovery, refresh,
 replacement-safe reads, filename overrides, vendor hashes, coordinate edges,
 zoom inversion, north-up fallback composition and magnified cropping, ring/hidden-manifest
-rules, conditional requests and ocean repeats. Browser verification uses a
-disposable script driving installed headless Chrome through DevTools; it is separate from the
-container-backed application integration suite. See [ADR 0041](adr/0041-independent-leaflet-demo.md)
-for execution evidence and scope.
+rules, conditional requests, ocean repeats, location URLs and live protocol
+vectors. The browser task uses an owned Chrome profile and relay to exercise
+both viewers and their shared navigation, live activity and location links.
+Set `ANAX_DEMO_CHROME` to select a different Chrome executable. See
+[ADR 0052](adr/0052-linked-2d-map-demos.md) for execution evidence.
 
 The database test builds its helper in a disposable workspace and runs only an
 owned MySQL container. It exercises SELECT-only grants, offline names, aggregate

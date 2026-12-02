@@ -91,13 +91,17 @@ description = "Follow the dev container's console logs"
 run = "python3 eng/dev.py logs"
 
 [tasks.demo]
-description = "Explore public 2D map tiles in a local, read-only Leaflet viewer"
+description = "Explore public 2D map tiles in the local Leaflet and Classic World Map demos"
 run = "python3 eng/demo.py"
 
 [tasks."test:demo"]
-description = "Check demo HTTP isolation and grid-coordinate contracts (no .NET or Docker)"
-run = ["python3 eng/test-demo.py", "node --experimental-default-type=module --test eng/map-demo/coordinates.test.js"]
+description = "Check demo HTTP isolation, view coordinates, destination links and live protocol (no .NET or Docker)"
+run = ["python3 eng/test-demo.py", "node --experimental-default-type=module --test eng/map-demo/*.test.js"]
 
 [tasks."test:demo:database"]
 description = "Verify demo labels against an owned disposable MySQL container"
 run = "python3 eng/test-demo-database.py"
+
+[tasks."test:demo:browser"]
+description = "Verify both 2D demos in headless Chrome with an owned live relay"
+run = "node --experimental-websocket eng/test-demo-browser.mjs"

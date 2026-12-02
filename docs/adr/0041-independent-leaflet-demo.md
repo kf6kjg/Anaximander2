@@ -6,8 +6,9 @@
 - Implementation: `eng/demo.py`, `eng/map-demo/`, mise tasks and [operator notes](../map-demo.md);
   verification evidence below
 - Supersedes: None; extends the public tile consumer boundary of 0001/0005
-- Superseded by: [0042](0042-demo-region-labels-and-mysql-reader.md), only the
-  no-database limitation; file serving and image-only/sample operation remain
+- Superseded by: [0042](0042-demo-region-labels-and-mysql-reader.md) for the
+  no-database limitation, and [0052](0052-linked-2d-map-demos.md) for the
+  single-viewer and static-only demo scope. File serving and image-only/sample operation remain.
 
 ## Context
 
