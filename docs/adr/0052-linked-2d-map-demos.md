@@ -10,6 +10,7 @@
 - Extended by: [0053](0053-classify-live-avatars.md), activity shown in both demos
 - Extended by: [0054](0054-synthetic-demo-scale-and-sprites.md), sample size,
   region updates and sprites
+- Superseded in part by: [0055](0055-limit-classic-to-firestorm-world-map.md)
 
 ## Decision
 

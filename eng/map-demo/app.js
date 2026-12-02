@@ -9,6 +9,12 @@ document.body.classList.toggle('classic-demo', classic);
 const updateLinks = viewerNavigation($('viewer-links'), classic ? '/classic' : '/');
 if (classic) {
   $('zoom-slider-label').hidden = false;
+  $('region-list-title').textContent = 'Search results';
+  $('search').placeholder = 'Find a region name';
+  document.querySelector('label[for="search"]').textContent = 'Find a region by name';
+  $('activity-label').textContent = 'People';
+  $('show-destination').textContent = 'Show selection';
+  $('open-viewer').textContent = 'Teleport';
   document.title = 'Anaximander · Classic World Map';
 }
 
@@ -17,8 +23,8 @@ const tileUrl = tile => `/tiles/${encodeURIComponent(tile.file)}`;
 const regionKey = ({x, y}) => `${x},${y}`;
 const regionBounds = ({x, y}) => ({west: x * 256, south: y * 256, east: (x + 1) * 256, north: (y + 1) * 256});
 const supplied = readViewFragment(location.hash);
-let data, extent, target, regionIndex = new Map(), searchIndex = [];
-const regionList = createRegionList($('regions'), focusRegion);
+let data, extent, target, regionIndex = new Map(), searchIndex = [], classicQuery = '';
+const regionList = createRegionList($('regions'), focusRegion, {classic});
 let settings = {gridAuthority: null, live: null}, viewer, subscriber;
 let minZoom = -10, maxZoom = 4, tilePixels = 256, loadGeneration = 0;
 let missingImages = false, pollingSample = false;
@@ -82,21 +88,24 @@ function viewChanged() {
   $('scale').textContent = distance >= 1000 ? `${distance / 1000} km` : `${distance} m`;
   $('zoom-in').disabled = view.zoom >= maxZoom;
   $('zoom-out').disabled = view.zoom <= minZoom;
-  if (classic) $('zoom-slider').value = view.zoom;
+  if (classic) {
+    $('zoom-slider').min = viewer.minZoom();
+    $('zoom-slider').value = view.zoom;
+  }
   updateLinks(view, target);
   subscriber?.setViewport(view);
 }
 
 function updateAnnotations() {
   if (!data) return;
-  viewer.setAnnotations({regions: data.regions, showGrid: $('grid-toggle').checked,
+  viewer.setAnnotations({regions: data.regions, showGrid: !classic && $('grid-toggle').checked,
     showLabels: $('labels-toggle').checked, destination: worldDestination(target)});
 }
 
 function bindLayers() {
   let storage;
   try { storage = window.localStorage; } catch { /* Controls still work without storage. */ }
-  const layers = ['grid', 'labels', 'activity'].map(name => ({
+  const layers = (classic ? ['activity'] : ['grid', 'labels', 'activity']).map(name => ({
     key: `anaximander.demo.layer.${name}`,
     control: $(`${name}-toggle`),
   }));
@@ -163,17 +172,24 @@ function setTarget(next) {
 
 function focusRegion(region, focus = true) {
   setTarget({x: region.x, y: region.y, localX: 128, localY: 128, z: 128});
-  if (focus) viewer.fit(regionBounds(region), {maxZoom: 1});
+  if (!focus) return;
+  if (classic) viewer.setView({...worldDestination(target), zoom: viewer.getView().zoom});
+  else viewer.fit(regionBounds(region), {maxZoom: 1});
 }
 
 function matchingRegions() {
+  if (classic) return classicQuery ? searchIndex.filter(entry => entry.term.includes(classicQuery))
+    .map(entry => entry.region) : [];
   const query = $('search').value.replace(/\s/g, '').toLowerCase();
   return query ? searchIndex.filter(entry => entry.term.includes(query)).map(entry => entry.region) : data.regions;
 }
 
 function renderRegions(reset = false) {
-  regionList.setRegions(matchingRegions(), data.regions.length ? 'No matching regions.' :
+  const matches = matchingRegions();
+  if (classic) $('region-count').textContent = matches.length.toLocaleString();
+  regionList.setRegions(matches, classic && !classicQuery ? 'Find a region by name.' : data.regions.length ? 'No matching regions.' :
     'No base tiles found. Render map output, then refresh.', reset);
+  return matches;
 }
 
 function mapExtent(catalog) {
@@ -192,8 +208,13 @@ function mapExtent(catalog) {
 
 function indexRegions() {
   regionIndex = new Map(data.regions.map(region => [regionKey(region), region]));
-  searchIndex = data.regions.map(region => ({region,
-    term: `${region.name || ''}${regionKey(region)}`.replace(/\s/g, '').toLowerCase()}));
+  if (classic) {
+    searchIndex = data.regions.filter(region => region.name).map(region => ({region, term: region.name.toLowerCase()}));
+    searchIndex.sort((a, b) => a.term.localeCompare(b.term));
+  } else {
+    searchIndex = data.regions.map(region => ({region,
+      term: `${region.name || ''}${regionKey(region)}`.replace(/\s/g, '').toLowerCase()}));
+  }
   $('region-count').textContent = data.regions.length.toLocaleString();
   renderRegions();
 }
@@ -216,7 +237,7 @@ async function load() {
     data = next;
     missingImages = Boolean((firstBase && !tileImage) || (next.ocean && !ocean));
     extent = mapExtent(data);
-    maxZoom = nativeMaxZoom(tilePixels) + 2;
+    maxZoom = classic ? 4 : nativeMaxZoom(tilePixels) + 2;
     $('zoom-slider').max = maxZoom;
     $('map-shell').style.backgroundColor = oceanColor;
     $('source').textContent = data.sample ? 'Built-in sample map' : 'Public map directory';
@@ -231,8 +252,8 @@ async function load() {
       const {x, y, zoom} = supplied.view;
       const width = extent.east - extent.west, height = extent.north - extent.south;
       if (x >= extent.west - width && x <= extent.east + width &&
-          y >= extent.south - height && y <= extent.north + height && zoom <= maxZoom) {
-        viewer.setView(supplied.view);
+          y >= extent.south - height && y <= extent.north + height) {
+        viewer.setView({x, y, zoom: Math.min(zoom, maxZoom)});
         target = supplied.target;
       }
     }
@@ -293,7 +314,10 @@ function bindControls() {
   for (const id of ['local-x', 'local-y', 'local-z']) $(id).addEventListener('input', editTarget);
   $('destination-form').addEventListener('submit', event => {
     event.preventDefault();
-    if (target) viewer.setView({...worldDestination(target), zoom: Math.max(0, viewer.getView().zoom)});
+    if (target) {
+      const {zoom} = viewer.getView();
+      viewer.setView({...worldDestination(target), zoom: classic ? zoom : Math.max(0, zoom)});
+    }
   });
   $('copy-location').addEventListener('click', async () => {
     try {
@@ -304,14 +328,21 @@ function bindControls() {
     }
   });
   $('search').addEventListener('input', () => {
-    if (data) renderRegions(true);
+    if (data && !classic) renderRegions(true);
     $('search-status').textContent = '';
   });
   $('search-form').addEventListener('submit', event => {
     event.preventDefault();
     if (!data) return;
-    const match = $('search').value.match(/^\s*(\d+)\s*[,\s]\s*(\d+)\s*$/);
     const query = $('search').value.trim().toLowerCase();
+    if (classic) {
+      classicQuery = query;
+      const matches = renderRegions(true);
+      const result = matches.find(item => item.name.toLowerCase() === query) || matches[0];
+      if (result) focusRegion(result);
+      return;
+    }
+    const match = $('search').value.match(/^\s*(\d+)\s*[,\s]\s*(\d+)\s*$/);
     const region = match ? regionIndex.get(`${Number(match[1])},${Number(match[2])}`) :
       data.regions.find(item => item.name?.toLowerCase() === query) || (query && matchingRegions()[0]);
     $('search-status').textContent = region ? '' : match ? 'No region at these coordinates.' : 'No region matches.';
@@ -372,14 +403,14 @@ async function startFeed() {
   if (!settings.live) return;
   $('live-controls').hidden = false;
   $('live-source').textContent = settings.live.synthetic ? 'Synthetic activity' : 'Configured relay';
-  $('show-live').hidden = !settings.live.focus.length;
+  $('show-live').hidden = classic || !settings.live.focus.length;
   $('activity').hidden = false;
-  const [{AvatarRole, createSubscriber, DemoActivityKinds}, {paintActivity, activitySummary}, spriteModule] = await Promise.all([
+  const [{AvatarRole, createSubscriber, DemoActivityKinds}, {paintActivity, paintClassicPeople, activitySummary}, spriteModule] = await Promise.all([
     import('./live-subscriber.js'),
     import('./live-overlay.js'),
-    settings.live.synthetic ? import('./demo-sprites.js') : null,
+    settings.live.synthetic && !classic ? import('./demo-sprites.js') : null,
   ]);
-  subscriber = createSubscriber({url: settings.live.url, kinds: DemoActivityKinds,
+  subscriber = createSubscriber({url: settings.live.url, kinds: classic ? 1 : DemoActivityKinds,
     onStatus: status => { $('live-status').textContent = status; },
     onChange: () => {}});
   const view = viewer.getView();
@@ -387,7 +418,15 @@ async function startFeed() {
   const unclassifiedLegend = $('unknown-avatar-legend');
   let sprites, spritePixels;
   function frame(now) {
-    let scene = viewer.getView() && $('activity-toggle').checked ? subscriber.scene(now) : [];
+    const view = viewer.getView();
+    const show = view && $('activity-toggle').checked;
+    if (classic) {
+      const people = show && view.zoom > -3 ? subscriber.classicPeople(now) : [];
+      paintClassicPeople($('activity'), viewer.project, people, regionIndex);
+      requestAnimationFrame(frame);
+      return;
+    }
+    let scene = show ? subscriber.scene(now) : [];
     if (settings.live.synthetic && data?.sample) scene = scene.filter(region =>
       regionIndex.get(regionKey(region))?.online !== false);
     if (spriteModule && spritePixels !== tilePixels) {

@@ -28,7 +28,7 @@ function mark(ctx, x, y, {kind, avatarRole}) {
   ctx.stroke();
 }
 
-export function paintActivity(canvas, project, regions, sprites) {
+function clearCanvas(canvas) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   const ratio = Math.min(2, window.devicePixelRatio || 1);
   const pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio);
@@ -37,6 +37,22 @@ export function paintActivity(canvas, project, regions, sprites) {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
+  return {ctx, width, height};
+}
+
+export function paintClassicPeople(canvas, project, regions, regionIndex) {
+  const {ctx} = clearCanvas(canvas);
+  for (const region of regions) {
+    if (regionIndex.get(`${region.x},${region.y}`)?.online === false) continue;
+    for (const dot of region.dots) {
+      const point = project(region.x * 256 + dot.x, region.y * 256 + dot.y);
+      mark(ctx, point.x, point.y, {kind: 1, avatarRole: AvatarRole.Person});
+    }
+  }
+}
+
+export function paintActivity(canvas, project, regions, sprites) {
+  const {ctx, width, height} = clearCanvas(canvas);
   for (const region of regions) {
     const wx = region.x * 256, wy = region.y * 256;
     const northwest = project(wx, wy + 256), southeast = project(wx + 256, wy);

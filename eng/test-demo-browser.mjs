@@ -217,11 +217,11 @@ try {
     await until(async () => await read('#local-z', 'value', second) === '375', 'destination in new tab');
     assert.equal(saved, await camera(switchLink, second));
     assert.equal(await js('typeof window.L', second), 'undefined');
-    assert.deepEqual(await layers(second), [false, false, false]);
-    await js(find('#grid-toggle') + '.click()', second);
-    await until(() => read('#grid-toggle', 'checked'), 'grid setting to sync to Leaflet');
+    assert.equal(await read('#activity-toggle', 'checked', second), false);
+    assert.equal(await js(`['.layers', '#show-live', '#fit', '.live-legend', '.map-footer'].every(selector =>
+      !document.querySelector(selector).getClientRects().length)`, second), true);
+    await click('#grid-toggle');
     await click('#labels-toggle');
-    await until(() => read('#labels-toggle', 'checked', second), 'label setting to sync to Classic');
     await js(find('#activity-toggle') + '.click()', second);
     await until(() => read('#activity-toggle', 'checked'), 'activity setting to sync to Leaflet');
     await until(() => js('document.hidden'), 'the original tab to become hidden');
@@ -237,7 +237,9 @@ try {
   await live();
   assert.equal(saved, await camera(switchLink));
   assert.equal(await read('#local-z', 'value'), '375');
-  assert.deepEqual(await layers(tab), [true, true, true]);
+  assert.equal(await read('#activity-label'), 'People');
+  await until(async () => (await status())?.people, 'Classic people markers');
+  assert.equal((await status()).bots, 0);
   await js(find(switchLink) + '.focus()');
   await tab.call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
   await tab.call('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
@@ -256,6 +258,10 @@ try {
   await click('#close-selection');
   await navigate(base);
   await navigate(base + '/classic#x=256384&y=256384&zoom=-4');
+  await live();
+  assert.equal((await status()).activity, 0);
+  assert.equal(await read('#live-quality'), '');
+  await navigate(base + '/#x=256384&y=256384&zoom=-4');
   await live();
   await until(async () => /density/.test(await read('#live-quality')), 'overview aggregation');
   assert.ok((await status()).activity);
@@ -291,7 +297,7 @@ try {
     const scrollOffset = mobile ? 'scrollLeft' : 'scrollTop';
     const scrollExtent = mobile ? 'scrollWidth' : 'scrollHeight';
     await navigate(scaledUrl + pathname);
-    assert.equal(await read('#region-count'), '10,000');
+    assert.equal(await read('#region-count'), mobile ? '0' : '10,000');
     const searchMs = await js(`(() => {
       const start = performance.now();
       const input = document.querySelector('#search');
@@ -303,19 +309,21 @@ try {
     assert.match(await read('#selection-title'), /Pelican 100-100/);
     await js(`(() => {
       const input = document.querySelector('#search');
-      input.value = '';
+      input.value = ${mobile ? "'Pelican'" : "''"};
       input.dispatchEvent(new Event('input'));
+      if (${mobile}) document.querySelector('#search-form').requestSubmit();
       const list = document.querySelector('#regions');
       list.${scrollOffset} = list.${scrollExtent};
     })()`);
-    await until(() => js("document.querySelector('.region[data-key=\"1099,1099\"]') !== null"),
+    const lastRow = '.region-list-row[aria-posinset="10000"]';
+    await until(() => js(find(lastRow) + " !== null"),
       'scroll to region 10,000');
     const rowCount = await js("document.querySelectorAll('.region').length");
     assert.ok(rowCount < 32, rowCount);
     const offset = await read('#regions', scrollOffset);
     await delay(2500);
     assert.equal(await read('#regions', scrollOffset), offset);
-    assert.ok(await js("document.querySelector('.region[data-key=\"1099,1099\"]') !== null"));
+    assert.ok(await js(find(lastRow) + " !== null"));
     console.log(`${pathname} search and selection took ${searchMs.toFixed(1)} ms with ${rowCount} mounted rows.`);
   }
 
@@ -356,7 +364,8 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
   await click('#copy-location');
   assert.equal(await js('window.copiedLocation'), hop);
   assert.equal(await read('#handoff-status'), 'Location link copied.');
-  await click('.region[data-key="1,0"]');
+  await js(`document.querySelector('#search').value = 'Offline Region';
+    document.querySelector('#search-form').requestSubmit()`);
   assert.equal(await read('#open-viewer', 'href'), '');
   assert.match(await read('#handoff-status'), /offline/i);
   assert.equal(tab.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);

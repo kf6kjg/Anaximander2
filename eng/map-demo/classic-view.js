@@ -1,5 +1,4 @@
 import {tileKey, tilePlan, wheelZoomDelta} from './coordinates.js';
-import {regionLabelLines} from './labels.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const regionSize = 256;
@@ -99,7 +98,10 @@ export function createClassicView(container, {onView, onClick, onPointer, onTile
   let view = {x: 128, y: 128, zoom: 0};
   const project = (x, y) => projectPoint(view, width, height, x, y);
   const unproject = ({x, y}) => worldPoint(view, width, height, x, y);
-  const zoomLimit = zoom => clamp(zoom, catalog?.minZoom ?? -10, catalog?.maxZoom ?? 4);
+  // Firestorm sizes its lowest zoom to a 512-region square and stops at
+  // one pixel per region. The upper end is the world-map slider's +4.
+  const minZoom = () => Math.log2(Math.max(1, Math.floor(Math.min(width, height) / 512 / .2) * .2) / 256);
+  const zoomLimit = zoom => clamp(zoom, minZoom(), 4);
 
   function schedule(withRaster = false) {
     rasterDirty ||= withRaster;
@@ -217,7 +219,7 @@ export function createClassicView(container, {onView, onClick, onPointer, onTile
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     const cell = regionSize * 2 ** view.zoom;
-    if (annotations.showGrid || annotations.showLabels) {
+    if (annotations.regions) {
       const bounds = viewBounds(view, width, height);
       const regions = (annotations.regions || []).filter(r => r.x * regionSize < bounds.east &&
         (r.x + 1) * regionSize > bounds.west && r.y * regionSize < bounds.north &&
@@ -226,16 +228,18 @@ export function createClassicView(container, {onView, onClick, onPointer, onTile
       ctx.lineJoin = 'round';
       if (regions.length <= 400) for (const region of regions) {
         const corner = project(region.x * regionSize, (region.y + 1) * regionSize);
-        if (annotations.showGrid) {
-          ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(244,248,226,.42)';
-          ctx.strokeRect(corner.x, corner.y, cell, cell);
+        if (region.online === false) {
+          ctx.fillStyle = 'rgba(51,0,0,.4)';
+          ctx.fillRect(corner.x, corner.y, cell, cell);
         }
-        if (!annotations.showLabels || cell < 128) continue;
+        if (!region.name || cell < 96) continue;
         ctx.save();
         ctx.beginPath(); ctx.rect(corner.x + 7, corner.y, cell - 14, cell); ctx.clip();
         ctx.fillStyle = '#fffdec'; ctx.strokeStyle = '#182624'; ctx.lineWidth = 3;
-        regionLabelLines(region).forEach((line, i) => {
-          const x = corner.x + 8, y = corner.y + cell - 40 + 16 * i;
+        const audience = region.online !== false && region.users > 0 ? `${region.users} - ` : '';
+        const lines = region.rating ? [region.name, `(${audience}${region.rating})`] : [region.name];
+        lines.forEach((line, i) => {
+          const x = corner.x + 8, y = corner.y + cell - 8 - 14 * (lines.length - 1 - i);
           ctx.strokeText(line, x, y); ctx.fillText(line, x, y);
         });
         ctx.restore();
@@ -327,7 +331,7 @@ export function createClassicView(container, {onView, onClick, onPointer, onTile
       setView(view); schedule(true);
     },
     getView: () => ({...view, ...viewBounds(view, container.clientWidth, container.clientHeight)}),
-    setView, project,
+    setView, project, minZoom,
     fit(bounds, {maxZoom = catalog?.maxZoom ?? 4} = {}) {
       setView(fittedView(bounds, container.clientWidth, container.clientHeight, maxZoom));
     },

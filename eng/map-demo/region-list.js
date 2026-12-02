@@ -1,6 +1,6 @@
 import {regionLabelLines} from './labels.js';
 
-export function createRegionList(container, onSelect) {
+export function createRegionList(container, onSelect, {classic = false} = {}) {
   const narrow = matchMedia('(max-width:650px)');
   const track = document.createElement('div');
   track.className = 'region-list-track';
@@ -21,15 +21,18 @@ export function createRegionList(container, onSelect) {
     const button = document.createElement('button');
     button.className = 'region';
     button.addEventListener('click', () => onSelect(regions[index]));
-    const swatch = document.createElement('img');
-    swatch.className = 'region-swatch';
-    swatch.alt = '';
-    swatch.loading = 'lazy';
-    swatch.decoding = 'async';
+    const swatch = classic ? null : document.createElement('img');
+    if (swatch) {
+      swatch.className = 'region-swatch';
+      swatch.alt = '';
+      swatch.loading = 'lazy';
+      swatch.decoding = 'async';
+      button.append(swatch);
+    }
     const text = document.createElement('span');
     const name = document.createElement('span'), detail = document.createElement('small');
     text.append(name, detail);
-    button.append(swatch, text);
+    button.append(text);
     item.append(button);
     return {item, button, swatch, name, detail};
   }
@@ -71,13 +74,16 @@ export function createRegionList(container, onSelect) {
       row.button.dataset.key = key;
       row.button.setAttribute('aria-pressed', String(key === selected));
       row.button.classList.toggle('active', key === selected);
-      row.swatch.classList.toggle('unrendered', !region.file);
-      if (region.file) {
-        const url = `/tiles/${encodeURIComponent(region.file)}`;
-        if (row.swatch.getAttribute('src') !== url) row.swatch.src = url;
-      } else row.swatch.removeAttribute('src');
-      if (row.name.textContent !== lines[0]) row.name.textContent = lines[0];
-      const description = `${region.x}, ${region.y} · ${lines[1]}`;
+      if (row.swatch) {
+        row.swatch.classList.toggle('unrendered', !region.file);
+        if (region.file) {
+          const url = `/tiles/${encodeURIComponent(region.file)}`;
+          if (row.swatch.getAttribute('src') !== url) row.swatch.src = url;
+        } else row.swatch.removeAttribute('src');
+      }
+      const name = classic ? region.name : lines[0];
+      if (row.name.textContent !== name) row.name.textContent = name;
+      const description = classic ? region.rating || '' : `${region.x}, ${region.y} · ${lines[1]}`;
       if (row.detail.textContent !== description) row.detail.textContent = description;
     }
   }

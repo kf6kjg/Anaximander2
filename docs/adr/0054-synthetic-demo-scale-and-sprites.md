@@ -4,6 +4,7 @@
 - Date: 2026-12-01
 - Kind: Change
 - Extends: [0052](0052-linked-2d-map-demos.md)
+- Superseded in part by: [0055](0055-limit-classic-to-firestorm-world-map.md)
 
 ## Decision
 

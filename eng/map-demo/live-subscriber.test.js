@@ -100,6 +100,29 @@ test('exclusive viewport edges, unsigned coordinates and coarsening respect the 
   assert.equal(extreme.tile_y_min, extreme.tile_y_max);
 });
 
+test('Classic fixes avatar dots between whole-meter snapshots and applies removals immediately', () => {
+  const model = new SubscriberModel();
+  model.receive(decode(welcome.hex), 0);
+  const message = decode(sceneUpdate.hex);
+  model.receive(message, 0);
+  const [region] = message.regions;
+  const snapshot = region.frames[0];
+  const seen = now => Array.from(model.classicPeople(now)[0].dots);
+  assert.deepEqual(seen(0), [{x: 128, y: 64}]);
+
+  const motion = snapshot.motion.slice();
+  new DataView(motion.buffer).setUint16(2, 400 * 128, true);
+  const send = (frame, time) => model.receive({gone: [], regions: [{...region, frames: [frame]}]}, time);
+  const delta = {...snapshot, kind: 0, frame_seq: 2n, t_ms: 200n, states: [], motion};
+  assert.deepEqual(send(delta, 200), []);
+  assert.deepEqual(seen(59_999), [{x: 128, y: 64}]);
+  assert.deepEqual(seen(60_000), [{x: 200, y: 64}]);
+
+  const {index} = snapshot.states[0];
+  assert.deepEqual(send({...delta, frame_seq: 3n, t_ms: 400n, motion: undefined, states: [{index, op: 4}]}, 60_001), []);
+  assert.deepEqual(seen(60_001), []);
+});
+
 test('motion interpolates one span behind, holds after the newest record and freezes stale', () => {
   const m = new SubscriberModel();
   const steps = sessions[0].steps;

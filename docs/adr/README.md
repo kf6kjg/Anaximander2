@@ -79,6 +79,7 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0052 | [Linked 2D map demos](0052-linked-2d-map-demos.md) | Accepted | Leaflet and independent Canvas 2D viewers with reciprocal location links, Firestorm handoff and a shared browser subscriber; supports an owned synthetic relay or a configured subscriber endpoint |
 | 0053 | [Classify live avatars and omit emitters from the demos](0053-classify-live-avatars.md) | Accepted | Optional anonymous person/bot classification, shared markers for both viewers, emitter-free demo subscriptions |
 | 0054 | [Synthetic demo scale, region updates and sprites](0054-synthetic-demo-scale-and-sprites.md) | Accepted | Expandable synthetic catalog, incremental registration and user counts, virtualized sidebar and native-density top-down sprites |
+| 0055 | [Limit Classic to Firestorm world-map capabilities](0055-limit-classic-to-firestorm-world-map.md) | Accepted | Classic presents Firestorm-style search, region information, destinations and People snapshots, with the extended live overlay in Leaflet |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

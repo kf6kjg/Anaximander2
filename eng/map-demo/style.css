@@ -113,3 +113,8 @@ main{display:flex;height:calc(100dvh - 88px);min-height:460px}aside{width:320px;
   .region-list-row { right: auto; width: 184px; height: 44px; padding-right: 4px; }
   .region-list-row .region { width: 100%; height: 40px; }
 }
+
+.section-heading h2 #region-list-title { color: inherit; background: none; padding: 0; margin: 0; font-weight: inherit; }
+.classic-demo .layers, .classic-demo #fit, .classic-demo #refresh, .classic-demo .map-footer,
+.classic-demo .map-buttons button, .classic-demo .compass, .classic-demo .live-legend,
+.classic-demo #live-quality { display: none; }

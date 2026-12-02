@@ -8,8 +8,9 @@ mise run demo
 
 Open the printed `http://127.0.0.1:8765` URL. It starts in **Leaflet**. Use
 **Demo viewers** to switch to **Classic World Map**, a separate Canvas 2D
-viewer with Firestorm-style controls. The links on both pages carry the map
-center, fractional zoom and selected destination in the URL fragment.
+viewer limited to Firestorm world-map capabilities represented by the demo's
+data. The links on both pages carry the map center, fractional zoom and
+selected destination in the URL fragment.
 Leaflet 1.9.4 is bundled locally.
 The sample and image-only mode need Python 3.12+. MySQL labels also use the
 pinned .NET SDK: the launcher builds its small metadata reader automatically
@@ -148,6 +149,22 @@ images remain usable. `/api/regions` refreshes the labels every 15 seconds while
 the page is visible, with a five-second in-memory backend cache. The map raster
 reloads on **Refresh**. See [Live activity](#live-activity) for moving entities.
 
+## Classic World Map
+
+Classic has Firestorm-style pan and zoom, name-based region search, offline
+shading, region information at detail zoom, a **People** layer, and location
+selection and handoff. Search results show names and maturity. The zoom
+slider uses Firestorm's world-map limits. A link from Leaflet keeps the
+destination and clamps zoom to Classic's range.
+
+The **People** switch shares its saved setting with Leaflet's live activity
+switch. Classic draws one green symbol for every visible avatar, regardless
+of classification. It refreshes the positions once per minute, as Firestorm
+does, and acts on opt-outs immediately. People dots appear above 32 screen
+pixels per region. Leaflet is where to find the all-regions browser, grid and
+label switches, continuous live motion, bot symbols, object and vehicle
+sprites, density cells, and feed quality indicators.
+
 ## Destinations and Firestorm
 
 Click the map or find a region by name or grid coordinates. Edit local
@@ -179,10 +196,10 @@ mise run demo -- --sample --live
 mise run demo -- --relay-url ws://127.0.0.1:6480/live/v1/subscriber
 ```
 
-**Show live scene** centers an owned synthetic feed on its first region.
+In Leaflet, **Show live scene** centers an owned synthetic feed on its first region.
 The launcher builds a .NET helper in a temporary workspace. It hosts the relay
 on an ephemeral loopback port and runs stand-ins for up to four rendered
-regions. At detail zoom, a green circle represents a person and a pink
+regions. In Leaflet at detail zoom, a green circle represents a person and a pink
 triangle represents a bot. The synthetic crate and truck use cached top-down
 sprites at the tile's pixels per meter. Their scripted heading follows their
 motion. Amber squares and blue diamonds remain available at smaller scales and

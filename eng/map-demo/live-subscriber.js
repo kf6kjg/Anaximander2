@@ -4,6 +4,7 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const regionKey = ({grid_x, grid_y}) => grid_x + ',' + grid_y;
 export const AvatarRole = Object.freeze({Unknown: 0, Person: 1, Bot: 2});
 export const DemoActivityKinds = 7;
+const CLASSIC_PEOPLE_REFRESH_MS = 60_000;
 class RegionError extends Error {}
 function requireRegion(condition) { if (!condition) throw new RegionError(); }
 function countLimit(condition) { if (!condition) throw new ProtocolError(1008, 'Count limit'); }
@@ -50,6 +51,7 @@ function applyDots(r, f, p, mask) {
     if (s.op === 4) {
       requireRegion(!snapshot && old && !s.kind && !s.size_class && !s.color && !s.particles && !s.avatar_role);
       r.live.delete(i);
+      r.people?.dots.delete(i);
       continue;
     }
     if (snapshot) requireRegion(s.op === 1);
@@ -57,6 +59,11 @@ function applyDots(r, f, p, mask) {
     const previous = newEpoch ? undefined : old;
     validateState(s, previous);
     r.live.set(i, {kind: s.kind, avatarRole: s.avatar_role, samples: previous?.samples || []});
+  }
+  if (snapshot && r.people?.epoch === f.epoch) {
+    for (const index of r.people.dots.keys()) {
+      if (!r.live.has(index)) r.people.dots.delete(index);
+    }
   }
   const bytes = f.motion || new Uint8Array();
   const full = p.layout === 1, stride = full ? 11 : 7;
@@ -99,6 +106,7 @@ function applyAggregate(r, f, p, mask) {
     if (counts.some(Boolean)) cells.push({x: (i % n) * size, y: Math.floor(i / n) * size, size, counts});
   }
   r.live.clear();
+  r.people = undefined;
   r.cells = cells;
   r.mode = 'aggregate';
 }
@@ -118,6 +126,7 @@ function applyUpdate(r, u, now, ownKinds) {
   }
   if (p.paused) {
     r.live.clear();
+    r.people = undefined;
     r.cells = [];
     r.mode = 'paused';
   }
@@ -172,6 +181,25 @@ export class SubscriberModel {
       this.regions.set(key, r);
     }
     return resync;
+  }
+
+  classicPeople(now) {
+    const regions = [];
+    for (const [key, region] of this.regions) {
+      if (region.mode !== 'dots' || region.status) continue;
+      if (region.people?.epoch !== region.epoch || now >= region.people.refreshAt) {
+        const dots = new Map();
+        for (const [index, entity] of region.live) {
+          if (entity.kind !== 1) continue;
+          const point = entity.samples.at(-1);
+          dots.set(index, {x: Math.floor(point.x), y: Math.floor(point.y)});
+        }
+        region.people = {epoch: region.epoch, refreshAt: now + CLASSIC_PEOPLE_REFRESH_MS, dots};
+      }
+      const [x, y] = key.split(',').map(Number);
+      regions.push({x, y, dots: region.people.dots.values()});
+    }
+    return regions;
   }
 
   scene(now) {
@@ -343,6 +371,7 @@ export function createSubscriber({url, kinds = 0, onStatus = () => {}, onChange 
       flush();
     },
     scene(now = performance.now()) { return model.scene(now); },
+    classicPeople(now = performance.now()) { return model.classicPeople(now); },
     close() {
       closed = true;
       document.removeEventListener('visibilitychange', visibility);

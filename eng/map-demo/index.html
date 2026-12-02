@@ -22,7 +22,7 @@
       <h1>Explore the grid.</h1>
       <p class="intro">Browse rendered regions.<br>Find your place in the world.</p>
       <div class="source-line"><span id="source">Connecting…</span><span id="source-badge" class="badge">READ ONLY</span></div>
-      <div class="section-heading"><h2>Regions <span id="region-count">0</span></h2><button id="refresh" class="text-button" title="Rescan map output">Refresh ↻</button></div>
+      <div class="section-heading"><h2><span id="region-list-title">Regions</span> <span id="region-count">0</span></h2><button id="refresh" class="text-button" title="Rescan map output">Refresh ↻</button></div>
       <form id="search-form" role="search"><label class="sr-only" for="search">Find region by name or X, Y coordinates</label><span aria-hidden="true">⌕</span><input id="search" placeholder="Find a region name or X, Y" autocomplete="off"><button type="submit" aria-label="Go to region">↵</button></form>
       <p id="search-status" role="status"></p>
       <div id="regions" role="list" aria-label="Available regions"></div>
@@ -33,9 +33,10 @@
       </div>
       <section id="live-controls" class="live-controls" aria-label="Live activity" hidden>
         <div class="live-heading">
-          <label><input id="activity-toggle" type="checkbox" checked> <span id="live-source">Live activity</span></label>
+          <label><input id="activity-toggle" type="checkbox" checked> <span id="activity-label">Live activity</span></label>
           <button id="show-live" type="button" hidden>Show live scene</button>
         </div>
+        <div id="live-source"></div>
         <div id="live-status" role="status">Connecting</div>
         <div id="live-quality"></div>
         <div class="live-legend" aria-label="Activity symbols">
@@ -64,7 +65,7 @@
             <label>Z <input id="local-z" type="number" min="0" max="10000" step="1" required></label>
           </div>
           <div class="destination-actions">
-            <button type="submit">Show destination</button>
+            <button id="show-destination" type="submit">Show destination</button>
             <a id="open-viewer" role="link" aria-disabled="true">Open in viewer</a>
             <button id="copy-location" type="button" disabled>Copy location link</button>
           </div>
