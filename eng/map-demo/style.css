@@ -101,3 +101,15 @@ main{display:flex;height:calc(100dvh - 88px);min-height:460px}aside{width:320px;
   .selection-card { max-width: calc(100% - 28px); }
   .live-controls { margin-top: 7px; padding-top: 6px; }
 }
+
+#regions { display: block; }
+.region-list-track { position: relative; }
+.region-list-row { position: absolute; inset: 0 0 auto; height: 54px; }
+.region-list-row .region { height: 50px; }
+.region-list-row .region > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.region-list-row .region small { overflow: hidden; text-overflow: ellipsis; }
+@media(max-width:650px) {
+  .region-list-track { height: 46px; }
+  .region-list-row { right: auto; width: 184px; height: 44px; padding-right: 4px; }
+  .region-list-row .region { width: 100%; height: 40px; }
+}

@@ -8,6 +8,8 @@
 - Extends: [0042](0042-demo-region-labels-and-mysql-reader.md) and
   [0040](0040-live-map-wire-protocol.md)
 - Extended by: [0053](0053-classify-live-avatars.md), activity shown in both demos
+- Extended by: [0054](0054-synthetic-demo-scale-and-sprites.md), sample size,
+  region updates and sprites
 
 ## Decision
 

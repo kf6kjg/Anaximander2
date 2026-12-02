@@ -71,11 +71,13 @@ function applyDots(r, f, p, mask) {
     lastIndex = index;
     const x = full ? (data.getUint16(pos + 2, true) + .5) / 256 : data.getUint8(pos + 2) + .5;
     const y = full ? (data.getUint16(pos + 4, true) + .5) / 256 : data.getUint8(pos + 3) + .5;
+    const vx = full ? data.getInt8(pos + 8) / 4 : data.getInt8(pos + 5);
+    const vy = full ? data.getInt8(pos + 9) / 4 : data.getInt8(pos + 6);
     const samples = entity.samples;
     const prev = samples.at(-1);
     // Deltas omit unchanged records. Anchor at the last known frame before motion resumed.
     if (prev && prev.t < r.t) samples.push({...prev, t: r.t});
-    samples.push({x, y, t: f.t_ms});
+    samples.push({x, y, vx, vy, t: f.t_ms});
     // Keep enough positions for a full batch plus its preceding endpoint.
     if (samples.length > 12) samples.splice(0, samples.length - 12);
   }
@@ -190,7 +192,13 @@ export class SubscriberModel {
           a = point;
         }
         const fraction = a === b ? 0 : clamp((target - Number(a.t - r.t)) / Number(b.t - a.t), 0, 1);
-        dots.push({kind: e.kind, avatarRole: e.avatarRole, x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction});
+        const dot = {kind: e.kind, avatarRole: e.avatarRole,
+          x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction};
+        if (e.kind === 2 || e.kind === 3) {
+          const vx = a.vx + (b.vx - a.vx) * fraction, vy = a.vy + (b.vy - a.vy) * fraction;
+          if (vx || vy) dot.heading = Math.atan2(vx, vy);
+        }
+        dots.push(dot);
       }
       regions.push({x, y, level: r.level, stale: !!r.status, dots, cells: r.cells});
     }

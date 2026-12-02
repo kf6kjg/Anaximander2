@@ -75,8 +75,10 @@ internal static class Program
         avatar.Appearance.AvatarRole = AvatarRole.Person;
         var bot = world.AddAvatar(144, 192);
         bot.Appearance.AvatarRole = AvatarRole.Bot;
-        var vehicle = world.AddVehicle(64, 128, 25);
-        var objectInMotion = world.AddPhysical(192, 80, 25);
+        var vehicle = world.AddVehicle(192, 128, 25, sizeClass: 6);
+        var objectInMotion = world.AddPhysical(176, 80, 25, sizeClass: 5);
+        vehicle.Moving = false;
+        objectInMotion.Moving = false;
         var elapsed = 0L;
         world.AfterStep = (_, dt) =>
         {
@@ -89,8 +91,14 @@ internal static class Program
             bot.Y = 192 + 24 * (float)Math.Cos(angle);
             vehicle.X = 128 + 64 * (float)Math.Cos(angle / 2);
             vehicle.Y = 128 + 16 * (float)Math.Sin(angle / 2);
+            // Their authored world yaw follows the tangent. Send that direction
+            // through the normal velocity channels of the synthetic feed.
+            vehicle.Vx = -64 * (float)(Math.Tau / 16 * Math.Sin(angle / 2));
+            vehicle.Vy = 16 * (float)(Math.Tau / 16 * Math.Cos(angle / 2));
             objectInMotion.X = 176 + 16 * (float)Math.Sin(angle);
             objectInMotion.Y = 64 + 16 * (float)Math.Cos(angle);
+            objectInMotion.Vx = 16 * (float)(Math.Tau / 8 * Math.Cos(angle));
+            objectInMotion.Vy = -16 * (float)(Math.Tau / 8 * Math.Sin(angle));
         };
         return world;
     }

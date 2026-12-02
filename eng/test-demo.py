@@ -55,6 +55,25 @@ class DemoTests(unittest.TestCase):
         self.assertEqual((status, data), (200, b""))
         self.assertEqual(int(headers["Content-Length"]), len(self.image))
 
+    def test_large_sample_catalog_and_incremental_region_state(self):
+        source = demo.MapSource(sample_regions=10_000)
+        source.sample.clock = lambda: source.sample.started
+        catalog = source.catalog()
+        self.assertEqual(len(catalog["regions"]), 10_000)
+        first = catalog["regions"][0]
+        self.assertFalse(first["online"])
+        self.assertEqual(source.sample.changes(0)["regionChanges"], [])
+
+        source.sample.clock = lambda: source.sample.started + 2
+        changes = source.sample.changes(catalog["sampleRevision"])
+        self.assertEqual(changes["sampleRevision"], 1)
+        self.assertLessEqual(len(changes["regionChanges"]), 1250)
+        self.assertIn(dict(x=first["x"], y=first["y"], online=True, users=1), changes["regionChanges"])
+        last = catalog["regions"][-1]
+        self.assertTrue(source.image(last["file"]).startswith(b"\x89PNG"))
+        with self.assertRaises(FileNotFoundError):
+            source.image("map-1-1100-1100-objects.png")
+
     def test_both_viewer_routes_and_static_connection_policy(self):
         root = self.request("/")
         classic = self.request("/classic")

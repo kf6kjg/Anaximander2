@@ -19,11 +19,12 @@ import threading
 import uuid
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 import zlib
 from contextlib import nullcontext
 
 from demo_live import grid_authority, relay_endpoint, synthetic_feed
+from demo_sample import MAX_SAMPLE_REGIONS, SampleMap
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = Path(__file__).resolve().parent / "map-demo"
@@ -34,7 +35,7 @@ LOOKUP_FOLDER = "by_uuid"
 RING_LINE = re.compile(r"([0-9]{1,10}),([0-9]{1,10}) [0-9]+ [0-9]+ [0-9]+\Z")
 STATIC = {"index.html", "app.js", "coordinates.js", "labels.js", "style.css"}
 STATIC.update({"leaflet-view.js", "classic-view.js", "classic.css", "destination.js",
-               "live-overlay.js", "live-subscriber.js", "live-wire.js"})
+               "live-overlay.js", "live-subscriber.js", "live-wire.js", "region-list.js", "demo-sprites.js"})
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
     "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
@@ -171,8 +172,9 @@ class MetadataReader:
 
 
 class MapSource:
-    def __init__(self, root=None, pattern=DEFAULT_PATTERN, ocean="ocean", metadata=None):
+    def __init__(self, root=None, pattern=DEFAULT_PATTERN, ocean="ocean", metadata=None, sample_regions=16):
         self.root = root
+        self.sample = SampleMap(sample_regions) if root is None else None
         self.metadata = metadata
         self.pattern = tile_pattern(pattern)
         if not ocean or ocean.startswith(".") or any(c in ocean for c in "/\\\x00{}"):
@@ -180,34 +182,25 @@ class MapSource:
         self.ocean_names = {ocean + ext for ext in (".jpg", ".jpeg", ".png")}
 
     def catalog(self):
+        if self.sample:
+            return self.sample.catalog()
         tiles = []
         ocean = None
-        if self.root is None:
-            for z in range(1, 4):
-                span = 1 << (z - 1)
-                for x in range(1000, 1004, span):
-                    for y in range(1000, 1004, span):
-                        tiles.append(dict(z=z, x=x, y=y, file=f"map-{z}-{x}-{y}-objects.png"))
-        else:
-            with os.scandir(self.root) as entries:
-                for entry in entries:
-                    if entry.name in self.ocean_names and entry.is_file(follow_symlinks=False):
-                        ocean = min(ocean, entry.name) if ocean else entry.name
-                    match = self.pattern.fullmatch(entry.name)
-                    coords = tile_coordinates(match) if match else None
-                    if coords and entry.is_file(follow_symlinks=False):
-                        z, x, y = coords
-                        tiles.append(dict(z=z, x=x, y=y, file=entry.name))
+        with os.scandir(self.root) as entries:
+            for entry in entries:
+                if entry.name in self.ocean_names and entry.is_file(follow_symlinks=False):
+                    ocean = min(ocean, entry.name) if ocean else entry.name
+                match = self.pattern.fullmatch(entry.name)
+                coords = tile_coordinates(match) if match else None
+                if coords and entry.is_file(follow_symlinks=False):
+                    z, x, y = coords
+                    tiles.append(dict(z=z, x=x, y=y, file=entry.name))
         tiles.sort(key=lambda t: (t["z"], t["x"], t["y"], t["file"]))
         base = [t for t in tiles if t["z"] == 1]
         warning = None
         ring_warning = None
         details = {}
-        if self.root is None:
-            for region in base:
-                region.update(name=f"Pelican {region['x'] - 999}-{region['y'] - 999}",
-                              online=(region["x"], region["y"]) != (1000, 1000), users=0, rating="PG")
-        elif self.metadata is not None:
+        if self.metadata is not None:
             snapshot = self.metadata.read()
             warning = snapshot.get("warning")
             details = {(r["x"], r["y"]): r for r in snapshot["regions"]}
@@ -218,12 +211,9 @@ class MapSource:
                 if position is not None and position not in details:
                     details[position] = dict(x=position[0], y=position[1], name=member.get("name"),
                                              online=False, users=0, rating=member.get("rating"))
-        ring = set()
-        if self.root is not None:
-            ring, ring_warning = read_ring(self.root)
-            # Registered regions win over a stale manifest line: a region may have
-            # appeared at a ring position since the ring was written.
-            ring -= details.keys()
+        ring, ring_warning = read_ring(self.root)
+        # A registration wins over a stale ring manifest entry.
+        ring -= details.keys()
         regions = []
         for tile in base:
             if (tile["x"], tile["y"]) in ring:
@@ -241,7 +231,7 @@ class MapSource:
             for (x, y), detail in sorted(details.items()):
                 if (x, y) not in drawn:
                     regions.append(dict(z=1, x=x, y=y, file=None, **{k: detail.get(k) for k in ("name", "online", "users", "rating")}))
-        return dict(sample=self.root is None, title="Pelican Islands" if self.root is None else "Local grid",
+        return dict(sample=False, title="Local grid",
                     tiles=tiles, regions=regions, ocean=ocean, ringTiles=sum(1 for t in base if t.get("ring")),
                     metadataWarning=warning, ringWarning=ring_warning)
 
@@ -256,10 +246,9 @@ class MapSource:
         if self.root is not None:
             return open_public(self.root, filename)
         z, x, y = coords
-        span = 1 << (z - 1)
-        if z > 3 or not (1000 <= x < 1004 and 1000 <= y < 1004) or match["ext"] != "png":
+        if coords not in self.sample.positions or match["ext"] != "png":
             raise FileNotFoundError()
-        return sample_tile(z, x, y)
+        return sample_tile(z, 1000 + (x - 1000) % 4, 1000 + (y - 1000) % 4)
 
 
 @functools.lru_cache(maxsize=32)
@@ -270,8 +259,8 @@ def sample_tile(z, x, y):
     for row in range(256):
         pixels.append(0)  # PNG filter: none
         for col in range(256):
-            wx = (x - 1000) * 256 + (col + .5) * span
-            wy = (y - 1000) * 256 + (255.5 - row) * span
+            wx = ((x - 1000) * 256 + (col + .5) * span) % 1024
+            wy = ((y - 1000) * 256 + (255.5 - row) * span) % 1024
             u, v = (wx - 512) / 440, (wy - 512) / 440
             height = 1 - u*u - v*v + .19*math.sin(wx/63)*math.cos(wy/77)
             height -= .8*math.exp(-((wx - 530 - 65*math.sin(wy/90))/38)**2)
@@ -310,19 +299,32 @@ class DemoHandler(BaseHTTPRequestHandler):
     server_version = "AnaxDemo/1"
     protocol_version = "HTTP/1.1"  # keep-alive: a view fetches dozens of tiles
 
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
     def do_HEAD(self):
         self.do_GET()
 
     def do_GET(self):
         try:
-            path = unquote(urlsplit(self.path).path, errors="strict")
+            url = urlsplit(self.path)
+            path = unquote(url.path, errors="strict")
             if path == "/api/map":
                 self.respond(json.dumps(self.server.source.catalog()).encode(), "application/json")
             elif path == "/api/demo":
                 self.respond(json.dumps(self.server.options).encode(), "application/json")
             elif path == "/api/regions":
-                catalog = self.server.source.catalog()
-                self.respond(json.dumps({"regions": catalog["regions"], "metadataWarning": catalog["metadataWarning"]}).encode(), "application/json")
+                source = self.server.source
+                since = parse_qs(url.query).get("since", [""])[0]
+                if source.sample and re.fullmatch(r"[0-9]{1,12}", since):
+                    result = source.sample.changes(int(since))
+                else:
+                    catalog = source.catalog()
+                    result = {"regions": catalog["regions"], "metadataWarning": catalog["metadataWarning"]}
+                self.respond(json.dumps(result, separators=(",", ":")).encode(), "application/json")
             elif path.startswith("/tiles/"):
                 filename = path[len("/tiles/"):]
                 result = self.server.source.image(filename)
@@ -341,6 +343,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                         ".map": "application/json"}.get(Path(relative).suffix, "text/plain; charset=utf-8")
                 with open_public(WEB, relative) as stream:
                     self.respond_file(stream, mime)
+        except (BrokenPipeError, ConnectionResetError):
+            raise
         except (OSError, ValueError, UnicodeError):
             self.respond(b"Not found\n", "text/plain", 404)
 
@@ -416,6 +420,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--maps", type=Path, default=os.environ.get("ANAX_DEMO_MAP_ROOT"), help="Public MapTilePath (read only)")
     parser.add_argument("--sample", action="store_true", help="Use the built-in synthetic map")
+    parser.add_argument("--sample-regions", type=int, help=f"Use a synthetic map with 1 to {MAX_SAMPLE_REGIONS} regions")
     parser.add_argument("--config", type=Path, help="Private Anaximander TOML/INI for read-only MySQL labels")
     parser.add_argument("--no-database", action="store_true", help="Serve image tiles without MySQL details")
     parser.add_argument("--tile-name", default=DEFAULT_PATTERN, help="TileNameFormat without extension")
@@ -428,6 +433,10 @@ def main():
     args = parser.parse_args()
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("Port must be 0..65535.")
+    if args.sample_regions is not None:
+        if not 1 <= args.sample_regions <= MAX_SAMPLE_REGIONS:
+            parser.error(f"Sample region count must be 1..{MAX_SAMPLE_REGIONS}.")
+        args.sample = True
     try:
         grid = grid_authority(args.grid_url)
         remote_relay = relay_endpoint(args.relay_url)
@@ -451,10 +460,14 @@ def main():
         if config is None and args.maps is None and (dev_root / "config/Anaximander.toml").is_file():
             config = dev_root / "config/Anaximander.toml"
         metadata = MetadataReader(Path(config).expanduser().absolute()) if maps is not None and config and not args.no_database else None
-        source = MapSource(maps, args.tile_name, args.ocean_name, metadata)
+        source = MapSource(maps, args.tile_name, args.ocean_name, metadata, args.sample_regions or 16)
         regions = []
         if args.live:
-            regions = [region for region in source.catalog()["regions"] if region.get("file") and region.get("online") is not False][:4]
+            eligible = [region for region in source.catalog()["regions"]
+                        if region.get("file") and (source.sample or region.get("online") is not False)]
+            # Prefer initially registered sample regions, but exercise even a
+            # one-region sample as its status cycles.
+            regions = sorted(eligible[:8], key=lambda region: region.get("online") is False)[:4]
             if not regions:
                 raise ValueError("Synthetic live activity needs a rendered region. Try --sample --live.")
         feed = synthetic_feed(ROOT, regions) if args.live else nullcontext(remote_relay)

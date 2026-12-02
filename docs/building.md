@@ -106,6 +106,7 @@ mise run demo
 mise run demo -- --maps /absolute/path/to/public/maptiles
 mise run demo -- --sample
 mise run demo -- --sample --live
+mise run demo -- --sample-regions 10000 --live
 mise run demo -- --relay-url ws://127.0.0.1:6480/live/v1/subscriber
 mise run demo -- --grid-url http://127.0.0.1:8002/
 ```

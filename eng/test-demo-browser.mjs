@@ -145,8 +145,24 @@ try {
   assert.equal(source.synthetic, true);
   await tab.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 850, deviceScaleFactor: 1, mobile: false});
   await navigate(base);
+  await js(`(() => {
+    const context = CanvasRenderingContext2D.prototype;
+    const drawImage = context.drawImage;
+    window.syntheticSprites = {};
+    context.drawImage = function(image, ...args) {
+      if (this.canvas.id === 'activity' && image.width <= 64) {
+        const id = image.width + 'x' + image.height;
+        (window.syntheticSprites[id] ??= new Set()).add(Math.round(this.getTransform().b * 100));
+      }
+      return drawImage.call(this, image, ...args);
+    };
+  })()`);
   await live();
   await click('#show-live');
+  await until(() => js("syntheticSprites['10x10']?.size > 1 && syntheticSprites['8x16']?.size > 1"),
+    'native-density crate and truck rotating');
+  const regionListBefore = await read('#regions');
+  await until(async () => await read('#regions') !== regionListBefore, 'synthetic region status or count change');
   await click('.region[data-key="1000,1001"]');
   await js(`const altitude = ${find('#local-z')}; altitude.value = 375; altitude.dispatchEvent(new Event('input'));`);
   const saved = await camera(switchLink);
@@ -226,6 +242,49 @@ try {
   await until(() => js("location.pathname === '/'"), 'Leaflet navigation during outage');
   await until(async () => String(await read('#map-subtitle')).includes('regions'), 'raster after outage');
 
+  const scaled = child('python3', ['eng/demo.py', '--sample-regions', '10000', '--port', '0']);
+  const scaledUrl = await ready(scaled, 'Map demo: ');
+  const mapResponse = await fetch(scaledUrl + '/api/map');
+  const largeJson = await mapResponse.text();
+  const largeCatalog = JSON.parse(largeJson);
+  assert.equal(largeCatalog.regions.length, 10000);
+  assert.equal(largeCatalog.regions.at(-1).name, 'Pelican 100-100');
+  console.log(`10,000-region catalog is ${(Buffer.byteLength(largeJson) / 1e6).toFixed(2)} MB uncompressed.`);
+  for (const pathname of ['/', '/classic']) {
+    const mobile = pathname === '/classic';
+    await tab.call('Emulation.setDeviceMetricsOverride',
+      {width: mobile ? 390 : 1150, height: 844, deviceScaleFactor: 2, mobile});
+    const scrollOffset = mobile ? 'scrollLeft' : 'scrollTop';
+    const scrollExtent = mobile ? 'scrollWidth' : 'scrollHeight';
+    await navigate(scaledUrl + pathname);
+    assert.equal(await read('#region-count'), '10,000');
+    const searchMs = await js(`(() => {
+      const start = performance.now();
+      const input = document.querySelector('#search');
+      input.value = 'Pelican 100-100';
+      input.dispatchEvent(new Event('input'));
+      document.querySelector('#search-form').requestSubmit();
+      return performance.now() - start;
+    })()`);
+    assert.match(await read('#selection-title'), /Pelican 100-100/);
+    await js(`(() => {
+      const input = document.querySelector('#search');
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      const list = document.querySelector('#regions');
+      list.${scrollOffset} = list.${scrollExtent};
+    })()`);
+    await until(() => js("document.querySelector('.region[data-key=\"1099,1099\"]') !== null"),
+      'scroll to region 10,000');
+    const rowCount = await js("document.querySelectorAll('.region').length");
+    assert.ok(rowCount < 32, rowCount);
+    const offset = await read('#regions', scrollOffset);
+    await delay(2500);
+    assert.equal(await read('#regions', scrollOffset), offset);
+    assert.ok(await js("document.querySelector('.region[data-key=\"1099,1099\"]') !== null"));
+    console.log(`${pathname} search and selection took ${searchMs.toFixed(1)} ms with ${rowCount} mounted rows.`);
+  }
+
   const named = child('python3', ['-c', `
 import sys
 from pathlib import Path
@@ -266,7 +325,7 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
   assert.equal(await read('#open-viewer', 'href'), '');
   assert.match(await read('#handoff-status'), /offline/i);
   assert.equal(tab.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
-  console.log(`Both 2D viewers passed navigation, shared layer settings, live motion, opt-out, density, tab resume, external-endpoint and teleport-link checks in ${version.Browser}.`);
+  console.log(`Both 2D viewers passed navigation, shared layer settings, sprite heading, live motion, region updates, opt-out, density, tab resume, external-endpoint and teleport-link checks in ${version.Browser}.`);
 } finally {
   tab?.close();
   if (browser) {

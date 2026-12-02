@@ -31,6 +31,7 @@ mise run demo -- --maps /absolute/path/to/public/maptiles
 mise run demo -- --maps /absolute/path/to/public/maptiles --config /path/to/Anaximander.toml
 ANAX_DEMO_MAP_ROOT=/absolute/path/to/public/maptiles mise run demo
 mise run demo -- --sample
+mise run demo -- --sample-regions 10000 --live
 mise run demo -- --no-database
 mise run demo -- --maps /absolute/path/to/maptiles --port 8766
 mise run demo -- --maps /absolute/path/to/maptiles \
@@ -91,7 +92,9 @@ one event never moves more than one level, and the point under the cursor stays
 fixed. A lone notch glides; a stream of small deltas is applied directly. The `+`/`-`
 buttons step to the next whole level, as do the `+`/`-` keys; touch pinch is Leaflet's.
 To change the feel, edit the constants; the Node test checks the conversion. The sidebar becomes a compact
-horizontal list on small screens. **Refresh** rescans the output and reloads
+horizontal list on small screens. The list keeps only the visible rows and a
+small buffer in the DOM. Scroll through all results or use Home/End and the
+arrow keys when a row has focus. **Refresh** rescans the output and reloads
 tiles while preserving the view; it does not notify the renderer. Missing known
 images produce a visible retry message. Unknown regions show ocean.
 
@@ -180,8 +183,10 @@ mise run demo -- --relay-url ws://127.0.0.1:6480/live/v1/subscriber
 The launcher builds a .NET helper in a temporary workspace. It hosts the relay
 on an ephemeral loopback port and runs stand-ins for up to four rendered
 regions. At detail zoom, a green circle represents a person and a pink
-triangle represents a bot. Physical objects are amber squares and vehicles
-are blue diamonds. Older feeds can supply unclassified avatars, shown in
+triangle represents a bot. The synthetic crate and truck use cached top-down
+sprites at the tile's pixels per meter. Their scripted heading follows their
+motion. Amber squares and blue diamonds remain available at smaller scales and
+on external feeds. Older feeds can supply unclassified avatars, shown in
 gray. In the synthetic scene the person alternates between visible and opted
 out every eight seconds. Zoom out for combined density cells. The feed
 identifies its source and marks reduced, stale and paused regions. Closing or
@@ -191,6 +196,15 @@ The relay URL mode connects directly to the supplied `ws://` or `wss://`
 subscriber endpoint. It accepts a path prefix and uses an anonymous
 subscriber. Use `--live` or `--relay-url` as separate modes. The browser
 enforces the relay limits up to 4,096 tracked regions.
+
+Use `--sample-regions N` to choose between 1 and 16,384 synthetic regions.
+The default is 16. The sample repeats the island artwork and advances one
+cohort of regions every two seconds. Registration status and user counts
+change in place, including in search results, labels, and selected destinations.
+An offline sample region hides its moving activity until it comes back.
+`--live` supplies moving entities in up to four sample regions. The larger
+catalog exercises search, scrolling, and status updates across the whole
+sample.
 
 ## Coordinates and server boundaries
 

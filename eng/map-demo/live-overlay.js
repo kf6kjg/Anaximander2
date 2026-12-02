@@ -28,7 +28,7 @@ function mark(ctx, x, y, {kind, avatarRole}) {
   ctx.stroke();
 }
 
-export function paintActivity(canvas, project, regions) {
+export function paintActivity(canvas, project, regions, sprites) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   const ratio = Math.min(2, window.devicePixelRatio || 1);
   const pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio);
@@ -41,9 +41,20 @@ export function paintActivity(canvas, project, regions) {
     const wx = region.x * 256, wy = region.y * 256;
     const northwest = project(wx, wy + 256), southeast = project(wx + 256, wy);
     if (southeast.x < 0 || southeast.y < 0 || northwest.x > width || northwest.y > height) continue;
+    const scale = (southeast.x - northwest.x) / 256;
     ctx.globalAlpha = region.stale ? .45 : 1;
     for (const dot of region.dots) {
       const point = project(wx + dot.x, wy + dot.y);
+      const sprite = sprites?.[dot.kind];
+      if (sprite && Number.isFinite(dot.heading) && Math.min(sprite.width, sprite.length) * scale >= 6) {
+        const w = sprite.width * scale, h = sprite.length * scale;
+        ctx.save();
+        ctx.translate(point.x, point.y);
+        ctx.rotate(dot.heading);
+        ctx.drawImage(sprite.image, -w / 2, -h / 2, w, h);
+        ctx.restore();
+        continue;
+      }
       mark(ctx, point.x, point.y, dot);
     }
     for (const cell of region.cells) {

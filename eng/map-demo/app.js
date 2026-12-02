@@ -1,5 +1,6 @@
 import {gridPosition, nativeMaxZoom, tileKey} from './coordinates.js';
 import {regionLabelLines} from './labels.js';
+import {createRegionList} from './region-list.js';
 import {handoff, readViewFragment, validLocal, viewerNavigation, worldDestination} from './destination.js';
 
 const $ = id => document.getElementById(id);
@@ -16,10 +17,11 @@ const tileUrl = tile => `/tiles/${encodeURIComponent(tile.file)}`;
 const regionKey = ({x, y}) => `${x},${y}`;
 const regionBounds = ({x, y}) => ({west: x * 256, south: y * 256, east: (x + 1) * 256, north: (y + 1) * 256});
 const supplied = readViewFragment(location.hash);
-let data, extent, target, regionIndex = new Map();
+let data, extent, target, regionIndex = new Map(), searchIndex = [];
+const regionList = createRegionList($('regions'), focusRegion);
 let settings = {gridAuthority: null, live: null}, viewer, subscriber;
-let minZoom = -10, maxZoom = 4, loadGeneration = 0;
-let missingImages = false;
+let minZoom = -10, maxZoom = 4, tilePixels = 256, loadGeneration = 0;
+let missingImages = false, pollingSample = false;
 
 function imageCache() {
   const images = new Map();
@@ -154,11 +156,7 @@ function setTarget(next) {
     $('local-z').value = target.z;
   }
   destinationDetails();
-  for (const button of document.querySelectorAll('.region')) {
-    const active = Boolean(target && button.dataset.key === regionKey(target));
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-pressed', String(active));
-  }
+  regionList.setSelected(target ? regionKey(target) : null);
   updateAnnotations();
   viewChanged();
 }
@@ -170,47 +168,12 @@ function focusRegion(region, focus = true) {
 
 function matchingRegions() {
   const query = $('search').value.replace(/\s/g, '').toLowerCase();
-  return data.regions.filter(region => `${region.name || ''}${region.x},${region.y}`.replace(/\s/g, '').toLowerCase().includes(query));
+  return query ? searchIndex.filter(entry => entry.term.includes(query)).map(entry => entry.region) : data.regions;
 }
 
-function renderRegions() {
-  const matches = matchingRegions();
-  const fragment = document.createDocumentFragment();
-  for (const region of matches.slice(0, 100)) {
-    const item = document.createElement('div');
-    item.setAttribute('role', 'listitem');
-    const button = document.createElement('button');
-    button.className = 'region';
-    button.dataset.key = regionKey(region);
-    const active = Boolean(target && button.dataset.key === regionKey(target));
-    button.setAttribute('aria-pressed', String(active));
-    button.classList.toggle('active', active);
-    const image = document.createElement('img');
-    image.className = 'region-swatch';
-    image.alt = '';
-    image.loading = 'lazy';
-    image.decoding = 'async';
-    if (region.file) image.src = tileUrl(region);
-    else image.classList.add('unrendered');
-    const lines = regionLabelLines(region);
-    const text = document.createElement('span');
-    text.textContent = lines[0];
-    const detail = document.createElement('small');
-    detail.textContent = `${region.x}, ${region.y} · ${lines[1]}`;
-    text.append(detail);
-    button.append(image, text);
-    button.addEventListener('click', () => focusRegion(region));
-    item.append(button);
-    fragment.append(item);
-  }
-  if (!matches.length || matches.length > 100) {
-    const message = document.createElement('p');
-    message.className = 'empty';
-    message.textContent = !data.regions.length ? 'No base tiles found. Render map output, then refresh.' :
-      !matches.length ? 'No matching regions.' : 'Showing 100 regions. Search coordinates to narrow the list.';
-    fragment.append(message);
-  }
-  $('regions').replaceChildren(fragment);
+function renderRegions(reset = false) {
+  regionList.setRegions(matchingRegions(), data.regions.length ? 'No matching regions.' :
+    'No base tiles found. Render map output, then refresh.', reset);
 }
 
 function mapExtent(catalog) {
@@ -229,6 +192,8 @@ function mapExtent(catalog) {
 
 function indexRegions() {
   regionIndex = new Map(data.regions.map(region => [regionKey(region), region]));
+  searchIndex = data.regions.map(region => ({region,
+    term: `${region.name || ''}${regionKey(region)}`.replace(/\s/g, '').toLowerCase()}));
   $('region-count').textContent = data.regions.length.toLocaleString();
   renderRegions();
 }
@@ -247,7 +212,7 @@ async function load() {
     const [ocean, tileImage] = await Promise.all([next.ocean ? loadImage(tileUrl({file: next.ocean})) : null,
       firstBase ? loadImage(tileUrl(firstBase)) : null]);
     const oceanColor = ocean ? oceanAverage(ocean) : '#25484e';
-    const tilePixels = tileImage ? tileImage.naturalWidth : 256;
+    tilePixels = tileImage ? tileImage.naturalWidth : 256;
     data = next;
     missingImages = Boolean((firstBase && !tileImage) || (next.ocean && !ocean));
     extent = mapExtent(data);
@@ -339,7 +304,7 @@ function bindControls() {
     }
   });
   $('search').addEventListener('input', () => {
-    if (data) renderRegions();
+    if (data) renderRegions(true);
     $('search-status').textContent = '';
   });
   $('search-form').addEventListener('submit', event => {
@@ -381,15 +346,38 @@ async function pollMetadata() {
   showNotice();
 }
 
+async function pollSample() {
+  if (!data?.sample || document.hidden || $('refresh').disabled || pollingSample) return;
+  const generation = loadGeneration;
+  pollingSample = true;
+  try {
+    const response = await fetch(`/api/regions?since=${data.sampleRevision}`, {cache: 'no-store'});
+    if (!response.ok) return;
+    const {sampleRevision, regionChanges} = await response.json();
+    if (generation !== loadGeneration) return;
+    data.sampleRevision = sampleRevision;
+    if (!regionChanges.length) return;
+    for (const {x, y, online, users} of regionChanges) {
+      const region = regionIndex.get(regionKey({x, y}));
+      if (region) Object.assign(region, {online, users});
+    }
+    regionList.refresh();
+    destinationDetails();
+    updateAnnotations();
+  } catch { /* The next poll can recover all changes since the last revision. */ }
+  finally { pollingSample = false; }
+}
+
 async function startFeed() {
   if (!settings.live) return;
   $('live-controls').hidden = false;
   $('live-source').textContent = settings.live.synthetic ? 'Synthetic activity' : 'Configured relay';
   $('show-live').hidden = !settings.live.focus.length;
   $('activity').hidden = false;
-  const [{AvatarRole, createSubscriber, DemoActivityKinds}, {paintActivity, activitySummary}] = await Promise.all([
+  const [{AvatarRole, createSubscriber, DemoActivityKinds}, {paintActivity, activitySummary}, spriteModule] = await Promise.all([
     import('./live-subscriber.js'),
     import('./live-overlay.js'),
+    settings.live.synthetic ? import('./demo-sprites.js') : null,
   ]);
   subscriber = createSubscriber({url: settings.live.url, kinds: DemoActivityKinds,
     onStatus: status => { $('live-status').textContent = status; },
@@ -397,9 +385,16 @@ async function startFeed() {
   const view = viewer.getView();
   if (view) subscriber.setViewport(view);
   const unclassifiedLegend = $('unknown-avatar-legend');
+  let sprites, spritePixels;
   function frame(now) {
-    const scene = viewer.getView() && $('activity-toggle').checked ? subscriber.scene(now) : [];
-    paintActivity($('activity'), viewer.project, scene);
+    let scene = viewer.getView() && $('activity-toggle').checked ? subscriber.scene(now) : [];
+    if (settings.live.synthetic && data?.sample) scene = scene.filter(region =>
+      regionIndex.get(regionKey(region))?.online !== false);
+    if (spriteModule && spritePixels !== tilePixels) {
+      sprites = spriteModule.makeDemoSprites(tilePixels);
+      spritePixels = tilePixels;
+    }
+    paintActivity($('activity'), viewer.project, scene, sprites);
     unclassifiedLegend.hidden = !scene.some(region =>
       region.dots.some(dot => dot.kind === 1 && dot.avatarRole === AvatarRole.Unknown));
     const summary = activitySummary(scene);
@@ -429,6 +424,7 @@ async function start() {
   bindControls();
   await load();
   void startFeed().catch(() => { $('live-status').textContent = 'Live activity unavailable'; });
+  setInterval(pollSample, 2000);
   setInterval(pollMetadata, 15000);
 }
 void start().catch(() => notice('The map viewer could not start. Reload this page to retry.'));
