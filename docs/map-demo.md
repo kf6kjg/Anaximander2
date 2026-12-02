@@ -113,6 +113,8 @@ detail (Leaflet zoom -1 and closer) and remain anchored as the view changes.
 Long names are clipped to the region's width; the selection card shows the name.
 Unavailable values display `—`, with `Unknown region` for an unavailable name.
 Unknown status never implies offline, and an unavailable count never implies zero.
+Leaflet overlays known-offline regions with diagonal hatching over the tile
+imagery. The hatching is independent of the region boundary and label switches.
 
 The backend uses `--config`, then `ANAX_CONFIG`. For automatically selected map
 output it also detects `$ANAX_DEV_ROOT/config/Anaximander.toml`. Explicit `--maps`

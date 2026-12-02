@@ -339,6 +339,7 @@ name = 'Map Lab Matériaux 🎨'
 metadata = SimpleNamespace(read=lambda: dict(regions=[
     dict(x=0, y=0, name=name, online=True, users=2, rating='Mature'),
     dict(x=1, y=0, name='Offline Region', online=False, users=0, rating='PG'),
+    dict(x=2, y=0, name='Unknown Status Region', online=None, users=None, rating='PG'),
 ]))
 with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:8002', 'live': None}) as server:
     print(f'Map demo: http://127.0.0.1:{server.server_port}', flush=True)
@@ -348,6 +349,13 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
   const hop = 'hop://127.0.0.1:8002/Map%20Lab%20Mat%C3%A9riaux%20%F0%9F%8E%A8/3/254/450';
   await navigate(grid + '/');
   const staticZoomTiles = await checkRapidLeafletZoomOut();
+  await click('#grid-toggle');
+  await click('#labels-toggle');
+  const hatch = '.offline-region-hatch';
+  await until(async () => await read(hatch, 'naturalWidth') === 1, 'offline-region hatching');
+  assert.equal(await js(`document.querySelectorAll('${hatch}').length`), 1);
+  assert.match(await js(`getComputedStyle(${find(hatch)}).backgroundImage`), /repeating-linear-gradient/);
+  assert.equal(await js(`getComputedStyle(${find(hatch)}).pointerEvents`), 'none');
   await click('.region[data-key="0,0"]');
   await js(`[3, 254, 450].forEach((value, i) => {
     const input = document.querySelector('#local-' + 'xyz'[i]);

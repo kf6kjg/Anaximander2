@@ -36,6 +36,10 @@ main{display:flex;height:calc(100dvh - 88px);min-height:460px}aside{width:320px;
   box-shadow: 0 0 0 1px #271c14;
   background: radial-gradient(circle, #d86c4d 22%, #653326 25%, transparent 32%);
 }
+.offline-region-hatch {
+  background-image: repeating-linear-gradient(135deg,
+    rgb(14 22 26 / .78) 0 1.5px, rgb(255 248 224 / .72) 1.5px 3px, transparent 3px 11px);
+}
 .selection-card { display: block; width: max-content; padding: 13px 15px; }
 .destination-heading { display: flex; justify-content: space-between; gap: 12px; }
 .selection-card strong { font-size: 17px; margin: 0 0 4px; overflow-wrap: anywhere; }

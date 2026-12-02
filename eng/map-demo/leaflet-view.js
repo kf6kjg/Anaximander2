@@ -4,6 +4,8 @@ import {regionLabelLines} from './labels.js';
 const leafletBounds = ({west, south, east, north}) => [[south, west], [north, east]];
 const regionBounds = ({x, y}) => [[y * 256, x * 256], [(y + 1) * 256, (x + 1) * 256]];
 const tileUrl = tile => `/tiles/${encodeURIComponent(tile.file)}`;
+// A transparent pixel lets Leaflet anchor a CSS pattern to a geographic bounding box.
+const transparentPixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
 
 export function createLeafletView(container, {onView, onClick, onPointer, onTileError, live}) {
   const L = window.L;
@@ -12,6 +14,9 @@ export function createLeafletView(container, {onView, onClick, onPointer, onTile
     maxZoom: 4, maxBoundsViscosity: .7, preferCanvas: true, zoomSnap: 0, zoomDelta: 1,
     scrollWheelZoom: false, fadeAnimation: !reducedMotion, zoomAnimation: !live && !reducedMotion});
   map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
+  const offlinePane = map.createPane('offlineRegions');
+  offlinePane.style.zIndex = 350;
+  offlinePane.style.pointerEvents = 'none';
   const annotations = L.layerGroup().addTo(map);
   const targetLayer = L.layerGroup().addTo(map);
   let catalog, raster, settings, lastWheel = 0;
@@ -69,10 +74,17 @@ export function createLeafletView(container, {onView, onClick, onPointer, onTile
     const {regions, showGrid, showLabels} = settings;
     const visible = map.getBounds();
     const labels = showLabels && map.getZoom() >= -1;
-    if (!showGrid && !labels) return;
+    const width = 256 * map.options.crs.scale(map.getZoom());
+    const hatch = width >= 12;
+    if (!showGrid && !labels && !hatch) return;
     const inView = regions.filter(region => visible.intersects(regionBounds(region)));
     if (inView.length > 400) return;
     for (const region of inView) {
+      if (hatch && region.online === false) {
+        L.imageOverlay(transparentPixel, regionBounds(region), {
+          pane: 'offlineRegions', className: 'offline-region-hatch', alt: '',
+        }).addTo(annotations);
+      }
       if (showGrid) L.rectangle(regionBounds(region), {color: '#f2f3d4', weight: 1,
         opacity: .3, fill: false, dashArray: '3 5', interactive: false}).addTo(annotations);
       if (!labels) continue;
@@ -82,7 +94,6 @@ export function createLeafletView(container, {onView, onClick, onPointer, onTile
         row.textContent = line;
         content.append(row);
       }
-      const width = 256 * map.options.crs.scale(map.getZoom());
       L.marker([region.y * 256, region.x * 256], {
         interactive: false, keyboard: false,
         icon: L.divIcon({className: 'region-label', html: content,
