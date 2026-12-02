@@ -1,7 +1,6 @@
 import {gridPosition, nativeMaxZoom, tileKey} from './coordinates.js';
 import {regionLabelLines} from './labels.js';
 import {handoff, readViewFragment, validLocal, viewerNavigation, worldDestination} from './destination.js';
-import {paintActivity, activitySummary} from './live-overlay.js';
 
 const $ = id => document.getElementById(id);
 const classic = location.pathname === '/classic';
@@ -388,14 +387,21 @@ async function startFeed() {
   $('live-source').textContent = settings.live.synthetic ? 'Synthetic activity' : 'Configured relay';
   $('show-live').hidden = !settings.live.focus.length;
   $('activity').hidden = false;
-  const {createSubscriber} = await import('./live-subscriber.js');
-  subscriber = createSubscriber({url: settings.live.url, onStatus: status => { $('live-status').textContent = status; },
+  const [{AvatarRole, createSubscriber, DemoActivityKinds}, {paintActivity, activitySummary}] = await Promise.all([
+    import('./live-subscriber.js'),
+    import('./live-overlay.js'),
+  ]);
+  subscriber = createSubscriber({url: settings.live.url, kinds: DemoActivityKinds,
+    onStatus: status => { $('live-status').textContent = status; },
     onChange: () => {}});
   const view = viewer.getView();
   if (view) subscriber.setViewport(view);
+  const unclassifiedLegend = $('unknown-avatar-legend');
   function frame(now) {
     const scene = viewer.getView() && $('activity-toggle').checked ? subscriber.scene(now) : [];
     paintActivity($('activity'), viewer.project, scene);
+    unclassifiedLegend.hidden = !scene.some(region =>
+      region.dots.some(dot => dot.kind === 1 && dot.avatarRole === AvatarRole.Unknown));
     const summary = activitySummary(scene);
     if ($('live-quality').textContent !== summary) $('live-quality').textContent = summary;
     requestAnimationFrame(frame);

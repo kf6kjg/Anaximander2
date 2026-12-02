@@ -316,8 +316,8 @@ an `updated` changes an entity's state, never its last record.
 
 | op | Name | Meaning | Fields |
 | --- | --- | --- | --- |
-| 1 | added | A new live entity | kind, size_class, color, particles; complete |
-| 2 | updated | Kind, size class, colour or particles changed | complete current state, never a partial update |
+| 1 | added | A new live entity | kind, size_class, color, particles, avatar_role; complete |
+| 2 | updated | Kind, size class, colour, particles or avatar role changed | complete current state, never a partial update |
 | 3 | hidden | Producer leg only: it stopped being visible, or an opt-out now covers it | index and op only |
 | 4 | removed | It was derezzed, left the region or stopped qualifying; on the subscriber leg also every hide | index and op only |
 
@@ -330,6 +330,11 @@ an `updated` changes an entity's state, never its last record.
   255, size_cm 1 to 400.
 - **Avatars carry no appearance**: kind 1 has size_class 0, color 0 and no
   particles.
+- `avatar_role` is an optional classification for kind 1: 0 (the default) is
+  unknown, 1 is a person, and 2 is a simulator-classified bot. All other kinds
+  use 0. Older relays can omit the field while forwarding an avatar. Opt-outs,
+  motion quantization, kind filters, and the aggregate avatar plane apply to
+  all avatars regardless of role.
 - An emitter MUST have particles; physical objects and vehicles MAY.
 - `updated` may change the kind among 2, 3 and 4, never to or from 1.
 - `hidden` and `removed` carry only `index` and `op`; any other field is a

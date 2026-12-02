@@ -61,9 +61,10 @@ main{display:flex;height:calc(100dvh - 88px);min-height:460px}aside{width:320px;
 #live-status, #live-quality { margin-top: 4px; }
 .live-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; }
 .live-legend i { display: inline-block; width: 8px; height: 8px; border: 1px solid #172720; background: #96eb6b; border-radius: 50%; }
-.live-legend span:nth-child(2) i { background: #ffc16b; border-radius: 1px; }
-.live-legend span:nth-child(3) i { background: #75dbff; border-radius: 1px; transform: rotate(45deg); }
-.live-legend span:nth-child(4) i { background: #e8a6ff; }
+.live-legend .object-symbol i { background: #ffc16b; border-radius: 1px; }
+.live-legend .vehicle-symbol i { background: #75dbff; border-radius: 1px; transform: rotate(45deg); }
+.live-legend .bot-symbol i { background: #f5a4b1; border: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+#unknown-avatar-legend i { background: #bbc8c3; }
 
 .classic-demo {
   --line: #516467;

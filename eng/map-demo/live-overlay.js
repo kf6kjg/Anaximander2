@@ -1,20 +1,28 @@
-const kinds = ['#96eb6b', '#ffc16b', '#75dbff', '#e8a6ff'];
+import {AvatarRole} from './live-subscriber.js';
 
-function mark(ctx, x, y, kind) {
+function mark(ctx, x, y, {kind, avatarRole}) {
   ctx.beginPath();
-  ctx.fillStyle = kinds[kind - 1] || '#fff';
   ctx.strokeStyle = '#172720';
   ctx.lineWidth = 1.5;
   if (kind === 2) {
+    ctx.fillStyle = '#ffc16b';
     ctx.rect(x - 3.5, y - 3.5, 7, 7);
   } else if (kind === 3) {
+    ctx.fillStyle = '#75dbff';
     ctx.moveTo(x, y - 5);
     ctx.lineTo(x + 5, y);
     ctx.lineTo(x, y + 5);
     ctx.lineTo(x - 5, y);
     ctx.closePath();
+  } else if (avatarRole === AvatarRole.Bot) {
+    ctx.fillStyle = '#f5a4b1';
+    ctx.moveTo(x, y - 6);
+    ctx.lineTo(x + 5, y + 4);
+    ctx.lineTo(x - 5, y + 4);
+    ctx.closePath();
   } else {
-    ctx.arc(x, y, kind === 1 ? 4.5 : 3, 0, Math.PI * 2);
+    ctx.fillStyle = avatarRole === AvatarRole.Person ? '#96eb6b' : '#bbc8c3';
+    ctx.arc(x, y, 4.5, 0, Math.PI * 2);
   }
   ctx.fill();
   ctx.stroke();
@@ -36,7 +44,7 @@ export function paintActivity(canvas, project, regions) {
     ctx.globalAlpha = region.stale ? .45 : 1;
     for (const dot of region.dots) {
       const point = project(wx + dot.x, wy + dot.y);
-      mark(ctx, point.x, point.y, dot.kind);
+      mark(ctx, point.x, point.y, dot);
     }
     for (const cell of region.cells) {
       const count = cell.counts.reduce((sum, next) => sum + next, 0);

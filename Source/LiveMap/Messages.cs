@@ -47,6 +47,7 @@ namespace Anaximander.LiveMap
         [ProtoMember(4, Name = "size_class")] public uint SizeClass { get; set; }
         [ProtoMember(5, Name = "color")] public uint Color { get; set; }
         [ProtoMember(6, Name = "particles")] public ParticleSummary Particles { get; set; }
+        [ProtoMember(7, Name = "avatar_role")] public uint AvatarRole { get; set; }
 
         public EntityState Clone()
         {
@@ -55,8 +56,9 @@ namespace Anaximander.LiveMap
             return c;
         }
 
-        /// <summary>Equality of the appearance fields (kind, size class, colour, particles), not index or op.</summary>
+        /// <summary>Equality of the entity's state fields apart from index and op.</summary>
         public bool SameAppearance(EntityState o) => o != null && Kind == o.Kind && SizeClass == o.SizeClass && Color == o.Color
+            && AvatarRole == o.AvatarRole
             && (Particles == null ? o.Particles == null : Particles.ValueEquals(o.Particles));
     }
 

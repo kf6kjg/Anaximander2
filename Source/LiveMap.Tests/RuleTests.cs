@@ -14,6 +14,23 @@ namespace Anaximander.LiveMap.Tests
     public class RuleTests
     {
         [Test]
+        public void AvatarRoleRoundTripsAndIsAllowedOnlyOnLiveAvatarStates()
+        {
+            var avatar = new EntityState { Index = 1, Op = Op.Added, Kind = EntityKind.Avatar, AvatarRole = AvatarRole.Bot };
+            var frame = new Frame { States = { avatar } };
+            var encoded = Wire.Encode(new ProducerMessage { Data = new RegionData { Frames = { frame } } });
+            var decoded = Wire.Decode<ProducerMessage>(encoded).Data.Frames.Single().States.Single();
+            Assert.That(decoded.AvatarRole, Is.EqualTo(AvatarRole.Bot));
+            Assert.That(StateRules.ValidateComplete(decoded), Is.Null);
+            Assert.That(avatar.SameAppearance(decoded), Is.True);
+            decoded.AvatarRole = AvatarRole.Person;
+            Assert.That(avatar.SameAppearance(decoded), Is.False);
+            decoded.Kind = EntityKind.Vehicle;
+            Assert.That(StateRules.ValidateComplete(decoded), Is.Not.Null);
+            Assert.That(StateRules.ValidateEnd(new EntityState { Index = 1, Op = Op.Removed, AvatarRole = AvatarRole.Bot }), Is.Not.Null);
+        }
+
+        [Test]
         public void QuantizationFloorsEveryFieldNotRounds()
         {
             // z at 1/16 m: 10.99 m is 175.84 sixteenths, floor 175 (round would be 176).

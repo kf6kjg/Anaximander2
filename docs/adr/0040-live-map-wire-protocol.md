@@ -13,6 +13,7 @@
   No relay, simulator producer or subscriber exists yet
 - Supersedes: None
 - Superseded by: None
+- Extended by: [0053](0053-classify-live-avatars.md), optional avatar role
 
 ## Context
 

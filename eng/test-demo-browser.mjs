@@ -128,14 +128,15 @@ try {
     const canvas = ${find('#activity')};
     if (canvas.hidden) return null;
     const {data} = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
-    let people = 0, hash = 0, activity = 0;
+    let people = 0, bots = 0, hash = 0, activity = 0;
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3]) activity++;
       if (data[i] === 150 && data[i + 1] === 235 && data[i + 2] === 107 && data[i + 3] === 255) {
         people++; hash += i;
       }
+      if (data[i] === 245 && data[i + 1] === 164 && data[i + 2] === 177 && data[i + 3] === 255) bots++;
     }
-    return {people, hash, activity};
+    return {people, bots, hash, activity};
   })()`);
 
   const demo = child('python3', ['eng/demo.py', '--sample', '--live', '--port', '0']);
@@ -193,9 +194,11 @@ try {
   await until(async () => await js("location.pathname === '/'") &&
     await read('#local-z', 'value') === '375', 'keyboard navigation back to Leaflet');
   assert.equal(saved, await camera(switchLink));
-  const firstDot = await until(async () => { const sample = await status(); return sample?.people && sample; }, 'a known avatar marker', 18000);
+  assert.doesNotMatch(await read('.live-legend'), /emitters/i);
+  const firstDot = await until(async () => { const sample = await status(); return sample?.people && sample.bots && sample; },
+    'separate person and bot markers', 18000);
   await until(async () => { const sample = await status(); return sample.people && sample.hash !== firstDot.hash; }, 'avatar movement', 18000);
-  await until(async () => { const sample = await status(); return sample.activity && !sample.people; }, 'avatar opt-out', 18000);
+  await until(async () => { const sample = await status(); return sample.bots && !sample.people; }, 'person opt-out', 18000);
 
   await tab.call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
   assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'), true);

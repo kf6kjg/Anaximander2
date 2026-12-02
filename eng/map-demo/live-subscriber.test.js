@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {decodeRelay, encodeSubscribe, encodeResync} from './live-wire.js';
-import {createSubscriber, SubscriberModel, viewportSubscription} from './live-subscriber.js';
+import {AvatarRole, createSubscriber, DemoActivityKinds, SubscriberModel, viewportSubscription} from './live-subscriber.js';
 
 const vectors = name => JSON.parse(readFileSync(new URL('../../docs/live-map/vectors/' + name + '.json', import.meta.url)));
 const sessions = vectors('sessions').subscriber_sessions;
@@ -56,10 +56,28 @@ test('subscriber wire vectors', () => {
   const m = new SubscriberModel();
   m.receive(decode(welcome.hex), 0);
   assert.deepEqual(m.receive(decode(sceneUpdate.hex), 0), []);
-  assert.deepEqual(m.scene(0)[0].dots, [{kind: 1, x: (32768 + .5) / 256, y: (16384 + .5) / 256}]);
+  assert.deepEqual(m.scene(0)[0].dots, [{kind: 1, avatarRole: AvatarRole.Unknown,
+    x: (32768 + .5) / 256, y: (16384 + .5) / 256}]);
   assert.equal(m.scene(0)[1].stale, true);
   const mismatch = wire.find(v => v.id === 'subscriber-level-mismatch');
   assert.equal(m.receive(decode(mismatch.hex), 0).length, 1);
+});
+
+test('an avatar role changes the marker without changing its motion and is invalid on a physical object', () => {
+  const m = new SubscriberModel();
+  m.receive(decode(welcome.hex), 0);
+  const update = decode(sceneUpdate.hex);
+  const state = update.regions[0].frames[0].states[0];
+  state.avatar_role = AvatarRole.Bot;
+  assert.deepEqual(m.receive(update, 0), []);
+  assert.equal(m.scene(0)[0].dots[0].avatarRole, AvatarRole.Bot);
+
+  const invalid = decode(sceneUpdate.hex);
+  invalid.regions[0].stream++;
+  const physical = invalid.regions[0].frames[0].states[0];
+  physical.kind = 2;
+  physical.avatar_role = AvatarRole.Bot;
+  assert.equal(m.receive(invalid, 1).length, 1);
 });
 
 test('public protobuf bounds, unknown groups, merged submessages and fixed-width integers', () => {
@@ -135,7 +153,8 @@ test('visibility disconnects and resets all streams, subscribing anew when visib
     else delete globalThis.WebSocket;
     delete globalThis.document;
   });
-  const statuses = [], s = createSubscriber({url: 'ws://example.invalid', onStatus: v => statuses.push(v)});
+  const statuses = [], s = createSubscriber({url: 'ws://example.invalid', kinds: DemoActivityKinds,
+    onStatus: v => statuses.push(v)});
   const view = {west: 256, east: 512, north: 256, south: 0, zoom: 0};
   s.setViewport(view);
   const ws = sockets[0];
@@ -143,6 +162,7 @@ test('visibility disconnects and resets all streams, subscribing anew when visib
   ws.receive(welcome.hex);
   s.setViewport(view);
   assert.equal(ws.sent.length, 1);
+  assert.deepEqual(ws.sent[0], encodeSubscribe({zoom: 1, tile_x_min: 1, tile_x_max: 1, kinds: 7}));
   ws.receive(sceneUpdate.hex);
   assert.equal(s.scene().length, 2);
   doc.hidden = true;
@@ -161,7 +181,7 @@ test('visibility disconnects and resets all streams, subscribing anew when visib
   advance(249);
   assert.equal(next.sent.length, 1);
   advance(250);
-  assert.deepEqual(next.sent[1], encodeSubscribe({zoom: 1, tile_x_min: 3, tile_x_max: 3}));
+  assert.deepEqual(next.sent[1], encodeSubscribe({zoom: 1, tile_x_min: 3, tile_x_max: 3, kinds: 7}));
   const mismatch = wire.find(v => v.id === 'subscriber-level-mismatch').hex;
   next.receive(mismatch);
   next.receive(mismatch.replace('1803', '1804'));

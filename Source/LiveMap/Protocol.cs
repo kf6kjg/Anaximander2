@@ -67,6 +67,11 @@ namespace Anaximander.LiveMap
         public const uint AllKinds = 15;
     }
 
+    public static class AvatarRole
+    {
+        public const uint Unknown = 0, Person = 1, Bot = 2;
+    }
+
     public static class Op
     {
         public const uint Added = 1, Updated = 2, Hidden = 3, Removed = 4;

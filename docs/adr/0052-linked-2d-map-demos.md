@@ -7,6 +7,7 @@
   static-only scope
 - Extends: [0042](0042-demo-region-labels-and-mysql-reader.md) and
   [0040](0040-live-map-wire-protocol.md)
+- Extended by: [0053](0053-classify-live-avatars.md), activity shown in both demos
 
 ## Decision
 

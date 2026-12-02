@@ -2,6 +2,8 @@ import {BROWSER_MAX_REGIONS, decodeRelay, encodeSubscribe, encodeResync, Protoco
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const regionKey = ({grid_x, grid_y}) => grid_x + ',' + grid_y;
+export const AvatarRole = Object.freeze({Unknown: 0, Person: 1, Bot: 2});
+export const DemoActivityKinds = 7;
 class RegionError extends Error {}
 function requireRegion(condition) { if (!condition) throw new RegionError(); }
 function countLimit(condition) { if (!condition) throw new ProtocolError(1008, 'Count limit'); }
@@ -22,6 +24,7 @@ const marked = color => color >= 0x1000000 && color <= 0x1ffffff;
 function validateState(s, old) {
   const p = s.particles;
   requireRegion(s.kind >= 1 && s.kind <= 4 && s.size_class <= 7 && (!s.color || marked(s.color)));
+  requireRegion(s.avatar_role <= AvatarRole.Bot && (s.kind === 1 || s.avatar_role === AvatarRole.Unknown));
   if (s.kind === 1) requireRegion(!p && !s.size_class && !s.color);
   if (s.kind === 4) requireRegion(p);
   if (p) requireRegion(p.count >= 1 && p.count <= 65535 && marked(p.color) &&
@@ -45,7 +48,7 @@ function applyDots(r, f, p, mask) {
     lastIndex = i;
     const old = oldSet.get(i);
     if (s.op === 4) {
-      requireRegion(!snapshot && old && !s.kind && !s.size_class && !s.color && !s.particles);
+      requireRegion(!snapshot && old && !s.kind && !s.size_class && !s.color && !s.particles && !s.avatar_role);
       r.live.delete(i);
       continue;
     }
@@ -53,7 +56,7 @@ function applyDots(r, f, p, mask) {
     else requireRegion((s.op === 1 && !old) || (s.op === 2 && old));
     const previous = newEpoch ? undefined : old;
     validateState(s, previous);
-    r.live.set(i, {kind: s.kind, samples: previous?.samples || []});
+    r.live.set(i, {kind: s.kind, avatarRole: s.avatar_role, samples: previous?.samples || []});
   }
   const bytes = f.motion || new Uint8Array();
   const full = p.layout === 1, stride = full ? 11 : 7;
@@ -187,7 +190,7 @@ export class SubscriberModel {
           a = point;
         }
         const fraction = a === b ? 0 : clamp((target - Number(a.t - r.t)) / Number(b.t - a.t), 0, 1);
-        dots.push({kind: e.kind, x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction});
+        dots.push({kind: e.kind, avatarRole: e.avatarRole, x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction});
       }
       regions.push({x, y, level: r.level, stale: !!r.status, dots, cells: r.cells});
     }
@@ -220,7 +223,7 @@ export function viewportSubscription(view, limit) {
   }
 }
 
-export function createSubscriber({url, onStatus = () => {}, onChange = () => {}}) {
+export function createSubscriber({url, kinds = 0, onStatus = () => {}, onChange = () => {}}) {
   let socket, viewport, closed = false, backoff = 1000, openedAt, retry, flushTimer, deadline;
   let model = new SubscriberModel(), lastSubscribe, lastSubscribeAt = -Infinity;
   const pending = new Map(), resyncSent = new Map();
@@ -245,7 +248,8 @@ export function createSubscriber({url, onStatus = () => {}, onChange = () => {}}
     const key = JSON.stringify(sub);
     if (sub && key !== lastSubscribe) {
       if (now >= lastSubscribeAt + 250) {
-        socket.send(encodeSubscribe(sub));
+        socket.send(encodeSubscribe({...sub, kinds}));
+        model.ownKinds = kinds || 15;
         if (!lastSubscribe) onStatus('Live');
         lastSubscribe = key;
         lastSubscribeAt = now;

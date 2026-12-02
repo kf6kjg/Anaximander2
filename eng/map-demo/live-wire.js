@@ -6,7 +6,7 @@ const schemas = {
   region: 'grid_x grid_y stream status level params:params frames:*frame',
   params: 'frame_interval_ms frames_per_message layout kinds aggregate_cell_m paused',
   frame: 'frame_seq:u64 t_ms:u64 kind epoch states:*state motion:bytes aggregate:bytes',
-  state: 'index op kind size_class color particles:particles',
+  state: 'index op kind size_class color particles:particles avatar_role',
   particles: 'count color alpha size_cm',
 };
 for (const [key, spec] of Object.entries(schemas)) {

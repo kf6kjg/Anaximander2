@@ -45,6 +45,11 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("avatar-appearance", "avatars have size_class 0, no colour, no particles");
             }
 
+            if (s.AvatarRole > AvatarRole.Bot || (s.Kind != EntityKind.Avatar && s.AvatarRole != AvatarRole.Unknown))
+            {
+                return Violation.Semantic("avatar-role", "avatar_role must be 0 to 2 and may only classify an avatar");
+            }
+
             if (s.Kind == EntityKind.Emitter && p == null)
             {
                 return Violation.Semantic("emitter-particles", "an emitter needs particles");
@@ -61,7 +66,7 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("index-range", "index must be 1 to 65535");
             }
 
-            if (s.Kind != 0 || s.SizeClass != 0 || s.Color != 0 || s.Particles != null)
+            if (s.Kind != 0 || s.SizeClass != 0 || s.Color != 0 || s.Particles != null || s.AvatarRole != AvatarRole.Unknown)
             {
                 return Violation.Semantic("end-fields", "hidden and removed carry index and op only");
             }

@@ -179,9 +179,11 @@ mise run demo -- --relay-url ws://127.0.0.1:6480/live/v1/subscriber
 **Show live scene** centers an owned synthetic feed on its first region.
 The launcher builds a .NET helper in a temporary workspace. It hosts the relay
 on an ephemeral loopback port and runs stand-ins for up to four rendered
-regions. At detail zoom, look for a green person dot that moves and
-alternates between visible and opted out every eight seconds. Objects, vehicles
-and emitters have separate symbols. Zoom out for density cells. The feed
+regions. At detail zoom, a green circle represents a person and a pink
+triangle represents a bot. Physical objects are amber squares and vehicles
+are blue diamonds. Older feeds can supply unclassified avatars, shown in
+gray. In the synthetic scene the person alternates between visible and opted
+out every eight seconds. Zoom out for combined density cells. The feed
 identifies its source and marks reduced, stale and paused regions. Closing or
 hiding a tab drops its stream so reopening starts from fresh state.
 

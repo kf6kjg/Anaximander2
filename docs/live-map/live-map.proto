@@ -50,6 +50,7 @@ message EntityState {
   uint32 size_class = 4;  // added/updated only: 0..7
   uint32 color = 5;       // added/updated only: 0 = none, else 0x01RRGGBB
   ParticleSummary particles = 6;  // added/updated only; required for emitters
+  uint32 avatar_role = 7;  // avatar added/updated only: 0 unknown, 1 person, 2 bot
 }
 
 message ParticleSummary {

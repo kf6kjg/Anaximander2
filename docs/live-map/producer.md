@@ -1,5 +1,10 @@
 # Live map producer, version 1.0
 
+An avatar's optional `avatar_role` comes from an authoritative simulator
+classification. In Halcyon, the scene presence's bot flag is available for
+simulator-managed bots. Leave the role unknown when the producer lacks a
+classification. Role does not alter avatar visibility or opt-outs.
+
 Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md), revised
 after review 01. This is
 what a simulator module must do so that only permitted, visible, identity-free

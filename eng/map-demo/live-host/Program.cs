@@ -72,9 +72,11 @@ internal static class Program
     {
         var world = new SyntheticWorld(index + 1);
         var avatar = world.AddAvatar(32, 192);
+        avatar.Appearance.AvatarRole = AvatarRole.Person;
+        var bot = world.AddAvatar(144, 192);
+        bot.Appearance.AvatarRole = AvatarRole.Bot;
         var vehicle = world.AddVehicle(64, 128, 25);
         var objectInMotion = world.AddPhysical(192, 80, 25);
-        world.AddEmitter(192, 192, 25);
         var elapsed = 0L;
         world.AfterStep = (_, dt) =>
         {
@@ -83,6 +85,8 @@ internal static class Program
             avatar.X = 64 + 32 * (float)Math.Cos(angle);
             avatar.Y = 192 + 24 * (float)Math.Sin(angle);
             avatar.UserOptOut = elapsed / 8000 % 2 == 0 ? UserFlag.Off : UserFlag.On;
+            bot.X = 144 + 16 * (float)Math.Sin(angle);
+            bot.Y = 192 + 24 * (float)Math.Cos(angle);
             vehicle.X = 128 + 64 * (float)Math.Cos(angle / 2);
             vehicle.Y = 128 + 16 * (float)Math.Sin(angle / 2);
             objectInMotion.X = 176 + 16 * (float)Math.Sin(angle);
