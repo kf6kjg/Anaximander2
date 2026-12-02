@@ -75,9 +75,11 @@ yet are listed (hatched swatch), labelled, selectable and drawn as ocean.
 
 Pan, scroll/pinch to zoom, select a region from the sidebar or the map, and use
 **Fit all regions** to return to the overview. Enter a region name (an exact name, otherwise the first match of the list) or `X, Y`
-to find a region. Region boundaries and labels can be toggled; the footer
-shows the cursor's grid/local coordinates and a meter scale. Keyboard focus on
-the map enables arrow-key panning and `+`/`-` zoom.
+to find a region. Region boundaries, labels, and live activity switches are
+saved in browser local storage and stay in sync across both viewers on the
+same demo server address. The footer shows the cursor's grid/local coordinates
+and a meter scale. Keyboard focus on the map enables arrow-key panning and
+`+`/`-` zoom.
 
 Zoom is fractional (`zoomSnap: 0`). The scroll wheel is handled by the demo, not by
 Leaflet's default (which jumped two levels per notch): the zoom change is proportional

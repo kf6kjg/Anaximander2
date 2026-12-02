@@ -92,6 +92,41 @@ function updateAnnotations() {
     showLabels: $('labels-toggle').checked, destination: worldDestination(target)});
 }
 
+function bindLayers() {
+  let storage;
+  try { storage = window.localStorage; } catch { /* Controls still work without storage. */ }
+  const layers = ['grid', 'labels', 'activity'].map(name => ({
+    key: `anaximander.demo.layer.${name}`,
+    control: $(`${name}-toggle`),
+  }));
+
+  function sync(key = null) {
+    if (!storage) return;
+    for (const {key: savedKey, control} of layers) {
+      if (key !== null && key !== savedKey) continue;
+      try {
+        const saved = storage.getItem(savedKey);
+        control.checked = saved === 'true' || (saved !== 'false' && control.defaultChecked);
+      } catch { /* Keep the current setting if storage cannot be read. */ }
+    }
+    updateAnnotations();
+  }
+
+  for (const {key, control} of layers) {
+    control.addEventListener('change', () => {
+      try { storage?.setItem(key, String(control.checked)); } catch { /* Keep the current page usable. */ }
+      updateAnnotations();
+    });
+  }
+  window.addEventListener('storage', event => {
+    if (event.storageArea === storage && (event.key === null || layers.some(layer => layer.key === event.key))) {
+      sync(event.key);
+    }
+  });
+  window.addEventListener('pageshow', event => { if (event.persisted) sync(); });
+  sync();
+}
+
 function destinationDetails() {
   const region = target && regionIndex.get(regionKey(target));
   $('selection').hidden = !region;
@@ -284,6 +319,7 @@ function editTarget() {
 }
 
 function bindControls() {
+  bindLayers();
   $('refresh').addEventListener('click', load);
   $('fit').addEventListener('click', () => extent && viewer.fit(extent, {maxZoom: 0}));
   $('zoom-in').addEventListener('click', () => changeZoom(Math.floor((viewer.getView()?.zoom ?? 0) + 1e-6) + 1));
@@ -303,8 +339,6 @@ function bindControls() {
       $('handoff-status').textContent = 'Copy unavailable. Use the Open in viewer link menu to copy the address.';
     }
   });
-  $('grid-toggle').addEventListener('change', updateAnnotations);
-  $('labels-toggle').addEventListener('change', updateAnnotations);
   $('search').addEventListener('input', () => {
     if (data) renderRegions();
     $('search-status').textContent = '';

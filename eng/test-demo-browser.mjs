@@ -152,6 +152,11 @@ try {
   assert.match(saved, /destination=1000%2C1001%2C128%2C128%2C375/);
   assert.match(await read('#handoff-status'), /sample/i);
 
+  const layerControls = ['#grid-toggle', '#labels-toggle', '#activity-toggle'];
+  const layers = session => Promise.all(layerControls.map(selector => read(selector, 'checked', session)));
+  assert.deepEqual(await layers(tab), [true, true, true]);
+  for (const selector of layerControls) await click(selector);
+
   // An ordinary viewer link opens at the same location in an independent tab.
   const other = await browser.call('Target.createTarget', {url: await read(switchLink, 'href')});
   const opened = await until(async () => (await list()).find(target => target.id === other.targetId), 'second viewer tab');
@@ -161,6 +166,13 @@ try {
     await until(async () => await read('#local-z', 'value', second) === '375', 'destination in new tab');
     assert.equal(saved, await camera(switchLink, second));
     assert.equal(await js('typeof window.L', second), 'undefined');
+    assert.deepEqual(await layers(second), [false, false, false]);
+    await js(find('#grid-toggle') + '.click()', second);
+    await until(() => read('#grid-toggle', 'checked'), 'grid setting to sync to Leaflet');
+    await click('#labels-toggle');
+    await until(() => read('#labels-toggle', 'checked', second), 'label setting to sync to Classic');
+    await js(find('#activity-toggle') + '.click()', second);
+    await until(() => read('#activity-toggle', 'checked'), 'activity setting to sync to Leaflet');
     await until(() => js('document.hidden'), 'the original tab to become hidden');
   } finally {
     second.close();
@@ -174,6 +186,7 @@ try {
   await live();
   assert.equal(saved, await camera(switchLink));
   assert.equal(await read('#local-z', 'value'), '375');
+  assert.deepEqual(await layers(tab), [true, true, true]);
   await js(find(switchLink) + '.focus()');
   await tab.call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
   await tab.call('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
@@ -250,7 +263,7 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
   assert.equal(await read('#open-viewer', 'href'), '');
   assert.match(await read('#handoff-status'), /offline/i);
   assert.equal(tab.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
-  console.log(`Both 2D viewers passed navigation, live motion, opt-out, density, tab resume, external-endpoint and teleport-link checks in ${version.Browser}.`);
+  console.log(`Both 2D viewers passed navigation, shared layer settings, live motion, opt-out, density, tab resume, external-endpoint and teleport-link checks in ${version.Browser}.`);
 } finally {
   tab?.close();
   if (browser) {
@@ -258,5 +271,5 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
     browser.close();
   }
   for (const process of [...children].reverse()) await stop(process);
-  await rm(workspace, {recursive: true, force: true});
+  await rm(workspace, {recursive: true, force: true, maxRetries: 5});
 }
