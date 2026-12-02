@@ -105,8 +105,10 @@ export function createLeafletView(container, {onView, onClick, onPointer, onTile
       map.setMaxZoom(maxZoom);
       map.setMaxBounds(L.latLngBounds(leafletBounds(extent)).pad(1));
       container.style.backgroundColor = next.oceanColor;
-      const maxZ = data.tiles.reduce((max, tile) => Math.max(max, tile.z), 1);
-      raster = new AnaxLayer({minNativeZoom: 1 - maxZ, maxNativeZoom: nativeMaxZoom(tilePixels),
+      // At distant zooms, compose larger view tiles through tilePlan. Clamping
+      // to the coarsest file level would instead shrink each canvas and make
+      // Leaflet allocate a screenful of tiny canvases, including for ocean.
+      raster = new AnaxLayer({maxNativeZoom: nativeMaxZoom(tilePixels),
         minZoom, maxZoom, noWrap: true, keepBuffer: 1,
         attribution: data.sample ? 'Synthetic sample · Anaximander' : 'Anaximander map output'}).addTo(map);
     },

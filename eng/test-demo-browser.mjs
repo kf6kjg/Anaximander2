@@ -124,6 +124,39 @@ try {
   };
   const switchLink = '#viewer-links a:not([aria-current])';
   const camera = (selector, session) => read(selector, 'href', session).then(href => new URL(href).hash);
+  async function checkRapidLeafletZoomOut() {
+    const peak = await js(`(() => {
+      const prototype = L.GridLayer.prototype;
+      const tileRange = prototype._pxBoundsToTileRange;
+      let peak = 0;
+      // Fail before queuing tiles if the viewer regresses to shrinking its canvases.
+      prototype._pxBoundsToTileRange = function(bounds) {
+        const range = tileRange.call(this, bounds);
+        const count = (range.max.x - range.min.x + 1) * (range.max.y - range.min.y + 1);
+        peak = Math.max(peak, count);
+        if (count > 128) throw Error('Excessive Leaflet tile allocation: ' + count);
+        return range;
+      };
+      try {
+        const map = document.querySelector('#map');
+        const rect = map.getBoundingClientRect();
+        for (let i = 0; i < 80; i++) map.dispatchEvent(new WheelEvent('wheel', {
+          bubbles: true, cancelable: true, deltaY: 40,
+          clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+        }));
+      } finally {
+        prototype._pxBoundsToTileRange = tileRange;
+      }
+      return peak;
+    })()`);
+    assert.ok(peak > 0 && peak <= 36, `Peak tile range during zoom-out: ${peak}`);
+    const zoom = async () => Number(new URLSearchParams((await camera(switchLink)).slice(1)).get('zoom'));
+    assert.equal(await zoom(), -10);
+    assert.ok(await js("document.querySelectorAll('#map .leaflet-tile').length < 128"));
+    await click('#fit');
+    assert.ok(await zoom() > -10);
+    return peak;
+  }
   const status = () => js(`(() => {
     const canvas = ${find('#activity')};
     if (canvas.hidden) return null;
@@ -145,6 +178,7 @@ try {
   assert.equal(source.synthetic, true);
   await tab.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 850, deviceScaleFactor: 1, mobile: false});
   await navigate(base);
+  const liveZoomTiles = await checkRapidLeafletZoomOut();
   await js(`(() => {
     const context = CanvasRenderingContext2D.prototype;
     const drawImage = context.drawImage;
@@ -305,6 +339,7 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
   const grid = await ready(named, 'Map demo: ');
   const hop = 'hop://127.0.0.1:8002/Map%20Lab%20Mat%C3%A9riaux%20%F0%9F%8E%A8/3/254/450';
   await navigate(grid + '/');
+  const staticZoomTiles = await checkRapidLeafletZoomOut();
   await click('.region[data-key="0,0"]');
   await js(`[3, 254, 450].forEach((value, i) => {
     const input = document.querySelector('#local-' + 'xyz'[i]);
@@ -325,6 +360,7 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
   assert.equal(await read('#open-viewer', 'href'), '');
   assert.match(await read('#handoff-status'), /offline/i);
   assert.equal(tab.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+  console.log(`Rapid Leaflet zoom-out covered at most ${liveZoomTiles} tiles with live activity and ${staticZoomTiles} tiles on the static map.`);
   console.log(`Both 2D viewers passed navigation, shared layer settings, sprite heading, live motion, region updates, opt-out, density, tab resume, external-endpoint and teleport-link checks in ${version.Browser}.`);
 } finally {
   tab?.close();

@@ -213,8 +213,9 @@ and Leaflet zoom 0 corresponds to Anax zoom 1. For a Leaflet tile `(x, y, z)`,
 Anax zoom is `1-z`, the region span is `2^-z`, grid X is `x * span`, and grid Y
 is `(-y-1) * span`. Zoom beyond native resolution magnifies the rendered tile.
 Missing pyramid levels use an available ancestor
-or compose available descendants, preserving north-up placement. Overview
-framing uses base-region extents rather than the ocean padding of ancestors.
+or compose available descendants, preserving north-up placement. Beyond the
+coarsest rendered level, Leaflet composes a screen-sized set of overview tiles.
+Overview framing uses base-region extents rather than the ocean padding of ancestors.
 
 Tiles and static files carry `ETag`, `Last-Modified` and `Cache-Control: no-cache`
 and answer conditional requests with 304, so a reload revalidates cheaply and a
