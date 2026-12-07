@@ -32,6 +32,8 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
     private volatile Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
     private readonly HashSet<Vector2> _pending = new();
     // Both the HTTP worker and delayed environment renders (ADR 0037) enter UpdateAsync; one runs at a time.
+    private int _tileWork;
+    internal bool HasTileWork => Volatile.Read(ref _tileWork) != 0;
     private readonly SemaphoreSlim _serial = new(1, 1);
     private readonly VoidOceanFollower _ocean = new(environment?.Enabled, environmentChanged);
     private static (int X, int Y) Position(Vector2 location) => ((int)location.X, (int)location.Y);
@@ -57,9 +59,12 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
     }
 
     public async Task UpdateAsync(Guid id, CancellationToken ct) {
-        await _serial.WaitAsync(ct).ConfigureAwait(false);
-        try { await UpdateSerializedAsync(id, ct).ConfigureAwait(false); }
-        finally { _serial.Release(); }
+        Interlocked.Increment(ref _tileWork);
+        try {
+            await _serial.WaitAsync(ct).ConfigureAwait(false);
+            try { await UpdateSerializedAsync(id, ct).ConfigureAwait(false); }
+            finally { _serial.Release(); }
+        } finally { Interlocked.Decrement(ref _tileWork); }
     }
 
     private async Task UpdateSerializedAsync(Guid id, CancellationToken ct) {

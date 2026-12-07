@@ -22,9 +22,10 @@ internal sealed class EnvironmentLook {
     internal LightGrade Light { get; }
     internal Haze Haze { get; }
 
-    internal EnvironmentLook(EnvironmentFrame frame, SceneLights lights) {
+    /// <param name="yawAveraged">Light for a surface that turns about the vertical (a live sprite, ADR 0057).</param>
+    internal EnvironmentLook(EnvironmentFrame frame, SceneLights lights, bool yawAveraged = false) {
         Frame = frame;
-        Light = new LightGrade(frame, lights);
+        Light = new LightGrade(frame, lights, yawAveraged);
         Haze = new Haze(frame);
     }
 

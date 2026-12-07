@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import zlib
 from contextlib import nullcontext
 
-from demo_live import grid_authority, relay_endpoint, synthetic_feed
+from demo_live import grid_authority, relay_endpoint, sprite_endpoint, synthetic_feed
 from demo_sample import MAX_SAMPLE_REGIONS, SampleMap
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,7 +35,7 @@ LOOKUP_FOLDER = "by_uuid"
 RING_LINE = re.compile(r"([0-9]{1,10}),([0-9]{1,10}) [0-9]+ [0-9]+ [0-9]+\Z")
 STATIC = {"index.html", "app.js", "coordinates.js", "labels.js", "style.css"}
 STATIC.update({"leaflet-view.js", "classic-view.js", "classic.css", "destination.js",
-               "live-overlay.js", "live-subscriber.js", "live-wire.js", "region-list.js", "demo-sprites.js"})
+               "live-overlay.js", "live-subscriber.js", "live-wire.js", "region-list.js", "demo-sprites.js", "server-sprites.js"})
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
     "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
@@ -292,6 +292,9 @@ class DemoServer(ThreadingHTTPServer):
         live = self.options["live"]
         endpoint = urlsplit(live["url"]) if live else None
         self.connect_sources = "'self'" + (f" {endpoint.scheme}://{endpoint.netloc}" if endpoint else "")
+        if live and live.get("sprites"):
+            sprites = urlsplit(live["sprites"])
+            self.connect_sources += f" {sprites.scheme}://{sprites.netloc}"
         super().__init__(address, DemoHandler)
 
 
@@ -429,6 +432,7 @@ def main():
     live = parser.add_mutually_exclusive_group()
     live.add_argument("--live", action="store_true", help="Start a local relay and synthetic activity")
     live.add_argument("--relay-url", help="WebSocket endpoint of an existing relay, ending in /live/v1/subscriber")
+    parser.add_argument("--sprites", action="store_true", help="Start the private Anax sprite renderer with --sample --live")
     parser.add_argument("--port", type=int, help="Loopback port (default 8765, or the next free one); 0 chooses a free port")
     args = parser.parse_args()
     if args.port is not None and not 0 <= args.port <= 65535:
@@ -437,6 +441,8 @@ def main():
         if not 1 <= args.sample_regions <= MAX_SAMPLE_REGIONS:
             parser.error(f"Sample region count must be 1..{MAX_SAMPLE_REGIONS}.")
         args.sample = True
+    if args.sprites and not (args.sample and args.live):
+        parser.error("--sprites requires --sample (or --sample-regions) and --live.")
     try:
         grid = grid_authority(args.grid_url)
         remote_relay = relay_endpoint(args.relay_url)
@@ -470,12 +476,14 @@ def main():
             regions = sorted(eligible[:8], key=lambda region: region.get("online") is False)[:4]
             if not regions:
                 raise ValueError("Synthetic live activity needs a rendered region. Try --sample --live.")
-        feed = synthetic_feed(ROOT, regions) if args.live else nullcontext(remote_relay)
+        feed = synthetic_feed(ROOT, regions, sprite_pixels=256 if args.sprites else None) if args.live else nullcontext(remote_relay)
         with feed as endpoint:
             live_options = None
             if endpoint:
                 live_options = {"url": endpoint, "synthetic": args.live,
                                 "focus": [{"x": region["x"], "y": region["y"]} for region in regions]}
+                if args.sprites:
+                    live_options["sprites"] = sprite_endpoint(endpoint)
             with listen(source, args.port, {"gridAuthority": grid, "live": live_options}) as server:
                 print(f"Map demo: http://127.0.0.1:{server.server_port}", flush=True)
                 print(f"Read-only tiles: {maps}" if maps else "Built-in synthetic sample; no map output selected.", flush=True)

@@ -11,10 +11,14 @@ import {setTimeout as delay} from 'node:timers/promises';
 const workspace = await mkdtemp(join(tmpdir(), 'anax-demo-browser-'));
 const children = new Set();
 
-function child(command, args) {
-  const process = spawn(command, args, {stdio: ['ignore', 'pipe', 'inherit']});
-  children.add(process);
-  return process;
+function child(command, args, observeError) {
+  const launched = spawn(command, args, {stdio: ['ignore', 'pipe', observeError ? 'pipe' : 'inherit']});
+  if (observeError) {
+    launched.stderr.pipe(process.stderr, {end: false});
+    createInterface({input: launched.stderr}).on('line', observeError);
+  }
+  children.add(launched);
+  return launched;
 }
 
 async function stop(process) {
@@ -171,6 +175,66 @@ try {
     }
     return {people, bots, hash, activity};
   })()`);
+
+  if (process.argv.includes('--sprites')) {
+    let renderStarts;
+    const demo = child('python3', ['eng/demo.py', '--sample', '--live', '--sprites', '--port', '0'], line => {
+      const match = /^ANAX_SPRITE_RENDER_STARTS=(\d+)$/.exec(line);
+      if (match) renderStarts = Number(match[1]);
+    });
+    const base = await ready(demo, 'Map demo: ');
+    const settings = await fetch(base + '/api/demo').then(response => response.json());
+    assert.equal(new URL(settings.live.sprites).pathname, '/live/v1/sprites');
+    assert.deepEqual(Object.keys(settings.live).sort(), ['focus', 'sprites', 'synthetic', 'url']);
+    const resolution = (deviceScaleFactor) => tab.call('Emulation.setDeviceMetricsOverride',
+      {width: 1150, height: 850, deviceScaleFactor, mobile: false});
+    await resolution(1);
+    await navigate(base);
+    await js(`(() => {
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      window.renderedSprites = [];
+      CanvasRenderingContext2D.prototype.drawImage = function(image, x, y, w, h) {
+        if (this.canvas.id === 'activity' && typeof OffscreenCanvas === 'function' && image instanceof OffscreenCanvas) {
+          window.spriteShadows = (window.spriteShadows || 0) + 1;
+          window.shadowAlpha = this.globalAlpha;
+        }
+        if (this.canvas.id === 'activity' && image instanceof ImageBitmap) {
+          const {a, b} = this.getTransform();
+          const point = {width: image.width, height: image.height, x, y, w, h, yaw: Math.atan2(b, a)};
+          if (JSON.stringify(point) !== JSON.stringify(window.renderedSprites.at(-1))) window.renderedSprites.push(point);
+          if (window.renderedSprites.length > 500) window.renderedSprites.shift();
+        }
+        return draw.apply(this, arguments);
+      };
+    })()`);
+    await live();
+    await click('#show-live');
+    const sprite = () => js('window.renderedSprites.find(p => p.width === 8 && p.height === 12)');
+    const truck = await until(sprite, 'server-rendered truck in the Leaflet canvas', 80000);
+    assert.ok(Math.abs(-truck.x / truck.w - .40625) < .001);
+    assert.ok(Math.abs(-truck.y / truck.h - 7 / 12) < .001);
+    await until(() => js('window.spriteShadows > 0'), 'a ground shadow under the server sprite');
+    const shadowAlpha = await js('window.shadowAlpha');
+    assert.ok(shadowAlpha > 0 && shadowAlpha < 1, `the ground shadow darkens without blacking out (${shadowAlpha})`);
+    await until(() => js(`window.renderedSprites.some(p => p.width === 8 && p.height === 12 &&
+      Math.abs(p.yaw - ${truck.yaw}) > .15)`), 'server sprite rotates independently of its raster', 25000);
+    await resolution(2);
+    await click('#zoom-in');
+    await until(() => js(`window.renderedSprites.some(p => p.width === 8 && p.height === 12 && p.w > ${truck.w})`),
+      'zoom magnifies the same sprite pixels');
+    const requests = tab.events.filter(event => event.method === 'Network.responseReceived' &&
+      event.params.response.url.startsWith(settings.live.sprites + '/'));
+    const readySprite = requests.find(event => event.params.response.status === 200)?.params.response;
+    assert.equal(readySprite?.mimeType, 'image/png');
+    assert.equal(await fetch(readySprite.url).then(response => response.headers.get('Cache-Control')), 'no-store');
+    await navigate(base + '/classic');
+    await live();
+    assert.equal(await read('#activity-label'), 'People');
+    await stop(demo);
+    await assert.rejects(fetch(readySprite.url));
+    assert.ok(renderStarts > 0, 'Anax reported actual render starts on shutdown');
+    console.log(`Leaflet drew an Anax-rendered 8 × 12 px truck with its off-center pivot and ground shadow, changed yaw, and reused its source dimensions at higher zoom and display density. Anax started ${renderStarts} sprite renders during the run.`);
+  }
 
   const demo = child('python3', ['eng/demo.py', '--sample', '--live', '--port', '0']);
   const base = await ready(demo, 'Map demo: ');

@@ -30,6 +30,7 @@ namespace Anaximander.LiveMap.StandIn
         public double BackoffJitter { get; set; } = 0.5;
         /// <summary>A session that stayed active this long restarts the backoff at its initial delay (protocol.md, gap B-20).</summary>
         public int BackoffResetAfterMs { get; set; } = 60_000;
+        public bool EnableSprites { get; set; }
         public int HelloDeadlineMs { get; set; } = Constants.HelloDeadlineMs;
         /// <summary>Test hook: awaited before each send, to model a slow socket.</summary>
         public Func<CancellationToken, Task> BeforeSend { get; set; }
@@ -179,7 +180,7 @@ namespace Anaximander.LiveMap.StandIn
             if (nonce == 0) { nonce = 1; }
             var hello = new ProducerHello
             {
-                MinorVersion = 0, GridX = _o.GridX, GridY = _o.GridY, RegionSizeM = Constants.RegionSizeM, SessionNonce = nonce,
+                Features = _o.EnableSprites ? 1ul : 0ul, MinorVersion = 0, GridX = _o.GridX, GridY = _o.GridY, RegionSizeM = Constants.RegionSizeM, SessionNonce = nonce,
                 StartUnixMs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Software = _o.Software,
             };
             await ws.SendAsync(Wire.Encode(new ProducerMessage { Hello = hello }), WebSocketMessageType.Binary, true, ct);
@@ -188,6 +189,7 @@ namespace Anaximander.LiveMap.StandIn
             int closeCode = 0;
             var receive = Task.Run(async () => closeCode = await ReceiveLoop(ws, inbox, ct), ct);
 
+            bool sprites = false;
             bool active = false;
             Task sendTask = Task.CompletedTask;
             long lastTick = Now();
@@ -202,7 +204,7 @@ namespace Anaximander.LiveMap.StandIn
                         if (m.Hello != null)
                         {
                             v = active ? Violation.Semantic("second-relay-hello", "second relay hello") : core.OnRelayHello(m.Hello, now);
-                            if (v == null) { active = true; ActiveSessions++; }
+                            if (v == null) { active = true; sprites = _o.EnableSprites && (m.Hello.Features & 1) != 0; ActiveSessions++; }
                         }
                         else if (!active) { v = Violation.Semantic("control-before-hello", "a control before the relay's hello"); }
                         else { v = core.OnControl(m.Control, now); }
@@ -237,7 +239,7 @@ namespace Anaximander.LiveMap.StandIn
                             var data = core.TakeMessage(now);
                             if (data != null)
                             {
-                                sendTask = SendAsync(ws, data, ct);
+                                sendTask = SendAsync(ws, data, sprites, ct);
                             }
                         }
                     }
@@ -251,7 +253,7 @@ namespace Anaximander.LiveMap.StandIn
                     core.Flush();
                     await sendTask;
                     var last = core.TakeMessage(Now());
-                    if (last != null) { await SendAsync(ws, last, ct); }
+                    if (last != null) { await SendAsync(ws, last, sprites, ct); }
                     await CloseAsync(ws, WebSocketCloseStatus.EndpointUnavailable, "going away", ct); // 1001
                 }
 
@@ -266,7 +268,7 @@ namespace Anaximander.LiveMap.StandIn
             }
         }
 
-        private async Task SendAsync(ClientWebSocket ws, RegionData data, CancellationToken ct)
+        private async Task SendAsync(ClientWebSocket ws, RegionData data, bool sprites, CancellationToken ct)
         {
             if (_o.BeforeSend != null)
             {
@@ -277,6 +279,10 @@ namespace Anaximander.LiveMap.StandIn
             {
                 return;
             }
+
+            if (!sprites)
+                foreach (var frame in data.Frames)
+                    foreach (var state in frame.States) state.ClearSpriteFields();
 
             byte[] bytes = Wire.Encode(new ProducerMessage { Data = data });
             if (bytes.Length > Limits.ProducerMessageBytes)

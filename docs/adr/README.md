@@ -80,6 +80,8 @@ No legacy build, listener, renderer or database was executed for these records.
 | 0053 | [Classify live avatars and omit emitters from the demos](0053-classify-live-avatars.md) | Accepted | Optional anonymous person/bot classification, shared markers for both viewers, emitter-free demo subscriptions |
 | 0054 | [Synthetic demo scale, region updates and sprites](0054-synthetic-demo-scale-and-sprites.md) | Accepted | Expandable synthetic catalog, incremental registration and user counts, virtualized sidebar and native-density top-down sprites |
 | 0055 | [Limit Classic to Firestorm world-map capabilities](0055-limit-classic-to-firestorm-world-map.md) | Accepted | Classic presents Firestorm-style search, region information, destinations and People snapshots, with the extended live overlay in Leaflet |
+| 0056 | [Anax renders live demo sprites at map density](0056-anax-rendered-live-demo-sprites.md) | Accepted | Opt-in private linkset rendering through the tile renderer's per-prim path, tightly bounded work and an ephemeral PNG route on the live web server |
+| 0057 | [Light live sprites for every heading and shadow them on the ground](0057-light-live-sprites-for-every-heading.md) | Accepted | The tile's environment light averaged over headings, and a viewer-drawn flat-ground shadow from per-pixel heights in the sprite PNG |
 
 Links to `../halcyon` and `../Anaximander` are local evidence links and require
 those sibling checkouts. The decisions themselves are recorded here so reading

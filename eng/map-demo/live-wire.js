@@ -6,7 +6,7 @@ const schemas = {
   region: 'grid_x grid_y stream status level params:params frames:*frame',
   params: 'frame_interval_ms frames_per_message layout kinds aggregate_cell_m paused',
   frame: 'frame_seq:u64 t_ms:u64 kind epoch states:*state motion:bytes aggregate:bytes',
-  state: 'index op kind size_class color particles:particles avatar_role',
+  state: 'index op kind size_class color particles:particles avatar_role sprite_reference:token root_yaw:u32? - - footprint_width_cm footprint_height_cm',
   particles: 'count color alpha size_cm',
 };
 for (const [key, spec] of Object.entries(schemas)) {
@@ -69,17 +69,18 @@ function message(reader, schema, maxRegions, merged) {
   while (reader.pos < reader.bytes.length) {
     const [field, wire] = reader.tag();
     const entry = fields[field - 1];
-    if (!entry) { reader.skip(field, wire); continue; }
+    if (!entry || entry[0] === '-') { reader.skip(field, wire); continue; }
     const [name, type] = entry;
-    if (!type || type === 'u64') {
+    if (!type || type === 'u64' || type === 'u32?') {
       const n = reader.number(wire);
-      if (!type && n > 0xffffffffn) malformed();
-      result[name] = type ? n : Number(n);
+      if (type !== 'u64' && n > 0xffffffffn) malformed();
+      result[name] = type === 'u64' ? n : Number(n);
       continue;
     }
     if (wire !== 2) malformed();
     const payload = reader.take(Number(reader.varint()));
     if (type === 'bytes') result[name] = payload;
+    else if (type === 'token') result[name] = payload.length <= 64 ? String.fromCharCode(...payload) : '!';
     else if (type.startsWith('*')) {
       const list = result[name];
       if ((name === 'states' && list.length >= 4096) ||

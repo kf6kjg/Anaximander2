@@ -16,6 +16,7 @@ namespace Anaximander.LiveMap.Relay
         private readonly object _modelGate = new object();
         private readonly ProducerSessionModel _model = new ProducerSessionModel();
         private readonly ProducerRateBudget _rate = new ProducerRateBudget();
+        private ulong _features;
         private long _helloAt;
         private long _lastMessageAt;
 
@@ -105,6 +106,15 @@ namespace Anaximander.LiveMap.Relay
                         // Limits, then the session model.
                         if (msg.Data != null)
                         {
+                            foreach (var frame in msg.Data.Frames)
+                            foreach (var state in frame.States)
+                            {
+                                if (state.SpriteReference != null || (_features == 0 && state.HasSpriteFields))
+                                {
+                                    Fail(CloseCodes.Violation, "unnegotiated or public sprite fields");
+                                    return;
+                                }
+                            }
                             long pause = Interlocked.Exchange(ref _pendingPause, 0);
                             if (pause > 0) { _rate.Forgive(pause); }
                             v = _rate.OnDataMessage(now, _helloAt == 0 ? now : _helloAt, msg.Data);
@@ -130,6 +140,7 @@ namespace Anaximander.LiveMap.Relay
 
                         if (msg.Hello != null)
                         {
+                            _features = msg.Hello.Features & _core.Options.Features;
                             HelloReceived = true;
                             _helloAt = now;
                             if (!_core.Registry.Activate(this, msg.Hello))
@@ -144,7 +155,7 @@ namespace Anaximander.LiveMap.Relay
                             int step = _core.InitialStep(RegionId);
                             var hello = new RelayMessage
                             {
-                                Hello = new RelayHello { MinorVersion = 0, Features = 0, Control = Ladder.ControlFor(step, 1, _core.Options.InitialControl) },
+                                Hello = new RelayHello { MinorVersion = 0, Features = _features, Control = Ladder.ControlFor(step, 1, _core.Options.InitialControl) },
                             };
                             if (!await SendRelayMessageAsync(hello).ConfigureAwait(false))
                             {

@@ -6,5 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="../../../Source/LiveMap.Relay/LiveMap.Relay.csproj" />
     <ProjectReference Include="../../../Source/LiveMap.StandIn/LiveMap.StandIn.csproj" />
+    <!-- Sprite snapshots carry real texture entries (ADR 0056); a public package, not a simulator assembly. -->
+    <PackageReference Include="LibreMetaverse" />
   </ItemGroup>
 </Project>

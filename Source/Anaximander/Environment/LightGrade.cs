@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using SkiaSharp;
 
 namespace Anaximander.Eep;
@@ -177,9 +178,30 @@ internal sealed class LightGrade {
     internal SkyLight Sky => _sky;
     internal SceneLights Lights => _lights;
 
-    internal LightGrade(EnvironmentFrame frame, SceneLights lights) {
+    internal LightGrade(EnvironmentFrame frame, SceneLights lights) : this(frame, lights, yawAveraged: false) { }
+
+    /// <param name="yawAveraged">
+    /// Light a surface that turns about the vertical (a live sprite, ADR 0057): the sky's irradiance is averaged over
+    /// <see cref="YawSamples"/> evenly spaced headings of the normal, so the picture is right whichever way the object faces. A face
+    /// pointing straight up is unchanged; scene lights, which have positions in the region, are not used.
+    /// </param>
+    internal LightGrade(EnvironmentFrame frame, SceneLights lights, bool yawAveraged) {
         _sky = new SkyLight(frame);
-        _lights = lights ?? SceneLights.None;
+        _lights = yawAveraged ? SceneLights.None : lights ?? SceneLights.None;
+        _yawAveraged = yawAveraged;
+    }
+
+    /// <summary>Headings averaged by a yaw-averaged grade.</summary>
+    internal const int YawSamples = 32;
+    private readonly bool _yawAveraged;
+    private static readonly (double Cos, double Sin)[] Yaws = Enumerable.Range(0, YawSamples)
+        .Select(i => (Math.Cos(2 * Math.PI * i / YawSamples), Math.Sin(2 * Math.PI * i / YawSamples))).ToArray();
+
+    private Vec3 YawAveragedIrradiance(Vec3 normal, double shadow) {
+        var sum = new Vec3(0, 0, 0);
+        foreach (var (cos, sin) in Yaws)
+            sum += _sky.Irradiance(new Vec3(normal.X * cos - normal.Y * sin, normal.X * sin + normal.Y * cos, normal.Z), shadow);
+        return sum * (1d / YawSamples);
     }
 
     private static double[] BuildToLinear() {
@@ -189,7 +211,7 @@ internal sealed class LightGrade {
     }
 
     /// <summary>The per-channel linear irradiance at a surface point (see the class remarks); not clamped.</summary>
-    internal Vec3 Irradiance(in SurfacePoint point) =>
+    internal Vec3 Irradiance(in SurfacePoint point) => _yawAveraged ? YawAveragedIrradiance(point.Normal, point.Shadow) :
         _sky.Irradiance(point.Normal, point.Shadow) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal) * _sky.LightScale;
 
     /// <summary>E4 can change a pixel for this grade: a light body above the horizon shines. Every frame casts when it does, the default's

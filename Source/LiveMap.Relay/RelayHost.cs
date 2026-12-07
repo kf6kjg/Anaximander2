@@ -19,12 +19,17 @@ namespace Anaximander.LiveMap.Relay
     public sealed class RelayHost : IAsyncDisposable
     {
         private readonly WebApplication _app;
+        private readonly SpriteEndpoint _sprites;
         private readonly object _lifetime = new object();
         private Task _stop;
 
         public RelayHost(RelayOptions options, Action<ILoggingBuilder> logging = null)
         {
             Options = options ?? throw new ArgumentNullException(nameof(options));
+            if (options.SpriteRenderUrl != null && string.IsNullOrWhiteSpace(options.SpriteRenderKey))
+            {
+                throw new ArgumentException("A sprite renderer requires its own credential.", nameof(options));
+            }
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = Array.Empty<string>(), ApplicationName = typeof(RelayHost).Assembly.FullName });
             builder.Configuration.Sources.Clear();
             builder.Logging.ClearProviders();
@@ -59,6 +64,12 @@ namespace Anaximander.LiveMap.Relay
             _app.MapGet("/health/live", () => Health(Core.Alive));
             _app.MapGet("/health/ready", () => Health(Core.Ready));
             string prefix = options.PathBase;
+            // The sprite route exists only for the loopback demonstration (ADR 0056); a relay without a renderer serves no such path.
+            if (options.SpriteRenderUrl != null)
+            {
+                _sprites = new SpriteEndpoint(Core);
+                _app.MapGet(prefix + "/live/v1/sprites/{reference}", (HttpContext context, string reference) => _sprites.ServeAsync(context, reference));
+            }
             _app.Map(prefix + "/" + Constants.ProducerPathPrefix + "{id}", (HttpContext context, string id) => Core.HandleProducerAsync(context, id));
             _app.Map(prefix + "/" + Constants.SubscriberPath, (HttpContext context) => Core.HandleSubscriberAsync(context));
         }
@@ -112,6 +123,7 @@ namespace Anaximander.LiveMap.Relay
         {
             await StopAsync().ConfigureAwait(false);
             await _app.DisposeAsync().ConfigureAwait(false);
+            _sprites?.Dispose();
         }
     }
 }

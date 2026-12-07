@@ -51,6 +51,7 @@ namespace Anaximander {
         private static readonly CancellationTokenSource _renderStop = new();
         private static RestApi.RestAPI _api;
         private static FileStream _instanceLease;
+        private static Sprites.SpriteHost _sprites;
 
         private static TileImageWriter _tileWriter;
         private static OceanRingOutput _oceanRing;
@@ -96,11 +97,24 @@ namespace Anaximander {
         // Close admission and drain accepted updates, then drain delayed environment renders (ADR 0037, ADR 0018).
         // Both must finish before the renderer, caches and output lease are released.
         private static async Task StopUpdatesAsync() {
-            try { if (_api != null) await _api.DisposeAsync().ConfigureAwait(false); }
-            finally { if (_environmentRenders != null) await _environmentRenders.DisposeAsync().ConfigureAwait(false); }
+            try { if (_sprites != null) await _sprites.DisposeAsync().ConfigureAwait(false); }
+            finally {
+                try { if (_api != null) await _api.DisposeAsync().ConfigureAwait(false); }
+                finally { if (_environmentRenders != null) await _environmentRenders.DisposeAsync().ConfigureAwait(false); }
+            }
         }
 
         private static async Task<int> RunAsync(string[] args) {
+            if (args is ["--sprite-demo"]) {
+                int pixels = int.Parse(Environment.GetEnvironmentVariable("ANAX_DEMO_TILE_PIXELS") ?? "256",
+                    System.Globalization.CultureInfo.InvariantCulture);
+                // Simulator-free demonstration: no asset source, so only parametric prims with the built-in blank texture are drawn.
+                var renderer = new OBBRenderer(new AppConfiguration(), null);
+                // The sample tiles are not Anax renders, so the demonstration lights sprites with the default environment's sun (ADR 0057).
+                _sprites = await Sprites.SpriteHost.StartAsync(pixels, renderer, (_, _, _) => Task.FromResult(Eep.EnvironmentFrame.Default), null,
+                    _renderStop.Token);
+                await Task.Delay(Timeout.Infinite, _renderStop.Token);
+            }
             if (args.Length == 4 && args[0] == "--convert-ini" && args[2] == "--output") {
                 ConfigurationLoader.ConvertIni(args[1], args[3], notice: Console.Error.WriteLine);
                 Console.WriteLine("INI conversion completed; review the TOML before use.");
@@ -241,6 +255,14 @@ namespace Anaximander {
             }
 
             if (serverMode) {
+                if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ANAX_DEMO_SPRITE_SNAPSHOT_URL"))) {
+                    // Sprites use the tile renderer and the environment that lit the region's tile (ADR 0056, ADR 0057).
+                    var spriteRenderer = _tileGenerator.RegionRenderer;
+                    _sprites = await Sprites.SpriteHost.StartAsync(configSource.MapTileInfo.PixelScale, spriteRenderer,
+                        (x, y, ct) => _rdbMap.GetRegionByLocation((int)x, (int)y) is { } region
+                            ? spriteRenderer.ResolveEnvironmentAsync(region, ct) : Task.FromResult<Eep.EnvironmentFrame>(null),
+                        () => _api.PendingUpdates > 0 || _updates.HasTileWork, _renderStop.Token);
+                }
                 _api.MarkReady();
                 LOG.Info($"Notification API listening on {_api.BoundUri}; advertised URI {_api.AdvertisedUri}");
                 using var hostStop = _api.ApplicationStopping.Register(() => _renderStop.Cancel());

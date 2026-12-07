@@ -49,6 +49,23 @@ namespace Anaximander.LiveMap
         [ProtoMember(6, Name = "particles")] public ParticleSummary Particles { get; set; }
         [ProtoMember(7, Name = "avatar_role")] public uint AvatarRole { get; set; }
 
+        [ProtoMember(8, Name = "sprite_reference")] public string SpriteReference { get; set; }
+        [ProtoMember(9, Name = "root_yaw")] public uint? RootYaw { get; set; }
+        [ProtoMember(10, Name = "linkset")] public string Linkset { get; set; }
+        [ProtoMember(11, Name = "revision")] public string Revision { get; set; }
+        [ProtoMember(12, Name = "footprint_width_cm")] public uint FootprintWidthCm { get; set; }
+        [ProtoMember(13, Name = "footprint_height_cm")] public uint FootprintHeightCm { get; set; }
+
+        public bool HasSpriteFields => SpriteReference != null || RootYaw.HasValue || Linkset != null || Revision != null
+            || FootprintWidthCm != 0 || FootprintHeightCm != 0;
+
+        public void ClearSpriteFields()
+        {
+            SpriteReference = Linkset = Revision = null;
+            RootYaw = null;
+            FootprintWidthCm = FootprintHeightCm = 0;
+        }
+
         public EntityState Clone()
         {
             var c = (EntityState)MemberwiseClone();
@@ -58,7 +75,8 @@ namespace Anaximander.LiveMap
 
         /// <summary>Equality of the entity's state fields apart from index and op.</summary>
         public bool SameAppearance(EntityState o) => o != null && Kind == o.Kind && SizeClass == o.SizeClass && Color == o.Color
-            && AvatarRole == o.AvatarRole
+            && AvatarRole == o.AvatarRole && SpriteReference == o.SpriteReference && RootYaw == o.RootYaw
+            && Linkset == o.Linkset && Revision == o.Revision && FootprintWidthCm == o.FootprintWidthCm && FootprintHeightCm == o.FootprintHeightCm
             && (Particles == null ? o.Particles == null : Particles.ValueEquals(o.Particles));
     }
 

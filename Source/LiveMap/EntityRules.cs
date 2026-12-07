@@ -50,6 +50,18 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("avatar-role", "avatar_role must be 0 to 2 and may only classify an avatar");
             }
 
+            if (s.HasSpriteFields && (s.Kind is not (EntityKind.Physical or EntityKind.Vehicle) || s.RootYaw > 255
+                || s.Linkset?.Length > 128 || s.Revision?.Length > 128 || s.SpriteReference?.Length > 64
+                || (s.Linkset == null) != (s.Revision == null) || s.Linkset == "" || s.Revision == "" || s.SpriteReference == ""
+                || (s.SpriteReference != null && s.Linkset != null)
+                // Yaw belongs to a sprite: subscribers reject either one without the other.
+                || s.RootYaw.HasValue != (s.SpriteReference != null || s.Linkset != null)
+                || (s.SpriteReference != null || s.Linkset != null) != (s.FootprintWidthCm > 0 && s.FootprintHeightCm > 0)
+                || (s.FootprintWidthCm == 0) != (s.FootprintHeightCm == 0)))
+            {
+                return Violation.Semantic("sprite-fields", "invalid object sprite metadata");
+            }
+
             if (s.Kind == EntityKind.Emitter && p == null)
             {
                 return Violation.Semantic("emitter-particles", "an emitter needs particles");
@@ -66,7 +78,7 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("index-range", "index must be 1 to 65535");
             }
 
-            if (s.Kind != 0 || s.SizeClass != 0 || s.Color != 0 || s.Particles != null || s.AvatarRole != AvatarRole.Unknown)
+            if (s.Kind != 0 || s.SizeClass != 0 || s.Color != 0 || s.Particles != null || s.AvatarRole != AvatarRole.Unknown || s.HasSpriteFields)
             {
                 return Violation.Semantic("end-fields", "hidden and removed carry index and op only");
             }

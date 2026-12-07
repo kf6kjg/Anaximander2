@@ -39,6 +39,8 @@ namespace Anaximander {
 		private readonly string _imageFormat;
 
 		private readonly OBBRenderer _regionRenderer;
+		/// <summary>The region renderer, which also draws Anax-rendered live sprites (ADR 0056).</summary>
+		internal OBBRenderer RegionRenderer => _regionRenderer;
 
 		private readonly FlatTileRenderer _flatRenderer;
 

@@ -20,13 +20,13 @@ namespace Anaximander.LiveMap.Relay.Tests
         public int? CloseStatus;
         private Task _loop;
 
-        public static async Task<HandProducer> Open(Uri relay, Guid region, uint gx, uint gy)
+        public static async Task<HandProducer> Open(Uri relay, Guid region, uint gx, uint gy, ulong features = 0)
         {
             var p = new HandProducer();
             p.Ws.Options.AddSubProtocol(Constants.Subprotocol);
             p.Ws.Options.SetRequestHeader("Authorization", TestRelay.Key);
             await p.Ws.ConnectAsync(Http.Producer(relay, region), CancellationToken.None);
-            await p.Send(new ProducerMessage { Hello = new ProducerHello { GridX = gx, GridY = gy, RegionSizeM = 256, SessionNonce = 0x77, Software = "hand/1" } });
+            await p.Send(new ProducerMessage { Hello = new ProducerHello { GridX = gx, GridY = gy, RegionSizeM = 256, SessionNonce = 0x77, Software = "hand/1", Features = features } });
             p._loop = Task.Run(p.Loop);
             Assert.That(await Wait.For(() => { lock (p.Received) { return p.Received.Count > 0; } }), Is.True, "relay hello");
             return p;

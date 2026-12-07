@@ -219,7 +219,7 @@ namespace Anaximander.LiveMap.Relay
             var ct = _stop.Token;
             var welcome = new RelayToSubscriber
             {
-                Welcome = new SubscriberWelcome { MinorVersion = 0, Features = 0, MaxTiles = _core.Options.MaxTiles, MaxRegions = _core.Options.MaxRegions },
+                Welcome = new SubscriberWelcome { MinorVersion = 0, Features = _core.Options.Features, MaxTiles = _core.Options.MaxTiles, MaxRegions = _core.Options.MaxRegions },
             };
             if (!await SendAsync(Wire.Encode(welcome), ct).ConfigureAwait(false))
             {
@@ -290,6 +290,7 @@ namespace Anaximander.LiveMap.Relay
                 uint oldKinds = _subscription == null ? uint.MaxValue : _context.OwnKinds;
                 bool sameArea = _subscription != null && _subscription.Zoom == subscribe.Zoom && _subscription.TileXMin == subscribe.TileXMin
                     && _subscription.TileXMax == subscribe.TileXMax && _subscription.TileYMin == subscribe.TileYMin && _subscription.TileYMax == subscribe.TileYMax;
+                bool featureChanged = _subscription?.Features != subscribe.Features;
                 _subscription = subscribe;
                 _appliedPressureStep = pressure;
                 _context = new DeliveryContext(StreamBuilder.FloorForZoom(subscribe.Zoom), subscribe.Kinds, pressure == 0 ? null : Ladder.ParamsOf(pressure));
@@ -297,7 +298,7 @@ namespace Anaximander.LiveMap.Relay
                 membership |= !sameArea; // a kinds-only change keeps the same regions: no rescan (M-4)
                 foreach (var s in _regions.Values)
                 {
-                    if (oldKinds != _context.OwnKinds)
+                    if (featureChanged || oldKinds != _context.OwnKinds)
                     {
                         s.NeedNewStream = true; // a new kinds filter starts every stream again
                     }
@@ -376,6 +377,19 @@ namespace Anaximander.LiveMap.Relay
 
                 if (u != null)
                 {
+                    if ((_subscription.Features & _core.Options.Features) == 0 || s.Hub.View.Stale)
+                    {
+                        foreach (var frame in u.Frames)
+                        {
+                            if (!frame.States.Any(state => state.HasSpriteFields)) continue;
+                            frame.States = frame.States.Select(state =>
+                            {
+                                var copy = state.Clone();
+                                copy.ClearSpriteFields();
+                                return copy;
+                            }).ToList();
+                        }
+                    }
                     updates.Add(u);
                 }
 

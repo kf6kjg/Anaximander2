@@ -4,6 +4,7 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const regionKey = ({grid_x, grid_y}) => grid_x + ',' + grid_y;
 export const AvatarRole = Object.freeze({Unknown: 0, Person: 1, Bot: 2});
 export const DemoActivityKinds = 7;
+export const SpriteFeature = 1;
 const CLASSIC_PEOPLE_REFRESH_MS = 60_000;
 class RegionError extends Error {}
 function requireRegion(condition) { if (!condition) throw new RegionError(); }
@@ -31,6 +32,10 @@ function validateState(s, old) {
   if (p) requireRegion(p.count >= 1 && p.count <= 65535 && marked(p.color) &&
     p.alpha >= 64 && p.alpha <= 255 && p.size_cm >= 1 && p.size_cm <= 400);
   if (old) requireRegion((old.kind === 1) === (s.kind === 1));
+  if (s.sprite_reference) requireRegion((s.kind === 2 || s.kind === 3) &&
+    /^[A-Za-z0-9_-]{16,64}$/.test(s.sprite_reference) && Number.isInteger(s.root_yaw) && s.root_yaw <= 255 &&
+    s.footprint_width_cm > 0 && s.footprint_height_cm > 0);
+  else requireRegion(s.root_yaw === undefined && !s.footprint_width_cm && !s.footprint_height_cm);
 }
 
 function applyDots(r, f, p, mask) {
@@ -50,6 +55,7 @@ function applyDots(r, f, p, mask) {
     const old = oldSet.get(i);
     if (s.op === 4) {
       requireRegion(!snapshot && old && !s.kind && !s.size_class && !s.color && !s.particles && !s.avatar_role);
+      requireRegion(!s.sprite_reference && s.root_yaw === undefined && !s.footprint_width_cm && !s.footprint_height_cm);
       r.live.delete(i);
       r.people?.dots.delete(i);
       continue;
@@ -58,7 +64,14 @@ function applyDots(r, f, p, mask) {
     else requireRegion((s.op === 1 && !old) || (s.op === 2 && old));
     const previous = newEpoch ? undefined : old;
     validateState(s, previous);
-    r.live.set(i, {kind: s.kind, avatarRole: s.avatar_role, samples: previous?.samples || []});
+    const entity = {kind: s.kind, avatarRole: s.avatar_role, samples: previous?.samples || []};
+    if (s.sprite_reference) {
+      const yaw = {value: s.root_yaw, time: f.t_ms};
+      const prior = previous?.sprite;
+      entity.sprite = {reference: s.sprite_reference, width: s.footprint_width_cm / 100,
+        length: s.footprint_height_cm / 100, yaw, previousYaw: prior?.reference === s.sprite_reference ? prior.yaw : yaw};
+    }
+    r.live.set(i, entity);
   }
   if (snapshot && r.people?.epoch === f.epoch) {
     for (const index of r.people.dots.keys()) {
@@ -225,6 +238,14 @@ export class SubscriberModel {
         if (e.kind === 2 || e.kind === 3) {
           const vx = a.vx + (b.vx - a.vx) * fraction, vy = a.vy + (b.vy - a.vy) * fraction;
           if (vx || vy) dot.heading = Math.atan2(vx, vy);
+          if (e.sprite && !r.status) {
+            const {reference, width, length, yaw, previousYaw} = e.sprite;
+            const rotation = ((yaw.value - previousYaw.value + 384) % 256) - 128;
+            const yawFraction = yaw.time === previousYaw.time ? 1 :
+              clamp((target - Number(previousYaw.time - r.t)) / Number(yaw.time - previousYaw.time), 0, 1);
+            dot.heading = (previousYaw.value + rotation * yawFraction) * Math.PI / 128;
+            dot.sprite = {reference, width, length};
+          }
         }
         dots.push(dot);
       }
@@ -259,7 +280,7 @@ export function viewportSubscription(view, limit) {
   }
 }
 
-export function createSubscriber({url, kinds = 0, onStatus = () => {}, onChange = () => {}}) {
+export function createSubscriber({url, kinds = 0, features = 0, onStatus = () => {}, onChange = () => {}}) {
   let socket, viewport, closed = false, backoff = 1000, openedAt, retry, flushTimer, deadline;
   let model = new SubscriberModel(), lastSubscribe, lastSubscribeAt = -Infinity;
   const pending = new Map(), resyncSent = new Map();
@@ -284,7 +305,7 @@ export function createSubscriber({url, kinds = 0, onStatus = () => {}, onChange 
     const key = JSON.stringify(sub);
     if (sub && key !== lastSubscribe) {
       if (now >= lastSubscribeAt + 250) {
-        socket.send(encodeSubscribe({...sub, kinds}));
+        socket.send(encodeSubscribe({...sub, kinds, features}));
         model.ownKinds = kinds || 15;
         if (!lastSubscribe) onStatus('Live');
         lastSubscribe = key;

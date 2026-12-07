@@ -231,6 +231,12 @@ namespace Anaximander.LiveMap.Relay
 
         private void PublishView()
         {
+            if (_sprites.Count != 0)
+            {
+                if (Stale || Gone || Mode != ParamsRules.Mode.Dots) _sprites.Clear();
+                else foreach (var index in _sprites.Keys.Where(i => !Live.TryGetValue(i, out var e) || e.State.SpriteReference == null).ToArray())
+                    _sprites.Remove(index);
+            }
             _view = new HubView
             {
                 Seq = Seq, PublishedGen = PublishedGen, HasFrame = HasFrame, Mode = Mode, Layout = Layout, Effective = Effective?.Clone(),
@@ -676,10 +682,36 @@ namespace Anaximander.LiveMap.Relay
             return new HubEvent { Kind = HubEventKind.Delta, Changes = changes, Motion = motion, Bytes = 32 + changes.Count * 40 + motion.Count * 32 };
         }
 
-        private static EntityState Plain(EntityState s)
+        private readonly Dictionary<uint, (SpriteKey Key, string Reference)> _sprites = new();
+
+        internal SpriteKey ResolveSprite(string reference)
+        {
+            lock (Gate)
+            {
+                if (Stale || Gone || Mode != ParamsRules.Mode.Dots) return null;
+                foreach (var (index, sprite) in _sprites)
+                    if (sprite.Reference == reference && Live.TryGetValue(index, out var entity) && entity.State.SpriteReference == reference)
+                        return sprite.Key;
+                return null;
+            }
+        }
+
+        private EntityState Plain(EntityState s)
         {
             var c = s.Clone();
             c.Op = 0;
+            if (s.Linkset != null)
+            {
+                var key = new SpriteKey(RegionId, GridX, GridY, s.Linkset, s.Revision);
+                if (!Live.TryGetValue(s.Index, out var previous) || !_sprites.TryGetValue(s.Index, out var sprite)
+                    || sprite.Key != key || previous.State.SpriteReference != sprite.Reference)
+                {
+                    sprite = (key, Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)));
+                    _sprites[s.Index] = sprite;
+                }
+                c.SpriteReference = sprite.Reference;
+            }
+            c.Linkset = c.Revision = null;
             return c;
         }
 

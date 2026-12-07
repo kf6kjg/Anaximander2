@@ -51,8 +51,9 @@ export function paintClassicPeople(canvas, project, regions, regionIndex) {
   }
 }
 
-export function paintActivity(canvas, project, regions, sprites) {
+export function paintActivity(canvas, project, regions, sprites, serverSprites, now) {
   const {ctx, width, height} = clearCanvas(canvas);
+  serverSprites?.begin();
   for (const region of regions) {
     const wx = region.x * 256, wy = region.y * 256;
     const northwest = project(wx, wy + 256), southeast = project(wx + 256, wy);
@@ -61,13 +62,25 @@ export function paintActivity(canvas, project, regions, sprites) {
     ctx.globalAlpha = region.stale ? .45 : 1;
     for (const dot of region.dots) {
       const point = project(wx + dot.x, wy + dot.y);
-      const sprite = sprites?.[dot.kind];
+      const candidate = dot.sprite;
+      const sprite = candidate && point.x >= 0 && point.x <= width && point.y >= 0 && point.y <= height &&
+        Math.min(candidate.width, candidate.length) * scale >= 6
+        ? serverSprites?.get(candidate.reference) : sprites?.[dot.kind];
       if (sprite && Number.isFinite(dot.heading) && Math.min(sprite.width, sprite.length) * scale >= 6) {
         const w = sprite.width * scale, h = sprite.length * scale;
         ctx.save();
         ctx.translate(point.x, point.y);
         ctx.rotate(dot.heading);
-        ctx.drawImage(sprite.image, -w / 2, -h / 2, w, h);
+        // ADR 0057: the ground shadow first, in the sprite's own pixels, as dark as the tile's cast shadows.
+        const shadow = sprite.shadow?.(dot.heading);
+        if (shadow) {
+          const px = w / sprite.columns, py = h / sprite.rows, alpha = ctx.globalAlpha;
+          ctx.globalAlpha = alpha * shadow.alpha;
+          ctx.drawImage(shadow.canvas, -w * sprite.pivotX - shadow.margin * px, -h * sprite.pivotY - shadow.margin * py,
+            shadow.canvas.width * px, shadow.canvas.height * py);
+          ctx.globalAlpha = alpha;
+        }
+        ctx.drawImage(sprite.image, -w * (sprite.pivotX ?? .5), -h * (sprite.pivotY ?? .5), w, h);
         ctx.restore();
         continue;
       }
@@ -98,6 +111,7 @@ export function paintActivity(canvas, project, regions, sprites) {
     ctx.fillStyle = '#fff6da';
     ctx.fillText(state, northwest.x + 8, northwest.y + 15);
   }
+  serverSprites?.end(now);
 }
 
 export function activitySummary(regions) {

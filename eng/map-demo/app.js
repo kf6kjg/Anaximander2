@@ -402,17 +402,22 @@ async function pollSample() {
 async function startFeed() {
   if (!settings.live) return;
   $('live-controls').hidden = false;
-  $('live-source').textContent = settings.live.synthetic ? 'Synthetic activity' : 'Configured relay';
+  $('live-source').textContent = settings.live.sprites && !classic ? 'Anax-rendered sprites' :
+    settings.live.synthetic ? 'Synthetic activity' : 'Configured relay';
   $('show-live').hidden = classic || !settings.live.focus.length;
   $('activity').hidden = false;
-  const [{AvatarRole, createSubscriber, DemoActivityKinds}, {paintActivity, paintClassicPeople, activitySummary}, spriteModule] = await Promise.all([
+  const [{AvatarRole, createSubscriber, DemoActivityKinds, SpriteFeature},
+    {paintActivity, paintClassicPeople, activitySummary}, spriteModule, serverSpriteModule] = await Promise.all([
     import('./live-subscriber.js'),
     import('./live-overlay.js'),
-    settings.live.synthetic && !classic ? import('./demo-sprites.js') : null,
+    settings.live.synthetic && !settings.live.sprites && !classic ? import('./demo-sprites.js') : null,
+    settings.live.sprites && !classic ? import('./server-sprites.js') : null,
   ]);
+  const renderedSprites = serverSpriteModule?.serverSprites(settings.live.sprites);
   subscriber = createSubscriber({url: settings.live.url, kinds: classic ? 1 : DemoActivityKinds,
+    features: renderedSprites ? SpriteFeature : 0,
     onStatus: status => { $('live-status').textContent = status; },
-    onChange: () => {}});
+    onChange: () => { if (document.hidden) renderedSprites?.clear(); }});
   const view = viewer.getView();
   if (view) subscriber.setViewport(view);
   const unclassifiedLegend = $('unknown-avatar-legend');
@@ -433,7 +438,7 @@ async function startFeed() {
       sprites = spriteModule.makeDemoSprites(tilePixels);
       spritePixels = tilePixels;
     }
-    paintActivity($('activity'), viewer.project, scene, sprites);
+    paintActivity($('activity'), viewer.project, scene, sprites, renderedSprites, now);
     unclassifiedLegend.hidden = !scene.some(region =>
       region.dots.some(dot => dot.kind === 1 && dot.avatarRole === AvatarRole.Unknown));
     const summary = activitySummary(scene);

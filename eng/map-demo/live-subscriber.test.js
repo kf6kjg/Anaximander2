@@ -80,6 +80,34 @@ test('an avatar role changes the marker without changing its motion and is inval
   assert.equal(m.receive(invalid, 1).length, 1);
 });
 
+test('sprite metadata preserves zero yaw and skips producer-only private fields', () => {
+  const wrap = (field, body) => [field * 8 + 2, body.length, ...body];
+  const token = '0123456789abcdef';
+  const state = [8, 1, 16, 1, 24, 3, ...wrap(8, Buffer.from(token)), 72, 0,
+    ...wrap(10, [120]), ...wrap(11, [121]), 96, 100, 104, 100];
+  const bytes = wrap(3, wrap(7, wrap(5, state)));
+  assert.deepEqual(decodeRelay(Uint8Array.from(bytes)).regions[0].frames[0].states[0].root_yaw, 0);
+  const m = new SubscriberModel();
+  m.receive(decode(welcome.hex), 0);
+  const message = decode(sceneUpdate.hex);
+  const frame = message.regions[0].frames[0];
+  Object.assign(frame.states[0], {kind: 3, sprite_reference: token, root_yaw: 0,
+    footprint_width_cm: 800, footprint_height_cm: 1200});
+  // Moving south while facing north must not turn the sprite around.
+  new DataView(frame.motion.buffer, frame.motion.byteOffset).setInt8(9, -8);
+  assert.deepEqual(m.receive(message, 0), []);
+  assert.equal(m.scene(0)[0].dots[0].heading, 0);
+  assert.deepEqual(m.scene(0)[0].dots[0].sprite, {reference: token, width: 8, length: 12});
+
+  const [region] = message.regions;
+  const update = (t, frames, status = 0) => m.receive({gone: [], regions: [{...region, frames, status}]}, t);
+  const turn = {...frame.states[0], op: 2, root_yaw: 64};
+  assert.deepEqual(update(1000, [{...frame, kind: 0, frame_seq: 2n, t_ms: 1000n, states: [turn], motion: undefined}]), []);
+  assert.equal(m.scene(3000)[0].dots[0].heading, Math.PI / 2);
+  assert.deepEqual(update(3000, [], 1), []);
+  assert.equal(m.scene(3000)[0].dots[0].sprite, undefined);
+});
+
 test('public protobuf bounds, unknown groups, merged submessages and fixed-width integers', () => {
   assert.throws(() => decodeRelay(new Uint8Array(1048577)), {code: 1009});
   for (const hex of ['00', '0f', '0801', '0a04', '4b54', '4801ff', '0a0218ff', '0a06188080808010',

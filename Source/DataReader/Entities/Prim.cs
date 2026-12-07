@@ -189,6 +189,17 @@ namespace DataReader {
             return prim;
         }
 
+        /// <summary>
+        /// A prim row that did not come from the database: one part of a live sprite snapshot (ADR 0056), in its linkset's root frame.
+        /// The fields mean what the database columns mean: a root (no <paramref name="rootRotation"/>) sits at <paramref name="groupPosition"/>,
+        /// a child at the group position plus <paramref name="position"/> rotated by the root's rotation.
+        /// </summary>
+        public static Prim FromSnapshot(Guid id, Vector3 groupPosition, Vector3 position, Quaternion rotation, Quaternion? rootRotation,
+                Vector3 scale, PrimShape shape, byte[] texture, byte[] extraParams, byte[] materials) => new Prim {
+            Id = id, PCode = shape?.PCode, ObjectFlags = 0, GroupPosition = groupPosition, Position = position, Rotation = rotation,
+            RootRotation = rootRotation, Scale = scale, Shape = shape, Texture = texture, ExtraParams = extraParams, Materials = materials,
+        };
+
         private static byte[] ReadBlob(IDataRecord reader, string name) => reader[name] switch {
             DBNull => null, byte[] bytes => bytes, _ => throw new InvalidDataException($"Invalid prim {name} blob.")
         };

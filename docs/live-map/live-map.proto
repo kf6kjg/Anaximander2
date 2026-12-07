@@ -50,6 +50,12 @@ message EntityState {
   uint32 size_class = 4;  // added/updated only: 0..7
   uint32 color = 5;       // added/updated only: 0 = none, else 0x01RRGGBB
   ParticleSummary particles = 6;  // added/updated only; required for emitters
+  string sprite_reference = 8; // public leg only
+  optional uint32 root_yaw = 9; // clockwise from north, 1/256 turn
+  string linkset = 10; // producer leg only
+  string revision = 11; // producer leg only
+  uint32 footprint_width_cm = 12;
+  uint32 footprint_height_cm = 13;
   uint32 avatar_role = 7;  // avatar added/updated only: 0 unknown, 1 person, 2 bot
 }
 

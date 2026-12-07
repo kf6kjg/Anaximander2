@@ -211,6 +211,44 @@ out every eight seconds. Zoom out for combined density cells. The feed
 identifies its source and marks reduced, stale and paused regions. Closing or
 hiding a tab drops its stream so reopening starts from fresh state.
 
+### Anax-rendered sprites
+
+Select the [verified library snapshot](halcyon-libraries.md) as for an Anax
+build, then start the sprite demonstration:
+
+```sh
+mise run demo -- --sample --live --sprites
+```
+
+Open Leaflet and select **Show live scene**. It uses the existing markers while
+sprites are pending. At detail zoom, Anax draws the physical linkset and vehicle
+from the stand-in's current appearance. Leaflet moves and rotates the bitmap
+using live position and heading, including when a vehicle turns while parked
+or reverses. Zoom and display density scale the same source pixels.
+
+The launcher owns two loopback processes in a temporary workspace. The live
+web server serves motion and short-lived sprite URLs. It obtains each PNG from
+Anax over a private authenticated connection. Anax requests the current linkset
+from the stand-in over a second authenticated connection. The Python tile
+service serves the map imagery separately. These processes demonstrate the
+service boundary for a private Anax and database, a live web server with
+private and public interfaces, and a simple tile file service. A grid deployment
+requires its own hardening and simulator-side implementation.
+
+Anax draws each linkset through the tile renderer's own per-prim path from its
+prim rows. The demonstration lights sprites with the default environment, the
+same for every heading, and Leaflet draws a ground shadow from the heights the
+PNG carries ([ADR 0057](adr/0057-light-live-sprites-for-every-heading.md)).
+
+Sprites use the base tile's pixels per meter, capped at four, and fit uniformly
+inside 64 × 64 px. Anax starts at most one render every ten seconds globally,
+one per minute per region, and one per 15 minutes per linkset, or one minute
+after a failed source read or missed deadline. Viewers share
+the resulting PNG while its appearance is cached. Objects too small on screen,
+missing appearances, and work that exceeds the demo limits use the map marker.
+
+### Relay URL mode
+
 The relay URL mode connects directly to the supplied `ws://` or `wss://`
 subscriber endpoint. It accepts a path prefix and uses an anonymous
 subscriber. Use `--live` or `--relay-url` as separate modes. The browser
@@ -258,6 +296,7 @@ This is local development tooling, outside the solution and published service.
 mise run test:demo
 mise run test:demo:database  # Docker: owned, disposable pinned MySQL fixture
 mise run test:demo:browser   # installed Google Chrome and the pinned .NET SDK
+mise run test:demo:browser -- --sprites  # also select a trusted Halcyon library snapshot
 ```
 
 This uses Python's standard library and Node 20.12+ for the coordinate tests;

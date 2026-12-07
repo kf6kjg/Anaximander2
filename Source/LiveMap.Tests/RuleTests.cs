@@ -31,6 +31,23 @@ namespace Anaximander.LiveMap.Tests
         }
 
         [Test]
+        public void SpriteYawAndAppearanceTravelTogether()
+        {
+            EntityState Vehicle(string linkset, string reference, uint? yaw) => new EntityState
+            {
+                Index = 1, Op = Op.Added, Kind = EntityKind.Vehicle, Linkset = linkset, Revision = linkset == null ? null : "1",
+                SpriteReference = reference, RootYaw = yaw,
+                FootprintWidthCm = linkset != null || reference != null ? 800u : 0, FootprintHeightCm = linkset != null || reference != null ? 1200u : 0,
+            };
+            Assert.That(StateRules.ValidateComplete(Vehicle("a", null, 0)), Is.Null);
+            Assert.That(StateRules.ValidateComplete(Vehicle(null, "0123456789abcdef", 255)), Is.Null);
+            Assert.That(StateRules.ValidateComplete(Vehicle("a", null, null)), Is.Not.Null, "an appearance needs its yaw");
+            Assert.That(StateRules.ValidateComplete(Vehicle(null, "0123456789abcdef", null)), Is.Not.Null, "a reference needs its yaw");
+            Assert.That(StateRules.ValidateComplete(Vehicle(null, null, 0)), Is.Not.Null, "yaw needs a sprite");
+            Assert.That(StateRules.ValidateComplete(Vehicle(null, "", 0)), Is.Not.Null, "an empty reference is not a sprite");
+        }
+
+        [Test]
         public void QuantizationFloorsEveryFieldNotRounds()
         {
             // z at 1/16 m: 10.99 m is 175.84 sixteenths, floor 175 (round would be 176).

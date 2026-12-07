@@ -158,7 +158,7 @@ namespace Anaximander {
 				Array.Clear(layerCounts);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: true, cancellationToken);
 				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: false, cancellationToken);
-				CompositeRow(bitmap.Bitmap, terrain.WaterHeight, y, baseDepth, layerCounts, layers, overlay, environment, surface);
+				CompositeRow(bitmap.Bitmap, terrain?.WaterHeight ?? double.NegativeInfinity, y, baseDepth, layerCounts, layers, overlay, environment, surface);
 			}
 		}
 
@@ -211,6 +211,8 @@ namespace Anaximander {
 		private Point Project(Vector3 point) => new(point.X * (_width / 256d), _height - point.Y * (_height / 256d));
 
 		private void SeedTerrainDepth(Terrain terrain, int y, Span<Fragment> depth) {
+			// Without terrain (a live sprite, ADR 0056) nothing lies below the geometry.
+			if (terrain == null) { depth.Fill(new Fragment(double.NegativeInfinity, int.MaxValue, default)); return; }
 			for (int x = 0; x < _width; ++x)
 				depth[x] = new Fragment(TerrainDepthAt(terrain, x, y, _width, _height), int.MaxValue, default);
 		}
@@ -345,6 +347,14 @@ namespace Anaximander {
 		private static SKColor SourceOver(SKColor source, SKColor destination) {
 			int a = source.Alpha;
 			int inverse = 255 - a;
+			// Over a transparent destination (a live sprite's background, ADR 0056) blend by coverage; an opaque one keeps the tile's formula.
+			if (destination.Alpha != 255) {
+				int weight = a * 255 + destination.Alpha * inverse;
+				if (weight == 0) return default;
+				byte Blend(byte src, byte dst) => (byte)((src * a * 255 + dst * destination.Alpha * inverse + weight / 2) / weight);
+				return new SKColor(Blend(source.Red, destination.Red), Blend(source.Green, destination.Green),
+					Blend(source.Blue, destination.Blue), (byte)((weight + 127) / 255));
+			}
 			return new SKColor(
 				(byte)((source.Red * a + destination.Red * inverse + 127) / 255),
 				(byte)((source.Green * a + destination.Green * inverse + 127) / 255),

@@ -141,6 +141,15 @@ namespace Anaximander.LiveMap.Relay
     /// <summary>The validated runtime form of <see cref="RelaySettings"/>, plus the normative timings (fixed outside tests).</summary>
     public sealed class RelayOptions
     {
+        /// <summary>
+        /// Demonstration only (ADR 0056), never bound from settings: the private Anax sprite renderer, or null for none.
+        /// Set it, with <see cref="SpriteRenderKey"/>, before constructing <see cref="RelayHost"/>; the host maps the sprite
+        /// route and advertises the feature only when it is set.
+        /// </summary>
+        public Func<Uri> SpriteRenderUrl { get; set; }
+        /// <summary>Demonstration only: the bearer credential for <see cref="SpriteRenderUrl"/>.</summary>
+        public string SpriteRenderKey { get; set; }
+        internal ulong Features => SpriteRenderUrl == null ? 0ul : 1ul;
         public IPAddress ListenAddress { get; init; } = IPAddress.Loopback;
         public int Port { get; init; } = 6480;
         public string PathBase { get; init; } = "";

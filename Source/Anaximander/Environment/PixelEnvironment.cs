@@ -71,8 +71,9 @@ internal sealed class PixelEnvironment {
     }
 
     /// <summary>Step 2: the look of every frame, the default's included, all with the same lights.</summary>
-    internal void BuildLooks(SceneLights lights) {
-        for (int i = 0; i < _looks.Length; ++i) _looks[i] = new EnvironmentLook(Field.Frames[i], lights);
+    /// <param name="yawAveraged">Light for a surface that turns about the vertical (a live sprite, ADR 0057).</param>
+    internal void BuildLooks(SceneLights lights, bool yawAveraged = false) {
+        for (int i = 0; i < _looks.Length; ++i) _looks[i] = new EnvironmentLook(Field.Frames[i], lights, yawAveraged);
     }
 
     /// <summary>Frames that need a shadow sweep (their look casts) in group <paramref name="group"/> of <see cref="EnvironmentField.ShadowDirections"/>.</summary>
