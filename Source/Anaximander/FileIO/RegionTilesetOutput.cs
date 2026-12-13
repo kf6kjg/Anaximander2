@@ -1,0 +1,495 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Anaximander.Tiles3D;
+using SkiaSharp;
+
+namespace Anaximander {
+	/// <summary>
+	/// The 3D Tiles output on disk (ADR 0058): the only code that writes or removes files in MapTilePath's <c>3d/</c> folder. It runs inside the
+	/// serialized update and the output lease (ADR 0018), like every other output write.
+	/// <para>
+	/// <b>Order.</b> A rendered region's tile is written under its content-addressed name and staged (<see cref="StageRegion"/>); nothing references
+	/// it yet. <see cref="Commit"/> then recomposes, bottom-up, every ancestor whose children changed, each under its own content name, replaces
+	/// <c>tileset.json</c> last, and only then, with an authoritative membership snapshot and under its cleanup lease, removes our content files
+	/// that the new index does not name and that have been unreferenced for longer than the retention period. A reader therefore sees the old tree
+	/// or the new one, and a reader that reloads the index at least once per retention period finds every file it names.
+	/// </para>
+	/// <para>
+	/// <b>Retention</b>. When each unreferenced name was first known to be unreferenced is kept in memory only, as the injected
+	/// clock's monotonic timestamp, so a wall-clock step cannot remove a file early: names a commit supersedes from that commit,
+	/// and every unreferenced owned name found at construction, or later by a cleanup pass, from then. So after a restart nothing is removed
+	/// sooner than the retention period after the process started. There is no manifest.
+	/// </para>
+	/// <para>
+	/// <b>Failures.</b> The coordinator and startup call <see cref="CommitOrDefer"/>: a failed 3D commit is a warning, leaves the published
+	/// index as it is and is retried by the next commit, so it never fails or stalls the 2D update.
+	/// </para>
+	/// <para>
+	/// <b>Ownership.</b> Ours: <c>tileset.json</c> (replaced, never deleted) and non-empty regular files whose names match
+	/// <see cref="Tileset.ParseName"/>. Never touched: symbolic links, directories, empty or special files, any other name and anything outside the
+	/// folder's top level. A <c>3d</c> that is a link or not a directory, or an index that is a link or not a non-empty regular file, belongs to the
+	/// operator: 3D output is skipped with one warning and nothing in the folder is written or removed.
+	/// </para>
+	/// </summary>
+	internal sealed class RegionTilesetOutput {
+		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(RegionTilesetOutput));
+
+		private readonly string _folder;
+		private readonly string _index;
+		private readonly int _maxZoom;
+		private readonly int _drapePixels;
+		private readonly ConcurrentDictionary<(int X, int Y), TileEntry> _staged = new();
+		private readonly TimeSpan _retain;
+		private readonly TimeProvider _clock;
+		// Owned names the published index does not name, each with the monotonic timestamp (TimeProvider.GetTimestamp) of when this process
+		// first knew it unreferenced, so a wall-clock step cannot age it. Touched only by the constructor and Commit, which the
+		// serialized update never runs concurrently.
+		private readonly Dictionary<string, long> _unreferencedSince = new(StringComparer.Ordinal);
+		// Region tiles whose 2D update succeeded but whose 3D commit failed: the next commit publishes them unless restaged.
+		private readonly Dictionary<(int X, int Y), TileEntry> _unpublished = new();
+		// A failed full rebuild is owed to the next commit.
+		private bool _rebuildPending;
+		// Monotonic timestamp of the last failed commit, null when none is deferred, and whether a skipped retry has warned since.
+		private long? _deferredAt;
+		private bool _stillDeferredWarned;
+
+		/// <summary>How long a deferred 3D commit waits before it is retried with nothing new staged.</summary>
+		internal static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(5);
+		private Dictionary<NodeKey, TileEntry> _current;
+		private int _warned;
+
+		/// <summary>The default of <c>[Tiles3D] RetainHours</c>.</summary>
+		internal static readonly TimeSpan DefaultRetention = TimeSpan.FromHours(24);
+
+		/// <summary>The result of a commit, for the log and for tests. <c>Retained</c> counts unreferenced owned files still inside retention.
+		/// <c>Failed</c>: <see cref="CommitOrDefer"/> caught a failure; the published index was not replaced and the next commit retries.</summary>
+		internal sealed record Result(bool Skipped, int Nodes, int Written, int Composed, int Removed, int Retained = 0, bool Failed = false);
+
+		/// <param name="mapTilePath">MapTilePath; the output lives in its <see cref="Tileset.FolderName"/> folder.</param>
+		/// <param name="maxZoom">HighestZoomLevel: the tree has nodes at zoom 1 to this.</param>
+		/// <param name="drapePixels">PixelScale: every tile's drape is this many pixels square.</param>
+		/// <param name="retain">How long an unreferenced content file is kept (<c>[Tiles3D] RetainHours</c>); <see cref="DefaultRetention"/> when null.</param>
+		/// <param name="clock">The retention clock, read only through its monotonic timestamp; the system's when null.</param>
+		internal RegionTilesetOutput(string mapTilePath, int maxZoom, int drapePixels, TimeSpan? retain = null, TimeProvider clock = null) {
+			if (maxZoom < 1 || maxZoom > Tileset.MaxZoom) throw new ArgumentOutOfRangeException(nameof(maxZoom));
+			if (drapePixels < 1) throw new ArgumentOutOfRangeException(nameof(drapePixels));
+			if (retain is { } r && r <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(retain));
+			_folder = Path.Combine(Path.GetFullPath(mapTilePath), Tileset.FolderName);
+			_index = Path.Combine(_folder, Tileset.IndexName);
+			_maxZoom = maxZoom;
+			_drapePixels = drapePixels;
+			_retain = retain ?? DefaultRetention;
+			_clock = clock ?? TimeProvider.System;
+			_current = ReadIndex();
+			SeedUnreferenced();
+		}
+
+		internal string Folder => _folder;
+		/// <summary>Tests only: called with the new index's nodes just before the index file is replaced.</summary>
+		internal Action<IReadOnlyDictionary<NodeKey, TileEntry>> BeforeIndexReplaced { get; set; }
+		/// <summary>The published index as this process knows it (the one read at startup until the first commit).</summary>
+		internal IReadOnlyDictionary<NodeKey, TileEntry> Current => _current;
+
+		private enum Kind { Missing, Regular, Other }
+
+		/// <summary>Missing; a non-empty regular file; or anything else (a link, a directory, an empty file, a FIFO, socket or device).</summary>
+		private static Kind Inspect(string path) {
+			var info = new FileInfo(path);
+			if (info.LinkTarget != null || Directory.Exists(path)) return Kind.Other;
+			if (!info.Exists) return Kind.Missing;
+			if ((info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0) return Kind.Other;
+			return info.Length > 0 ? Kind.Regular : Kind.Other;
+		}
+
+		/// <summary>Whether the folder and index may be used; warns once per process when they belong to the operator.</summary>
+		private bool Usable() {
+			string reason = null;
+			var folder = new DirectoryInfo(_folder);
+			if (folder.LinkTarget != null) reason = $"'{_folder}' is a symbolic link";
+			else if (File.Exists(_folder)) reason = $"'{_folder}' is not a directory";
+			else if (Inspect(_index) == Kind.Other) reason = $"'{_index}' is not a regular file of ours";
+			if (reason == null) return true;
+			if (Interlocked.Exchange(ref _warned, 1) == 0) LOG.Warn($"3D tiles skipped: {reason}; it belongs to the operator and is left untouched.");
+			return false;
+		}
+
+		/// <summary>Starts the retention clock now for every owned name already on disk that the published index does not name.</summary>
+		private void SeedUnreferenced() {
+			if (!Usable() || !Directory.Exists(_folder)) return;
+			long now = _clock.GetTimestamp();
+			var named = _current.Values.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+			try {
+				foreach (string path in Directory.EnumerateFiles(_folder)) {
+					string name = Path.GetFileName(path);
+					if (Tileset.ParseName(name) != null && !named.Contains(name)) _unreferencedSince.TryAdd(name, now);
+				}
+			}
+			// A later cleanup pass starts the clock for anything missed here, which only keeps files longer.
+			catch (Exception e) when (e is IOException or UnauthorizedAccessException) { LOG.Warn($"3D tile folder cannot be listed: {e.Message}"); }
+		}
+
+		private Dictionary<NodeKey, TileEntry> ReadIndex() {
+			var empty = new Dictionary<NodeKey, TileEntry>();
+			if (!Usable() || Inspect(_index) != Kind.Regular) return empty;
+			if (new FileInfo(_index).Length > Tileset.MaxIndexBytes) { LOG.Warn("The 3D tileset index is too large to be ours; it is ignored."); return empty; }
+			try { return Tileset.Read(File.ReadAllBytes(_index)); }
+			catch (InvalidDataException e) { LOG.Warn($"The 3D tileset index cannot be read and is ignored: {e.Message}"); return empty; }
+		}
+
+		/// <summary>Forgets the regions staged by an earlier update that did not commit; every coordinator update starts with this.</summary>
+		internal void BeginUpdate() => _staged.Clear();
+
+		/// <summary>
+		/// Writes a region's tile from the terrain and drape it was rendered with and stages it for the next <see cref="Commit"/>. Safe to call from
+		/// parallel renders. Nothing references the file until the index is replaced.
+		/// </summary>
+		internal void StageRegion(int x, int y, DataReader.Terrain terrain, SKBitmap drape, CancellationToken cancellationToken) {
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!Usable()) return;
+			var mesh = TileMesh.ForRegion(terrain, drape.Width, drape.Height);
+			var key = new NodeKey(1, x, y);
+			var entry = WriteContent(key, mesh, EncodePng(drape), cancellationToken);
+			cancellationToken.ThrowIfCancellationRequested();
+			_staged[(x, y)] = entry;
+		}
+
+		/// <summary>Whether 3D output can be written at all (the folder and index are not the operator's); warns once when not.</summary>
+		internal bool CanWrite => Usable();
+
+		/// <summary>
+		/// Renders a region's drape with <paramref name="render"/> and stages its tile, isolated from the 2D update (ADR 0058).
+		/// Nothing is rendered when 3D output cannot be written. A failure other than the caller's cancellation (a database read, the drape's own
+		/// deadline, a file error) is logged as a warning naming the region and leaves its published 3D tile as it is; the caller's cancellation
+		/// propagates. Returns whether the region was staged.
+		/// </summary>
+		internal async System.Threading.Tasks.Task<bool> StageRegionAsync(int x, int y, string region,
+				Func<CancellationToken, System.Threading.Tasks.Task<(DirectBitmap Drape, DataReader.Terrain Terrain)>> render, CancellationToken cancellationToken) {
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!CanWrite) return false;
+			try {
+				var (drape, terrain) = await render(cancellationToken).ConfigureAwait(false);
+				using (drape) StageRegion(x, y, terrain, drape.Bitmap, cancellationToken);
+				return true;
+			}
+			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
+				LOG.Warn($"3D tile of region {region} at {x},{y} not updated; its published 3D tile is kept: {e.Message}", e);
+				return false;
+			}
+		}
+
+		private static byte[] EncodePng(SKBitmap bitmap) {
+			using var image = SKImage.FromBitmap(bitmap);
+			using var encoded = image.Encode(SKEncodedImageFormat.Png, 100) ?? throw new InvalidDataException("Skia cannot encode PNG.");
+			return encoded.ToArray();
+		}
+
+		/// <summary>Writes a tile under its content name unless a regular file with that name and hash is already there.</summary>
+		private TileEntry WriteContent(NodeKey key, TileMesh mesh, byte[] png, CancellationToken cancellationToken) {
+			byte[] bytes = Glb.Write(mesh, png);
+			string name = Tileset.NameFor(key, bytes);
+			string path = Path.Combine(_folder, name);
+			var (min, max) = mesh.HeightRange();
+			var entry = new TileEntry(name, min, max);
+			switch (Inspect(path)) {
+				case Kind.Other: throw new IOException($"The 3D tile name '{path}' is taken by a link, directory or special file; remove it to let 3D output continue.");
+				case Kind.Regular:
+					if (Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(name)) return entry;
+					break; // Ours by name, but damaged: replaced below.
+			}
+			Directory.CreateDirectory(_folder);
+			AtomicFile.Write(path, stream => stream.Write(bytes), cancellationToken);
+			return entry;
+		}
+
+		/// <summary>
+		/// Publishes the regions staged since <see cref="BeginUpdate"/> and recomposes the ancestors that changed (every ancestor when
+		/// <paramref name="rebuildAll"/>), then replaces the index and cleans up as the class comment describes.
+		/// </summary>
+		/// <param name="members">The positions of every current member with a known location, offline members too.</param>
+		/// <param name="authoritative">The membership snapshot may drop absent positions and authorize removals.</param>
+		/// <param name="cleanupLease">Takes the database's cleanup lease (ADR 0011) for the removals.</param>
+		internal Result Commit(IReadOnlySet<(int X, int Y)> members, bool authoritative, bool rebuildAll, Func<IDisposable> cleanupLease,
+				CancellationToken cancellationToken) {
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!Usable()) return new Result(true, _current.Count, 0, 0, 0);
+			rebuildAll |= _rebuildPending;
+			var old = _current;
+			var next = new Dictionary<NodeKey, TileEntry>();
+			// Region tiles: staged now, else left unpublished by a failed commit, else as published; without an authoritative snapshot nothing
+			// published is dropped. Written or composed for this commit: a read failure on these fails it; others were carried over.
+			var fresh = new HashSet<NodeKey>();
+			var regions = new Dictionary<(int X, int Y), TileEntry>();
+			foreach (var (position, entry) in _unpublished) {
+				if (_staged.ContainsKey(position)) continue; // Restaged since: the newer tile wins, unverified old one or not.
+				if (Verified(entry)) regions[position] = entry;
+				else LOG.Warn($"3D tile {entry.Name} left unpublished by a failed commit is missing or damaged; its region keeps its published 3D tile.");
+			}
+			foreach (var (position, entry) in _staged) regions[position] = entry;
+			foreach (var (position, entry) in regions)
+				if (!authoritative || members.Contains(position)) { next[new NodeKey(1, position.X, position.Y)] = entry; fresh.Add(new NodeKey(1, position.X, position.Y)); }
+			foreach (var (key, entry) in old) {
+				if (key.Zoom != 1 || next.ContainsKey(key) || (authoritative && !members.Contains((key.X, key.Y)))) continue;
+				// A full rebuild re-verifies carried-over region tiles too, so damage from outside never stays published.
+				if (rebuildAll && !Verified(entry)) {
+					LOG.Warn($"3D tile {entry.Name} is missing or damaged; it is left out of the tree until its region is drawn again.");
+					continue;
+				}
+				next[key] = entry;
+			}
+			int written = regions.Count;
+			var dirty = new HashSet<NodeKey>();
+			foreach (var key in old.Keys.Where(k => k.Zoom == 1).Union(next.Keys.Where(k => k.Zoom == 1)))
+				if (!old.TryGetValue(key, out var a) || !next.TryGetValue(key, out var b) || a.Name != b.Name) dirty.Add(key);
+			int composed = 0;
+			for (int zoom = 2; zoom <= _maxZoom; ++zoom) {
+				var parents = next.Keys.Where(k => k.Zoom == zoom - 1).Select(k => k.Parent).ToHashSet();
+				foreach (var parent in parents.OrderBy(k => k)) {
+					cancellationToken.ThrowIfCancellationRequested();
+					bool recompose = rebuildAll || !old.ContainsKey(parent) || parent.Children().Any(dirty.Contains);
+					if (!recompose) { next[parent] = old[parent]; continue; }
+					var entry = Compose(parent, next, dirty, fresh, ref composed, cancellationToken);
+					if (entry == null) { dirty.Add(parent); continue; }
+					next[parent] = entry;
+					fresh.Add(parent);
+					composed++;
+					if (!old.TryGetValue(parent, out var was) || was.Name != entry.Name) dirty.Add(parent);
+				}
+				// A parent that lost every child is gone; its own parent must notice.
+				foreach (var key in old.Keys.Where(k => k.Zoom == zoom && !next.ContainsKey(k))) dirty.Add(key);
+			}
+			cancellationToken.ThrowIfCancellationRequested();
+			byte[] index = Tileset.Write(next, _maxZoom);
+			Directory.CreateDirectory(_folder);
+			BeforeIndexReplaced?.Invoke(next);
+			// Parent last: every file it names is complete on disk.
+			AtomicFile.Write(_index, stream => stream.Write(index), cancellationToken);
+			_current = next;
+			_staged.Clear();
+			_unpublished.Clear();
+			_rebuildPending = false;
+			// Retention clock: what the new index names is protected; what it superseded starts its clock now.
+			long now = _clock.GetTimestamp();
+			var named = next.Values.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+			foreach (string name in named) _unreferencedSince.Remove(name);
+			foreach (var entry in old.Values)
+				if (!named.Contains(entry.Name)) _unreferencedSince.TryAdd(entry.Name, now);
+			int removed = 0, retained = 0;
+			// The index is published: cleanup is deferrable and never fails the commit. Cancellation stops it quietly; a file that
+			// cannot be removed is warned about and the rest go on, and any other failure stops it with a warning. A later
+			// authoritative commit removes what is left.
+			if (authoritative && !cancellationToken.IsCancellationRequested) {
+				var seen = new HashSet<string>(StringComparer.Ordinal);
+				bool complete = true;
+				try {
+					using var lease = cleanupLease?.Invoke();
+					foreach (string path in Directory.EnumerateFiles(_folder)) {
+						if (cancellationToken.IsCancellationRequested) { complete = false; break; }
+						string name = Path.GetFileName(path);
+						if (Tileset.ParseName(name) == null || named.Contains(name)) continue;
+						seen.Add(name);
+						// The age is an extra condition on top of ownership, never a replacement for it.
+						if (_unreferencedSince.TryAdd(name, now) || _clock.GetElapsedTime(_unreferencedSince[name], now) <= _retain) { retained++; continue; }
+						try {
+							if (Inspect(path) != Kind.Regular) continue;
+							File.Delete(path);
+						}
+						catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+							LOG.Warn($"Superseded 3D tile '{path}' cannot be removed now; a later update tries again: {e.Message}");
+							continue;
+						}
+						_unreferencedSince.Remove(name);
+						removed++;
+					}
+				}
+				catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { complete = false; }
+				catch (Exception e) when (e is not OperationCanceledException) {
+					complete = false;
+					LOG.Warn($"3D cleanup stopped; the published tileset is complete and a later update finishes it: {e.Message}", e);
+				}
+				// Forget names that have left the folder, so the map stays as small as the folder.
+				if (complete)
+					foreach (string name in _unreferencedSince.Keys.Where(n => !seen.Contains(n)).ToList()) _unreferencedSince.Remove(name);
+			}
+			return new Result(false, next.Count, written, composed, removed, retained);
+		}
+
+		/// <summary>
+		/// <see cref="Commit"/> for the coordinator and startup: a failure other than the caller's cancellation (a tile that
+		/// cannot be read back, a content name taken by a directory, the index write) is a warning, never a failed 2D update or startup. The
+		/// published index is not replaced (the index write is atomic and last); the regions staged for it are kept, and a failed full rebuild is
+		/// owed, so a later commit retries. The caller's cancellation propagates.
+		/// <para>
+		/// Backoff: while a commit is deferred, a call with nothing newly staged is skipped until <see cref="RetryInterval"/> has
+		/// passed on the monotonic clock since the failure, with one short warning per failure (so at most one per interval), so a persistent
+		/// fault does not repeat the full 3D work inside every serialized update. A call with something staged retries at once.
+		/// </para>
+		/// </summary>
+		internal Result CommitOrDefer(IReadOnlySet<(int X, int Y)> members, bool authoritative, bool rebuildAll, Func<IDisposable> cleanupLease,
+				CancellationToken cancellationToken) {
+			cancellationToken.ThrowIfCancellationRequested();
+			if (_deferredAt is long failedAt && _staged.IsEmpty && _clock.GetElapsedTime(failedAt) < RetryInterval) {
+				if (!_stillDeferredWarned) {
+					_stillDeferredWarned = true;
+					LOG.Warn($"3D commit still deferred; it is retried when a region is drawn or {RetryInterval.TotalMinutes:0} minutes after the failure.");
+				}
+				_rebuildPending |= rebuildAll;
+				return new Result(false, _current.Count, 0, 0, 0, Failed: true);
+			}
+			try {
+				var result = Commit(members, authoritative, rebuildAll, cleanupLease, cancellationToken);
+				_deferredAt = null;
+				return result;
+			}
+			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
+				foreach (var (position, entry) in _staged) _unpublished[position] = entry;
+				_staged.Clear();
+				_rebuildPending |= rebuildAll;
+				_deferredAt = _clock.GetTimestamp();
+				_stillDeferredWarned = false;
+				LOG.Warn($"3D tileset not updated; the published one is kept and the next update or run retries the 3D commit: {e.Message}", e);
+				return new Result(false, _current.Count, 0, 0, 0, Failed: true);
+			}
+		}
+
+		/// <summary>Whether a published file is a regular file whose content matches its name.</summary>
+		private bool Verified(TileEntry entry) {
+			string path = Path.Combine(_folder, entry.Name);
+			try { return Inspect(path) == Kind.Regular && Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(entry.Name); }
+			catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+		}
+
+		/// <summary>
+		/// A parent tile from its present children's published files: their visible surfaces sampled at the parent's spacing and their drapes
+		/// scaled into its quadrants. A carried-over parent child that cannot be read is rebuilt from its own children; a
+		/// carried-over region child that cannot be read, or a parent child with nothing left to rebuild from, is dropped from
+		/// <paramref name="next"/> with a warning. A child written or composed for this commit that cannot be read fails it. Null when no child
+		/// is left.
+		/// </summary>
+		private TileEntry Compose(NodeKey parent, Dictionary<NodeKey, TileEntry> next, HashSet<NodeKey> dirty, HashSet<NodeKey> fresh,
+				ref int composed, CancellationToken cancellationToken) {
+			var heights = new double[TileMesh.GridSize * TileMesh.GridSize];
+			Array.Fill(heights, double.NaN);
+			double spacing = parent.Size / (TileMesh.GridSize - 1);
+			using var drape = new SKBitmap(new SKImageInfo(_drapePixels, _drapePixels, SKColorType.Bgra8888, SKAlphaType.Premul));
+			drape.Erase(SKColors.Black);
+			int present = 0;
+			using (var canvas = new SKCanvas(drape))
+			using (var paint = new SKPaint { BlendMode = SKBlendMode.Src }) {
+				foreach (var child in parent.Children()) {
+					if (!next.TryGetValue(child, out var entry)) continue;
+					cancellationToken.ThrowIfCancellationRequested();
+					if (!TryLoad(entry, out var content, out var image, out string error)) {
+						// Written or composed moments ago for this commit: a transient fault, so fail the commit and let it be retried.
+						if (fresh.Contains(child)) throw new IOException($"3D tile {entry.Name} written in this update cannot be read back: {error}");
+						// A missing or damaged parent file is derived data: rebuild it from its children, which stay in the tree. A
+						// name now taken by a link, directory or special file is the operator's: never rebuilt over, it is dropped.
+						string path = Path.Combine(_folder, entry.Name);
+						bool operatorOwned = Inspect(path) == Kind.Other;
+						if (operatorOwned) error = $"'{path}' is now a link, directory or special file and is left alone";
+						var rebuilt = child.Zoom > 1 && !operatorOwned ? Compose(child, next, dirty, fresh, ref composed, cancellationToken) : null;
+						if (rebuilt != null) {
+							LOG.Warn($"3D tile {entry.Name} cannot be read ({error}); it is rebuilt from its children.");
+							next[child] = rebuilt;
+							fresh.Add(child);
+							composed++;
+							if (rebuilt.Name != entry.Name) dirty.Add(child);
+							if (!TryLoad(rebuilt, out content, out image, out error))
+								throw new IOException($"3D tile {rebuilt.Name} written in this update cannot be read back: {error}");
+						}
+						else {
+							LOG.Warn($"3D tile {entry.Name} cannot be read ({error}); it is left out of the tree until its region is drawn again.");
+							// What is left below it goes too, so the in-memory index matches the published one.
+							foreach (var key in next.Keys.Where(k => k.Zoom <= child.Zoom && NodeKey.Holding(k.X, k.Y, child.Zoom) == child).ToList()) {
+								next.Remove(key);
+								dirty.Add(key);
+							}
+							continue;
+						}
+					}
+					using (image) {
+						double east = (child.X - parent.X) * 256d, north = (child.Y - parent.Y) * 256d;
+						TileMesh.SampleSurface(content, heights, spacing, east, north);
+						// Image rows run north to south: the northern children take the top half.
+						float half = _drapePixels / 2f;
+						float left = child.X > parent.X ? half : 0, top = child.Y > parent.Y ? 0 : half;
+						using var source = SKImage.FromBitmap(image);
+						canvas.DrawImage(source, new SKRect(left, top, left + half, top + half), Imaging.Sampling, paint);
+					}
+					present++;
+				}
+			}
+			if (present == 0) return null;
+			ExtendIntoEmptyQuadrants(drape, parent.Children().Select(next.ContainsKey).ToArray());
+			var mesh = new TileMesh(parent.Size);
+			mesh.AddSurface(heights, spacing, TileMesh.MaxError(parent.Zoom));
+			if (mesh.Terrain.Count == 0) return null;
+			return WriteContent(parent, mesh, EncodePng(drape), cancellationToken);
+		}
+		/// <summary>Reads a published tile's content and decoded drape; false, with the reason, when it is missing, damaged or unreadable.</summary>
+		private bool TryLoad(TileEntry entry, out GlbContent content, out SKBitmap image, out string error) {
+			content = null;
+			image = null;
+			error = null;
+			try {
+				string path = Path.Combine(_folder, entry.Name);
+				if (Inspect(path) != Kind.Regular) throw new InvalidDataException("missing or not a regular file");
+				var bytes = File.ReadAllBytes(path);
+				if (Tileset.Hash(bytes) != Tileset.HashOf(entry.Name)) throw new InvalidDataException("content does not match its name");
+				content = Glb.Read(bytes);
+				image = SKBitmap.Decode(content.Png) ?? throw new InvalidDataException("the drape cannot be decoded");
+				return true;
+			}
+			catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) {
+				image?.Dispose();
+				image = null;
+				content = null;
+				error = e.Message;
+				return false;
+			}
+		}
+
+		/// <summary>
+		/// Fills each empty quadrant of a parent's drape (no geometry there) by extending the adjacent edge of a present one, so trilinear mipmaps
+		/// never average black into the present quadrants' borders. A horizontal neighbour gives its edge column, else a vertical one
+		/// its edge row, else the diagonal one its corner texel. <paramref name="present"/> is in <see cref="NodeKey.Children"/> order: south-west,
+		/// south-east, north-west, north-east.
+		/// </summary>
+		internal static void ExtendIntoEmptyQuadrants(SKBitmap drape, bool[] present) {
+			if (present.All(p => p) || !present.Any(p => p)) return;
+			int half = drape.Width / 2, full = drape.Width;
+			using var copy = drape.Copy() ?? throw new InvalidDataException("Cannot copy the drape.");
+			using var source = SKImage.FromBitmap(copy);
+			using var canvas = new SKCanvas(drape);
+			using var paint = new SKPaint { BlendMode = SKBlendMode.Src };
+			var nearest = new SKSamplingOptions(SKFilterMode.Nearest, SKMipmapMode.None);
+			// Image rectangle of quadrant (east, north): north is the top half.
+			SKRectI Quadrant(int east, int north) => SKRectI.Create(east * half, north == 1 ? 0 : half, east == 1 ? full - half : half, north == 1 ? half : drape.Height - half);
+			bool Present(int east, int north) => present[north * 2 + east];
+			for (int north = 0; north < 2; ++north)
+				for (int east = 0; east < 2; ++east) {
+					if (Present(east, north)) continue;
+					var target = Quadrant(east, north);
+					SKRectI from;
+					if (Present(1 - east, north)) {
+						var q = Quadrant(1 - east, north);
+						int column = east == 1 ? q.Right - 1 : q.Left;
+						from = SKRectI.Create(column, q.Top, 1, q.Height);
+					}
+					else if (Present(east, 1 - north)) {
+						var q = Quadrant(east, 1 - north);
+						int row = north == 1 ? q.Top : q.Bottom - 1;
+						from = SKRectI.Create(q.Left, row, q.Width, 1);
+					}
+					else {
+						var q = Quadrant(1 - east, 1 - north);
+						from = SKRectI.Create(east == 1 ? q.Right - 1 : q.Left, north == 1 ? q.Top : q.Bottom - 1, 1, 1);
+					}
+					canvas.DrawImage(source, from, target, nearest, paint);
+				}
+		}
+	}
+}

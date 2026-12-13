@@ -54,6 +54,8 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | AssetsRead | ReadGroupTimeoutSeconds | int | `30` |
 | AssetsRead | MaxConcurrentTextureDecodes | int | `4` |
 | Environment | Enabled | `true`, `false` or `"auto"` | `"auto"` |
+| Tiles3D | Enabled | bool | `true` |
+| Tiles3D | RetainHours | int | `24` |
 | Upstreams.NAME | Type | string | `"WHIP"` |
 | Upstreams.NAME | Host | string | `""` |
 | Upstreams.NAME | Port | int | `32700` |
@@ -88,6 +90,19 @@ tiles named by `TileNameFormat` and `ImageFormat` like any tile; the ring's widt
 ring is not drawn and the repeating tile serves all ocean, with one warning) are fixed constants. With it false nothing of the ring is written and
 any ring tiles an earlier run wrote are removed. Textured water compresses poorly: as PNG a ring tile is about 2.2 bytes per pixel (about 2 MB at
 `PixelScale = 1024`), as JPEG about eight times less, so `ImageFormat = "JPEG"` is the cheaper choice for grids with much ocean.
+
+`Tiles3D.Enabled` (default `true`) writes a 3D Tiles 1.1 tileset of terrain and water into MapTilePath's `3d/` folder next to the 2D
+tiles: `3d/tileset.json` and content-addressed `3d/<z>-<x>-<y>-<hash>.glb` tiles in grid metres, one per region and one per 2D zoom tile above
+it, each draped with the region's ground as the 2D tile draws it before any prim ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md),
+[rendering](rendering.md#3d-tiles-terrain-and-water)). It follows `PixelScale` (drape size) and `HighestZoomLevel` (tree depth). At
+`PixelScale = 512` a region tile is about 0.2 to 0.45 MB. With it `false` no 3D work is done and an existing `3d/` folder is left
+as it is; delete it to remove the output. A `3d` that is a symbolic link or not a directory is the operator's: 3D output is skipped with a warning.
+
+`Tiles3D.RetainHours` (default `24`, 1..720) is how long a superseded 3D content file stays on disk after `3d/tileset.json` stopped naming it.
+A viewer that reloads `tileset.json` at least once per that many hours never meets a missing file. The clock is kept in memory and restarts
+when the process starts, so nothing is removed sooner than that after a start. A cache or CDN in front should serve `3d/tileset.json` with a
+max-age (or revalidation) well below it; the `.glb` files may be served as immutable with a long max-age, because their names change with
+their content. The cost is disk: roughly one region tile plus its ancestor chain per region edit within the period.
 
 `Server.EnvironmentRenderDelaySeconds` (0..86400, server mode) is the fixed window after which
 an `Environment`-only change notification re-renders its region; further such notifications in

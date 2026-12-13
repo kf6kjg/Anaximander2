@@ -489,7 +489,7 @@ namespace Anaximander {
 		}
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location) {
+				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location, bool overheadHaze = true) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
 			// The tile's prims (ADR 0056): the region square, the asset share counted as the rasterizer will count it, emissive faces under an environment.
 			PrimPass objects = null;
@@ -606,7 +606,8 @@ namespace Anaximander {
 				Volatile.Write(ref _lastWaterSurfaceMilliseconds, clock.ElapsedMilliseconds);
 			}
 			cancellationToken.ThrowIfCancellationRequested();
-			environment?.ApplyHaze(mapbmp.Bitmap, cancellationToken);
+			// E3 models the overhead map camera; the 3D drape (ADR 0058) is seen from any angle and skips it.
+			if (overheadHaze) environment?.ApplyHaze(mapbmp.Bitmap, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
 		}
 

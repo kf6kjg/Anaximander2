@@ -11,6 +11,7 @@ The sections below give the detail and the evidence; the linked ADRs are the aut
 - **Lights, shadows, projectors.** Sun (else moon) shadows come from a per-render height field of the picture's own top surface, swept along the light direction ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)); they remove the direct term only. Prim lights (PCode 9 only, at most 128 per render, not plants) have their own query. A light with a non-null light image is a **projector**: a textured frustum light with its own 256 x 256 depth-map shadow over the visible opaque triangles, never the height field ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)).
 - **Plants.** Trees (PCode 255, 111) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)).
 - **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
+- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit and without haze ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md); see [3D tiles](#3d-tiles-terrain-and-water)). 2D output is unchanged.
 - **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts.
 
 ## Overview
@@ -170,6 +171,40 @@ boundary behavior: a crossing object's owner can omit it while a neighboring
 region draws its translated portion. This known limitation is retained, not a
 claim that issues19/23 are fixed by replacing bounds geometry. See
 `AdjacentTerrainTests` and the execution record before changing this policy.
+
+## 3D tiles: terrain and water
+
+[ADR 0058](adr/0058-terrain-and-water-3d-tiles.md) writes a [3D Tiles 1.1](https://docs.ogc.org/cs/22-025r4/22-025r4.html)
+tileset beside the 2D map, on by default (`[Tiles3D] Enabled = true`). Structures are not part of it yet.
+
+- **Files.** `MapTilePath/3d/tileset.json` and `MapTilePath/3d/<z>-<x>-<y>-<hash>.glb`: z is the 2D zoom (1 = one region), x and y the node's
+  south-west region coordinates aligned as the 2D zoom tiles, hash the first 16 hex digits of the file's SHA-256. Serve the folder as static
+  files; a client loads `3d/tileset.json`.
+- **Frame.** Grid metres: x east, y north, z up (simulator heights), origin at region (0,0)'s south-west corner at height 0; region (X,Y)
+  spans x 256X to 256X+256. The root has an identity transform and each tile a translation to its own south-west corner. It is not
+  geographic: a viewer chooses where to put it (in CesiumJS, a `modelMatrix` such as an east-north-up frame at any point, with the globe off).
+  glTF content is y up, as 3D Tiles expects.
+- **Region tile.** The 256 x 256 height doubles as a 257 x 257 grid reaching the region's edge, simplified by RTIN with every sample within
+  0.25 m of its triangle, skirts 1 m below the lowest point, and an opaque water quad at the region's water height. Both use one unlit
+  (`KHR_materials_unlit`) material whose texture is the drape, so the water shows the 2D map's water look and hides the terrain under it.
+- **Drape.** The same renderer and passes as the region tile, called with no prims, at `PixelScale`: terrain colour, water fog, light grade
+  (sun or moon, hillshade, night, prim lights), shadows of the terrain on itself, wavelets on water. The overhead haze is left out because a 3D
+  view is not overhead. No prim is drawn and none casts a shadow. Environments disabled: the classic terrain and palette water. The lighting is
+  baked; there is no normal map or height map for viewer lighting.
+- **Parents.** One per 2D zoom tile: the children's visible surfaces (the higher of terrain and water) resampled at the parent's spacing
+  and simplified with a proportionally larger tolerance; the children's drapes scaled into its quadrants. Empty quadrants have no geometry.
+- **Updates and safety.** Rendered regions' tiles are written first under new content names, then the changed ancestors, then
+  `tileset.json` is replaced last; a reader sees the old tree or the new one. A superseded file stays for `[Tiles3D] RetainHours` (default
+  24) after the index stopped naming it, so a viewer that reloads `tileset.json` at least that often never meets a missing file; the clock is
+  in memory and restarts with the process. Expired files are removed only after an authoritative membership snapshot. A cache in front should
+  give `tileset.json` a short max-age; the content-addressed `.glb` files can be immutable. Only our names in `3d/` are ever removed: links, directories, empty or special files and other names are
+  never touched, and a `3d` that is a link or a file, or an index that is not our regular file, makes the application skip 3D output with a
+  warning. Cancellation before the index is replaced leaves the published tree as it was; after it, cleanup is simply deferred.
+- **Isolated from 2D.** A failed drape render or staging never fails a region's 2D update or a startup run: it is a warning naming the
+  region, which keeps its published 3D tile until the region is next rendered. A failed 3D commit is a warning too: the published index
+  stays, and the next update retries the commit (with nothing new drawn, at most every 5 minutes), so on a quiet grid 3D can lag 2D. Only cancellation propagates. No drape is drawn while the operator owns `3d/` or its index.
+- **Size.** On the development grid at `PixelScale = 512`: region tiles 0.19 to 0.43 MB, 44 nodes for 12 regions, 5.3 MB in all; the
+  startup 3D commit took about 1 s. The drape is PNG, so tiles grow with `PixelScale` squared.
 
 ## Linden trees and grass (ADR 0039)
 

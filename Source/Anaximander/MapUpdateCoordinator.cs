@@ -23,11 +23,15 @@ namespace Anaximander;
 // redraws only the tiles whose mask, key or file changed; a flip adds or removes the ring with the ocean tile. Ring writes happen after the renders
 // and before the zoom, in this serialized section; their positions are zoom leaves and are kept from base-tile cleanup. The ring reports the
 // positions it wrote or removed until this update commits (ring.Commit), so a retry still regenerates a failed attempt's ancestors.
+//
+// The 3D tileset (ADR 0058, tileset): the render callback writes and stages each rendered region's 3D tile; after the 2D zoom and cleanup this
+// update recomposes the changed 3D ancestors and replaces the tileset index last, then removes superseded 3D files past their retention, inside
+// this serialized section.
 internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer,
     Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null, Func<CancellationToken, Task> membershipRefreshed = null,
     EnvironmentSwitch environment = null, Func<bool, CancellationToken, Task> environmentChanged = null,
     Func<CancellationToken, Task<SkiaSharp.SKColor>> voidOcean = null, OceanRingOutput ring = null,
-    Func<CancellationToken, Task<DirectBitmap>> farOcean = null) {
+    Func<CancellationToken, Task<DirectBitmap>> farOcean = null, RegionTilesetOutput tileset = null) {
     // Replaced wholesale and never mutated in place, so IsKnown may be read from any thread.
     private volatile Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
     private readonly HashSet<Vector2> _pending = new();
@@ -68,6 +72,8 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
     }
 
     private async Task UpdateSerializedAsync(Guid id, CancellationToken ct) {
+        // Region 3D tiles staged by an earlier update that did not commit are not published by this one (ADR 0058).
+        tileset?.BeginUpdate();
         await map.UpdateMapAsync(ct).ConfigureAwait(false);
         // The members' region databases may have changed: an [Environment] Enabled = auto that could not resolve asks again (ADR 0048).
         if (membershipRefreshed != null) await membershipRefreshed(ct).ConfigureAwait(false);
@@ -99,6 +105,9 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         zoom.RegenerateAncestors(coordinates, ct);
         ct.ThrowIfCancellationRequested();
         writer.RemoveDeadTiles(map, zoom.LiveNodeIds(), ct, ocean?.Ring);
+        // The 3D tileset (ADR 0058): the regions rendered above, their changed ancestors, the index last, then the superseded files past retention.
+        // A failed 3D commit is a warning and is retried by the next update; it never fails this 2D update.
+        tileset?.CommitOrDefer(RegionPositions(current.Values.Select(v => v.Location)), authoritative: true, rebuildAll: false, map.AcquireCleanupLease, ct);
         cleanupProcessed?.Invoke(ct);
         _committed = current;
         _ocean.Commit(enabled);

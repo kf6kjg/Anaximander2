@@ -55,6 +55,8 @@ namespace Anaximander {
 
         private static TileImageWriter _tileWriter;
         private static OceanRingOutput _oceanRing;
+        // The 3D tileset (ADR 0058); null when [Tiles3D] Enabled is false.
+        private static RegionTilesetOutput _tileset;
         private static MapUpdateCoordinator _updates;
         private static EnvironmentRenderScheduler _environmentRenders;
         // The one resolved [Environment] Enabled (ADR 0048): the renderer and the scheduler read it, only this process resolves it.
@@ -196,6 +198,10 @@ namespace Anaximander {
                 // ADR 0051: the ocean ring's files and manifest, read before the renders (an offline region must not take a ring tile for its own).
                 _oceanRing = new OceanRingOutput(_tileWriter, (tile, near, ct) => _tileGenerator.RenderRingTileAsync(tile, near, ct),
                     ct => _tileGenerator.RingKeyAsync(ct), configSource.MapTileInfo.PixelScale, startupConfig.MaxParallelism);
+                // ADR 0058: the 3D tileset's folder and published index, read before the renders stage their region tiles.
+                if (configSource.Tiles3D.Enabled)
+                    _tileset = new RegionTilesetOutput(configSource.Folders.MapTilePath, configSource.TileZooming.HighestZoomLevel, configSource.MapTileInfo.PixelScale,
+                        TimeSpan.FromHours(configSource.Tiles3D.RetainHours));
 
                 LOG.Debug("Writing ocean tile.");
                 // Generate & replace ocean tile
@@ -238,6 +244,15 @@ namespace Anaximander {
                 var liveNodes = superGen.AllNodesById.ToArray();
                 superGen.GeneratePreloadedTree(_renderStop.Token);
                 CleanupTiles(liveNodes, ring.Ring);
+                if (_tileset != null) {
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    // Every 3D ancestor is recomposed at startup, as the 2D zoom tree is; unchanged content keeps its name and file.
+                    // A failure is a warning, not a failed startup; the first update retries it, as a full rebuild.
+                    var tiles = _tileset.CommitOrDefer(regionPositions, _rdbMap.CanAuthorizeCleanup, rebuildAll: true, _rdbMap.AcquireCleanupLease, _renderStop.Token);
+                    if (!tiles.Failed) LOG.Info(tiles.Skipped ? "3D tiles skipped." : $"3D tiles: {tiles.Nodes} node(s), {tiles.Written} region tile(s) written, " +
+                        $"{tiles.Composed} ancestor(s) composed, {tiles.Removed} superseded file(s) removed, {tiles.Retained} kept for {configSource.Tiles3D.RetainHours} h, " +
+                        $"in {clock.ElapsedMilliseconds} ms.");
+                }
                 _updates = new MapUpdateCoordinator(configSource, _rdbMap, _tileWriter, UpdateRegionTileAsync, CleanupProcessedData, _environment.ResolveAsync,
                     _environment, async (enabled, ct) => {
                         // The resolved value flipped since the void ocean was drawn (ADR 0049): redraw the ocean tile with it.
@@ -245,7 +260,7 @@ namespace Anaximander {
                         if (TileGenerator.ClassicWaterKeysIgnoredMessage(configSource.MapTileInfo, enabled) is string ignored) LOG.Info(ignored);
                         using var ocean = await _tileGenerator.GenerateOceanTileAsync(enabled, ct).ConfigureAwait(false);
                         _tileWriter.WriteOceanTile(ocean.Bitmap, ct, fastPng: enabled);
-                    }, ct => _tileGenerator.VoidOceanColorAsync(ct), _oceanRing, ct => _tileGenerator.GenerateOceanTileAsync(true, ct));
+                    }, ct => _tileGenerator.VoidOceanColorAsync(ct), _oceanRing, ct => _tileGenerator.GenerateOceanTileAsync(true, ct), _tileset);
                 _environmentRenders = new EnvironmentRenderScheduler(
                     TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), () => _environment.Enabled,
                     _updates.IsKnown, _updates.UpdateAsync, _renderStop.Token);
@@ -343,6 +358,12 @@ namespace Anaximander {
                 using var tile = await _tileGenerator.RenderRegionTileAsync(region, ct).ConfigureAwait(false);
                 _tileWriter.WriteTile((int)region.Location.Value.X, (int)region.Location.Value.Y, 1, regionId, tile.Bitmap, ct);
                 processed.Commit(ct);
+                // ADR 0058: the region's 3D tile, from a terrain-only drape; written now, published when the update commits. Isolated from the
+                // 2D update: a failure other than cancellation is a warning and keeps the published 3D tile; nothing is drawn when the 3D folder or
+                // index belongs to the operator.
+                if (_tileset != null)
+                    await _tileset.StageRegionAsync((int)region.Location.Value.X, (int)region.Location.Value.Y, regionId.ToString(),
+                        token => _tileGenerator.RenderRegionDrapeAsync(region, token), ct).ConfigureAwait(false);
                 return;
             }
             int x = (int)region.Location.Value.X, y = (int)region.Location.Value.Y;

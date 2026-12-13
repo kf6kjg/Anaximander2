@@ -94,6 +94,15 @@ MaxConcurrentTextureDecodes = 4
 [Environment]
 Enabled = "auto"
 
+# A 3D Tiles 1.1 tileset of terrain and water in MapTilePath's 3d/ folder: 3d/tileset.json and one glTF tile per
+# region and per zoom tile, in grid metres (x east, y north, z up), each draped with the region's ground as the 2D tile
+# draws it before any prim. false does no 3D work and leaves an existing 3d/ folder alone.
+[Tiles3D]
+Enabled = true
+# Hours a superseded 3D file stays after tileset.json stops naming it (1..720). A viewer that reloads tileset.json at
+# least this often never meets a missing file. The clock restarts when Anaximander starts.
+RetainHours = 24
+
 # Inactive until named in AssetsRead.Servers. Replace host and password before use.
 [Upstreams.WHIPExample]
 Type = "WHIP"

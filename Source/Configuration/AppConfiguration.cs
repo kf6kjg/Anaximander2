@@ -10,6 +10,7 @@ public sealed class AppConfiguration {
     public DefaultTilesOptions DefaultTiles { get; set; } = new();
     public AssetsReadOptions AssetsRead { get; set; } = new();
     public EnvironmentOptions Environment { get; set; } = new();
+    public Tiles3DOptions Tiles3D { get; set; } = new();
     public Dictionary<string, UpstreamOptions> Upstreams { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -98,6 +99,19 @@ public sealed class EnvironmentOptions {
     /// <c>region_environment</c> table (ADR 0048). Consumers use the resolved value (<c>DataReader.EnvironmentSwitch</c>), never this one.
     /// </summary>
     public AutoBool Enabled { get; set; } = AutoBool.Auto;
+}
+
+public sealed class Tiles3DOptions {
+    /// <summary>
+    /// Writes a 3D Tiles 1.1 tileset of terrain and water under MapTilePath's <c>3d/</c> folder alongside the 2D tiles (ADR 0058). <c>false</c>
+    /// does no 3D work and leaves an existing <c>3d/</c> folder as it is.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
+    /// <summary>
+    /// How long, in hours, a superseded 3D content file stays on disk after the published index stopped naming it (1..720). A viewer that
+    /// reloads <c>3d/tileset.json</c> at least this often never meets a missing file. The clock restarts when the process starts.
+    /// </summary>
+    public int RetainHours { get; set; } = 24;
 }
 
 public sealed class UpstreamOptions {

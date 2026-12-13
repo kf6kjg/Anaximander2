@@ -48,4 +48,42 @@ public partial class DatabaseTests {
         Assert.That(File.Exists(stale), Is.False); Assert.That(File.ReadAllText(similar), Is.EqualTo("not our literal pattern"));
         Assert.That(File.ReadAllText(legacy), Is.EqualTo("legacy cache")); Assert.That(File.ReadAllText(foreign), Is.EqualTo("not a tile"));
     }
+
+    // ADR 0058: a failed 3D commit is a warning; the 2D update completes, and the next update publishes the 3D tiles.
+    [Test]
+    public async Task AFailed3DCommitDoesNotFailThe2DUpdateAndTheNextUpdateRetriesIt() {
+        // The fixture's offline member has no terrain row; only the two rendered members take part.
+        await Execute(_core, "DELETE FROM estate_map WHERE RegionID=@id", ("id", _offlineId.ToString()));
+        byte[] terrain = File.ReadAllBytes(Rendering.Fixtures.Input("terrain.f64le"));
+        await SeedTerrain(_local, _localId, terrain); await SeedTerrain(_remote, _remoteId, terrain);
+        _config.MapTileInfo.PixelScale = 8;
+        var map = new RDBMap(_config); var writer = new TileImageWriter(_config);
+        await using var textures = new TextureCache(new Chattel.ChattelReader(new Chattel.ChattelConfiguration((string)null)));
+        using var generator = new TileGenerator(_config, textures);
+        var tileset = new RegionTilesetOutput(_config.Folders.MapTilePath, _config.TileZooming.HighestZoomLevel, _config.MapTileInfo.PixelScale);
+        async Task Render(Guid id, CancellationToken ct) {
+            var region = map.GetRegionByUUID(id);
+            int x = (int)region.Location.Value.X, y = (int)region.Location.Value.Y;
+            using (var image = await generator.RenderRegionTileAsync(region, ct)) writer.WriteTile(x, y, 1, id, image.Bitmap, ct);
+            await tileset.StageRegionAsync(x, y, id.ToString(), token => generator.RenderRegionDrapeAsync(region, token), ct);
+        }
+        foreach (var id in map.GetRegionUUIDs()) await Render(id, default);
+        using (var zoom = new SuperTileGenerator(_config, map)) { zoom.PreloadTileTrees(map.GetRegionUUIDs(), true); zoom.GeneratePreloadedTree(); }
+        int cleaned = 0;
+        var update = new MapUpdateCoordinator(_config, map, writer, Render, cleanupProcessed: _ => cleaned++, tileset: tileset);
+        string index = Path.Combine(_config.Folders.MapTilePath, "3d", "tileset.json");
+
+        tileset.BeforeIndexReplaced = _ => throw new IOException("index write failed");
+        await update.UpdateAsync(_localId, default);
+        Assert.That(cleaned, Is.EqualTo(1), "the 2D update ran to its end past the failed 3D commit");
+        Assert.That(File.Exists(index), Is.False, "a failed commit never replaces the index");
+
+        tileset.BeforeIndexReplaced = null;
+        await update.UpdateAsync(_localId, default);
+        Assert.That(cleaned, Is.EqualTo(2));
+        var local = map.GetRegionByUUID(_localId).Location.Value;
+        Assert.That(tileset.Current.ContainsKey(new Anaximander.Tiles3D.NodeKey(1, (int)local.X, (int)local.Y)), Is.True);
+        Assert.That(File.Exists(index), Is.True);
+        Assert.That(tileset.Current.Values.All(e => File.Exists(Path.Combine(_config.Folders.MapTilePath, "3d", e.Name))), Is.True);
+    }
 }

@@ -175,6 +175,24 @@ namespace Anaximander {
 
 			return bitmap;
 		}
+		/// <summary>
+		/// The region's 3D drape at PixelScale (ADR 0058), under the same render deadline as its tile, and the terrain it was drawn from. The caller
+		/// owns and disposes the bitmap.
+		/// </summary>
+		internal async Task<(DirectBitmap Drape, DataReader.Terrain Terrain)> RenderRegionDrapeAsync(DataReader.Region region, CancellationToken cancellationToken = default) {
+			using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			deadline.CancelAfter(_renderTimeout);
+			var ct = deadline.Token;
+			ct.ThrowIfCancellationRequested();
+			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
+			try {
+				var terrain = await _regionRenderer.RenderDrapeFromAsync(region, bitmap, ct).ConfigureAwait(false);
+				ct.ThrowIfCancellationRequested();
+				return (bitmap, terrain);
+			}
+			catch { bitmap.Dispose(); throw; }
+		}
+
 		public void Dispose() { _oceanOverlay?.Dispose(); _oceanOverlay = null; }
 
 	}

@@ -67,6 +67,9 @@ namespace UnitTests.Database {
 				Assert.That(image, Is.Not.Null); Assert.That(image.Width, Is.EqualTo(8));
 			}
 			Assert.That(File.Exists(Path.Combine(maps, "ocean.png")), Is.True);
+			// ADR 0058: the 3D tileset is on by default, and every file its index names is on disk.
+			var before3d = TilesetUris(maps);
+			Assert.That(before3d, Has.Some.Match(@"^1-1000-1000-[0-9a-f]{16}\.glb$"));
 
 			File.WriteAllText(ini, Config(true));
 			await using var host = new ChildApplication(app, ini, log, _output.FullName);
@@ -86,6 +89,11 @@ namespace UnitTests.Database {
 			using (var updated = await client.PostAsync("updateregion/" + _localId, Body()))
 				Assert.That(updated.StatusCode, Is.EqualTo(HttpStatusCode.NoContent), host.Output);
 			Assert.That(File.ReadAllBytes(tile), Is.Not.EqualTo(previous), "204 follows a real terrain DB read and tile replacement.");
+			var after3d = TilesetUris(maps);
+			Assert.That(after3d.Single(u => u.StartsWith("1-1000-1000-")), Is.Not.EqualTo(before3d.Single(u => u.StartsWith("1-1000-1000-"))),
+				"the region's 3D tile follows the water update under a new content name");
+			Assert.That(File.Exists(Path.Combine(maps, "3d", before3d.Single(u => u.StartsWith("1-1000-1000-")))), Is.True,
+				"the superseded tile stays for Tiles3D.RetainHours, for viewers still holding the previous index");
 			await using (var competitor = new ChildApplication(app, ini, log, _output.FullName))
 				Assert.That(await competitor.Exit(), Is.EqualTo(2), competitor.Output);
 
@@ -114,6 +122,20 @@ namespace UnitTests.Database {
 			TestContext.Out.WriteLine("Process smoke passed: " + app);
 		}
 
+
+		// The content URIs of the 3D tileset index (ADR 0058), each checked to exist next to it.
+		private static string[] TilesetUris(string maps) {
+			string folder = Path.Combine(maps, "3d");
+			using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(folder, "tileset.json")));
+			var uris = new System.Collections.Generic.List<string>();
+			void Visit(JsonElement tile) {
+				if (tile.TryGetProperty("content", out var content)) uris.Add(content.GetProperty("uri").GetString());
+				if (tile.TryGetProperty("children", out var children)) foreach (var child in children.EnumerateArray()) Visit(child);
+			}
+			Visit(document.RootElement.GetProperty("root"));
+			foreach (string uri in uris) Assert.That(File.Exists(Path.Combine(folder, uri)), Is.True, uri);
+			return uris.ToArray();
+		}
 		private static StringContent Body() => new("{\"changes\":[\"TerrainElevation\"]}", Encoding.UTF8, "application/json");
 
 		private sealed class ChildApplication : IAsyncDisposable {

@@ -30,6 +30,7 @@ internal static class ConfigurationValidation {
         Require(c.Server.Port is >= 0 and <= 65535, "Server.Port must be 0..65535 (0 selects an ephemeral port).");
         Require(c.Server.UpdateQueueCapacity > 0 && c.Server.MaxRequestBodyBytes > 0, "Server queue capacity and request body limit must be positive.");
         Require(c.Server.EnvironmentRenderDelaySeconds is >= 0 and <= 86400, "Server.EnvironmentRenderDelaySeconds must be 0..86400.");
+        Require(c.Tiles3D.RetainHours is >= 1 and <= 720, "Tiles3D.RetainHours must be 1..720.");
         if (c.Startup.ServerMode) {
             Require(c.Server.APIKeys.Split(',').Any(k => !string.IsNullOrWhiteSpace(k)), "Server mode requires at least one nonblank API key.");
             Require(!string.IsNullOrWhiteSpace(c.Server.Domain), "Server.Domain is required.");
