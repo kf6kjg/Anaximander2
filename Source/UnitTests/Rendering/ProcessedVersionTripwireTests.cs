@@ -11,7 +11,7 @@ using UnitTests.Geometry;
 namespace UnitTests.Rendering;
 
 /// <summary>
-/// Version tripwires (review 05c F6). Stored values are keyed by asset and variant only, so a change to the sculpt mesher, mesh parser,
+/// Version tripwires. Stored values are keyed by asset and variant only, so a change to the sculpt mesher, mesh parser,
 /// simplifier, mask builder, texture decoder or any codec would keep serving stale values from older files unless
 /// <see cref="TextureCache.ProcessorVersion"/> is bumped. Each test encodes the stored form of every kind from fixed fixtures and pins
 /// its SHA-256. A failure means the stored bytes changed: if that is intended, bump TextureCache.ProcessorVersion AND update the pinned

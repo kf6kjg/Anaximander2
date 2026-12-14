@@ -129,7 +129,7 @@ internal static class SculptGeometryGroupCodec {
 /// limits and the mesh invariants). Per-instance mirror/invert are never part of the key: they are applied after loading, to a
 /// copy. The same bounds, validation order and rejection rules as <see cref="SculptGeometryGroupCodec"/> apply.
 /// <para>
-/// Size model (review 05c F3): the simplifier's per-tier triangle target is ADVISORY (only exact planar collapses reduce a mesh),
+/// Size model: the simplifier's per-tier triangle target is ADVISORY (only exact planar collapses reduce a mesh),
 /// so a curved mesh keeps its full size at every tier. One simplified mesh is at most 16,384 vertices and 8,192 triangles, i.e.
 /// 32 * 16,384 + 13 * 8,192 + 16 = 630,800 payload bytes, and a group of n tiers costs 6 + n * (5 + payload). Two tiers of such a
 /// mesh exceed the store's 1 MiB value cap, so the group is not stored (the encoder throws; the commit drops it whole and the mesh is

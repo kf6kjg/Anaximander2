@@ -10,7 +10,7 @@ namespace Anaximander.Plants;
 internal readonly record struct GrassBlade(float X, float Y, float Heading, float W);
 
 /// <summary>
-/// Grass as flat top-down cards on the terrain (Brief 05 stage T3, ADR 0039). The viewer's blades are near-vertical quads that a map seen from above hardly
+/// Grass as flat top-down cards on the terrain (ADR 0039). The viewer's blades are near-vertical quads that a map seen from above hardly
 /// shows, so each blade becomes one horizontal card: the blade's width (<c>0.25 x blade_size_x x w</c>) by its height (<c>0.5 x blade_size_y x w</c>) laid
 /// flat at the blade's heading with the whole texture on it (U 0..1, native V 0..0.98 from base to tip), centred on the blade's base point and lifted to the
 /// terrain height under that point plus half the blade height, which keeps it clear of the terrain surface. The base points are the committed layout's

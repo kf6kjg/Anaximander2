@@ -175,7 +175,7 @@ public class GeometryGroupCodecTests {
 
     [Test]
     public void TheMeshGroupSizeModelUsesRealPerTierSizesBecauseTheSimplifierTargetIsAdvisory() {
-        // Review 05c F3: a curved mesh keeps its full size at every tier (the per-tier target is advisory).
+        // A curved mesh keeps its full size at every tier (the per-tier target is advisory).
         var parsed = MeshAssetParser.Parse(CurvedGridAsset(63), MeshLimits.Default, CancellationToken.None);
         Assert.That(parsed.Ok, Is.True, parsed.Detail);
         var tiers = Enumerable.Range(0, 4).Select(d => MeshGeometryBuilder.Build(MeshSimplifier.Simplify(parsed.Mesh, d, MeshLimits.Default, CancellationToken.None, out _))).ToArray();
@@ -236,7 +236,7 @@ public class GeometryGroupCodecTests {
             }
     }
 
-    // ---- Stored groups are no looser than the live path (review 05c F5) --------------------------------------------------------------------
+    // ---- Stored groups are no looser than the live path --------------------------------------------------------------------
 
     private static GeometryMesh Map(GeometryMesh mesh, Func<MeshVertex, MeshVertex> change) =>
         new(System.Collections.Immutable.ImmutableArray.CreateRange(mesh.Vertices.Select(change)), mesh.Triangles);

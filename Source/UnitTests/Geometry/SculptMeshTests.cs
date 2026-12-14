@@ -31,7 +31,7 @@ namespace UnitTests.Geometry;
 /// </summary>
 [TestFixture]
 public class SculptMeshTests {
-    internal static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", name);
+    internal static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", name);
 
     /// <summary>Straight RGBA rows (top first) decoded from the PNG companion, independent of the JP2 codec.</summary>
     internal static (int Width, int Height, byte[] Rgba) Png(string name) {

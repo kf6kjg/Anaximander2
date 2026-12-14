@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Brief 05 implemented; MySqlConnector and disposable MySQL compatibility/failure checks executed
+- Implementation: implemented; MySqlConnector and disposable MySQL compatibility/failure checks executed
 - Supersedes: None; direct-read boundary in 0002 is retained
 - Superseded by: None
 
@@ -55,7 +55,7 @@ using separate core/region schemas rather than bypassing discovery with one tabl
   MySqlConnector option comparison, asymmetric terrain/rotated-child results and
   container-backed failure/cleanup tests. These checks have not run.
 
-### Implementation evidence recorded 2026-11-13 (brief 05)
+### Implementation evidence recorded 2026-11-13
 
 The [database port](../database-compatibility.md) uses cancellable
 MySqlConnector reads, complete staged map publication and an authoritative cleanup

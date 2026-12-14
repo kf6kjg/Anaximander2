@@ -1,9 +1,9 @@
 // OBBRenderer.Plants.cs
 //
-// Linden trees on the map (Brief 05 stage T2, ADR 0039). A tree prim becomes the committed species template (bark mesh plus leaf cards that
+// Linden trees on the map (ADR 0039). A tree prim becomes the committed species template (bark mesh plus leaf cards that
 // turn about their branch axes to face up), placed from the prim's position, rotation and |scale|, and is fed to the same rasterizer as every
 // other surface. Its faces use the species texture as ADR 0030 alpha masks (cutoff 128), so ragged leaf edges show the terrain and opaque
-// texels cast shadows through the existing height field. Grass (stage T3) is one flat card per blade of a fixed 32-blade layout, lying on the terrain.
+// texels cast shadows through the existing height field. Grass is one flat card per blade of a fixed 32-blade layout, lying on the terrain.
 
 using System;
 using System.Collections.Generic;

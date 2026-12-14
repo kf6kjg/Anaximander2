@@ -59,7 +59,7 @@ namespace Anaximander.LiveMap.Relay
     }
 
     /// <summary>
-    /// An immutable view of a region's published state, replaced atomically on every change (review 02, H-2): subscriber streams are built
+    /// An immutable view of a region's published state, replaced atomically on every change (H-2): subscriber streams are built
     /// from it without the region's lock, so a producer's Accept never waits behind subscriber builds. Only a snapshot from dots copies
     /// the live set, briefly, under the lock.
     /// </summary>
@@ -348,7 +348,7 @@ namespace Anaximander.LiveMap.Relay
                     return true;
                 }
 
-                // Bounded by what is held (decoded objects), not the wire size (review 02, L-3).
+                // Bounded by what is held (decoded objects), not the wire size (L-3).
                 int held = DecodedEstimate(message, bytes);
                 if (_delayedBytes + held > _options.MaxDelayBufferBytes)
                 {
@@ -375,7 +375,7 @@ namespace Anaximander.LiveMap.Relay
 
         /// <summary>
         /// At the end or supersession of a session, the hides and removals in its delayed, unpublished messages are applied to the
-        /// published state at once, as one relay-made frame that only removes; the rest of those messages is dropped (review 02, H-1,
+        /// published state at once, as one relay-made frame that only removes; the rest of those messages is dropped (H-1,
         /// spec decision R2-1). A buffered mode change, new epoch or pause ends every published entity.
         /// </summary>
         private void ApplyBufferedEnds()

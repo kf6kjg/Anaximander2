@@ -64,7 +64,7 @@ namespace UnitTests.Rendering {
 			Assert.That(EnvironmentScene.Hash(again), Is.EqualTo(EnvironmentScene.Hash(image)), "fixed phase: the same picture every time");
 			TestContext.Out.WriteLine($"default {EnvironmentScene.Hash(image)}");
 			Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(GoldenDefault));
-			// Without the surface the picture is E6's: ADR 0049's E1 to E5 picture (F363A91D... at E6; re-recorded after its review 04 amendment, which
+			// Without the surface the picture is E6's: ADR 0049's E1 to E5 picture (F363A91D... at E6; re-recorded after its amendment, which
 			// gave the default sky its own glow and carried the lit bed into the water fog in linear light, after the images were compared).
 			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo("F1A84F971189468B831A9607B57768303C66C8B164DB139EB798278FD3E255DA"));
 			// Only water pixels change: dry land and the dry box are the E1 picture.

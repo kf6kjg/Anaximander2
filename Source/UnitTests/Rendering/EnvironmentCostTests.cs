@@ -13,7 +13,7 @@ using UnitTests.Eep;
 
 namespace UnitTests.Rendering {
 	/// <summary>
-	/// The 4096 px cost of the environment passes (ADR 0049 amendment, review 04 L5). Explicit: run on purpose, once, in Release
+	/// The 4096 px cost of the environment passes (ADR 0049 amendment). Explicit: run on purpose, once, in Release
 	/// (<c>dotnet test -c Release --filter FullyQualifiedName~EnvironmentCostTests</c>); it asserts nothing about time and prints the figures.
 	/// </summary>
 	[TestFixture, Explicit("A 4096 px timing run, minutes long; run on purpose in Release."), Category("Benchmark")]

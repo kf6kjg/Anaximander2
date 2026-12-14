@@ -10,7 +10,7 @@ using NUnit.Framework;
 namespace UnitTests.Database {
     public partial class DatabaseTests {
         private Task DropEnvironmentTables() => Execute(_local, "DROP TABLE IF EXISTS region_environment, parcel_environment");
-        private static string Brief04(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "brief04-fixtures", name));
+        private static string EnvironmentFixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "environment-fixtures", name));
 
         [Test]
         public async Task EnvironmentReadToleratesUpgradesNotRunAndBoundsText() {
@@ -20,8 +20,8 @@ namespace UnitTests.Database {
             await Execute(_local, File.ReadAllText(Fixture("region-environment.sql")));
             try {
                 Assert.That((await region.GetEnvironmentAsync()).Status, Is.EqualTo(EnvironmentRowStatus.NoRow));
-                string cycle = Brief04("murky-water.llsd").Replace("Fixture Murk'", "Fixture Murk \U0001F47B'");
-                string overrides = Brief04("overrides-red-water.llsd");
+                string cycle = EnvironmentFixture("murky-water.llsd").Replace("Fixture Murk'", "Fixture Murk \U0001F47B'");
+                string overrides = EnvironmentFixture("overrides-red-water.llsd");
                 await Execute(_local, "INSERT INTO region_environment(region_id,env_version,day_cycle,day_name,script_overrides) VALUES(@id,3,@cycle,@name,@overrides)",
                     ("id", _localId.ToString()), ("cycle", cycle), ("name", "Murk \U0001F47B"), ("overrides", overrides));
                 var row = await region.GetEnvironmentAsync();

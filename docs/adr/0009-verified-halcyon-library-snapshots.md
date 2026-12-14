@@ -92,7 +92,7 @@ The historical inspected source state above remains historical context. Producti
 application adaptation, renderer and real-service integration are still pending.
 No library source/binaries or simulator dependency were committed here.
 
-### Production wiring evidence recorded 2026-11-13 (brief 03)
+### Production wiring evidence recorded 2026-11-13
 
 The application SDK project now imports the bridge props/targets and has no old
 Chattel/AssetTools/InWorldz.Whip.Client package references or package HintPaths.
@@ -102,19 +102,19 @@ intended diagnostic. No Halcyon source or working-tree outputs were changed.
 The independent Linux smoke was published/executed again after central package
 expansion: persistence/read, 64 exact JP2 pixels, identities and native loading
 pass, with notices/provenance retained. Five bridge transport/failure checks pass.
-The application still needs the 04 image/task API port and full publish/startup
+The application still needs the image/task API port and full publish/startup
 verification; see the [SDK checkpoint](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/sdk-projects.md).
 
-Brief 04 subsequently implemented the application task/image API port and verified
+The application task/image API port was subsequently implemented and verified
 [published Linux rendering](https://github.com/kf6kjg/Anaximander2/blob/9e8f2363127a409538ed9a7bce4eeb95db6afd2e/docs/modernization/linux-rendering.md) against captured-02.
 
 
 ### Final application verification recorded 2026-11-13
 
-The 03 final checkpoint publishes the real application against captured-02.
+The final checkpoint publishes the real application against captured-02.
 All three staged DLL hashes are unchanged in the fresh Linux output; managed
 closure, Linux Skia asset and notices/provenance are present. The application
 starts in an unrelated disposable working directory, reads synthetic MySQL,
 writes native tiles and serves a completed terrain notification. The separately
 published native smoke passes again. No production DB/WHIP or sibling working
-tree is involved; full WHIP integration remains brief 08.
+tree is involved; full WHIP integration remains open here.

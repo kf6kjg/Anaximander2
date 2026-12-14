@@ -13,7 +13,7 @@ namespace UnitTests.Rendering;
 /// <summary>
 /// ADR 0028: the preflight estimate is recalibrated to CoreJ2K's allocation pattern (the per-precinct
 /// scaffold rebuilt for every tile, and a CBlkInfo with per-layer arrays for every block of a
-/// precinct allocated before the inclusion test) and must reject the review 03a F1 bombs before
+/// precinct allocated before the inclusion test) and must reject the bombs of ADR 0028 before
 /// CoreJ2K allocates anything. These tests measure CoreJ2K itself on streams small enough to decode
 /// in a unit test, check the estimate bounds every measurement, and check the same shapes at the
 /// application bounds are rejected without decoding or allocating them.
@@ -82,7 +82,7 @@ public class CoreJ2kAllocationTests {
         Assert.That(Scaffold(Jpeg2000Preflight.Validate(zeros, limits: Unlimited)), Is.EqualTo(Scaffold(estimate)));
     }
 
-    // Review 04a F2: layers over one-block precincts. The per-packet term makes WorkBytes a real upper
+    // Layers over one-block precincts. The per-packet term makes WorkBytes a real upper
     // bound (the reviewer measured 1.16-1.25x over for these; empty packets cost 3x). These streams are
     // above the application budget, so the default preflight refuses them, and they are measured directly.
     [TestCase(120, 120, 32)]
@@ -109,7 +109,7 @@ public class CoreJ2kAllocationTests {
         Assert.That(Measure(spec, bytes), Is.LessThanOrEqualTo(estimate.WorkBytes + estimate.SampleBytes));
     }
 
-    // Review 04a F3: the decoder keeps scratch sized by the largest code-block width x height in any
+    // The decoder keeps scratch sized by the largest code-block width x height in any
     // component or tile header; it appears only when the shapes differ and does not grow with the image.
     [TestCase(2, 13)]
     [TestCase(64, 64)]
@@ -146,7 +146,7 @@ public class CoreJ2kAllocationTests {
             $"estimate {estimate.WorkBytes} vs measured scaffold {scaffold}");
     }
 
-    // ---- review 03a F1: valid headers declaring huge counts ----
+    // ---- valid headers declaring huge counts ----
 
     private static void AssertRejectedBeforeCoreJ2kAllocates(byte[] bytes, string reason) {
         long allocated = GC.GetAllocatedBytesForCurrentThread();

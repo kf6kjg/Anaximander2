@@ -35,8 +35,8 @@ internal sealed class MeshRejectedException(MeshStatus status, string message) :
 }
 
 /// <summary>
-/// One immutable set of mesh processing limits (proposed contract: brief-01-mesh-material-contract.md,
-/// "Proposed processing limits and simplification"). The defaults are the contract maxima; tests may inject
+/// One immutable set of mesh processing limits (ADRs 0024 to 0030).
+/// The defaults are the contract maxima; tests may inject
 /// smaller values with <c>with</c>, and <see cref="Validate"/> rejects anything larger than the defaults.
 /// A failed limit means omission and never a success cache entry.
 /// </summary>

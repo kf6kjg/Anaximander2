@@ -4,13 +4,13 @@
 - Date: 2026-11-29
 - Recorded: 2026-11-29
 - Kind: Change
-- Implementation: Brief 05 stages T1, T2 (trees) and T3 (grass). T1: the LGPL generator in `eng/plant-templates/`, the generated
+- Implementation: trees and grass. Templates: the LGPL generator in `eng/plant-templates/`, the generated
   `Source/Anaximander/Plants/LindenPlantTable.g.cs`, the template builder `Source/Anaximander/Plants/TreeTemplateBuilder.cs`
   and the container-free fixtures in `Source/UnitTests/Plants/`. `generate.py --check` reproduces the table byte for byte on
-  the recorded toolchain (see Consequences). T2: the geometry query selects plants (`Source/DataReader/Entities/Prim.cs`), the
+  the recorded toolchain (see Consequences). Trees: the geometry query selects plants (`Source/DataReader/Entities/Prim.cs`), the
   renderer places and draws trees (`Source/Anaximander/Plants/PlantPlacement.cs`, `Source/Anaximander/Renderers/OBBRenderer/OBBRenderer.Plants.cs`)
-  and the fixtures are `Source/UnitTests/Plants/Plant*Tests.cs` and `Source/UnitTests/Database/Plant*Tests.cs` (see "Integration (stage T2)").
-  T3: the committed blade layout `Source/Anaximander/Plants/GrassLayout.g.cs` (written by `eng/plant-templates/grass-layout/generate.py`),
+  and the fixtures are `Source/UnitTests/Plants/Plant*Tests.cs` and `Source/UnitTests/Database/Plant*Tests.cs` (see "Integration").
+  Grass: the committed blade layout `Source/Anaximander/Plants/GrassLayout.g.cs` (written by `eng/plant-templates/grass-layout/generate.py`),
   `Source/Anaximander/Plants/GrassPlacement.cs` and the grass path of `OBBRenderer.Plants.cs`, with `Source/UnitTests/Plants/PlantGrassTests.cs`. Everything was exercised on
   synthetic rows and synthetic textures; nothing here was compared with a viewer, a live Halcyon database or a grid asset store.
 - Supersedes: None; applies [0024](0024-top-down-visibility.md), [0026](0026-coarse-prim-meshes-and-depth.md),
@@ -83,7 +83,7 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
   chosen from the projected footprint (fewer than 32 px: 3; fewer than 64 px: 4; else 5, the thresholds sculpts use),
   peaked caps, bark UVs U 0..0.49 and the viewer's V repeat. The viewer's own 5-point level has 4 sides; its 3-point
   level is a flat ribbon, which has no area from above, so the minimum here is 3 sides. `sides` counts distinct faces, so
-  the maximum (5, a pentagon) is one face richer than the viewer's 5-point level; this is an interpretation of the brief.
+  the maximum (5, a pentagon) is one face richer than the viewer's 5-point level; this is an interpretation of the viewer.
 - **Leaf cards are axis-constrained billboards** (owner direction, 2026-11-29: cards turn about their branch axis only,
   toward the map camera, so they stay attached to the branch and face up on tilted plants). Each leaf cluster becomes one
   square card, side `scale x leaf_scale`, anchored at the cluster's middle (local (0, 0, 0.5), its mid-height) and
@@ -95,7 +95,7 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
   of `a_w`, so it is never negative and no card is back-face culled; an upside-down or sideways tree keeps its cards
   attached and face up.
   **Flat fallback.** When the horizontal part of `a_w` is below sin 15 degrees (0.2588; the axis is within 15 degrees of
-  vertical) the rule would give an edge-on card, so the brief's flat card is used: normal +Z, V along the axis's azimuth,
+  vertical) the rule would give an edge-on card, so a flat card is used: normal +Z, V along the axis's azimuth,
   or, when the axis is exactly vertical, along the cluster's original heading plus a quarter turn. This occurs for deep
   branches of upright trees as well (about 5 percent of clusters in the neutral frame: 42 of the 892 not on the threshold, across all 21 species). **No blend.** The
   billboard's normal is 75 degrees from up at the threshold, so the switch is a jump, but a continuous blend would still
@@ -120,7 +120,7 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
 - A template above 8192 triangles (the per-mesh output cap of 0030, counting two per card) is omitted, never simplified.
   The largest species, Cypress 2 (160 segments, 324 clusters), has 5448 at 5 sides. Templates count against the tile triangle budget.
 
-### Integration (stage T2)
+### Integration
 
 - **Query.** `PCode IN (255,111,95)` rows are selected by the geometry query without the `scale > 1` and nonempty-texture tests; every other PCode still passes
   those tests exactly as before and a NULL PCode stays excluded. Moving flags (0038), `GroupPositionZ` and the region apply to plants. A plant's texture entry may be
@@ -134,7 +134,7 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
   budget, counted as the rasterizer counts; sculpts and meshes keep their half. An over-share tree is omitted whole in query order, never simplified.
 - **Per render state.** Templates are cached by (species, sides) in a bounded thread-safe `TreeTemplateCache` owned by the render; nothing is static.
 
-### Integration (stage T3, grass)
+### Integration (grass)
 
 - **Layout.** A fixed, versioned set of 32 blades (`GrassLayout.Version` 1, seed 20261129) drawn once by `eng/plant-templates/grass-layout/generate.py` from the distributions the
   viewer describes: offset X and Y Gaussian (Box-Muller) with SD 0.15 per axis in units of the prim's scale, heading uniform in [0, pi), size factor w uniform in [0.5, 1.5)
@@ -154,7 +154,7 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
 
 ### Refinement of 0030 and 0035 for plant mask faces (cutoff at the sampled alpha)
 
-- **Problem found in T2.** ADR 0030 turns an alpha-mask face into a mip chain whose cell alpha is the fraction of source area at or above the cutoff, and ADR 0035 lets only fully opaque
+- **Problem found in the tree integration.** ADR 0030 turns an alpha-mask face into a mip chain whose cell alpha is the fraction of source area at or above the cutoff, and ADR 0035 lets only fully opaque
   fragments (alpha 255) into the height field. Together, a plant sampled from a coarse mip (a few pixels wide) got alpha 2..254 nearly everywhere: it drew as a soft blend and cast no
   shadow (a scale 14 palm and a 24 m oak at 2 px per metre cast nothing; the same plants larger did).
 - **Decision (owner-approved).** For a plant's forced alpha-mask faces, the cutoff of 128 is applied to the alpha actually sampled at the mip level in use: sampled alpha at or above 128 is 255

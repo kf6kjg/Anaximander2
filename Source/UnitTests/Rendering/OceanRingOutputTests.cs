@@ -17,7 +17,7 @@ namespace UnitTests.Rendering {
 	/// ADR 0051 and its amendment, the ocean ring's files: ownership (the current scheme's tile names at ring positions, the manifest's recorded
 	/// schemes), what is never touched (links, directories, FIFOs, empty files, names that are not tile names), stale tiles of ours removed, regions
 	/// appearing, leaving and moving, redrawing only tiles whose neighbour mask or content key changed, the ceiling, the flip, cancellation, retries,
-	/// and the ring in the zoom pyramid and the base-tile cleanup. Review 05's probes P1 to P5 are regression tests here. The ring tiles are a solid
+	/// and the ring in the zoom pyramid and the base-tile cleanup. The regressions found in review are tests here. The ring tiles are a solid
 	/// colour from a counting renderer: what is drawn is OceanRingTests' and OceanRingRenderTests' concern.
 	/// </summary>
 	[TestFixture, Category("Rendering")]
@@ -160,7 +160,7 @@ namespace UnitTests.Rendering {
 			Assert.That(File.Exists(Tile(9, 9)), Is.False);
 		}
 
-		// Review 05 P1 (M1): a manifest line can only name a tile of a recorded scheme at its own position, in both modes.
+		// A manifest line can only name a tile of a recorded scheme at its own position, in both modes.
 		[TestCase(true)]
 		[TestCase(false)]
 		public async Task AManifestLineNeverDeletesANonTileFile(bool enabled) {
@@ -193,7 +193,7 @@ namespace UnitTests.Rendering {
 			Assert.That(output.Owned.Values.All(e => e.Format == "PNG"), Is.True);
 		}
 
-		// Review 05 P2 (M2): a moved region's old image at what is now a ring position is replaced, even with no manifest or lookup naming it.
+		// A moved region's old image at what is now a ring position is replaced, even with no manifest or lookup naming it.
 		[Test]
 		public async Task AnOrphanedRegionTileAtARingPositionIsReplaced() {
 			var a = Guid.NewGuid();
@@ -207,7 +207,7 @@ namespace UnitTests.Rendering {
 			Assert.That(IsLand(11, 10), Is.True);
 		}
 
-		// Review 05 P3 (M2): a lost manifest degrades to re-adopting the current scheme's names, not to freezing the ring.
+		// A lost manifest degrades to re-adopting the current scheme's names, not to freezing the ring.
 		[Test]
 		public async Task ALostManifestDoesNotFreezeTheRing() {
 			await Output().UpdateAsync(true, Set((10, 10)), default);
@@ -223,7 +223,7 @@ namespace UnitTests.Rendering {
 			Assert.That(File.Exists(Tile(9, 9)), Is.False); Assert.That(File.Exists(Tile(41, 41)), Is.True);
 		}
 
-		// Review 05 P4 (L1): a retry still reports the removals (and writes) of a failed attempt until the update commits.
+		// A retry still reports the removals (and writes) of a failed attempt until the update commits.
 		[Test]
 		public async Task ARetryStillReportsTheChangesOfTheFailedAttempt() {
 			var output = Output();
@@ -238,7 +238,7 @@ namespace UnitTests.Rendering {
 			Assert.That((await output.UpdateAsync(true, Set((1, 1)), default)).Changed, Is.Empty);
 		}
 
-		// Review 05 P5 (N1): a naming scheme starting with '.' owns its ring tiles after a restart.
+		// A naming scheme starting with '.' owns its ring tiles after a restart.
 		[Test]
 		public async Task AHiddenTileNameFormatStillOwnsItsRingTilesAfterRestart() {
 			_config.MapTileInfo.TileNameFormat = ".t-{Z}-{X}-{Y}";
@@ -247,7 +247,7 @@ namespace UnitTests.Rendering {
 			Assert.That(Output(writer).Owned, Has.Count.EqualTo(8));
 		}
 
-		// Review 05 L3: an operator's entry adopted by an offline region (nothing is written there) and then left is still never overwritten; a
+		// An operator's entry adopted by an offline region (nothing is written there) and then left is still never overwritten; a
 		// regular tile-named file is ours wherever it is (ADR 0011), so only non-regular entries are the operator's.
 		[Test]
 		public async Task AnOperatorEntryAdoptedByAnOfflineRegionAndLeftIsNeverOverwritten() {
@@ -324,7 +324,7 @@ namespace UnitTests.Rendering {
 			Assert.That(Temporaries(), Is.Empty);
 			var listed = output.ReadManifest();
 			Assert.That(listed, Has.Count.EqualTo(8));
-			Assert.That(output.Owned, Has.Count.EqualTo(8), "the in-memory ownership follows the grown manifest (review 05 L4)");
+			Assert.That(output.Owned, Has.Count.EqualTo(8), "the in-memory ownership follows the grown manifest");
 			int written = 0;
 			foreach (var (name, _) in listed)
 				if (File.Exists(Path.Combine(_folder.FullName, name))) { ++written; using var image = SKBitmap.Decode(Path.Combine(_folder.FullName, name)); Assert.That(image.GetPixel(3, 3), Is.EqualTo(Ring)); }

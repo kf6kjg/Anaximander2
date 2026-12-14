@@ -12,10 +12,10 @@
 
 ## Context
 
-Brief 02 stage G describes demo map viewers independent of the production
+The demo map viewers are independent of the production
 service. The owner requested that work, then explicitly reduced it first to
 2D and finally to only the Leaflet viewer. This request does not authorize the
-3D exporter, a custom viewer or the remaining brief stages. The live protocol
+3D exporter, a custom viewer or the remaining work. The live protocol
 is specification-only ([0040](0040-live-map-wire-protocol.md)); no relay exists.
 Public 2D tiles already exist and have a local grid coordinate contract
 ([0005](0005-coordinate-tiles-and-zoom-hierarchy.md)).
@@ -48,12 +48,11 @@ are needed. Python/Linux file-opening semantics match this repository's tested
 platform. Node is needed only for the demo's coordinate test task. This is a
 local demo, not a production static host. No 3D rendering or live subscriber is
 implemented, and this change supplies no acceptance evidence for those stages.
-The two-viewer stage G remains incomplete by deliberate owner scope reduction.
+The two-viewer demo remains incomplete by deliberate owner scope reduction.
 
 ## Evidence
 
-- User request and explicit scope reductions, 2026-11-29; Brief 02 is an
-  out-of-tree design reference, not an instruction to execute its whole plan.
+- User request and explicit scope reductions, 2026-11-29.
 - [ADR 0001](0001-separate-batch-and-server-cartographer.md) keeps static public
   serving separate from the cartographer's notification API.
 - [Leaflet stable API](https://leafletjs.com/reference-1.9.4.html) and
@@ -81,11 +80,11 @@ The two-viewer stage G remains incomplete by deliberate owner scope reduction.
   The .NET builds and Docker integration suite were not run: no solution or
   service code/dependencies changed. This is browser-demo evidence only.
 
-## Amendment 2026-11-30 (Brief 04)
+## Amendment 2026-11-30
 
 "Use existing ocean images" is refined: the ocean image is now painted repeating
 once per region under and around tiles instead of being a fixed-size background,
 and ring tiles are ocean imagery rather than regions. The tile server adds
 ETag/Last-Modified conditional responses and a port fallback; the file boundary
 (fixed assets, recognized tile names, hidden names refused) is unchanged. Details
-and evidence: [0042 amendment](0042-demo-region-labels-and-mysql-reader.md#amendment-2026-11-30-brief-04-ocean-ring-ocean-tile-and-1024-px-output).
+and evidence: [0042 amendment](0042-demo-region-labels-and-mysql-reader.md#amendment-2026-11-30-ocean-ring-ocean-tile-and-1024-px-output).

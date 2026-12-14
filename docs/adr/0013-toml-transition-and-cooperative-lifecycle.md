@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Brief 07 complete — typed TOML/conversion, real notification matrix, process cancellation and telemetry retirement tested
+- Implementation: complete — typed TOML/conversion, real notification matrix, process cancellation and telemetry retirement tested
 - Supersedes: None; batch/server boundary in 0001 is retained
 - Superseded by: None
 
@@ -70,7 +70,7 @@ images, not inferred from redraw callbacks. Telemetry fate remains Proposed in
   precedence/path tests, second-instance/shutdown checks and each notification's
   real DB/output effects, including failed reads and moved/offline regions.
 
-### Rendering prerequisite recorded 2026-11-13 (brief 04)
+### Rendering prerequisite recorded 2026-11-13
 
 Main returns through render/cache disposal rather than forced successful exit.
 Render/update/write scopes check a shared cancellation token and drain before
@@ -80,7 +80,7 @@ refresh correctness and portable reporter invocation remain for 07 (hosting also
 requires 06). Cache cancellation tests do not claim an executed server shutdown.
 
 
-### Hosting prerequisite recorded 2026-11-13 (brief 06)
+### Hosting prerequisite recorded 2026-11-13
 
 Named IPC and delegate BeginInvoke/EndInvoke are removed. Main awaits the host,
 cancellation, update worker and cache, holding an output-scoped portable file
@@ -92,7 +92,7 @@ old/new ancestor and removal transitions, TOML precedence and reporter invocatio
 still require 07. No configuration migration or telemetry retirement is implied.
 
 
-### Process evidence recorded 2026-11-13 (brief 03 final checkpoint)
+### Process evidence recorded 2026-11-13 (final checkpoint)
 
 The published process now passes batch/server startup from a disposable
 directory, explicit INI/log CLI aliases, exclusive competing-process exit 2,
@@ -103,7 +103,7 @@ move/removal/offline transition matrix above. The portable nini-core package
 replaces Framework-only Trove.Nini without changing INI configuration semantics;
 TOML conversion/precedence and final exit-code policy still belong to 07.
 
-### Configuration and refresh evidence recorded 2026-11-14 (brief 07)
+### Configuration and refresh evidence recorded 2026-11-14
 
 [0019](0019-typed-configuration-and-incremental-refresh.md) specifies the formerly
 open parser, precedence, path, storage and refresh details without changing the

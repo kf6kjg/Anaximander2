@@ -13,7 +13,7 @@ using UnitTests.Rendering;
 
 namespace UnitTests.Database {
     /// <summary>
-    /// The light-only prim query against real MySQL (Brief 04 E2, ADR 0034 amendment): lamps the geometry query excludes are read, nothing
+    /// The light-only prim query against real MySQL (E2, ADR 0034 amendment): lamps the geometry query excludes are read, nothing
     /// that cannot hold a light is, child positions use the root's rotation, neighbours are shifted, and the reads are bounded.
     /// </summary>
     public partial class DatabaseTests {
@@ -209,7 +209,7 @@ namespace UnitTests.Database {
             await Execute(_local, File.ReadAllText(Fixture("region-environment.sql")));
             try {
                 await Execute(_local, "INSERT INTO region_environment(region_id,env_version,day_cycle,day_name,script_overrides) VALUES(@id,1,@cycle,'night',NULL)",
-                    ("id", _localId.ToString()), ("cycle", Brief04("night-only.llsd")));
+                    ("id", _localId.ToString()), ("cycle", EnvironmentFixture("night-only.llsd")));
                 var region = new RDBMap(_config).GetRegionByUUID(_localId);
                 Assert.That(await region.GetPrimsAsync(), Is.Empty);
 

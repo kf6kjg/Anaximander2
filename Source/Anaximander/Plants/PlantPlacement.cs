@@ -16,7 +16,7 @@ internal sealed record PlacedPlant(MeshVertex[] Vertices, MeshTriangle[] Triangl
 }
 
 /// <summary>
-/// The rules that turn a Linden tree prim into world geometry and decide whether it is drawn (Brief 05, ADR 0039): placement from the
+/// The rules that turn a Linden tree prim into world geometry and decide whether it is drawn (ADR 0039): placement from the
 /// committed template, and the scale filter on the plant's rendered size. Pure; nothing here is cached between renders.
 /// </summary>
 internal static class PlantPlacement {

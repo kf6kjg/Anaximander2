@@ -15,7 +15,7 @@ using UnitTests.Rendering;
 namespace UnitTests.Plants;
 
 /// <summary>
-/// Linden trees through the production renderer (Brief 05 T2, ADR 0039): species and texture, alpha-mask faces, the plant scale filter, omission
+/// Linden trees through the production renderer (ADR 0039): species and texture, alpha-mask faces, the plant scale filter, omission
 /// when the texture is unusable, the triangle budget, rotation, and the leaves of the default path left alone. Every texture is synthetic and is
 /// served under the species' library UUID by a fake asset source; nothing here was compared with a viewer, a grid asset store or a live database.
 /// </summary>
@@ -455,7 +455,7 @@ public class PlantRenderTests {
         var renderer = new OBBRenderer(EnvironmentScene.Config(), cache);
         await renderer.RenderAsync(terrain, new Vector2(1000, 1000), EnvironmentScene.IslandPrims(), plain);
         Assert.That(renderer.LastPlants, Is.EqualTo(default(OBBRenderer.PlantRenderStats) with { }));
-        // The hash is the one the Brief 04 water golden pins for this very scene (EnvironmentWaterTests.GoldenPlain).
+        // The hash is the one the water golden pins for this very scene (EnvironmentWaterTests.GoldenPlain).
         Assert.That(Hash(plain), Is.EqualTo("BA0FC6CE85D05E9871292C579BBDF410A0AA7FF779F105EA2F5A2905AA09A60A"));
     }
 }

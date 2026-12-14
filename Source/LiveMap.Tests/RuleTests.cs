@@ -252,7 +252,7 @@ namespace Anaximander.LiveMap.Tests
         [Test]
         public void SubscriberAggregateCountsOutsideItsOwnKindsAreAViolation()
         {
-            // Regression for stage C gap C-12: protocol.md step 4 makes a nonzero count for a kind outside the subscriber's own kinds a
+            // Regression for relay gap C-12: protocol.md step 4 makes a nonzero count for a kind outside the subscriber's own kinds a
             // violation on the subscriber leg; the model used to check Params.kinds only.
             RegionUpdate Agg(byte[] counts) => new RegionUpdate
             {
@@ -296,7 +296,7 @@ namespace Anaximander.LiveMap.Tests
 
 namespace Anaximander.LiveMap.Tests
 {
-    /// <summary>Review 02 regressions in the shared rules: the token-bucket producer budget (M-1, L-6) and the bounded control history (M-2).</summary>
+    /// <summary>Regressions from the second review in the shared rules: the token-bucket producer budget (M-1, L-6) and the bounded control history (M-2).</summary>
     [NUnit.Framework.TestFixture]
     public class ReviewRuleTests
     {

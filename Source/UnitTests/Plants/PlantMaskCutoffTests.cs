@@ -13,7 +13,7 @@ using UnitTests.Rendering;
 namespace UnitTests.Plants;
 
 /// <summary>
-/// The plant mask refinement of ADR 0030 and 0035 (Brief 05, ADR 0039): for a plant's forced alpha-mask faces the cutoff of 128 is applied to the alpha actually sampled at the
+/// The plant mask refinement of ADR 0030 and 0035 (ADR 0039): for a plant's forced alpha-mask faces the cutoff of 128 is applied to the alpha actually sampled at the
 /// mip level in use, so a sampled alpha of 128 or more is fully opaque (it enters the depth test, the opaque pass and the E4 height field) and anything below is fully clear. Every other
 /// face, including ordinary prims with alpha-mask materials, keeps the coverage-fraction alpha ADR 0030 describes.
 /// </summary>

@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Evaluation concluded in brief 04; versioned PNG selected in 0017
+- Implementation: Evaluation concluded; versioned PNG selected in 0017
 - Supersedes: None; if accepted and implemented, supersede only 0005's TIFF-cache choice
 - Superseded by: [0017](0017-skia-ownership-and-png-zoom-caches.md)
 
@@ -47,7 +47,7 @@ reciprocal supersession links only when the replacement takes effect.
 
 ### Evaluation concluded 2026-11-13
 
-The selected Skia API has no TIFF encoder. Brief 04 implemented and tested
+The selected Skia API has no TIFF encoder. The implementation includes and tests
 versioned lossless PNG, legacy-TIFF isolation and full zoom reconstruction on a
 missing/corrupt new cache. See [0017](0017-skia-ownership-and-png-zoom-caches.md)
 for the accepted choice and reciprocal scoped supersession of 0005. The evaluation

@@ -160,7 +160,7 @@ namespace Anaximander.LiveMap
                 return v;
             }
 
-            // Going back is checked first: controls older than the last named one are forgotten (review 02, M-2), so a lookup would
+            // Going back is checked first: controls older than the last named one are forgotten (M-2), so a lookup would
             // call them unknown.
             if (d.ControlSeq < _lastNamedControlSeq)
             {
@@ -241,7 +241,7 @@ namespace Anaximander.LiveMap
             LastMessageSeq = d.MessageSeq;
             _lastNamedControlSeq = d.ControlSeq;
             // Naming never goes back, so a control older than the one just named can never be named again: forget it, keeping the history
-            // bounded by the controls in flight (review 02, M-2).
+            // bounded by the controls in flight (M-2).
             if (_controls.Count > 1)
             {
                 foreach (uint old in new List<uint>(_controls.Keys))

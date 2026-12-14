@@ -37,7 +37,7 @@ namespace Anaximander.LiveMap.Relay
     }
 
     /// <summary>
-    /// The quality policy (docs/live-map-relay.md, "Quality policy"). The CPU and inbound budgets are set from the stage E measurements
+    /// The quality policy (docs/live-map-relay.md, "Quality policy"). The CPU and inbound budgets are set from the load measurements
     /// (docs/live-map-load.md) for a relay on 4 cores; the other values are still the specification's. A budget of 0 disables that gauge.
     /// </summary>
     public sealed class QualityTomlSettings
@@ -61,9 +61,9 @@ namespace Anaximander.LiveMap.Relay
         public int SubscriberUpPercent { get; set; } = 40;
         public int SlowSendMilliseconds { get; set; } = 2000;
         public int SubscriberDownIntervalMilliseconds { get; set; } = 2000;
-        /// <summary>A region's need must hold this long before its producer is sent it (review 02, M-2).</summary>
+        /// <summary>A region's need must hold this long before its producer is sent it (M-2).</summary>
         public int NeedDwellMilliseconds { get; set; } = 3000;
-        /// <summary>Minimum time between two controls to one producer (review 02, M-2).</summary>
+        /// <summary>Minimum time between two controls to one producer (M-2).</summary>
         public int ControlIntervalMilliseconds { get; set; } = 2000;
     }
 
@@ -94,7 +94,7 @@ namespace Anaximander.LiveMap.Relay
         public int RejectedKeysPerMinute { get; set; } = 10;
     }
 
-    /// <summary>The fixed control every producer receives in this version (provisional defaults; quality policy is stage D).</summary>
+    /// <summary>The fixed control every producer receives in this version (provisional defaults; quality policy is ADR 0046).</summary>
     public sealed class ControlSettings
     {
         public int SnapshotIntervalFrames { get; set; } = 25;
@@ -130,11 +130,11 @@ namespace Anaximander.LiveMap.Relay
         public int OutputBytesPerSecond { get; set; } = 262_144;
         /// <summary>Provisional: over budget this long, or a send that has not completed this long, closes (1008).</summary>
         public int SlowCloseSeconds { get; set; } = 30;
-        /// <summary>Stream starts (joins, Resync, a new kinds filter) one connection may cost per second; more wait (review 02, M-4).</summary>
+        /// <summary>Stream starts (joins, Resync, a new kinds filter) one connection may cost per second; more wait (M-4).</summary>
         public int StreamStartsPerSecond { get; set; } = 64;
         /// <summary>Messages (Subscribe and Resync) one connection may send per second, with a burst of four seconds; beyond it closes (4004).</summary>
         public int MessagesPerSecond { get; set; } = 100;
-        /// <summary>Region streams across all connections; beyond it new regions are not added to subscriptions (review 02, L-4).</summary>
+        /// <summary>Region streams across all connections; beyond it new regions are not added to subscriptions (L-4).</summary>
         public int MaxTotalRegions { get; set; } = 1_000_000;
     }
 
@@ -414,7 +414,7 @@ namespace Anaximander.LiveMap.Relay
 
             foreach (var entry in cli.Where(p => p.Key != "config"))
             {
-                // Keys never on the command line (review 02, L-8): the process list shows it. Use the file or the environment.
+                // Keys never on the command line (L-8): the process list shows it. Use the file or the environment.
                 if (entry.Key.Equals("Producers.APIKeys", StringComparison.OrdinalIgnoreCase))
                 {
                     throw new RelayConfigurationException("Producers.APIKeys is not accepted on the command line; set it in the file or in ANAX_RELAY__Producers__APIKeys.");

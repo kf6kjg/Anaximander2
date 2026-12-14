@@ -20,7 +20,7 @@ public sealed partial class TextureCache {
     private readonly Dictionary<(Guid Id, byte Threshold), (MaskVariant Variant, LinkedListNode<(Guid Id, byte Threshold)> Node)> _masks = new();
     private readonly LinkedList<(Guid Id, byte Threshold)> _maskLru = new();
     // One flight per (asset, threshold). A flight whose last waiter leaves is cancelled and unpublished in the same critical
-    // section (review 05b F6), so a later caller starts a fresh one and never inherits that cancellation. Abandoned flights
+    // section, so a later caller starts a fresh one and never inherits that cancellation. Abandoned flights
     // stay in the running set until they finish, so disposal still drains them before the semaphore and stop source go away.
     private sealed class MaskFlight {
         internal Task<MaskVariant> Task;

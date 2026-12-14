@@ -1,7 +1,7 @@
 # Synthetic characterization fixtures
 
 All data/images in this directory were created for this repository on 2026-11-13
-by [the generator](../../../scripts/generate-baseline-fixtures.py), without input
+by a generator kept in Git history (below), without input
 from a database, operator cache, third-party artwork or existing map. The author
 of these synthetic fixtures dedicates them to the public domain under
 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
@@ -46,6 +46,8 @@ renderer, CSJ2K, Skia and CoreJ2K have not processed these inputs yet.
 From the repository root, with Python 3 and Pillow with JPEG/JPEG2000 support:
 
 ```sh
+git show d0dd7e6:scripts/verify-baseline-fixtures.py > scripts/verify-baseline-fixtures.py
+git show d0dd7e6:scripts/generate-baseline-fixtures.py > scripts/generate-baseline-fixtures.py
 python3 scripts/verify-baseline-fixtures.py
 python3 scripts/generate-baseline-fixtures.py /tmp/anax-fixtures-new
 ```

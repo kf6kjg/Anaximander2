@@ -1015,7 +1015,7 @@
   },
   {
    "name": "defaults-check-subscribers",
-   "description": "The 2,000 and 4,000-connection points of knee-subscribers (88 MB/s outbound at 2,000) with the stage E defaults (CPU 60%, inbound 24 MiB/s, outbound 100 MiB/s kept): the CPU gauge should leave the 2,000 point alone and act at 4,000.",
+   "description": "The 2,000 and 4,000-connection points of knee-subscribers (88 MB/s outbound at 2,000) with the load-test defaults (CPU 60%, inbound 24 MiB/s, outbound 100 MiB/s kept): the CPU gauge should leave the 2,000 point alone and act at 4,000.",
    "reps": 2,
    "warmupSec": 16,
    "durationSec": 20,
@@ -1095,7 +1095,7 @@
   },
   {
    "name": "defaults-check-inbound",
-   "description": "Producers only at 400 regions of 1,000 entities (20 MB/s) and 800 of 500 (20 MB/s), which the relay carried at 50% CPU: they should stay under the stage E inbound budget (24 MiB/s) and keep level 0.",
+   "description": "Producers only at 400 regions of 1,000 entities (20 MB/s) and 800 of 500 (20 MB/s), which the relay carried at 50% CPU: they should stay under the load-test inbound budget (24 MiB/s) and keep level 0.",
    "reps": 2,
    "warmupSec": 10,
    "durationSec": 15,

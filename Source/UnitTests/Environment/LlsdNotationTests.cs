@@ -10,7 +10,7 @@ namespace UnitTests.Eep;
 
 [TestFixture]
 public class LlsdNotationTests {
-    internal static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "brief04-fixtures", name));
+    internal static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "environment-fixtures", name));
 
     [Test]
     public void ReadsEveryAcceptedKind() {

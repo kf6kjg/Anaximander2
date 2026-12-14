@@ -1,7 +1,7 @@
 # Shared visibility definition, version 1.0
 
 Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md), revised
-after review 01. One
+after the first review. One
 definition of "visible in-world" for the tile renderer and the live map
 producer, in portable terms with [vectors](vectors/producer.json) (sections
 `faces`, `particles`, `entities`) and [texture entry framing

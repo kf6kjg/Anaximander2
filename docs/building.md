@@ -89,9 +89,9 @@ the standalone native-rendering smoke and visual review commands.
 
 ## Load test the live map relay
 
-`mise run load:live-map` publishes the relay (Release, linux-x64) into `artifacts/brief-03-e/relay`, builds the
+`mise run load:live-map` publishes the relay (Release, linux-x64) into `artifacts/live-map-load/relay`, builds the
 load harness `Source/LiveMap.Load` and runs the offline cost matrix and the default scenario set against the published
-relay as a separate process on loopback (about two hours; results, series and relay logs in `artifacts/brief-03-e/results`).
+relay as a separate process on loopback (about two hours; results, series and relay logs in `artifacts/live-map-load/results`).
 It needs Linux, `taskset`, and a machine with nothing else busy: the harness records the load average and the busiest
 processes before and after every run and repeats a run during which other processes used more than 3 cores.
 The relay is pinned to CPUs 8-11 (`relay.cpus` in the scenario file or `--relay-cpus`) and the load generator to
@@ -99,11 +99,11 @@ The relay is pinned to CPUs 8-11 (`relay.cpus` in the scenario file or `--relay-
 be changed on a different machine. Single scenarios, other scenario files, scaled durations and the report command:
 
 ```sh
-dotnet artifacts/brief-03-e/build/bin/LiveMap.Load/release/LiveMap.Load.dll list
-dotnet .../LiveMap.Load.dll run --relay-dll artifacts/brief-03-e/relay/LiveMap.Relay.dll --only state-rate,pause-resume --reps 1 --scale 0.5
+dotnet artifacts/live-map-load/build/bin/LiveMap.Load/release/LiveMap.Load.dll list
+dotnet .../LiveMap.Load.dll run --relay-dll artifacts/live-map-load/relay/LiveMap.Relay.dll --only state-rate,pause-resume --reps 1 --scale 0.5
 dotnet .../LiveMap.Load.dll run --relay-dll ... --scenarios my-scenarios.json     # JSON schema: Scenario.cs, defaults: Source/LiveMap.Load/scenarios/default.json
 dotnet .../LiveMap.Load.dll offline --entities 100,1000 --seconds 60 --reps 3
-dotnet .../LiveMap.Load.dll report --in artifacts/brief-03-e/results
+dotnet .../LiveMap.Load.dll report --in artifacts/live-map-load/results
 ```
 
 `mise run test-relay` includes a seconds-long smoke scenario of the harness against the built relay, and the checks

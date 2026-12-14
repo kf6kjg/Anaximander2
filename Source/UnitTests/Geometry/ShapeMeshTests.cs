@@ -268,7 +268,7 @@ namespace UnitTests.Geometry {
             Assert.That(absolute,Is.EqualTo(expected).Within(0.000001),"Overlapping triangles can cancel in signed area alone.");
         }
 
-        // Review 03c F2. The oracle below is derived only from the pinned viewer
+        // The oracle below is derived only from the pinned viewer
         // (f0d759899192a4e33269a879aae299b4f1a7c76b, indra/llmath/llvolume.cpp) and never calls
         // ParametricMesher internals or vendored Profile UVs:
         //  * LLVolumeFace::createCap: a cap vertex copies the viewer PROFILE point (px,py), not

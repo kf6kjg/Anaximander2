@@ -4,10 +4,10 @@
 - Date: 2026-11-29
 - Recorded: 2026-11-29
 - Kind: Change
-- Implementation: Brief 03 stage C: `Source/LiveMap.Relay` (executable) and `Source/LiveMap.Relay.Tests`, on the stage B
+- Implementation: `Source/LiveMap.Relay` (executable) and `Source/LiveMap.Relay.Tests`, on the
   codec and session models in `Source/LiveMap`; operator guide [docs/live-map-relay.md](../live-map-relay.md); readings
-  where the specification is open in [docs/live-map/stage-c-gaps.md](../live-map/stage-c-gaps.md). Release archives carry
-  it in `live-map-relay/`. Quality ladder policy (stage D) and load measurement (stage E) are not implemented
+  where the specification is open in [docs/live-map/relay-gaps.md](../live-map/relay-gaps.md). Release archives carry
+  it in `live-map-relay/`. Quality ladder policy and load measurement are not implemented
 - Supersedes: None
 - Superseded by: None
 
@@ -16,8 +16,8 @@
 [ADR 0040](0040-live-map-wire-protocol.md) specifies the live map wire protocol: producers inside simulators send
 per-region frames over WebSocket to a relay, which validates them, keeps each region's current state, and fans it out
 to public browser subscribers with its own stream numbering. The specification ([docs/live-map/](../live-map/README.md))
-leaves the relay's form to this repository. The owner's direction for it (Brief 03, out-of-tree design brief,
-restated here):
+leaves the relay's form to this repository. The owner's direction for it,
+restated here:
 
 - The relay is its own executable and project, separate from the tile renderer, as the renderer itself is separate from
   the simulator ([ADR 0001](0001-separate-batch-and-server-cartographer.md)).
@@ -71,7 +71,7 @@ the upgrade, never logged; an address that has used up its rejected keys gets 42
 
 **Fixed control in this stage.** Every producer receives the same initial control (level 0 parameters with the configured
 `[Control]` defaults). The plumbing for later controls (registration in the session model before sending, naming checks,
-deadline) works and is tested; deciding when to send one is stage D.
+deadline) works and is tested; deciding when to send one is the quality policy ([0046](0046-live-map-quality-policy.md)).
 *[Amended 2026-11-29: the quality policy of [0046](0046-live-map-quality-policy.md) now chooses each producer's control and
 raises slow subscribers' levels (with every `Quality` budget disabled, controls still follow the subscribers' zoom ceilings).]*
 
@@ -86,9 +86,9 @@ specification's defaults. Message sizes, per-frame counts, hello and silence dea
 - A subscriber that falls behind sees a jump (a new epoch, so its interpolation restarts) rather than late motion. That is
   the intended trade: no subscriber can make the relay hold data for it.
 - Fan-out builds each subscriber's frames separately from shared region state; there is no per-subscriber entity copy but
-  also no sharing of encoded frames between subscribers with the same parameters. Stage E measures whether that is enough.
+  also no sharing of encoded frames between subscribers with the same parameters. The load tests ([live-map-load.md](../live-map-load.md)) measure whether that is enough.
 - Where the specification is open the relay implements a stated reading (17 entries in
-  [stage-c-gaps.md](../live-map/stage-c-gaps.md), none High); one was a defect in the stage B subscriber model, fixed with a
+  [relay-gaps.md](../live-map/relay-gaps.md), none High); one was a defect in the codec's subscriber model, fixed with a
   regression test (C-12).
 - Alternatives considered: hosting the relay in the tile server's process (rejected for the reasons above); per-subscriber
   bounded queues that drop the oldest message (rejected: dropping a delta silently breaks the stream, and coalescing from
@@ -125,10 +125,10 @@ Verification performed on 2026-11-29 (Linux x64, .NET SDK 11.0.100):
 Not verified: a release archive built and verified by `eng/release.py --verify`; any Halcyon producer, browser subscriber or
 reverse proxy; load and overload numbers; behaviour over days; macOS or Windows.
 
-### Review 02 amendments (2026-11-29)
+### Amendments after the first review (2026-11-29)
 
-A fresh adversarial review (`docs/execution/brief-03-review-02-findings.md`) found 2 high and 7 medium defects; every finding's
-disposition is in [stage-cd-review-dispositions.md](../live-map/stage-cd-review-dispositions.md). Changes to this decision's
+A fresh adversarial review found 2 high and 7 medium defects; every finding's
+disposition is in [review-dispositions.md](../live-map/review-dispositions.md). Changes to this decision's
 mechanisms, without changing its direction:
 
 - **Ends before stale (R2-1, H-1).** "Drop stale" never drops an end: before a stream shows stale it is sent every pending end
@@ -150,15 +150,15 @@ mechanisms, without changing its direction:
   decoded size (L-3); pressure excludes the relay's own snapshot bursts (L-5); forwarding chains walked from the right over
   trusted proxies, `Forwarded` and `X-Forwarded-For` (L-7); unreadable configuration exits 2 and keys are refused on the command
   line (L-8); shutdown race, process disposal, log throttling and test hygiene (N-1, N-2, N-3, N-5); release script entry names (N-6).
-  Accepted: N-4 (the session model's per-message clone) for stage E.
+  Accepted: N-4 (the session model's per-message clone) for the load tests.
 
 Evidence: `Source/LiveMap.Relay.Tests/ReviewRegressionTests.cs` and `Source/LiveMap.Tests` `ReviewRuleTests`; the eight converted
-probes failed before the fixes (`artifacts/brief-03-c/review-regressions-before-fix.txt`) and pass after.
+probes failed before the fixes (`artifacts/live-map-relay/review-regressions-before-fix.txt`) and pass after.
 
-### Review 03 amendments (2026-11-30)
+### Amendments after the follow-up review (2026-11-30)
 
-The follow-up review (`docs/execution/brief-03-review-03-findings.md`; [dispositions](../live-map/stage-cd-review-dispositions.md#review-03))
-found regressions in four of the review 02 fixes; mechanisms changed again, direction unchanged:
+The follow-up review ([dispositions](../live-map/review-dispositions.md#third-review))
+found regressions in four of the first review's fixes; mechanisms changed again, direction unchanged:
 
 - R2-4: batches are released on the relay's clock (producer time mapped by the smallest arrival-minus-t_ms; batch end plus one
   span), so an early-ended producer batch changes neither shape nor timing.
@@ -168,10 +168,10 @@ found regressions in four of the review 02 fixes; mechanisms changed again, dire
 - R2-2: the producer-time rule allows 5 s plus 1,000 ppm of elapsed time plus relay pauses the watchdog detects and credits.
 - Shared delta templates count toward the 1 MiB window cap (at most 8 per frame); a region's subscriber set is an immutable set.
 
-Evidence: `Source/LiveMap.Relay.Tests/Review03RegressionTests.cs` (P1 to P8 failed before, pass after; plus mirror, proxy,
+Evidence: `Source/LiveMap.Relay.Tests/FollowUpRegressionTests.cs` (P1 to P8 failed before, pass after; plus mirror, proxy,
 recovery, drift and pause cases).
 
-### Stage E amendment (2026-12-01): load measurement
+### Amendment 2026-12-01: load measurement
 
 The relay was load-tested as a published process against the stand-in producer ([live-map-load.md](../live-map-load.md); harness
 `Source/LiveMap.Load`; loopback only, four pinned cores, Halcyon and browsers not involved). Findings that bear on this decision, none
@@ -179,6 +179,6 @@ changing it: per-subscriber coalescing keeps producers and relay memory unaffect
 of them; 444 MB at 4,000 connections; 181 MB flat over a 6-minute soak), a reconnect storm of 1,000 subscribers is served in 47 ms
 at worst and a restarted producer heals in about 35 ms; but "drops stale data" holds only above the socket: the kernel's send
 buffers delivered frames up to 41 s old to a reader that resumed, and slow or long-stalled readers were removed as dropped
-connections, not with 1008 ([E-01, E-02](../live-map/stage-e-gaps.md)). Not sharing encoded frames costs about 25 us of CPU per kB sent;
+connections, not with 1008 ([E-01, E-02](../live-map/load-gaps.md)). Not sharing encoded frames costs about 25 us of CPU per kB sent;
 a relay on four cores serves about 2,000 full-detail-heavy connections (88 MB/s). Server GC used a third less CPU than the default
 workstation GC at the same load for 40 MB more memory (not applied). The budgets are in [ADR 0046](0046-live-map-quality-policy.md).

@@ -9,7 +9,7 @@ simulator-free stand-in producer (`Source/LiveMap.StandIn`) is what the relay is
 Status: version 1.0 of the protocol on both legs, with the quality ladder policy of
 [ADR 0046](adr/0046-live-map-quality-policy.md): each producer is sent the poorest level its subscribers need and the relay's
 load allows, and a slow subscriber is made coarser before its budget closes it. The CPU and inbound budgets are set from the
-stage E load measurements ([live-map-load.md](live-map-load.md), for a relay on four cores); the other thresholds are the
+load measurements ([live-map-load.md](live-map-load.md), for a relay on four cores); the other thresholds are the
 specification's and are provisional; see [What is not done yet](#what-is-not-done-yet).
 
 ## Run
@@ -68,9 +68,9 @@ value. The [sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists ever
 | `Subscribers.MessagesPerSecond` | 100 | **Provisional**: Subscribe and Resync per connection per second, burst of four seconds; beyond it closes (4004) |
 | `Subscribers.MaxTotalRegions` | 1000000 | Region streams across all connections; beyond it new regions are not added to subscriptions |
 | `Quality.EvaluateMilliseconds` | 1000 | One policy round per interval |
-| `Quality.CpuPercent` | 60 | Budget (stage E: 2,000 mixed connections ran at 55% of four cores with a 114 ms age, 4,000 at 72% with 0.5 s): process CPU as a share of all cores (0 disables) |
-| `Quality.InboundBytesPerSecond` | 25165824 | Budget (stage E: the relay costs about 0.1 core per MB/s received; 20 MB/s was carried by four cores, 29 MB/s was not): producer bytes received (0 disables) |
-| `Quality.OutboundBytesPerSecond` | 104857600 | **Provisional** budget: subscriber bytes sent (0 disables). Stage E could not name a better byte rate: the relay failed on CPU first, so the CPU budget is the protective one |
+| `Quality.CpuPercent` | 60 | Budget (load tests: 2,000 mixed connections ran at 55% of four cores with a 114 ms age, 4,000 at 72% with 0.5 s): process CPU as a share of all cores (0 disables) |
+| `Quality.InboundBytesPerSecond` | 25165824 | Budget (load tests: the relay costs about 0.1 core per MB/s received; 20 MB/s was carried by four cores, 29 MB/s was not): producer bytes received (0 disables) |
+| `Quality.OutboundBytesPerSecond` | 104857600 | **Provisional** budget: subscriber bytes sent (0 disables). The load tests could not name a better byte rate: the relay failed on CPU first, so the CPU budget is the protective one |
 | `Quality.ClearPercent` | 70 | Clear means every gauge below this share of its budget; nothing moves in between |
 | `Quality.DownPercent` | 10 | Share of the regions stepped down per round (at least one), fewest subscribers first |
 | `Quality.DownIntervalMilliseconds` | 2000 | Time between down rounds, so a step can take effect before the next |
@@ -189,7 +189,7 @@ epoch with a snapshot. The budget close (1008 after `SlowCloseSeconds`) remains 
 - Producer message bounds are token buckets with a 10 s burst allowance (a stalled network delivering a backlog is not a
   violation), and producer time may not run ahead of the relay's clock by more than 5 s plus 0.1% of the session's age; a
   relay that did not run (a suspended host, a stall over 2 s) credits every producer with the pause and logs a warning
-  (decision R2-2, review 03).
+  (decision R2-2).
 - The relay logs region UUIDs and grid coordinates of producer sessions, their close codes and rules, and the sanitized
   `software` string; refused keys at most once per 10 s, without the value. It never logs subscriber or producer addresses,
   keys, or entity data.
@@ -204,14 +204,14 @@ epoch with a snapshot. The budget close (1008 after `SlowCloseSeconds`) remains 
 
 ## What is provisional
 
-Every value marked provisional above is the specification's default until a measurement or an owner decision sets it; stage E
+Every value marked provisional above is the specification's default until a measurement or an owner decision sets it; the load tests
 ([live-map-load.md](live-map-load.md)) set `Quality.CpuPercent` and `Quality.InboundBytesPerSecond` and left the rest. The readings the relay implements where the specification is open are in
-[stage-c-gaps.md](live-map/stage-c-gaps.md).
+[relay-gaps.md](live-map/relay-gaps.md).
 
 ## What is not done yet
 
-- Stage E measured the relay on loopback with the stand-in producer on four pinned cores ([live-map-load.md](live-map-load.md)):
-  what it found beyond the thresholds is in [stage-e-gaps.md](live-map/stage-e-gaps.md) (stale data in socket buffers, slow readers
+- The load tests measured the relay on loopback with the stand-in producer on four pinned cores ([live-map-load.md](live-map-load.md)):
+  what it found beyond the thresholds is in [load-gaps.md](live-map/load-gaps.md) (stale data in socket buffers, slow readers
   dropped without a close frame, start-up storms at the CPU limit, join waves). The byte budgets are absolute: with more cores raise
   `InboundBytesPerSecond` (about 6 MiB/s per core here) and the CPU budget stays a share; with fewer, lower them. The gauges are
   the relay's own (process CPU, bytes in and out); there is no per-host network measurement.

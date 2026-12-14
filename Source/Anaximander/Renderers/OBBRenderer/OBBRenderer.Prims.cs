@@ -170,7 +170,7 @@ namespace Anaximander {
 					// The picture's own test, unchanged (a NaN cross product is not "downward"): only an upward face is drawn.
 					bool downward = MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0;
 					// The projectors that see this triangle (facing them, inside their frustum), or null. A face that only a projector could need
-					// is not even textured when none sees it (review 03 L1).
+					// is not even textured when none sees it.
 					var seeing = shadowing == null ? null : casters.Seeing(shadowing, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]));
 					if (downward && seeing == null)
 						continue;

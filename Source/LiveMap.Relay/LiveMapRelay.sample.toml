@@ -42,7 +42,7 @@ StreamStartsPerSecond = 64    # stream starts (joins, Resync, a new kinds filter
 MessagesPerSecond = 100       # Subscribe and Resync per connection per second (burst of four seconds); beyond it closes 4004
 MaxTotalRegions = 1000000     # region streams across all connections
 
-[Quality]                     # the quality ladder policy; every value provisional (stage E measures them)
+[Quality]                     # the quality ladder policy; every value provisional (the load tests measure them)
 EvaluateMilliseconds = 1000   # one policy round per interval
 CpuPercent = 60               # budgets for a relay on 4 cores (docs/live-map-load.md): any one exceeded acts; 0 disables a gauge
 InboundBytesPerSecond = 25165824   # 24 MiB/s: about 0.1 core per MB/s received; 20 MB/s was sustained on 4 cores, 29 MB/s was not; scale with cores

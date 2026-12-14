@@ -117,10 +117,10 @@ internal static class MeshTestAssets {
 
     internal static byte[] Asset(IEnumerable<object> faces, LlsdMap extraHeader = null) => Asset(Block(faces), extraHeader);
 
-    internal static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "meshes", name);
+    internal static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", "meshes", name);
     internal static byte[] FixtureBytes(string name) => File.ReadAllBytes(Fixture(name));
 
-    /// <summary>The fixture generator's ring face (ordinal 1) and triangle (ordinal 2): see tests/fixtures/brief01/generate.py.</summary>
+    /// <summary>The fixture generator's ring face (ordinal 1) and triangle (ordinal 2): see tests/fixtures/geometry/generate.py.</summary>
     internal static readonly (int X, int Y)[] RingPoints = [(0, 0), (39321, 0), (39321, 65535), (0, 65535), (13107, 22937), (26214, 22937), (26214, 42598), (13107, 42598)];
     internal static readonly int[] RingIndices = [0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7];
 
@@ -671,7 +671,7 @@ public class MeshParserTests {
         }
     }
 
-    // ---- Review 05a F5: viewer-faithful empties -----------------------------------------------------------------------
+    // ---- Viewer-faithful empties -----------------------------------------------------------------------
 
     [Test]
     public void ASlotWithoutAUsableIndexListIsSkippedKeepingItsOrdinalWhileTheOtherFacesDraw() {
@@ -709,7 +709,7 @@ public class MeshParserTests {
         AssertOmitted(Parse(MeshTestAssets.Asset([Replace(MeshTestAssets.Quad(), "Position", new byte[0])])), MeshStatus.Invalid);
     }
 
-    // ---- Review 05a F8: fixed-seed mutation fuzz ----------------------------------------------------------------------
+    // ---- Fixed-seed mutation fuzz ----------------------------------------------------------------------
 
     private static byte[] Inflated(byte[] asset, int offset, int size) {
         using var input = new MemoryStream(asset, offset, size);

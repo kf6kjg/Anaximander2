@@ -1,6 +1,6 @@
 -- Synthesized for Anaximander2's tests, not copied: column names, types, nullability and defaults equivalent to the two
 -- tables Halcyon's region database upgrades 2 (extended environments) and 3 (script_overrides) create, as recorded in
--- docs/execution/brief-04-eep-evidence.md section 1 (Halcyon d881bc44). Synthetic rows only.
+-- docs/evidence/environment-settings.md section 1 (Halcyon d881bc44). Synthetic rows only.
 -- parcel_environment.parcel_id is land.UUID; the land table is in land.sql (extracted from Halcyon's base dump). The parcel
 -- read tests (ParcelEnvironmentReadTests) insert synthetic land and parcel_environment rows.
 CREATE TABLE region_environment (

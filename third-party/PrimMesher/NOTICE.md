@@ -11,8 +11,8 @@ removed; generic angle metadata is normalized to turns; the checked application
 adapter owns extrusion, normals, caps, face numbering and UV conventions.
 These changes are application-owned; no upstream repository is modified.
 
-See docs/adr/0026-coarse-prim-meshes-and-depth.md and the Brief01 execution
-record for rationale and verification limits.
+See docs/adr/0026-coarse-prim-meshes-and-depth.md and
+docs/evidence/upstream-geometry.md.
 
 The source header refers to CONTRIBUTORS.TXT; that file was absent at both the
 repository root and PrimMesher directory at the pinned revision. The original

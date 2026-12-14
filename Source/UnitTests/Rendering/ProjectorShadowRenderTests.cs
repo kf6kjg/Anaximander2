@@ -14,7 +14,7 @@ using UnitTests.Geometry;
 
 namespace UnitTests.Rendering {
 	/// <summary>
-	/// Production-path renders of projector shadows (ADR 0047, Brief 04 stage P2), synthetic scenes only, a pitch-black night over a white
+	/// Production-path renders of projector shadows (ADR 0047), synthetic scenes only, a pitch-black night over a white
 	/// plaza so a projector's light and its shadows read directly. Not compared with a viewer.
 	/// </summary>
 	[TestFixture, Category("Rendering")]

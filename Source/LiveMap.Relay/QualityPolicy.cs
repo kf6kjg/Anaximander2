@@ -35,7 +35,7 @@ namespace Anaximander.LiveMap.Relay
         }
     }
 
-    /// <summary>The policy's constants (operator settings, provisional until measured in stage E).</summary>
+    /// <summary>The policy's constants (operator settings, provisional until measured in the load tests).</summary>
     public sealed class QualitySettings
     {
         /// <summary>Budgets; 0 disables a gauge. CPU is a fraction of all cores.</summary>
@@ -56,7 +56,7 @@ namespace Anaximander.LiveMap.Relay
         /// <summary>The step a region with no subscribers falls to, after <see cref="UnwatchedDelayMs"/>.</summary>
         public int UnwatchedStep { get; init; } = Ladder.StepOf(3);
         public long UnwatchedDelayMs { get; init; } = 10_000;
-        /// <summary>A region's need must hold this long before it changes (review 02, M-2): a subscriber flipping zoom cannot flip a producer.</summary>
+        /// <summary>A region's need must hold this long before it changes (M-2): a subscriber flipping zoom cannot flip a producer.</summary>
         public long NeedDwellMs { get; init; } = 3_000;
     }
 
@@ -127,7 +127,7 @@ namespace Anaximander.LiveMap.Relay
         public QualitySettings Settings => _s;
 
         /// <summary>
-        /// What the gauges say about producers (review 02, M-5, decision R2-5): only the inbound gauge is evidence that producers send
+        /// What the gauges say about producers (M-5, decision R2-5): only the inbound gauge is evidence that producers send
         /// too much; CPU counts against producers only while inbound is above its clear fraction too. Outbound, and CPU without inbound
         /// evidence, are subscriber load: <see cref="AddressShares"/> answers them by making the heaviest addresses coarser.
         /// </summary>
@@ -291,7 +291,7 @@ namespace Anaximander.LiveMap.Relay
     }
 
     /// <summary>
-    /// The relay's answer to subscriber load (review 02, M-5): when outbound bytes (or CPU without inbound evidence) exceed the budget,
+    /// The relay's answer to subscriber load (M-5): when outbound bytes (or CPU without inbound evidence) exceed the budget,
     /// every address (IPv4, or IPv6 /64) sending at least its fair share of the budget gets one step coarser, at most once per round
     /// interval; once clear for <see cref="QualitySettings.UpClearMs"/>, each recovers one step per <see cref="QualitySettings.UpIntervalMs"/>.
     /// Producers are not stepped down for it: a subscriber's coarser step lowers its region's need only through what that subscriber can use.

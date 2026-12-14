@@ -63,7 +63,7 @@ namespace Anaximander.LiveMap.Relay
 
     /// <summary>
     /// Builds subscriber region updates (protocol.md, "Subscriber streams", "Relay derivations", "Ordering and healing") from the region's
-    /// immutable <see cref="HubView"/>, without its lock (review 02, H-2). Every frame is derived from published state that already includes every hide, so no position for a hidden or
+    /// immutable <see cref="HubView"/>, without its lock (H-2). Every frame is derived from published state that already includes every hide, so no position for a hidden or
     /// removed entity can follow its end. A subscriber that has fallen behind gets a coalesced delta relative to the last frame it was sent,
     /// or, when that cannot be expressed (an epoch, mode, layout or kinds change, a reused index, frames no longer held), the current state
     /// as a snapshot with the next epoch or as an aggregate: stale data is replaced, never queued.
@@ -473,7 +473,7 @@ namespace Anaximander.LiveMap.Relay
             }
 
             // Dots. A change of mode, layout or delivered kinds for this subscriber, or a reassignment by the producer, needs a snapshot with
-            // the next epoch (a delta could not remove the entities of a kind dropped for this subscriber alone, stage D gap D-06).
+            // the next epoch (a delta could not remove the entities of a kind dropped for this subscriber alone, gap D-06).
             bool needSnapshot = s.SentMode != ParamsRules.Mode.Dots || s.SentLayout != p0.Layout
                 || (s.LastParams.Kinds & s.OwnKinds) != (p0.Kinds & c.OwnKinds);
             for (int i = 0; i <= kept[kept.Count - 1]; i++)
@@ -489,7 +489,7 @@ namespace Anaximander.LiveMap.Relay
                 return Jump(s, h, hub, c);
             }
 
-            // Batches on the relay's own cadence and clock (review 02 M-7 and review 03 M-1, decision R2-4): with several frames per update,
+            // Batches on the relay's own cadence and clock (decision R2-4): with several frames per update,
             // frames go in batches of frames_per_message x frame_interval_ms of producer time, and batch b is released when the relay's
             // clock reaches the end of the batch plus one more span (producer time mapped to the relay's clock by the smallest
             // arrival-minus-t_ms of the generation). Neither the producer's batch shape nor the arrival of its next message shows.

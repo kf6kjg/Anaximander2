@@ -211,7 +211,7 @@ internal static class TreeTemplateBuilder {
     /// <c>n = normalize(up - (up.a) a)</c>, width direction <c>a x n</c>, so its V runs along <c>a</c> (as the viewer's
     /// leaf art runs up the cluster) and its U along the width (U x V = n, so the art is not mirrored seen from above).
     /// When the axis is within 15 degrees of vertical (its horizontal part below <see cref="VerticalAxisThreshold"/>)
-    /// that rule would give an edge-on card, so the brief's flat card is used instead: normal +Z, V along the axis's
+    /// that rule would give an edge-on card, so a flat card is used instead: normal +Z, V along the axis's
     /// azimuth, or along the cluster's original heading plus a quarter turn when the axis is exactly vertical. The
     /// normal's Z is therefore never negative and no card is back-face culled.
     ///

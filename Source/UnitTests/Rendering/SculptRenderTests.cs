@@ -438,7 +438,7 @@ public class SculptRenderTests {
 
     // ---- Omission: every invalid, missing or unsupported sculpt leaves only terrain ----------------------
 
-    private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", name));
+    private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", name));
 
     private static byte[] Patched(string name, Action<byte[], int, int> patch) {
         var bytes = Fixture(name);

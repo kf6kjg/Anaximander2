@@ -14,7 +14,7 @@ using UnitTests.Rendering;
 namespace UnitTests.Plants;
 
 /// <summary>
-/// Review scenes for Linden trees with and without cast shadows (Brief 05 T2, ADR 0039): single species and a mixed grove on rolling ground, rendered
+/// Review scenes for Linden trees with and without cast shadows (ADR 0039): single species and a mixed grove on rolling ground, rendered
 /// through the production path with synthetic textures (one leaf colour per species) when ANAX_RENDER_REVIEW_DIR is set. The pixel hashes are a tripwire
 /// recorded only after the images were inspected, exact on the platform that recorded them (this Linux x64 host); they say nothing about a real grid's art.
 /// </summary>

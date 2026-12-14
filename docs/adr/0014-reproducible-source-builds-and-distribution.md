@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Brief 09; source export, archive verification and GitHub workflow; hosted provisioning remains an owner action
+- Implementation: source export, archive verification and GitHub workflow; hosted provisioning remains an owner action
 - Supersedes: None; legacy packaging has not yet been replaced
 - Superseded by: None
 - Partly superseded by: [0062](0062-halcyon-library-packages.md), only the verified library snapshot, the checksummed snapshot archive/manifest input through the importer, the library snapshot identities in provenance and the dispatch workflow's snapshot requirement and its dispatch-only trigger (Decision, Implementation decision): the libraries are NuGet packages pinned by lock files, restored in locked mode, and provenance records the lock-file hashes. The explicit-input and no-publication reasoning stands
@@ -60,7 +60,7 @@ artifact-hosting arrangement is certified by this decision.
 
 Owner direction selects GitHub Actions and retires AppVeyor, superseding only
 this record's previously open host choice. Linux x64 framework-dependent archives
-are selected based on brief 08 runtime evidence. `eng/release.py` exports committed
+are selected based on the runtime evidence in [0021](0021-isolated-service-integration.md). `eng/release.py` exports committed
 source, includes resolved package notices and source/snapshot identities, then
 runs the Integration suite against extraction. The dispatch workflow requires an
 explicit checksummed owner-hosted snapshot; no hosting URL is presumed. See

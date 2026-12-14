@@ -6,7 +6,7 @@ simulator-managed bots. Leave the role unknown when the producer lacks a
 classification. Role does not alter avatar visibility or opt-outs.
 
 Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md), revised
-after review 01. This is
+after review. This is
 what a simulator module must do so that only permitted, visible, identity-free
 data reaches the [wire protocol](protocol.md). It is written so that a
 simulator implementer can build it without Anaximander in the loop; nothing

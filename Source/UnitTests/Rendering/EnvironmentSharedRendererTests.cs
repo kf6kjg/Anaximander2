@@ -15,7 +15,7 @@ using UnitTests.Geometry;
 
 namespace UnitTests.Rendering {
 	/// <summary>
-	/// L5 of review 02: production shares ONE <see cref="OBBRenderer"/> (and one texture cache) between all parallel region renders
+	/// Production shares ONE <see cref="OBBRenderer"/> (and one texture cache) between all parallel region renders
 	/// (<c>TileGenerator</c>), so the concurrency tests must use that topology. Differing scenes rendered at once through the one instance each
 	/// equal the same scene rendered alone by a renderer of its own: no mutable state is shared between renders.
 	/// </summary>

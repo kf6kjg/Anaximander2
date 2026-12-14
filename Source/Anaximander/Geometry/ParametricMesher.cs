@@ -169,7 +169,7 @@ namespace Anaximander.Geometry {
                     // the vendored profile U (.5-x) needs mirroring there. Circular
                     // paths build their profile rotated by pi (viewer genNGon base
                     // twist), so their profile coordinates are negated and the lower
-                    // cap needs the V mirror instead (review03c F2).
+                    // cap needs the V mirror instead.
                     if (lowerCap) return circularPath ? new Vector2(uv.U, 1 - uv.V) : new Vector2(1 - uv.U, uv.V);
                     return new Vector2(uv.U, uv.V);
                 }

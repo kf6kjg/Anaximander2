@@ -4,20 +4,20 @@
 - Date: 2026-11-28
 - Recorded: 2026-11-28
 - Kind: Change
-- Implementation: Brief 04 stage E4; container-free unit and render tests with reviewed synthetic scenes; not compared with a viewer, not exercised against a live Halcyon or an operator grid; the edge softness, reach and the direct-term-only reading are provisional
+- Implementation: E4; container-free unit and render tests with reviewed synthetic scenes; not compared with a viewer, not exercised against a live Halcyon or an operator grid; the edge softness, reach and the direct-term-only reading are provisional
 - Supersedes: None; extends [0034](0034-environment-light-and-haze.md) (the E2 light grade), which stays accepted as written
-- Superseded by: [0043](0043-light-and-shadow-every-region.md), only its "Neutral skipping" rule that the default frame, and any frame whose lighting equals the default's, cast no shadows and skip the height field; extended, not superseded, by [0047](0047-projectors-as-textured-frustum-lights.md) (projector lights; their shadows, Brief 04 stage P2, are not this record's height field); [0049](0049-the-default-environment-follows-eep.md), only the shadowed direct term `max(n . L, 0) * (1 - shadow)` (now the viewer's `min(n . L, 1 - shadow)`) and "The gain normalization ... is unchanged" (there is no normalization now)
+- Superseded by: [0043](0043-light-and-shadow-every-region.md), only its "Neutral skipping" rule that the default frame, and any frame whose lighting equals the default's, cast no shadows and skip the height field; extended, not superseded, by [0047](0047-projectors-as-textured-frustum-lights.md) (projector lights; their shadows, are not this record's height field); [0049](0049-the-default-environment-follows-eep.md), only the shadowed direct term `max(n . L, 0) * (1 - shadow)` (now the viewer's `min(n . L, 1 - shadow)`) and "The gain normalization ... is unchanged" (there is no normalization now)
 
 ## Context
 
 [0034](0034-environment-light-and-haze.md) lights a non-default region from its sun or moon but leaves every surface lit as if nothing stood
-between it and the light. Brief 04's E4 asks for shadows from structures, cast in the light's direction over a height buffer, as a pure
+between it and the light. E4 asks for shadows from structures, cast in the light's direction over a height buffer, as a pure
 function of the surface, its height and the frame, so a later browser shader can implement the same math and the server render can be its
-reference ("Following the day cycle"). The owner's standing decisions apply: one renderer evolving in place, shading baked into the base
+reference. The owner's standing decisions apply: one renderer evolving in place, shading baked into the base
 tiles (no height or normal output), everything behind `[Environment] Enabled`, and a region on the default frame renders exactly as today.
-Stage F (relight layers, surface-colour tiles, height tiles) stays deferred; nothing here publishes a height field.
+Relight layers, surface-colour tiles and height tiles stay deferred; nothing here publishes a height field.
 
-The brief names "Brief 01 step 2's height buffer". Established from source (2026-11-28): the rasterizer holds a per-pixel depth, but only as one
+The design assumed an existing height buffer. Established from source (2026-11-28): the rasterizer holds a per-pixel depth, but only as one
 row's scratch array (`baseDepth`, terrain first, then the highest opaque fragment) that is discarded after the row is composited; nothing
 exposes a field. A minimal capture was therefore added inside the existing rasterizer: no second renderer, no new output file.
 
@@ -77,7 +77,7 @@ the height field is only read, and each direction writes the planes of the pixel
 the plane of its own frame's direction, so the pictures are those of separate sweeps, byte for byte). The peak, during the sweeps, is bitmap + colours
 + field + one planes array = 64 x 4 = **256 MiB**, however many directions; the field is released after the last sweep, so the render then holds 192 MiB until
 it finishes. Before this change the planes were kept per direction (the field and up to three clones) for 64 + 64 + 4 x 64 = 384 MiB. The rasterizer's
-own per-row arrays (about 1.5 MiB at 4096) and its triangle list (at most 262 144 triangles, unchanged by Brief 04) are not part of these figures. The
+own per-row arrays (about 1.5 MiB at 4096) and its triangle list (at most 262 144 triangles, unchanged by this work) are not part of these figures. The
 height field therefore costs, beyond a default render, at most 64 MiB (colours) + 64 MiB (planes) + 64 MiB (field, transient) per render, and the
 renderer is shared by parallel region renders, so the process total is that times the concurrent renders (docs/rendering.md).
 *Measured once* (a throwaway probe, Debug build, 4096 x 4096, flat terrain, 30 towers, peak resident set of the whole test process, which holds about
@@ -117,7 +117,7 @@ fades into the fog colour in deep water. The haze is last and covers shadows as 
 **Reference function.** `EnvironmentLook.Compose(colour, water depth or none, surface point)` already takes the whole chain as one pure function; the
 shadow arrives in the surface point. A browser shader implements the same definition (the plane as the maximum over a bounded march per pixel
 of `h(q) - t * s`, then `Occlusion`) from the same height values, the frame's light direction and the same constants; the server render is its reference. No
-height tile, relight layer or surface-colour tile is produced or specified here (stage F).
+height tile, relight layer or surface-colour tile is produced or specified here.
 
 **Constants** (provisional, not configuration): edge softness 0.3 m of height; minimum tangent 1e-3; reach 256 m; height limit 1e6 m. If shadow reach seems
 essential to operators it can become a setting later; none is added.

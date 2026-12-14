@@ -14,7 +14,7 @@ namespace UnitTests.Rendering;
 public class TextureDecodeTests {
     internal static StratusAsset Asset(string name) => new() {
         Id = Guid.NewGuid(), Type = 0,
-        Data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", name))
+        Data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", name))
     };
 
     [TestCase("textures/alpha-zero-rgb.jp2", 255, 0, 0)]
@@ -34,7 +34,7 @@ public class TextureDecodeTests {
 
     [Test]
     public void FullDecodeMatchesAnalyticalCorpusProbePixels() {
-        using var expected = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "expected.json")));
+        using var expected = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", "expected.json")));
         int probes = 0;
         foreach (var pair in expected.RootElement.EnumerateObject()) {
             if (!pair.Name.EndsWith(".jp2", StringComparison.Ordinal) || !pair.Value.TryGetProperty("pixels", out var pixels)) continue;

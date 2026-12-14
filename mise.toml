@@ -75,12 +75,12 @@ description = "Run typed configuration, conversion and validation tests"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~UnitTests.Configuration"
 
 [tasks."load:live-map"]
-description = "Load-test the published live map relay with stand-in producers and subscribers (about 2 hours on a quiet machine; results in artifacts/brief-03-e/results; see docs/live-map-load.md)"
+description = "Load-test the published live map relay with stand-in producers and subscribers (about 2 hours on a quiet machine; results in artifacts/live-map-load/results; see docs/live-map-load.md)"
 run = [
-  "dotnet publish Source/LiveMap.Relay/LiveMap.Relay.csproj -c Release -r linux-x64 --self-contained false -p:RestoreLockedMode=true -o artifacts/brief-03-e/relay",
+  "dotnet publish Source/LiveMap.Relay/LiveMap.Relay.csproj -c Release -r linux-x64 --self-contained false -p:RestoreLockedMode=true -o artifacts/live-map-load/relay",
   "dotnet build Source/LiveMap.Load/LiveMap.Load.csproj -c Release -p:RestoreLockedMode=true",
-  "DOTNET_TieredCompilation=0 dotnet run --no-build -c Release --project Source/LiveMap.Load -- offline --out artifacts/brief-03-e/results/offline",
-  "dotnet run --no-build -c Release --project Source/LiveMap.Load -- run --relay-dll artifacts/brief-03-e/relay/LiveMap.Relay.dll --scenarios default --out artifacts/brief-03-e/results --self-cpus 0-7,16-23",
+  "DOTNET_TieredCompilation=0 dotnet run --no-build -c Release --project Source/LiveMap.Load -- offline --out artifacts/live-map-load/results/offline",
+  "dotnet run --no-build -c Release --project Source/LiveMap.Load -- run --relay-dll artifacts/live-map-load/relay/LiveMap.Relay.dll --scenarios default --out artifacts/live-map-load/results --self-cpus 0-7,16-23",
 ]
 
 [tasks."test:integration"]

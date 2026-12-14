@@ -6,7 +6,7 @@ using NUnit.Framework;
 
 namespace UnitTests.Database {
     /// <summary>
-    /// The geometry query and Linden plants against real MySQL (Brief 05, ADR 0039): trees and grass (PCode 255, 111, 95) are selected whatever their scale
+    /// The geometry query and Linden plants against real MySQL (ADR 0039): trees and grass (PCode 255, 111, 95) are selected whatever their scale
     /// and texture entry, with their State, and every other filter (moving flags on the prim or its root, GroupPositionZ, region, and for everything else
     /// the scale and texture tests and a non-null PCode) is as before. Fixtures are synthetic rows; nothing here was read from a live Halcyon database.
     /// </summary>

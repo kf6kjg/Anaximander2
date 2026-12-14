@@ -4,8 +4,8 @@ using System.Collections.Generic;
 namespace Anaximander.LiveMap
 {
     /// <summary>
-    /// The strict sliding-window reading of the producer bounds (stage B). The relay uses <see cref="ProducerRateBudget"/> instead (decision
-    /// R2-2); this class is kept for the stage B rule tests.
+    /// The strict sliding-window reading of the producer bounds. The relay uses <see cref="ProducerRateBudget"/> instead (decision
+    /// R2-2); this class is kept for the codec's rule tests.
     /// The relay's message-rate checks on a producer (protocol.md, "Messages and frames" and Limits): averaged over any 10 s at most
     /// 10 000 / (frame_interval_ms x frames_per_message) + 2 data messages that carry frames, and at most 20 data messages in any second (close 4004).
     /// </summary>
@@ -56,14 +56,14 @@ namespace Anaximander.LiveMap
     }
 
     /// <summary>
-    /// The producer message bounds as token buckets (review 02, M-1 and L-6, decision R2-2): a compliant producer whose handed-over messages
+    /// The producer message bounds as token buckets (M-1 and L-6, decision R2-2): a compliant producer whose handed-over messages
     /// reach the relay as a burst after a network stall is not closed, and the steady-state averages are kept.
     /// <list type="bullet">
     /// <item>All data messages: 20 per second, with a burst of <see cref="BurstSeconds"/> seconds (200 messages).</item>
     /// <item>Messages with frames that carry neither a hide nor a snapshot (B-12): 10 000 / (frame_interval_ms x frames_per_message) per 10 s
     /// plus 2, as a rate, with the same burst allowance; the rate of each message's own parameters refills the bucket.</item>
     /// <item>Producer time may not run ahead of the relay's clock: a frame's t_ms minus the session's first t_ms is at most the time since
-    /// the hello arrived plus <see cref="AheadToleranceMs"/> plus <see cref="DriftPpm"/> of that time (review 03 M-5: two unsynchronised
+    /// the hello arrived plus <see cref="AheadToleranceMs"/> plus <see cref="DriftPpm"/> of that time (M-5: two unsynchronised
     /// monotonic clocks differ in rate), plus any relay pause the relay reports (<see cref="Forgive"/>). Frames are spaced by t_ms, so
     /// this bounds frames (and hide-only messages) per wall second to about 1.001 times the control's.</item>
     /// </list>

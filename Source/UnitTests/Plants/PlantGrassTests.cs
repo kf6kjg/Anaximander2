@@ -16,7 +16,7 @@ using UnitTests.Rendering;
 namespace UnitTests.Plants;
 
 /// <summary>
-/// Linden grass (Brief 05 T3, ADR 0039): the committed 32-blade layout, blade cards on the terrain, the scale filter, omission, shares and renders through the production
+/// Linden grass (ADR 0039): the committed 32-blade layout, blade cards on the terrain, the scale filter, omission, shares and renders through the production
 /// renderer. Textures are synthetic and served under the species' library UUIDs; nothing here was compared with a viewer or a grid asset store.
 /// </summary>
 [TestFixture, Category("Rendering")]

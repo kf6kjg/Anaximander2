@@ -1,8 +1,8 @@
-# Live map relay: load measurements (Brief 03, stage E)
+# Live map relay: load measurements
 
 What the relay does under load, measured against the stand-in producer with the harness `Source/LiveMap.Load`, and the
 settings that follow ([ADR 0046](adr/0046-live-map-quality-policy.md), [operator guide](live-map-relay.md)). Raw results are in
-[live-map-load/](live-map-load/); the gaps found are [stage-e-gaps.md](live-map/stage-e-gaps.md). Measured 2026-11-30 and
+[live-map-load/](live-map-load/); the gaps found are [load-gaps.md](live-map/load-gaps.md). Measured 2026-11-30 and
 2026-12-01.
 
 **What this is not.** The stand-in measures offered load and the relay's behaviour. It cannot measure what Halcyon's sampling
@@ -17,11 +17,11 @@ browser, no WAN latency, no TLS or reverse proxy, no container limits ([Limitati
 | CPU | AMD Ryzen 9 5950X, 16 cores / 32 threads, `powersave` governor (cores at 67% of 5.2 GHz when idle, boosting under load) |
 | Memory, OS | 128 GiB; Ubuntu 26.04.1, kernel 7.0.0-44-generic; transparent hugepages `madvise` |
 | Runtime | .NET 11.0.0 (SDK 11.0.100), Microsoft.AspNetCore.App 11.0.0 |
-| Relay | commit `f7aa90b` plus the stage E working tree (defaults changed only as listed below); `dotnet publish -c Release -r linux-x64 --self-contained false`, run as `dotnet LiveMap.Relay.dll --config ...` in its own process on 127.0.0.1, ephemeral port, generated TOML |
+| Relay | commit `f7aa90b` plus the load-test working tree (defaults changed only as listed below); `dotnet publish -c Release -r linux-x64 --self-contained false`, run as `dotnet LiveMap.Relay.dll --config ...` in its own process on 127.0.0.1, ephemeral port, generated TOML |
 | GC | the framework default for this build: workstation, concurrent (the published `runtimeconfig.json` sets no GC property); `gc-mode` compares server GC |
 | Relay CPUs | pinned with `taskset -c 8-11` (four distinct physical cores, their SMT siblings idle), so `Environment.ProcessorCount` is 4 and the relay's CPU gauge (share of all cores) is a share of four cores |
 | Load generator | one process (stand-in producers and subscriber clients), re-executed under `taskset -c 0-7,16-23` (8 cores, 16 threads) |
-| Order | strictly sequential: one relay and one load generator at a time, scenarios and repetitions one after another (`artifacts/brief-03-e/logs`: sequential timestamps, one `runall.sh` chain). The only other activity was reading `progress.txt` |
+| Order | strictly sequential: one relay and one load generator at a time, scenarios and repetitions one after another (`artifacts/live-map-load/logs`: sequential timestamps, one `runall.sh` chain). The only other activity was reading `progress.txt` |
 
 The machine is shared with the owner's own work (an editor and its language servers, a browser). Before and after every run the
 harness records the load average and the busiest user-space processes over one second ([host-snapshots.txt](live-map-load/host-snapshots.txt),
@@ -106,7 +106,7 @@ step, 5 repetitions, a 25-frame snapshot interval) and the live scenario `inboun
 | 5, 32 m aggregates at 0.5 fps | | 151 | 146 | 0.5 | 292 |
 | 6, paused (heartbeats) | | 5 | 4.7 | 0 | 19 |
 
-Level 1 saves messages, not bytes; dropping emitters saves nothing when they do not move ([E-05](live-map/stage-e-gaps.md)).
+Level 1 saves messages, not bytes; dropping emitters saves nothing when they do not move ([E-05](live-map/load-gaps.md)).
 The live and offline numbers differ only by the live region's 250 entities and ten-times-shorter window.
 
 ## (b) Relay cost and the knees
@@ -123,7 +123,7 @@ All of this is for the relay pinned to four physical cores.
 | 400 x 500 | 200 k | 10.3 MB/s | 1.19 / 1.26 | 119 us | 293 MB | 1.7 | |
 | 400 x 1,000 | 400 k | 20.3 MB/s | 2.00 / 2.08 | 101 us | 588 MB | 3.5 | |
 | 800 x 500 | 400 k | 20.0 MB/s | 1.96 / 2.11 | 100 us | 729 MB | 4.1 | |
-| 800 x 1,000 | 800 k | 25-29 MB/s | 2.2 / 2.3 | 83 us | 661 MB | 5.1 | **fails: only 540 of 800 regions stay connected** ([E-03](live-map/stage-e-gaps.md)) |
+| 800 x 1,000 | 800 k | 25-29 MB/s | 2.2 / 2.3 | 83 us | 661 MB | 5.1 | **fails: only 540 of 800 regions stay connected** ([E-03](live-map/load-gaps.md)) |
 
 The relay costs about 0.1 core per MB/s received, linear to 20 MB/s (2 of its 4 cores). At 800 regions of 1,000 entities the
 first snapshots saturate the relay while 800 producers connect within 6 s, hellos wait longer than the 5 s deadline and about 150
@@ -161,10 +161,10 @@ The knee is between 2,000 and 4,000 connections: 2,000 mixed connections (1,000 
 CPU; at 4,000 the relay's CPU is 72% yet it sends fewer, larger messages (the per-subscriber coalescing: 6 k messages/s of 12.5 kB
 against 45 k of 2 kB), the age of full-detail frames is half a second and a new viewer waits 0.6 s for its first snapshot. Nothing
 tripped: the old CPU budget (80% = 3.2 cores) and outbound budget (100 MiB/s) were never reached, which is why they changed
-([E-07](live-map/stage-e-gaps.md)). Memory is 75 KB per connection plus 150 MB, 444 MB at 4,000. The load generator was not the limit
+([E-07](live-map/load-gaps.md)). Memory is 75 KB per connection plus 150 MB, 444 MB at 4,000. The load generator was not the limit
 (0.7 to 2.0 cores of 8).
 
-**Regions x entities x subscribers.** On this host and four relay cores, with the stage E defaults, the sustainable envelope is
+**Regions x entities x subscribers.** On this host and four relay cores, with the defaults measured here, the sustainable envelope is
 about 20 MB/s inbound (for example 400 regions of 1,000 entities, or 800 of 500) **or** about 2,000 mixed subscribers at 88 MB/s,
 and the two share the CPU: the producer leg uses about 0.1 core per MB/s received and a full-detail viewer of 16 busy regions about
 2 ms/s, so 200 regions of 500 entities (5 MB/s, 0.6 core) leave room for roughly 900 such viewers inside the 60% budget (2.4 cores; an estimate by adding the measured costs, not a measured point). Beyond that the CPU gauge acts
@@ -172,8 +172,8 @@ and the two share the CPU: the producer leg uses about 0.1 core per MB/s receive
 
 **GC mode** (`gc-mode`, 400 regions of 500 entities, 2 repetitions): server GC used 0.81 cores (0.79-0.83) against 1.19 (1.19-1.19)
 for the default workstation GC at the same inbound load (10.3 MB/s), 29 threads against 22, and 329 MB peak RSS against 289 MB:
-about a third less CPU for 40 MB more memory. Not applied (it is a build property of the relay, outside this stage's writable
-paths); a candidate for the next change.
+about a third less CPU for 40 MB more memory. Not applied (it is a build property of the relay);
+a candidate for a later change.
 
 ## (c) Producer-to-subscriber latency against load
 
@@ -183,7 +183,7 @@ at 4,000 (CPU 72%). Zoom 3 viewers see 128 / 384 ms up to 2,000 connections (the
 4,000. The latency knee coincides with CPU between 55% and 72% of the relay's four cores and with a relay that has stopped
 keeping one message per subscriber per producer frame (coalescing), not with a byte rate. Level 2 and 3 frames are older by
 design: in the rejected 64 MiB/s trial (below) full-detail viewers squeezed to level 2 saw 1.7 s at the median, which is five
-frames of batching plus the relay's one span, not queueing; under the stage E defaults at 4,000 connections the zoom-3 viewers' median was 0.9-1.2 s with a tail to 10 s ([E-08](live-map/stage-e-gaps.md)).
+frames of batching plus the relay's one span, not queueing; under the defaults measured here at 4,000 connections the zoom-3 viewers' median was 0.9-1.2 s with a tail to 10 s ([E-08](live-map/load-gaps.md)).
 
 ## (d) Memory, soak, slow and stalled readers
 
@@ -208,7 +208,7 @@ that wait 250 ms after every message, 10 that stop reading for 45 s, 10 for 80 s
   pending 2 s when measured).
 - The 80 s stalled readers all found their connection dropped when they resumed (the drop time is not observable from the client). The 45 s stalled readers resumed in time: all ten had been made
   coarser by the relay, and what they read first was **stale**: the age of frames read by stalled and slow clients was 35.0 s at the median
-  and 41.0 s at the 99th percentile. The kernel's socket buffers held what the relay had already written ([E-01, E-02](live-map/stage-e-gaps.md)).
+  and 41.0 s at the 99th percentile. The kernel's socket buffers held what the relay had already written ([E-01, E-02](live-map/load-gaps.md)).
 
 So the relay's memory and the producers stay unaffected, and a stalled or slow reader is eventually removed, but "coarsening before
 close" happens only for a reader that resumes, and a reader that falls behind reads old data until it is dropped.
@@ -237,7 +237,7 @@ at level 0), hold, then 300 regions leave at 130 s.
 them leaving at 160 s. The outbound gauge passed the budget at 13 s; the first producer step came at 21 s; the addresses were squeezed
 to levels 1 to 5 (up to level 5 aggregates; never pause) and delivered 1.6 to 5.6 MB/s while 360 were connected. No subscriber was
 closed, no violation, no connect failure. Each join wave took every region from step 3 back to step 0 for about 10 s before the new
-addresses were squeezed ([E-04](live-map/stage-e-gaps.md)); after the last wave (130 s) all regions held at step 3. After the leavers
+addresses were squeezed ([E-04](live-map/load-gaps.md)); after the last wave (130 s) all regions held at step 3. After the leavers
 went at 160 s the rest recovered to step 0 by 315 s (**155 s**).
 
 **CPU gauge without inbound evidence** (`ladder-cpu-gauge`, series [ladder-cpu-gauge.rep1.csv](live-map-load/series/ladder-cpu-gauge.rep1.csv)): CPU budget 8% of four cores (0.32
@@ -247,7 +247,7 @@ CPU fell to 0.16-0.18 core and outbound from 31 to 3-4 MB/s; the gauge later rel
 13 MB/s) and held there. 380 viewers left at 140 s; every region was back at step 0 at 203 s (**63 s**). Producers were stepped
 only through their subscribers' needs, as designed (R2-5). 192 steps down and 192 up in the run.
 In an earlier run with a 15% budget the relay sat at 11.8% (inside the hysteresis band) and a quarter of the viewers stayed one step
-coarser for 100 s ([E-06](live-map/stage-e-gaps.md)).
+coarser for 100 s ([E-06](live-map/load-gaps.md)).
 
 **Pause and resume** (`pause-resume`, 3 repetitions: 20 unwatched regions paused after 1 s, 40 zoom-1 viewers arrive, leave, 40 more
 arrive): time from connect to a snapshot of every region of the viewport (resume included): median 2.96 s (2.85-3.00), 95th percentile 3.54 s,
@@ -342,7 +342,7 @@ so operators with more cores raise them (the guide says so), those with fewer lo
 | `Control.MaxEntities`, `SnapshotIntervalFrames`, `RotationIntervalSeconds`, `Feed.*`, `DeadlineGraceMilliseconds`, `NeedDwellMilliseconds`, `ControlIntervalMilliseconds` | | unchanged | no measurement contradicted them; `MaxEntities` 1,000 gives 52 KB/s per region and about 1 MB of RSS |
 
 Changed in code: the defaults in `QualityTomlSettings` and `QualitySettings` (CPU 60, inbound 24 MiB/s), the sample file,
-the tests that pin them (`StageEDefaultsArePinnedAndTheSampleFileAgrees`, the validation test) and [live-map-relay.md](live-map-relay.md).
+the tests that pin them (`LoadTestedDefaultsArePinnedAndTheSampleFileAgrees`, the validation test) and [live-map-relay.md](live-map-relay.md).
 
 ## Limitations and what is not verified
 
@@ -375,15 +375,15 @@ excludes slow and stalled clients from the main histogram (kept as `lat_slow_*`)
 CPU-gauge scenario's budget moved from 15% to 8% after the first run showed the gauge inside its hysteresis band. Scenarios whose
 results used the pre-stage-E budgets write them out in the scenario file, so they do not move with the defaults.
 `defaults-check-subscribers` and `defaults-check-inbound` were run with the new defaults after they were set; `trial-outbound-64`
-records the rejected outbound candidate. Superseded raw results stay in `artifacts/brief-03-e/results-superseded`.
+records the rejected outbound candidate. Superseded raw results stay in `artifacts/live-map-load/results-superseded`.
 
 ## Reproduce
 
 ```sh
 mise run load:live-map                       # publish, build, offline matrix, every default scenario (about 2.5 hours)
-mise exec -- dotnet artifacts/brief-03-e/build/bin/LiveMap.Load/release/LiveMap.Load.dll run \
-  --relay-dll artifacts/brief-03-e/relay/LiveMap.Relay.dll --only knee-subscribers --self-cpus 0-7,16-23
-mise exec -- dotnet .../LiveMap.Load.dll report --in artifacts/brief-03-e/results
+mise exec -- dotnet artifacts/live-map-load/build/bin/LiveMap.Load/release/LiveMap.Load.dll run \
+  --relay-dll artifacts/live-map-load/relay/LiveMap.Relay.dll --only knee-subscribers --self-cpus 0-7,16-23
+mise exec -- dotnet .../LiveMap.Load.dll report --in artifacts/live-map-load/results
 ```
 
 The relay CPU list is `relay.cpus` in the scenario file (8-11) or `--relay-cpus`; both CPU lists are for this host.

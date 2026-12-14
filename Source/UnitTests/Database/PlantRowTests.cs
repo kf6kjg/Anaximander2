@@ -6,7 +6,7 @@ using NUnit.Framework;
 
 namespace UnitTests.Database;
 
-/// <summary>Container-free: the geometry query text and how one of its rows becomes a plant prim (Brief 05 T2, ADR 0039).</summary>
+/// <summary>Container-free: the geometry query text and how one of its rows becomes a plant prim (ADR 0039).</summary>
 [TestFixture]
 public class PlantRowTests {
     private static readonly string[] ShapeColumns = { "PathCurve", "PathBegin", "PathEnd", "PathScaleX", "PathScaleY", "PathShearX", "PathShearY", "PathSkew",

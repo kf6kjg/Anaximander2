@@ -21,7 +21,7 @@ public partial class DatabaseTests {
     private static readonly Guid TextureId = Guid.Parse("88888888-8888-8888-8888-888888888888");
     private static Chattel.Stratus.StratusAsset WhipAsset(Guid id) {
         var asset = Rendering.Fixtures.Asset(id);
-        asset.Data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "textures", "solid-gray84.jp2"));
+        asset.Data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", "textures", "solid-gray84.jp2"));
         return asset;
     }
     private string PublishedApp => Environment.GetEnvironmentVariable("ANAX_PROCESS_APP_DLL")

@@ -144,7 +144,7 @@ namespace Anaximander.LiveMap.Relay
                     }
 
                     long now = RelayCore.Now;
-                    // A cost bound on cheap anonymous messages (review 02, M-4): MessagesPerSecond with a four-second burst.
+                    // A cost bound on cheap anonymous messages (M-4): MessagesPerSecond with a four-second burst.
                     double rate = _core.Options.SubscriberMessagesPerSecond;
                     _messageTokens = Math.Min(rate * 4, _messageTokens + (now - _messageTokensAt) * rate / 1000.0);
                     _messageTokensAt = now;
@@ -597,7 +597,7 @@ namespace Anaximander.LiveMap.Relay
             }
         }
 
-        /// <summary>Watchdog: first Subscribe deadline, a send that does not complete, and the output budget (all close; levels are stage D).</summary>
+        /// <summary>Watchdog: first Subscribe deadline, a send that does not complete, and the output budget (all close; levels are the quality policy's).</summary>
         public void Check(long now)
         {
             var o = _core.Options;
@@ -635,7 +635,7 @@ namespace Anaximander.LiveMap.Relay
                 foreach (var (_, b) in _pressureSent) { recent += b; }
             }
 
-            // Raise this subscriber's levels before the budget closes it (stage D): coarser while it is over most of its budget or its
+            // Raise this subscriber's levels before the budget closes it: coarser while it is over most of its budget or its
             // sends stall, richer again slowly once it keeps up. The rate is the last 2 s (the close rule keeps the 10 s average), so one
             // step's effect is seen before the next 2 s step.
             if (_subscribed && o.AdaptiveQuality && _pressure.Evaluate(now, recent / 2.0, started == 0 ? 0 : now - started))

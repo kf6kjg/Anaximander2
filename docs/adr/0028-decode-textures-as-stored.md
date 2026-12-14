@@ -4,7 +4,7 @@
 - Date: 2026-11-17
 - Recorded: 2026-11-17
 - Kind: Change
-- Implementation: Brief 01 step 3 rework; container-free checks recorded in the execution record, service verification pending
+- Implementation: step 3 rework; container-free checks recorded, service verification pending
 - Supersedes: [0027](0027-area-averaged-texture-mips.md), only its decoder choice
   and decode-completeness requirements. That covers the native OpenJPEG library,
   its build, patch, shim and Linux x64 limit, and the CoreJ2K rejection. It also
@@ -17,7 +17,7 @@
 ADR 0027 treats a JPEG2000 or JPEG stream that is truncated, missing tiles or
 packets, or that decodes with warnings as a retryable decode failure. The prim
 face is then omitted under [0024](0024-top-down-visibility.md). This follows
-review 03a F2, which required that a partial or concealed reconstruction never
+the requirement that a partial or concealed reconstruction never
 gain raw or processed success authority.
 
 To meet that requirement, 0027 replaced managed CoreJ2K with an
@@ -34,7 +34,7 @@ application-private native OpenJPEG 2.5.4. Native OpenJPEG brings:
 JPEG trailer check, a requirement for `SKCodecResult.Success`, and an exhaustive
 truncation sweep.
 
-Review 03a showed that the decoder could not tell a complete image from a
+An earlier review showed that the decoder could not tell a complete image from a
 concealed one. It did not identify how incomplete bytes would reach the decoder.
 Inspection of the read path on 2026-11-17 found no such route:
 
@@ -65,12 +65,12 @@ CoreJ2K still holds:
   decoder. The raw component API (`InterleavedImage.ToComponentBytes`,
   `GetSample`) returns every channel independently. The decode probe found zero
   mismatches there, including RGB beneath alpha 0 in the sculpt plane fixture.
-- **F2, concealment.** This is now the wanted behavior.
-- **F1, metadata allocations.** The review's own remedy was a managed preflight
+- **Concealment.** This is now the wanted behavior.
+- **Metadata allocations.** The review's own remedy was a managed preflight
   before entering CoreJ2K, with bounded decomposition, precinct count,
   code-block count and layers times blocks. `Jpeg2000Preflight` already performs
   that kind of check, independent of the codec.
-- **N1, failure-path buffer.** On a failed or cancelled construction, a pooled
+- **Failure-path buffer.** On a failed or cancelled construction, a pooled
   managed output buffer waits for finalization. This is bounded managed memory,
   not a native image, and the review allowed it to be "resolved or explicitly
   retained".
@@ -91,7 +91,7 @@ viewer would. Do not require or verify completeness.
 - Call CoreJ2K's decoder directly and read pixels only through its raw component
   API. Never use CoreJ2K.Skia, `As<SKBitmap>()` or AssetTools `ToImage`. Copy the
   components into caller-owned RGBA, then dispose the returned `InterleavedImage`
-  deterministically. Explicitly accept N1: on a failed or cancelled
+  deterministically. Explicitly accept the failure-path buffer: on a failed or cancelled
   construction, CoreJ2K's internal pooled buffer may return only through
   finalization.
 - Use a cancellable CoreJ2K entry point if one returns raw components.
@@ -162,7 +162,7 @@ Costs:
   memory and in private region files.
 - CoreJ2K's allocation loops cannot be cancelled, so a render that is
   cancelled mid-decode finishes that one bounded decode first.
-- N1 leaves failure-path pooled memory to the finalizer.
+- The failure-path buffer leaves pooled memory to the finalizer.
 - The preflight must track CoreJ2K's allocation pattern. A CoreJ2K upgrade means
   re-checking the estimate along with the Halcyon snapshot.
 
@@ -183,11 +183,9 @@ fail. That would be a transport defect to fix at the read, not in the decoder.
   The read and `ProtoException` removal are around lines 71-100, and the
   non-atomic `CreateNew` write is near line 139. Chattel HEAD `fa1b7d5`, clean.
 - CoreJ2K facade versus raw components, and the alpha-0 probe results:
-  [decode evidence](../execution/brief-01-decode-evidence.md), CoreJ2K revision
+  [decode evidence](../evidence/texture-decoding.md), CoreJ2K revision
   `f5895ac7f8371d6cf1c23828516c66675e07a87a`.
 - Superseded reasoning and mechanisms:
-  - [review 03a findings](../execution/brief-01-review-03a-findings.md) F1, F2
-    and N1, and review 03c F1 as cited in 0027;
   - `third-party/OpenJPEG/`, `eng/build-openjpeg.py`, `eng/OpenJpeg.targets`;
   - `Source/Anaximander/Texture/OpenJpegDecoder.cs`, `Jpeg2000Preflight.cs` and
     `BoundedTextureDecoder.cs`;
@@ -197,7 +195,7 @@ fail. That would be a transport defect to fix at the read, not in the decoder.
 - Pending:
   - implementation;
   - a preflight estimate recalibrated against CoreJ2K's allocations, shown to
-    reject the 03a F1 precinct and layer-by-block bombs before allocation;
+    reject the precinct and layer-by-block bombs before allocation;
   - partial-decode fixtures;
   - alpha-0 RGB preserved through the raw component path;
   - a full-decode timing measurement at the 4096 by 1024 bound.

@@ -190,7 +190,7 @@ text containing a multi-line string is left as serialized because whitespace is 
 
 `[Environment] Enabled` is `true`, `false` or `"auto"`, and the default (also an absent key) is `"auto"`
 ([ADR 0048](adr/0048-environment-auto-detects-eep.md); it replaces the earlier default of `false`). It switches
-environment-driven rendering (Brief 04). Off, no environment row is read and tiles are exactly as configured. On,
+environment-driven rendering. Off, no environment row is read and tiles are exactly as configured. On,
 each render reads the region's `region_environment` row from its region database and
 resolves one midday frame and draws the region by it: hillshade, prim faces,
 cast shadows, prim lights and projectors, haze, water fog and the viewer's water wavelets, on Halcyon's default environment too, by the default's own values with no

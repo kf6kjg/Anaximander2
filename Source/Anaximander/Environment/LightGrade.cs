@@ -6,7 +6,7 @@ namespace Anaximander.Eep;
 
 /// <summary>
 /// E2: what lights a surface in a frame, in the viewer's own absolute terms (ADR 0049). A pure function of the frame, written so that a
-/// browser shader can implement the same arithmetic and the server render stays its reference (Brief 04 "Following the day cycle"). Linear
+/// browser shader can implement the same arithmetic and the server render stays its reference (ADRs 0047 to 0051). Linear
 /// light throughout. Every frame, Halcyon's default included, is lit by its own values: nothing is normalized to the default sky.
 /// <para>
 /// Followed from Firestorm 26.5.0 (<c>e5a7184a</c>), read, not copied, for a legacy (non-PBR) diffuse surface in the deferred renderer with a sky

@@ -10,8 +10,8 @@ using NUnit.Framework;
 namespace Anaximander.LiveMap.Relay.Tests
 {
     /// <summary>
-    /// Regression tests for review 02 (docs/execution/brief-03-review-02-findings.md), converted from its probes
-    /// (artifacts/brief-03-review/Probe). Each failed before its fix; dispositions in docs/live-map/stage-cd-review-dispositions.md.
+    /// Regression tests for the second review, converted from its probes.
+    /// Each failed before its fix; dispositions in docs/live-map/review-dispositions.md.
     /// </summary>
     [TestFixture]
     [NonParallelizable]

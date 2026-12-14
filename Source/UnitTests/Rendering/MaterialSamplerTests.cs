@@ -14,7 +14,7 @@ using UnitTests.Geometry;
 namespace UnitTests.Rendering;
 
 /// <summary>
-/// Review 05b F9 gaps: a mask chain from a non-square, non power-of-two source through the sampler under TE rotation, negative
+/// Gaps: a mask chain from a non-square, non power-of-two source through the sampler under TE rotation, negative
 /// repeats, offsets and planar mapping; a malformed Materials blob beside unreferencing faces on parametric and sculpt prims;
 /// and a read timeout surfacing as a render failure.
 /// </summary>

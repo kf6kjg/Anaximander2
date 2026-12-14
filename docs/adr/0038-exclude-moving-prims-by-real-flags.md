@@ -4,7 +4,7 @@
 - Date: 2026-11-29
 - Recorded: 2026-11-29
 - Kind: Correction
-- Implementation: Brief 04 follow-up; `Prim.MovingPrimFlags`, the geometry and light queries in `Source/DataReader/Entities/Prim.cs`; container-free build and the Docker MySQL read tests; not compared with a live region database
+- Implementation: `Prim.MovingPrimFlags`, the geometry and light queries in `Source/DataReader/Entities/Prim.cs`; container-free build and the Docker MySQL read tests; not compared with a live region database
 - Supersedes: None; corrects the flag rule stated in [0034](0034-environment-light-and-haze.md) ("unchanged ... not examined here") and in the persisted terrain and prims section of the database compatibility guide. The rule dates from the 2017 bulk prim read
 - Superseded by: None
 

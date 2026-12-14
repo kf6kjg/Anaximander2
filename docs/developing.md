@@ -85,7 +85,7 @@ or volumes.
 
 ## Connecting to Halcyon's developer grid
 
-Halcyon's brief 26 (2026-11-14), decision 11, specifies a developer Compose overlay
+Halcyon's design of 2026-11-14 specifies a developer Compose overlay
 using host networking, loopback MySQL/WHIP at fixed ports, watched build-output
 containers, and optional host processes. That is a planned integration contract;
 the inspected Halcyon checkout does not yet provide those launch tasks/configs.
@@ -107,6 +107,6 @@ use an address other than the local listener. Health checks require no API key.
 
 Native Linux host networking is verified. Docker Desktop host networking is an
 opt-in feature on supported Desktop versions; this launcher currently requires
-Linux, and Desktop/macOS/Windows execution and an actual brief-26 grid hookup remain
+Linux, and Desktop/macOS/Windows execution and an actual hookup to that grid remain
 unverified. The isolated integration suite verifies real MySQL/WHIP behavior
 independently of that future grid.

@@ -49,7 +49,7 @@ namespace Anaximander.LiveMap.Relay
             Shares = new AddressShares(options.Quality);
         }
 
-        /// <summary>Subscriber-load shares per address (review 02, M-5).</summary>
+        /// <summary>Subscriber-load shares per address (M-5).</summary>
         public AddressShares Shares { get; }
 
         private long _totalStreams;
@@ -286,7 +286,7 @@ namespace Anaximander.LiveMap.Relay
             }
 
             string address = Address(context);
-            // Only failed key attempts are limited (review 02, M-6, decision R2-3, superseding the C-02 reading): a valid key is never
+            // Only failed key attempts are limited (M-6, decision R2-3, superseding the C-02 reading): a valid key is never
             // refused by the failure limiter, so nobody sharing an address (a proxy, a NAT) can lock producers out. The key is always
             // compared in fixed time first; an address past its failures for the minute gets 429 for further wrong keys.
             if (!_keys.Accepts(context.Request))
@@ -339,7 +339,7 @@ namespace Anaximander.LiveMap.Relay
                 return;
             }
 
-            // The claim is released on any failure before the session runs (review 02, L-1).
+            // The claim is released on any failure before the session runs (L-1).
             bool running = false;
             try
             {

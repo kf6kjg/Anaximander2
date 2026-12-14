@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Evaluation complete in brief 07; custom reporting retired by 0020
+- Implementation: Evaluation complete; custom reporting retired by 0020
 - Supersedes: None
 - Superseded by: [0020](0020-retire-legacy-telemetry.md)
 
@@ -46,7 +46,7 @@ choice is independent of SDK telemetry opt-out.
 - Pending evidence: an explicit retain/retire decision, local-only fake-transport
   tests where retained, portable process execution and bounded failure/shutdown.
 
-### Foundation evidence recorded 2026-11-13 (brief 03)
+### Foundation evidence recorded 2026-11-13
 
 Both reporting projects remain in the SDK solution. ConfigurationManager preserves
 appSettings; Newtonsoft.Json and log4net are centrally versioned. Generated build
@@ -57,7 +57,7 @@ No production telemetry was contacted. The old TLS callback/WebRequest transport
 .exe invocation, delivery bounds, redaction and shutdown still need the evaluation
 above; compilation does not accept a retention decision or retire any behavior.
 
-### Evaluation outcome recorded 2026-11-14 (brief 07)
+### Evaluation outcome recorded 2026-11-14
 
 [0020](0020-retire-legacy-telemetry.md) selects retirement after reviewing the
 embedded-token configuration, obsolete transport and missing Linux crash path.

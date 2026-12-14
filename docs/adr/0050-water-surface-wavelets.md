@@ -5,7 +5,7 @@
 - Recorded: 2026-11-30
 - Kind: Change
 - Historical evidence: Not applicable
-- Implementation: Brief 04 stage E7 (owner direction 2026-11-30): `WaterWaves` and the water keys in `EnvironmentSettings` (frames and script overrides), `HalcyonDefaultEnvironment.CalmWater`, `EnvironmentFrame` (schema 2) and its codec, `WaterNormalMap`, `WaterSurface`, `SkyRadiance`, `WaterSurfaceMask` and `WaterSurfacePass`, `PixelEnvironment.BuildWaterSurfaces`, `EnvironmentLook.VoidOcean`, `SurfaceRasterizer.Draw` and `OBBRenderer` (water mask, normal map binding, the pass); container-free unit and render tests with a synthetic normal map, goldens recorded after image review; a before/after render of the development grid at 512 px (Evidence); not compared with a running viewer, not run on an operator grid
+- Implementation: E7 (owner direction 2026-11-30): `WaterWaves` and the water keys in `EnvironmentSettings` (frames and script overrides), `HalcyonDefaultEnvironment.CalmWater`, `EnvironmentFrame` (schema 2) and its codec, `WaterNormalMap`, `WaterSurface`, `SkyRadiance`, `WaterSurfaceMask` and `WaterSurfacePass`, `PixelEnvironment.BuildWaterSurfaces`, `EnvironmentLook.VoidOcean`, `SurfaceRasterizer.Draw` and `OBBRenderer` (water mask, normal map binding, the pass); container-free unit and render tests with a synthetic normal map, goldens recorded after image review; a before/after render of the development grid at 512 px (Evidence); not compared with a running viewer, not run on an operator grid
 - Supersedes: [0049](0049-the-default-environment-follows-eep.md), only that the void ocean "has no position, so it is one colour" without waves: it is still one colour, now flat water under the viewer's surface terms (below), and only the void ocean value `(11, 36, 58)`. Extends [0033](0033-region-environment-frame-and-water.md): the frame gains the water surface keys and E1's fogged water gains a surface. Everything else in both records stands
 - Superseded by: None; amended 2026-11-30 ([below](#amendment-2026-11-30-the-void-ocean-is-the-wave-fields-mean-and-what-shades-the-glint)): the void ocean is the mean displayed pixel of the wave field, not flat water; "What shades the glint" added; [0051](0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md), only that the ocean tile, the offline placeholder and the zoom fill use the one void ocean colour: they are now a repeating far tile of the default water's wavelets, with ring tiles next to regions (the colour stays the reference mean)
 
@@ -13,7 +13,7 @@
 
 [0033](0033-region-environment-frame-and-water.md) fogs submerged surfaces with a frame's water (E1) and [0049](0049-the-default-environment-follows-eep.md)
 made every frame, the default's included, do so by its own values. Water so far had no surface: seen from above it was the fogged bed and nothing else.
-Owner direction, 2026-11-30 (restated so this record does not depend on the external brief): draw the viewer's wavelets on every water surface,
+Owner direction, 2026-11-30 (restated here): draw the viewer's wavelets on every water surface,
 default water and the void ocean included; animated tiles are out, so tiles show one fixed phase; specular on prims and terrain stays out, water is
 the exception because its wavelets supply the varied normals; reflections of prims or terrain in water are out. A missing or undecodable normal map
 follows the viewer (the 2026-11-29 rule for projector images); if that cannot be followed, flat water with a warning.
@@ -90,7 +90,7 @@ pixel (ADR 0049): the glitter receives the viewer's `atten`; the reflection, whi
 **Footprint.** The shaded colour, not the normals, is averaged over the pixel: `n x n` samples with `n = clamp(ceil(4 * pixel metres), 1, 8)` (16 per
 square metre up to 64 per pixel; one at the centre from 1024 px per region up), stratified and jittered by a hash of the pixel's and the sample's global
 index, so every render of a pixel is the same in any order or thread. A glint therefore shrinks to its share of the pixel as pixels grow; zoom ancestors
-average further on their own. Note that the viewer itself filters the map with mipmaps, which averages normals at a distance; the brief's rule is kept
+average further on their own. Note that the viewer itself filters the map with mipmaps, which averages normals at a distance; the chosen rule is kept
 because a map pixel stands for a view close enough to see glints.
 
 **Normal maps** come through the texture cache like projector images, with the caller's cancellation (a late read never persists, as for any texture);
@@ -208,7 +208,7 @@ Evidence: [VoidOcean](../../Source/Anaximander/Environment/VoidOcean.cs), [the a
 (an 80 m tower's shadow across deep water removes exactly the glitter in its umbra, the same pixels glint without it, the edge lies between; a
 submerged pillar casts none; the glitter is linear in the lit share; moonlight glints; the cloud shadow changes nothing); the development grid (512 px, read-only, Release, the E7 commit exported with `git archive` against this change, `[Environment] Enabled`
 resolved true, Halcyon's normal map read without a warning): the ocean tile and the offline placeholder went from the flat `(28, 42, 60)` to the
-wave field's mean `(38, 50, 65)`, and zoom ancestors fill empty space with it; every region tile changed by at most one level (the review 04
+wave field's mean `(38, 50, 65)`, and zoom ancestors fill empty space with it; every region tile changed by at most one level (the 2026-11-30
 amendment of [0049](0049-the-default-environment-follows-eep.md)) and no region's sky took the classic or HDR path. The grid's regions meet the
 void ocean with land at their edges (their water is inland ponds and one shallow test region), so the grid shows no water-to-water coast to
 compare; the coast match rests on the synthetic test above.

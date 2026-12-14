@@ -58,7 +58,7 @@ Real MySQL details require the pinned SDK/runtime and packages at launch; they
 need no Halcyon snapshot. This scoped addition supersedes 0041's no-database
 restriction while preserving its original read-only public file serving.
 It changes neither the application's source/dependencies nor Halcyon's tree.
-This is not Brief 03's live subscriber and claims no real-time simulator count.
+This is not the live-map subscriber and claims no real-time simulator count.
 
 ## Evidence
 
@@ -96,7 +96,7 @@ This is not Brief 03's live subscriber and claims no real-time simulator count.
   Main-solution builds and its service integration suite were not rerun: this
   extension changes the isolated demo, not the application service.
 
-## Amendment 2026-11-30 (Brief 04): ocean ring, ocean tile and 1024 px output
+## Amendment 2026-11-30: ocean ring, ocean tile and 1024 px output
 
 The renderer now writes ring tiles around every region, a repeating ocean tile
 and 1024 px tiles ([0051](0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)).

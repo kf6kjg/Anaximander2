@@ -5,6 +5,11 @@ changing architecture. Record a deliberate change and update the ADR index in
 the same commit as its implementation. Preserve accepted reasoning; use a new
 record with reciprocal supersession links when the decision changes.
 
+History belongs in git and decisions in ADRs. Plans, work queues and progress
+records do not belong in this repository, and nothing in it may refer to documents
+kept elsewhere. Evidence a decision needs goes in its ADR's Evidence section; the
+rest goes in the commit message.
+
 Work on `modernize/dotnet11` for the modernization. Protect local `.vscode/`,
 configuration, assets, maps and caches. Legacy `bin/` mixes binaries and operator
 data; use disposable output/workspaces for verification and never clean it.

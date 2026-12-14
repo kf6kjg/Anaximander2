@@ -10,7 +10,7 @@
 ## Context and decision
 
 Source builds and release containers exist, but there is no repeatable development
-launcher. Halcyon's brief 26 decision 11 plans a developer grid using host-networked
+launcher. Halcyon plans a developer grid using host-networked
 loopback dependencies, host `dotnet watch` processes and runtime containers that
 restart on successful builds. Keep Anaximander independently runnable against that
 network contract without editing Halcyon, importing its assemblies/config schema,
@@ -35,7 +35,7 @@ does not render by itself. Both modes use a common loopback port, so stop one be
 starting the other. Configuration and startup-only changes need restart. No custom
 orchestrator, service discovery or implicit library snapshot selection is added.
 Only Linux x64 and native host networking are execution targets. Actual attachment
-to the planned brief-26 developer grid remains pending its implementation.
+to the planned Halcyon developer grid remains pending its implementation.
 
 See [development instructions](../developing.md), `eng/dev.py`, and
 `deploy/compose.dev.yaml`.
@@ -65,5 +65,5 @@ against an empty authoritative grid, including a native ocean image in each mode
 The installed Compose 2.15.1 was rejected with an upgrade diagnostic. Verification
 used a checksummed temporary upstream Compose 2.32.4 executable without replacing
 the system installation. No owner configuration, maps, assets, legacy bin contents,
-or Halcyon working tree were changed. These checks do not claim a live brief-26
+or Halcyon working tree were changed. These checks do not claim a live Halcyon developer
 grid connection, Desktop support or representative region-render loop timings.

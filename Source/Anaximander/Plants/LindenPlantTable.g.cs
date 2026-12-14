@@ -11,7 +11,7 @@ namespace Anaximander.Plants;
 internal static partial class LindenPlantTable {
     internal const string ViewerRepository = "https://github.com/FirestormViewer/phoenix-firestorm";
     internal const string ViewerRevision = "e5a7184ae263644d4d65d0c6d0a9ab227f9696b8";
-    internal const string GeneratorSha256 = "a56b34477f5036b4a16eb91f63b0fa1ad79c196052931d312e98bcb2e64791c3";
+    internal const string GeneratorSha256 = "3ffab245c4514711cb60a63334050cbb5474daddac90a978f95945cd3c2df031";
     internal const string Command = "python3 eng/plant-templates/generate.py --viewer <phoenix-firestorm checkout at the pinned revision>";
     internal const string Compiler = "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0";
     internal const string Libc = "glibc 2.43";

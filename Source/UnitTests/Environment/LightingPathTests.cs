@@ -9,7 +9,7 @@ using SkiaSharp;
 namespace UnitTests.Eep;
 
 /// <summary>
-/// The viewer's paths for a sky by its <c>reflection_probe_ambiance</c> (ADR 0049 amendment, review 04 M1): absent is classic mode, 0 the
+/// The viewer's paths for a sky by its <c>reflection_probe_ambiance</c> (ADR 0049 amendment): absent is classic mode, 0 the
 /// legacy path of Halcyon's default skies, above 0 the HDR path. Oracles are written out here from the viewer's shaders, not from the map's code.
 /// </summary>
 [TestFixture]
@@ -180,7 +180,7 @@ public class LightingPathTests {
 
     [Test]
     public void LightAboveOneReachesTheWaterFogUnclamped() {
-        // Review 04 L4: a hot sky (sunlight (2.4, 1.2, 0.3), ambient (3, 2, 0.1), sun 8 degrees) lights a white bed above 1; under 5 m of water the
+        // A hot sky (sunlight (2.4, 1.2, 0.3), ambient (3, 2, 0.1), sun 8 degrees) lights a white bed above 1; under 5 m of water the
         // viewer fogs that unclamped value and clamps once at the end. An oracle of that chain, against Compose.
         var hot = TestFrames.Fixed(s => s with { SunRotation = TestFrames.Sun(8), SunlightColor = new Vec3(2.4, 1.2, 0.3), Ambient = new Vec3(3, 2, 0.1) });
         var look = new EnvironmentLook(hot, null);

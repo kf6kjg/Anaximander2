@@ -18,7 +18,7 @@ namespace UnitTests.Rendering;
 /// <summary>
 /// Production-path mesh renders (OBBRenderer -> AssetGeometryCache -> TextureCache.GetMeshAsync -> MeshAssetParser ->
 /// MeshSimplifier -> MeshGeometryBuilder -> SurfaceRasterizer). Pixel oracles are derived from the fixture's closed-form
-/// geometry (see tests/fixtures/brief01/generate.py) and from the generator's asymmetric texture, never from the mesher.
+/// geometry (see tests/fixtures/geometry/generate.py) and from the generator's asymmetric texture, never from the mesher.
 /// Prim local (x, y) maps to pixel (cx + sx*x, cy - sy*y) in the 256-pixel north-up tile.
 /// </summary>
 [TestFixture, Category("Rendering")]
@@ -303,7 +303,7 @@ public class MeshRenderTests {
         var assets = FixtureAssets("high-only.llmesh", out var mesh);
         var plain = MeshPrim(mesh.Id, 0, Center, Hundred, entry: Faces(Green, Red, Blue));
         var withBlob = MeshPrim(mesh.Id, 0, Center, Hundred, entry: Faces(Green, Red, Blue));
-        Fixtures.Set(withBlob, "Materials", File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "materials", "mask128.pb")));
+        Fixtures.Set(withBlob, "Materials", File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", "materials", "mask128.pb")));
         using var first = await RenderAsync(assets, plain); using var second = await RenderAsync(assets, withBlob);
         Assert.That(AllPixels(second).Select(p => p.Color), Is.EqualTo(AllPixels(first).Select(p => p.Color)));
         Assert.That(At(second, 0, 0), Is.EqualTo(SKColors.Red));
@@ -340,7 +340,7 @@ public class MeshRenderTests {
             for (int j = 0; j < 57; ++j)
                 prims.Add(MeshPrim(grid.Id, 0, new Vector3(20 + 3.9f * i, 20 + 3.9f * j, 60), new Vector3(20, 20, 20), entry: blue));
         Assert.That(prims.Count, Is.GreaterThanOrEqualTo(3000));
-        // The control comes first: since review 05a the asset-derived prims of one render share half of the raster budget and
+        // The control comes first: the asset-derived prims of one render share half of the raster budget and
         // later ones are omitted in prim order (see MeshBudgetRenderTests), so a control placed last could be omitted.
         prims.Insert(0, MeshPrim(grid.Id, 0, new Vector3(10, 10, 100), new Vector3(12, 12, 12), entry: red));
         Assert.That(MeshSimplifier.DetailForFootprint(20), Is.EqualTo(0));
@@ -520,7 +520,7 @@ public class MeshCacheTests {
         var late = textures.GetMeshAsync(asset.Id, 3);
         gate.SetResult();
         Assert.That(await late, Is.Not.Null);
-        Assert.That(reads, Is.EqualTo(2), "review 05a F10: the abandoned flight was cancelled, so the late caller's read is its own");
+        Assert.That(reads, Is.EqualTo(2), "the abandoned flight was cancelled, so the late caller's read is its own");
         Assert.That(persisted, Is.EqualTo(1), "only the live late caller authorized persistence");
     }
 
@@ -697,7 +697,7 @@ public class MeshCacheTests {
 }
 
 /// <summary>
-/// Review 05a F2/F3: the per-render asset-triangle share (sculpts and meshes together), and the render-local negative set for
+/// The per-render asset-triangle share (sculpts and meshes together), and the render-local negative set for
 /// meshes already judged unusable. Regions here exceeded the 262,144-triangle raster budget before and aborted the tile.
 /// </summary>
 [TestFixture, Category("Rendering"), NonParallelizable]
@@ -758,7 +758,7 @@ public class MeshBudgetRenderTests {
     }
 
     private static async Task AssertAbortsWithoutTheShare(TextureCache cache, List<Prim> prims) {
-        // Before review 05a F2 the same region exceeded the rasterizer's triangle budget and failed the whole tile.
+        // Before the budget was shared the same region exceeded the rasterizer's triangle budget and failed the whole tile.
         try {
             var (bitmap, share) = await Render(cache, int.MaxValue, prims);
             bitmap.Dispose();

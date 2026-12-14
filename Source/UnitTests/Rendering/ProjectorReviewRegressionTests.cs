@@ -14,7 +14,7 @@ using UnitTests.Geometry;
 
 namespace UnitTests.Rendering {
 	/// <summary>
-	/// Regressions for the findings of review 03 of Brief 04's projectors (docs/execution/brief-04-review-03-findings.md): H1 terrain
+	/// Regressions for the findings of a review of the projectors (ADR 0047): H1 terrain
 	/// shadowing itself, M1 the shadow budget charged for triangles no projector can see, L1 texture reads for faces no projector can see.
 	/// </summary>
 	[TestFixture, Category("Rendering")]

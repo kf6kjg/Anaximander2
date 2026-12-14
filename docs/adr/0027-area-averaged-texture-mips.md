@@ -4,7 +4,7 @@
 - Date: 2026-11-17
 - Recorded: 2026-11-17
 - Kind: Change
-- Implementation: Brief 01 step 3; checks/review in execution record
+- Implementation: area-averaged texture mips
 - Supersedes: [0017](0017-skia-ownership-and-png-zoom-caches.md), only retention of one decoded color per texture
 - Superseded by: [0028](0028-decode-textures-as-stored.md), only the decoder choice and decode-completeness requirements; the mip, sampling, texture-entry and store decisions here stand
 
@@ -34,7 +34,7 @@ SHA-256 `342543a8d211c856e8c1fc474ce8e425375d44334256f351509a1c20adcb077a`, appl
 provenance JSON) makes strict mode fail when a packet header needs bits beyond
 the end of the tile-part data: unpatched OpenJPEG 2.5.4 reads such bytes as zeros,
 i.e. empty packets, so a stream truncated at a packet boundary decodes
-"successfully" (review 03c F1; the exhaustive truncation sweep fixtures fail
+"successfully" (the exhaustive truncation sweep fixtures fail
 without the patch). The library gets a unique SONAME and hidden symbol visibility.
 Strict mode, one codec/stream/image per call, no process-global logger state,
 caller-owned RGBA output, deterministic native disposal and cancellation checked
@@ -52,7 +52,7 @@ transport failures remain render failures.
 CoreJ2K was evaluated first and rejected: it conceals truncated or corrupt
 packets and returns a successful image, bounds only output samples (not coding
 metadata allocations), and its Skia facade has the pooled-buffer alias noted
-above. Those are review 03a findings F1/F2/N1. The cost of the replacement is a
+above. Those are findings of the earlier review. The cost of the replacement is a
 native build prerequisite (CMake and a C99 compiler) and a Linux x64-only decoder;
 other platforms fail decode as retryable rather than falling back.
 
@@ -104,10 +104,9 @@ original texels separately, rather than thresholding these averaged values.
 
 ## Evidence
 
-- [Decode probes and pinned source](../execution/brief-01-decode-evidence.md).
-- [Texture contract](../execution/brief-01-texture-contract.md),
-  [fixtures/provenance](../../tests/fixtures/brief01/README.md), and
-  [execution checkpoint](../execution/brief-01.md).
+- [Decode probes and pinned source](../evidence/texture-decoding.md).
+- [Texture contract](../evidence/texture-averaging.md) and
+  [fixtures/provenance](../../tests/fixtures/geometry/README.md).
 - Implementation fixtures include NPOT area weights, hidden pictures, repeats,
   cut-outs, alpha0, transformed coordinates, corrupt headers and restart reuse.
   Completion and visual/native/integrated checks are recorded separately.

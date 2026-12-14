@@ -18,7 +18,7 @@ separately tested decision, including the new identities and equivalent dependen
 All three are now on nuget.org. Their nuspecs name Halcyon commit `0689eb6146702f3dfbe4c128abe2ca29f1242ecf` in `<repository commit>`, and each targets
 net10.0 and net11.0. The snapshot the application used (`captured-02`, ID `14ace1aa...67a9`) was built from Halcyon `5b7312946b3f6de7e7295c02ef6f20101773a032`.
 The WHIP client in that snapshot carries the same version number (2.1.0) as the package but predates Halcyon's reconnect fix (`453f8337d`): after
-the server closes the connection it spins a thread and never reconnects (the dev-grid run of Brief 02 stage C).
+the server closes the connection it spins a thread and never reconnects (seen in a development-grid run).
 More than that moved between the snapshot and `0689eb6`. Chattel's `CHANGELOG.md` for 3.0.0 lists, besides the namespace move below: the WHIP adapter
 reports a missing asset only when the server says so (a lost connection, an unsendable request, a server error or a refused password now fail the read
 instead of passing for a miss, and it requires Halcyon.Whip.Client 2.1.0); parallel replica reads return the first success; callback reads complete

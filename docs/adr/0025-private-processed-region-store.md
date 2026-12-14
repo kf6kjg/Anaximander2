@@ -4,7 +4,7 @@
 - Date: 2026-11-17
 - Recorded: 2026-11-17
 - Kind: Change
-- Implementation: Brief 01 durable store; checks and review tracked separately
+- Implementation: durable store
 - Supersedes: None; adds a derived-data boundary alongside 0017
 - Superseded by: None
 
@@ -58,6 +58,5 @@ Containers should mount a separate private volume, never serve it via a webserve
 - [Store implementation](../../Source/Anaximander/ProcessedData),
   [render scope](../../Source/Anaximander/Texture/TextureCache.Region.cs),
   [configuration validation](../../Source/Anaximander/ConfigurationValidation.cs).
-- [Format and lifetime tests](../../Source/UnitTests/Rendering/ProcessedStoreTests.cs),
-  [private path tests](../../Source/UnitTests/Configuration/ProcessedPathTests.cs),
-  and [execution evidence](../execution/brief-01.md).
+- [Format and lifetime tests](../../Source/UnitTests/Rendering/ProcessedStoreTests.cs) and
+  [private path tests](../../Source/UnitTests/Configuration/ProcessedPathTests.cs).

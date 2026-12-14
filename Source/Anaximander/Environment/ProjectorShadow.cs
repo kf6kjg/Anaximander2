@@ -6,7 +6,7 @@ using System.Threading;
 namespace Anaximander.Eep;
 
 /// <summary>
-/// One triangle that may cast into a projector's shadow map (ADR 0047, Brief 04 stage P2): region metres, wound counterclockwise seen
+/// One triangle that may cast into a projector's shadow map (ADR 0047): region metres, wound counterclockwise seen
 /// from outside (the side its normal points to), with the face sampler and the texture coordinates the picture uses, so the caster's
 /// texels are judged exactly as the picture judges them. A null <see cref="Sampler"/> is opaque. <see cref="Prim"/> lets the projector
 /// skip its own prim, as the viewer does.
@@ -55,7 +55,7 @@ internal sealed class ProjectorShadowBudgetException : InvalidOperationException
 }
 
 /// <summary>
-/// The terrain surface the picture lights, as a shadow caster (ADR 0047, review 03 H1). Terrain casts shadows onto terrain and prims: a
+/// The terrain surface the picture lights, as a shadow caster (ADR 0047). Terrain casts shadows onto terrain and prims: a
 /// receiver is in the terrain's shadow exactly when this surface rises above the straight segment from the receiver to the projector's
 /// origin, so a ridge shades its lee side. The surface is the picture's own (the height the terrain pass lights at a region point), so a
 /// surface point is never shadowed by its own surface (no sampling-mismatch acne): there is no caster lattice, no triangulation and no bias. The segment is sampled every <see cref="Step"/> metres; a ridge thinner than
@@ -93,7 +93,7 @@ internal sealed class TerrainCaster {
 }
 
 /// <summary>
-/// A projector's shadow map (ADR 0047, Brief 04 stage P2): a perspective depth raster from the projector over the render's own triangles,
+/// A projector's shadow map (ADR 0047): a perspective depth raster from the projector over the render's own triangles,
 /// as the viewer renders one for a shadowed spot light (Firestorm 26.5.0 <c>pipeline.cpp</c> <c>generateSunShadow</c>: the
 /// projector's own view and perspective, near <c>dist + 0.01</c>, far <c>dist + 1.5 radius</c>; <c>renderShadow</c>: back faces culled, the
 /// projector's own prim left out). Each texel holds the distance along the axis (from the frustum origin) of the nearest caster.
@@ -104,7 +104,7 @@ internal sealed class TerrainCaster {
 /// and the comparisons are blended bilinearly (the 2 x 2 filtering a GL shadow sampler does per tap; the viewer's 5-tap jittered PCF at
 /// screen resolution is not reproduced). A point of a planar receiver is therefore never shadowed by its own surface (no sampling-mismatch
 /// acne) at any angle or FOV, with no slope-scaled bias
-/// that would detach shadows from their casters where texels are coarse (review 03 L4). The terrain casts through <see cref="TerrainCaster"/>,
+/// that would detach shadows from their casters where texels are coarse. The terrain casts through <see cref="TerrainCaster"/>,
 /// not through this map.
 /// </para>
 /// Immutable once built; safe to share across threads. Memory: <see cref="Resolution"/> squared floats (256 KiB).

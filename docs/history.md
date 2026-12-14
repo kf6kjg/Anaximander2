@@ -30,11 +30,9 @@ alpha and shadows require separate feature work.
 The old wiki's INI/exe.config, Mono and AppVeyor/Travis instructions describe earlier
 deployments. Use the [documentation index](README.md) for maintained instructions.
 
-The baseline inventory, numbered implementation briefs and one-off checkpoint
-counts/timings are preserved in Git rather than maintained alongside current guides:
+The baseline inventory and one-off checkpoint counts/timings are preserved in Git rather than maintained alongside current guides:
 
 ```sh
-git log --all -- docs/modernization/
 git show 9e8f236:docs/modernization/baseline.md
 git show 9e8f236:docs/modernization/sdk-projects.md
 ```

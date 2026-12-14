@@ -117,7 +117,7 @@ struct LLNotificationsUtil {
     static void add(const std::string& name, const LLSD& args);
 };
 
-// Wind and radius noise are dropped (Brief 05): the reference cylinder is built without turbulence.
+// Wind and radius noise are dropped: the reference cylinder is built without turbulence.
 inline F32 turbulence3(F32* /*v*/, F32 /*freq*/) { return 0.f; }
 
 // Object state the extracted functions read. Position is chosen by the driver; see main.cpp.

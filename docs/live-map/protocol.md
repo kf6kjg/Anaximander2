@@ -1,9 +1,9 @@
 # Live map wire protocol, version 1.0
 
 Status: Accepted with [ADR 0040](../adr/0040-live-map-wire-protocol.md),
-revised after review 01. The relay side is implemented by `Source/LiveMap.Relay`
+revised after review. The relay side is implemented by `Source/LiveMap.Relay`
 ([ADR 0045](../adr/0045-live-map-relay.md)), with the readings listed in
-[stage-c-gaps.md](stage-c-gaps.md) where this text is open. The
+[relay-gaps.md](relay-gaps.md) where this text is open. The
 [2D map demos](../map-demo.md) implement a shared browser subscriber. The
 [conformance vectors](README.md#conformance-vectors)
 remain the normative executable form. Values marked **provisional** are defaults to be
@@ -76,7 +76,7 @@ what they never receive, so every privacy rule is a producer MUST.
   no upgrade. Keys are never logged, echoed or included in errors. Rejections
   are rate-limited per address ([Limits](#limits)): only failed attempts count, and a
   valid key is never refused by that limit, so nobody sharing an address with a
-  producer (a proxy, a NAT) can lock it out (**R2-3**, review 02 M-6).
+  producer (a proxy, a NAT) can lock it out (**R2-3**).
 - A valid key may publish any region, as with `/updateregion`. A relay MAY
   restrict publication to regions it knows (configured or read from the grid),
   and MAY bind each region UUID to the key that first published it; an unknown
@@ -287,13 +287,13 @@ frame rate.
   the 20 per second bound only: an opt-out hide has to go out at once, and snapshots
   are already spaced by `state_min_interval_ms` (B-12). Heartbeats count toward the
   per-second bound and not toward the average (B-15).
-- **R2-2** (review 02 M-1, L-6): both bounds are measured as token buckets with a
+- **R2-2** (L-6): both bounds are measured as token buckets with a
   burst allowance of 10 s at the relay, so messages a producer handed over in time
   but that reach the relay together after a network stall are not a violation; the
   steady-state averages are unchanged. A producer's `t_ms` may not run ahead of the
   relay's clock: a frame's `t_ms` minus the session's first `t_ms` is at most the time
   since its hello arrived plus 5 s plus 0.1% of that time (a clock-rate tolerance of
-  1,000 ppm, review 03) plus any time the relay itself did not run (a suspended host or
+  1,000 ppm) plus any time the relay itself did not run (a suspended host or
   a stall, which the relay detects and credits) (4004). Frames are spaced by `t_ms`, so
   this also bounds frames, and hide-only messages, per wall second.
 
@@ -460,9 +460,9 @@ What a subscriber receives may be less rich than what the producer sends:
   at or after each multiple of the interval since the stream started and
   coalesces the skipped ones into it. `frames_per_message` on the subscriber
   leg is the most frames one `RegionUpdate` carries.
-- **Batches** (**R2-4**, review 02 M-7): with more than one frame per message the
+- **Batches** (**R2-4**): with more than one frame per message the
   relay sends frames in batches of `frames_per_message` × `frame_interval_ms` of
-  producer time and releases each batch on its own clock (review 03): producer time is
+  producer time and releases each batch on its own clock: producer time is
   mapped to the relay's clock by the smallest arrival-minus-`t_ms` seen, and a batch goes
   out when that clock reaches the batch's end plus one span, whenever the producer's
   messages arrived. It never passes a producer's batch shape or message timing through:
@@ -646,12 +646,12 @@ producer only needs the richest level any of its subscribers can use.
   period (**provisional** 10 s): subscribers get `status` 1 with no frames, then
   `RegionGone` reason 1 if no new session arrives. A clean close (1000 or 1001)
   ends the region at once.
-- **Ends before stale** (**R2-1**, review 02 H-1): every hide or removal the relay
+- **Ends before stale** (**R2-1**): every hide or removal the relay
   has received reaches every subscriber before, or with, the stale status, at every
   zoom, resampling and batching level, also after a supersession, after a reconnect
   whose new session has sent only heartbeats, while a stream restart waits for the
   connection's budget, and for aggregate streams (which get the newest counts, or
-  restart empty when the counts with the ends cannot be known; review 03). Before a stream shows stale
+  restart empty when the counts with the ends cannot be known). Before a stream shows stale
   the relay sends it one coalesced delta of everything pending (or, when that cannot
   be expressed as a delta, restarts the stream stale and empty).
 - **Delay**: an operator delay buffers whole producer messages in order, and

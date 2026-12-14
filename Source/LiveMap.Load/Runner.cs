@@ -17,7 +17,7 @@ namespace Anaximander.LiveMap.Load
     public sealed class RunOptions
     {
         public string RelayDll { get; set; }
-        public string OutDir { get; set; } = "artifacts/brief-03-e/results";
+        public string OutDir { get; set; } = "artifacts/live-map-load/results";
         public string WorkRoot { get; set; } = Path.Combine(Path.GetTempPath(), "livemap-load");
         public int MaxRetries { get; set; } = 2;
         /// <summary>A run during which this many cores (user-space processes other than the relay and the load generator) were used by others is discarded and repeated.</summary>

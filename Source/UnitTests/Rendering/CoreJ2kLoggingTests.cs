@@ -12,7 +12,7 @@ using static UnitTests.Rendering.Jpeg2000Streams;
 namespace UnitTests.Rendering;
 
 /// <summary>
-/// Review 04a F5: CoreJ2K's process-global logger used to write unstructured WARNING/ERROR lines
+/// CoreJ2K's process-global logger used to write unstructured WARNING/ERROR lines
 /// straight to stderr for every unusual or damaged asset (4000 comment markers gave 12,000 lines).
 /// The decoder routes it to log4net at Debug once.
 /// </summary>

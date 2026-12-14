@@ -4,13 +4,13 @@
 - Date: 2026-11-14
 - Recorded: 2026-11-14
 - Kind: Modernization
-- Implementation: Brief 07; typed readers, conversion, executable and MySQL/image tests
+- Implementation: typed readers, conversion, executable and MySQL/image tests
 - Supersedes: None; specifies mechanisms left open in 0013, preserving 0011/0018
 - Superseded by: None
 
 ## Context
 
-Briefs 04–06 provide rendering, authoritative discovery and a serialized host.
+Earlier records provide rendering, authoritative discovery and a serialized host.
 Nini still reaches renderers/the DAL, CLI precedence is opaque, logging depends on
 exe.config and refresh loses old coordinates. Reusing raw ancestor images retains
 vacated quadrants after moves/removals. A successful new discovery followed by a
@@ -87,10 +87,10 @@ protect failure recovery without copying the whole output tree for each request.
   [failed-move recovery](../../Source/UnitTests/Database/UpdateFailureTests.cs),
   [active shutdown](../../Source/UnitTests/Database/ProcessSmokeTests.cs),
   [bounded probes](../../Source/UnitTests/Database/ProbeTests.cs).
-- Actual WHIP transport integration and release packaging remain briefs 08–09;
+- Actual WHIP transport integration and release packaging remain to be done;
   copied library provenance remains ADR 0009's verified snapshot.
 
-### Brief 08 service-boundary evidence (2026-11-14)
+### Service-boundary evidence (2026-11-14)
 
 [0021](0021-isolated-service-integration.md) supplies the deferred real WHIP and
 published-process checks. TOML-configured batch/server processes run with no

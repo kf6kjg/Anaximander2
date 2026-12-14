@@ -277,7 +277,7 @@ public class TexturePartialDecodeTests {
         Assert.Throws<TextureDecodeException>(() => Texture.FromAsset(Asset(stream[..30])));
     }
 
-    // ---- JP2-wrapped files cut anywhere (review 04a F1) ----
+    // ---- JP2-wrapped files cut anywhere ----
 
     private static int CodestreamBoxStart(byte[] jp2) => jp2.AsSpan().IndexOf("jp2c"u8) - 4;
 
@@ -328,7 +328,7 @@ public class TexturePartialDecodeTests {
         Assert.DoesNotThrow(() => BoundedTextureDecoder.Decode(Asset(huge)), "an oversized final box is the cut-file case");
     }
 
-    // ---- what damage looks like (review 04a F4/F6): a deliberate, visible contract ----
+    // ---- what damage looks like: a deliberate, visible contract ----
 
     // Undecoded wavelet samples reconstruct to mid-gray, alpha included, so a cut four-component texture
     // is gray at alpha 128 where data is missing, not dark. That is below the opaque threshold, so a badly

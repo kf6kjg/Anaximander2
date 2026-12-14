@@ -50,7 +50,7 @@ public sealed partial class TextureCache {
     /// (<see cref="MeshSimplifier.DetailForFootprint"/>), or null when the asset is missing, not a mesh, or invalid,
     /// unsupported, over a limit or not boundable. A null is never remembered. Transport failures, the read/decode
     /// deadline and cancellation throw. Caller cancellation does not cancel other callers' shared work; when the LAST waiter
-    /// leaves, the flight is cancelled and unpublished (review 05a F10). Only a live waiter at the persistence boundary can
+    /// leaves, the flight is cancelled and unpublished. Only a live waiter at the persistence boundary can
     /// authorize raw persistence of the asset.
     /// </summary>
     internal async Task<GeometryMesh> GetMeshAsync(Guid id, int detail, CancellationToken cancellationToken = default) {

@@ -95,7 +95,7 @@ namespace DataReader {
             catch { ReadFailed?.Invoke(); throw; }
         }
         /// <summary>
-        /// The region's EEP environment row (Brief 04). A database without the table answers <see cref="EnvironmentRow.NoTable"/>,
+        /// The region's EEP environment row. A database without the table answers <see cref="EnvironmentRow.NoTable"/>,
         /// not a failure; any other read failure throws and revokes cleanup authority like terrain and prim reads, so a transient
         /// outage cannot publish a tile drawn with the wrong environment.
         /// </summary>
@@ -106,7 +106,7 @@ namespace DataReader {
             catch { ReadFailed?.Invoke(); throw; }
         }
         /// <summary>
-        /// The parcels of this region that have an environment of their own, with their <c>land</c> bitmaps (Brief 04 E5, ADR 0036): read-only and
+        /// The parcels of this region that have an environment of their own, with their <c>land</c> bitmaps (E5, ADR 0036): read-only and
         /// bounded (<see cref="ParcelEnvironmentSet.MaxParcels"/> rows, <see cref="ParcelEnvironmentSet.MaxTotalTextBytes"/> of text). A database without
         /// the table or the <c>script_overrides</c> column answers an empty set with that status, not a failure; any other read failure throws and
         /// revokes cleanup authority like the other reads.

@@ -4,7 +4,7 @@
 - Date: 2026-11-18
 - Recorded: 2026-11-18
 - Kind: Change
-- Implementation: Brief 04 stage N; contract tests in `Source/UnitTests/RestAPI/AuthenticationTests.cs`; not exercised against a Halcyon notifier
+- Implementation: contract tests in `Source/UnitTests/RestAPI/AuthenticationTests.cs`; not exercised against a Halcyon notifier
 - Supersedes: [0006](0006-http-rules-and-change-notifications.md), only the list of five change categories and the rules' event list
 - Superseded by: None
 

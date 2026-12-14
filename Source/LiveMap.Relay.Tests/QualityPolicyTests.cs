@@ -225,7 +225,7 @@ namespace Anaximander.LiveMap.Relay.Tests
         [Test]
         public void OutboundAndCpuWithoutInboundEvidenceNeverStepProducers()
         {
-            // 550 anonymous subscribers each just under their own pressure threshold exceed a 100 MiB/s outbound budget (review 02, M-5).
+            // 550 anonymous subscribers each just under their own pressure threshold exceed a 100 MiB/s outbound budget (M-5).
             var s = new QualitySettings { CpuFraction = 0.8, InboundBytesPerSecond = 50 * 1024 * 1024, OutboundBytesPerSecond = 100 * 1024 * 1024, NeedDwellMs = 0 };
             var p = new QualityPolicy(s);
             var shares = new AddressShares(s);
@@ -293,18 +293,18 @@ namespace Anaximander.LiveMap.Relay.Tests
             s.Quality.UnwatchedLevel = 6;
             var o = RelayOptions.FromSettings(s);
             Assert.That(o.Quality.UnwatchedStep, Is.EqualTo(8));
-            Assert.That(o.Quality.CpuFraction, Is.EqualTo(0.6), "stage E default");
+            Assert.That(o.Quality.CpuFraction, Is.EqualTo(0.6), "load-test default");
             Assert.That(o.Quality.UpClearMs, Is.EqualTo(30_000));
         }
 
         [Test]
-        public void StageEDefaultsArePinnedAndTheSampleFileAgrees()
+        public void LoadTestedDefaultsArePinnedAndTheSampleFileAgrees()
         {
-            // Set from the stage E load measurements (docs/live-map-load.md) for a relay on 4 cores (outbound is the earlier 100 MiB/s, kept); a change needs new evidence and an ADR 0046 amendment.
+            // Set from the load measurements (docs/live-map-load.md) for a relay on 4 cores (outbound is the earlier 100 MiB/s, kept); a change needs new evidence and an ADR 0046 amendment.
             var d = new QualityTomlSettings();
             Assert.That((d.CpuPercent, d.InboundBytesPerSecond, d.OutboundBytesPerSecond), Is.EqualTo((60, 24 * 1024 * 1024, 100 * 1024 * 1024)));
             Assert.That((d.ClearPercent, d.DownPercent, d.DownIntervalMilliseconds, d.UpPercent, d.UpClearSeconds, d.UpIntervalSeconds, d.UnwatchedLevel, d.UnwatchedDelaySeconds),
-                Is.EqualTo((70, 10, 2000, 10, 30, 30, 3, 10)), "unchanged by stage E");
+                Is.EqualTo((70, 10, 2000, 10, 30, 30, 3, 10)), "unchanged by the load tests");
             var q = new QualitySettings();
             Assert.That((q.CpuFraction, q.InboundBytesPerSecond, q.OutboundBytesPerSecond), Is.EqualTo((0.6, 24.0 * 1024 * 1024, 100.0 * 1024 * 1024)));
 

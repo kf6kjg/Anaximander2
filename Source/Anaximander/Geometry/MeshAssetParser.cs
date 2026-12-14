@@ -45,7 +45,7 @@ internal readonly record struct MeshParseResult(MeshStatus Status, string Detail
 /// <summary>
 /// Bounded reader for the HIGH level of detail of an uploaded mesh asset (asset type 49), following the pinned
 /// Firestorm <c>LLMeshRepoThread::headerReceived</c> / <c>LLVolume::unpackVolumeFaces</c> / <c>LLUZipHelper::unzip_llsd</c>
-/// and Halcyon's <c>SceneObjectPartMeshCost</c> (see docs/execution/brief-01-mesh-material-contract.md). The asset is a
+/// and Halcyon's <c>SceneObjectPartMeshCost</c> (see docs/evidence/mesh-and-material-limits.md). The asset is a
 /// binary LLSD header map whose end is the offset origin, then zlib blocks. Only <c>high_lod</c> is read; it is never
 /// replaced by another level. The selected block must be a complete zlib stream; trailing bytes after the end of the
 /// stream, and after the closing array delimiter, are ignored exactly as the viewer ignores them.

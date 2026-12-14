@@ -4,10 +4,10 @@
 - Date: 2026-11-29
 - Recorded: 2026-11-29
 - Kind: Change
-- Implementation: Brief 03 stage D: `Source/LiveMap.Relay/QualityPolicy.cs` (pure policy), wired in `RelayCore`,
+- Implementation: `Source/LiveMap.Relay/QualityPolicy.cs` (pure policy), wired in `RelayCore`,
   `ProducerConnection` and `SubscriberConnection`; settings `[Quality]` in the relay's TOML
   ([docs/live-map-relay.md](../live-map-relay.md#quality-policy)); readings where the specification is open in
-  [docs/live-map/stage-d-gaps.md](../live-map/stage-d-gaps.md). CPU and inbound budgets measured in stage E ([live-map-load.md](../live-map-load.md)), the rest provisional
+  [docs/live-map/quality-policy-gaps.md](../live-map/quality-policy-gaps.md). CPU and inbound budgets measured by the load tests ([live-map-load.md](../live-map-load.md)), the rest provisional
 - Supersedes: None; completes the policy that [0045](0045-live-map-relay.md) left fixed
 - Superseded by: None
 
@@ -18,7 +18,7 @@ ladder (levels 0 to 6, each a function of the parameters), a control channel fro
 subscriber, per-region and per-tile dot caps and a slow-subscriber budget, and leaves the policy to the relay: step down as soon
 as a budget is exceeded and up at most one step per 30 s after 30 s clear; a producer only needs the richest level any of its
 subscribers can use; beyond its output budget a subscriber's levels are raised. The relay of [ADR 0045](0045-live-map-relay.md)
-sent every producer one fixed control. The owner's direction (Brief 03): degradation under load is a reversible ladder from
+sent every producer one fixed control. The owner's direction: degradation under load is a reversible ladder from
 batching to pausing; the relay never queues stale data. The coordinator added: the policy is a pure, deterministic state
 machine separate from the sockets; regions with the fewest subscribers drop first; the relay never sends a control it then
 punishes the producer for not applying in time.
@@ -54,7 +54,7 @@ remains for a subscriber that stays over budget anyway.
 threads or timers. The relay evaluates the policy every second and applies its output.
 
 All constants are operator settings with these provisional defaults, chosen to act late (budgets 80% CPU, 50 MiB/s in,
-100 MiB/s out) until stage E measures them.
+100 MiB/s out) until the load tests measure them.
 
 ## Consequences
 
@@ -85,14 +85,14 @@ Verification performed on 2026-11-29 (Linux x64, .NET SDK 11.0.100), in `Source/
   step; a producer whose sends stall while controls change is never closed; per-entity state rate enforced (4000).
 - Process test: the relay executable with a TOML `[Quality]` budget steps a flood producer's region down, its subscriber sees the
   level, the other region keeps level 0, nobody is closed, SIGTERM exits 130.
-- Every stage C test still passes with the policy on (tests that drive controls by hand turn it off).
+- Every relay test still passes with the policy on (tests that drive controls by hand turn it off).
 
-Not verified: thresholds or any load or overload number (stage E, below); behaviour with many hundreds of regions; a Halcyon producer
+Not verified: thresholds or any load or overload number (below); behaviour with many hundreds of regions; a Halcyon producer
 applying controls; the CPU gauge under contention from other processes.
 
-### Review 02 amendments (2026-11-29)
+### Amendments after the first review (2026-11-29)
 
-From the same review ([dispositions](../live-map/stage-cd-review-dispositions.md)); the policy's direction is unchanged:
+From the same review ([dispositions](../live-map/review-dispositions.md)); the policy's direction is unchanged:
 
 - **Needs dwell (M-2).** A region's need applies once it has held for 3 s (`Quality.NeedDwellMilliseconds`); a producer gets
   at most one control per 2 s (`Quality.ControlIntervalMilliseconds`); the session model forgets controls that can no longer be
@@ -106,7 +106,7 @@ From the same review ([dispositions](../live-map/stage-cd-review-dispositions.md
   grid to pause (pure test over 10 simulated minutes; in-process test with a small outbound budget).
 - **Pressure ignores the relay's own bursts (L-5).**
 
-### Review 03 amendments (2026-11-30)
+### Amendments after the follow-up review (2026-11-30)
 
 - **CPU without inbound evidence is always answered (M-4).** Subscriber addresses at or above the lower of their fair share of
   the outbound budget and the measured mean get one step coarser per round (the heaviest first, up to pause), with the same
@@ -114,11 +114,11 @@ From the same review ([dispositions](../live-map/stage-cd-review-dispositions.md
   for 120 rounds steps the heaviest addresses, bounded, and they recover when clear.
 - **Shares survive reconnects; IPv6 counts per /56 (L-4).** A disconnected address keeps its step and recovers like the others.
 
-### Stage E amendment (2026-12-01): measured thresholds
+### Amendment 2026-12-01: measured thresholds
 
 Measured with the load harness `Source/LiveMap.Load` against the published relay executable (relay pinned to four physical cores of a
 Ryzen 9 5950X, stand-in producers and subscribers on loopback, strictly sequential runs); full tables, host, method and limitations in
-[live-map-load.md](../live-map-load.md), gaps in [stage-e-gaps.md](../live-map/stage-e-gaps.md). The direction of the policy is
+[live-map-load.md](../live-map-load.md), gaps in [load-gaps.md](../live-map/load-gaps.md). The direction of the policy is
 unchanged. Not verified: Halcyon's sampling cost or simulation impact (the producer frame budget is a proposal only), a real network,
 browsers, TLS or a proxy, container limits, other core counts.
 
@@ -141,7 +141,7 @@ browsers, TLS or a proxy, container limits, other core counts.
   within 8 s, recovered in 155 s; each join wave returned producers to full detail for about 10 s (E-04). Pause to the first snapshot
   of a viewport 3.0 s median (the need dwell). Reconnect storm of 1,000 viewers: 1 ms median, 47 ms worst; restarted producer healed
   in about 35 ms.
-- **Gaps found, not fixed** (stage-e-gaps.md): stale data in kernel buffers delivered after a stall (35 s median age) and slow readers
+- **Gaps found, not fixed** (load-gaps.md): stale data in kernel buffers delivered after a stall (35 s median age) and slow readers
   dropped without a close frame (E-01, E-02), producer start-up storms at the CPU limit (E-03), join waves (E-04), steps that save no bytes
   (E-05), hysteresis freezing a squeeze inside the band (E-06), a long tail at level 3 during a squeeze (E-08).
-- Evidence: `mise run load:live-map` and `Source/LiveMap.Relay.Tests` (`LoadHarnessTests`, `StageEDefaultsArePinnedAndTheSampleFileAgrees`).
+- Evidence: `mise run load:live-map` and `Source/LiveMap.Relay.Tests` (`LoadHarnessTests`, `LoadTestedDefaultsArePinnedAndTheSampleFileAgrees`).

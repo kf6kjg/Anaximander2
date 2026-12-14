@@ -15,7 +15,7 @@ using UnitTests.Geometry;
 
 namespace UnitTests.Rendering;
 
-/// <summary>Review 05c F2, F4 and F7: contained encode failures, linear limit fitting, retained-byte cap, geometry shared-flight authority.</summary>
+/// <summary>Contained encode failures, linear limit fitting, retained-byte cap, geometry shared-flight authority.</summary>
 [TestFixture, Category("Rendering")]
 public class ProcessedStoreLimitTests {
     private sealed class TempStore : IDisposable {

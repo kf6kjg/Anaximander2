@@ -102,7 +102,7 @@ namespace Anaximander.LiveMap.Load
             var steps = opt.GetValueOrDefault("steps", "0,1,2,3,4,5,6,7,8").Split(',').Select(int.Parse).ToList();
             int seconds = int.Parse(opt.GetValueOrDefault("seconds", "60")), reps = int.Parse(opt.GetValueOrDefault("reps", "3"));
             double moving = double.Parse(opt.GetValueOrDefault("moving", "1.0"), System.Globalization.CultureInfo.InvariantCulture);
-            string outDir = opt.GetValueOrDefault("out", "artifacts/brief-03-e/results/offline");
+            string outDir = opt.GetValueOrDefault("out", "artifacts/live-map-load/results/offline");
             Directory.CreateDirectory(outDir);
             Console.WriteLine("host before: " + Host.SnapshotAsync().GetAwaiter().GetResult());
             var cells = OfflineBench.Run(entities, steps, seconds, reps, moving, Console.WriteLine);
@@ -116,7 +116,7 @@ namespace Anaximander.LiveMap.Load
 
         private static int ReportCmd(Dictionary<string, string> opt)
         {
-            string dir = opt.GetValueOrDefault("in", "artifacts/brief-03-e/results");
+            string dir = opt.GetValueOrDefault("in", "artifacts/live-map-load/results");
             var all = Report.ReadAll(dir);
             WriteSummaries(dir, all, ScenarioIo.Load(Path.Combine(AppContext.BaseDirectory, "scenarios", "default.json")));
             return 0;
@@ -144,7 +144,7 @@ namespace Anaximander.LiveMap.Load
             var ro = new RunOptions
             {
                 RelayDll = Path.GetFullPath(dll),
-                OutDir = opt.GetValueOrDefault("out", "artifacts/brief-03-e/results"),
+                OutDir = opt.GetValueOrDefault("out", "artifacts/live-map-load/results"),
                 DurationScale = double.Parse(opt.GetValueOrDefault("scale", "1"), System.Globalization.CultureInfo.InvariantCulture),
                 RepsOverride = opt.TryGetValue("reps", out string r) ? int.Parse(r) : null,
                 MaxRetries = int.Parse(opt.GetValueOrDefault("retries", "2")),

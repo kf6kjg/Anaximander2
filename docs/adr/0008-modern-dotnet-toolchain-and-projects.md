@@ -73,7 +73,7 @@ pins. SDK projects/central package management and production test execution
 remain unimplemented. This implements part of the accepted direction without
 changing or superseding its reasoning.
 
-### SDK foundation evidence recorded 2026-11-13 (brief 03)
+### SDK foundation evidence recorded 2026-11-13
 
 All six projects are now SDK-style net11.0 projects in root Anaximander.slnx,
 with shared artifact output and central PackageReference versions. Meaningful
@@ -96,7 +96,7 @@ application startup/publish success is claimed. The final checkpoint follows
 04–06. These implementation facts do not supersede the accepted decision.
 
 
-### Final SDK checkpoint recorded 2026-11-13 (after briefs 04–06)
+### Final SDK checkpoint recorded 2026-11-13
 
 All six projects build through mise in Debug and Release. The full Release suite
 passes **73 tests**, none skipped, including real disposable MySQL and Kestrel,

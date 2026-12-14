@@ -22,7 +22,7 @@ namespace DataReader {
     }
 
     /// <summary>
-    /// The region's row of Halcyon's <c>region_environment</c> (rdb upgrades 2 and 3; Brief 04, ADR 0033), read-only. Text columns
+    /// The region's row of Halcyon's <c>region_environment</c> (rdb upgrades 2 and 3, ADR 0033), read-only. Text columns
     /// longer than <see cref="MaxTextBytes"/> are not transferred: their text is null and their stored byte length is reported, so
     /// an oversized hand edit costs no memory. Parcel environments are not read here.
     /// </summary>

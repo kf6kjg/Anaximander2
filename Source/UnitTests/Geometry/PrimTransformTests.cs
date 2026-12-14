@@ -5,7 +5,7 @@ using LibreMetaverse;
 using NUnit.Framework;
 
 namespace UnitTests {
-    // Construct persisted prim state without a database. Brief 05 tests row loading.
+    // Construct persisted prim state without a database.
     [TestFixture]
     public class PrimTransformTests {
         private static Prim Create(Vector3? groupPosition, Vector3? position = null,

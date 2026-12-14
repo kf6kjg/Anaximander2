@@ -4,14 +4,14 @@
 - Date: 2026-11-18
 - Recorded: 2026-11-18
 - Kind: Change
-- Implementation: Brief 01 step 4; checks and reviews 04a/04b in the execution record
+- Implementation: sculpt geometry; checks and independent reviews recorded
 - Supersedes: [0026](0026-coarse-prim-meshes-and-depth.md), only its sentence that sculpt and mesh references are omitted until their asset processors exist, for sculpt types 1-4. Mesh references (type 5) are handled by [0030](0030-meshes-materials-and-processed-geometry.md).
 - Superseded by: None
 
 ## Context
 
 [0026](0026-coarse-prim-meshes-and-depth.md) deferred sculpts: a prim whose
-ExtraParams reference a sculpt map was omitted. The brief asks for sculpts to
+ExtraParams reference a sculpt map was omitted. The aim is for sculpts to
 render as geometry, without a box fallback, and to stay inside a seconds-per-region
 budget. The sculpt map is a JPEG2000 texture whose RGB bytes are coordinates, not
 colors. [0027](0027-area-averaged-texture-mips.md) mips and premultiplication
@@ -89,10 +89,9 @@ limitations, none of which changes omission semantics:
   (sculpt vertex generation, resolution, quads), `indra/llimage/llimagej2coj.cpp`
   281-296 and `llimagej2ckdu.cpp` 449 (bottom-row-first rows), and the viewer's
   back-face culling. Halcyon's `SculptMesh` agrees on facing.
-- [Source evidence](../execution/brief-01-source-evidence.md), the corrected
-  [fixtures](../../tests/fixtures/brief01/README.md) and the
-  [execution record](../execution/brief-01.md), including independent reviews
-  [04b](../execution/brief-01-review-04b-findings.md) (a float32 re-derivation
-  matched all 112 fixture probes) and the worker's mutation checks.
+- [Source evidence](../evidence/upstream-geometry.md), the corrected
+  [fixtures](../../tests/fixtures/geometry/README.md) and the
+  independent review (a float32 re-derivation
+  matched all 112 fixture probes) and mutation checks.
 - Pending: fresh-publish service verification of the combined candidate and wiring
   of durable geometry storage.

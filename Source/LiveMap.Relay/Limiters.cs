@@ -37,10 +37,10 @@ namespace Anaximander.LiveMap.Relay
     }
 
     /// <summary>
-    /// Client address for per-address limits: IPv4, or the /64 prefix of an IPv6 address. Behind trusted proxies (review 02, L-7) the
+    /// Client address for per-address limits: IPv4, or the /64 prefix of an IPv6 address. Behind trusted proxies (L-7) the
     /// client is the rightmost address of the forwarding chain that is not itself a trusted proxy, read from exactly one header, the one
     /// the proxies set (<c>Listener.ForwardedHeader</c>: <c>X-Forwarded-For</c> by default, or RFC 7239 <c>Forwarded</c>); the other is
-    /// ignored entirely, so a header a client sends and the proxy passes through never chooses the key (review 03, M-3). Ports and
+    /// ignored entirely, so a header a client sends and the proxy passes through never chooses the key (M-3). Ports and
     /// brackets are stripped; obfuscated or unparsable entries end the walk.
     /// </summary>
     internal static class ClientAddress
@@ -135,7 +135,7 @@ namespace Anaximander.LiveMap.Relay
         private static IPAddress Normal(IPAddress a) => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a;
 
         /// <summary>
-        /// The unit of the outbound shares (review 03, L-4): IPv4 addresses as they are, IPv6 by /56 (a typical end-site delegation), so
+        /// The unit of the outbound shares (L-4): IPv4 addresses as they are, IPv6 by /56 (a typical end-site delegation), so
         /// one site's /48 counts as 256 units at most instead of 65,536 /64s. Takes a <see cref="Key"/> string.
         /// </summary>
         internal static string ShareKey(string key)

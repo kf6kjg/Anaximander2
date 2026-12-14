@@ -11,7 +11,7 @@ using UnitTests.Geometry;
 namespace UnitTests.Eep;
 
 /// <summary>
-/// Projector shadow maps (ADR 0047, Brief 04 stage P2): a perspective depth raster from each projector over the render's triangles and
+/// Projector shadow maps (ADR 0047): a perspective depth raster from each projector over the render's triangles and
 /// the terrain (Firestorm 26.5.0 <c>pipeline.cpp</c> <c>generateSunShadow</c>/<c>renderShadow</c>, <c>shadowUtil.glsl</c>
 /// <c>sampleSpotShadow</c>), and its use on the diffuse term only.
 /// </summary>
@@ -259,7 +259,7 @@ public class ProjectorShadowTests {
         Assert.That(ProjectorCasters.For(SceneLights.Create(new[] { Light(new Vector3(128, 128, 40)) with { Projector = null } }), null), Is.Null);
     }
 
-    /// <summary>Review 03 L4: at a wide FOV the shadow-map texels are coarse; the first shadowed receiver past a thin wall's foot is measured.</summary>
+    /// <summary>At a wide FOV the shadow-map texels are coarse; the first shadowed receiver past a thin wall's foot is measured.</summary>
     [TestCase(1.5f, 0.10)]
     [TestCase(2.0f, 0.10)]
     [TestCase(2.8f, 0.10)]
@@ -281,7 +281,7 @@ public class ProjectorShadowTests {
         Assert.That(map.Visibility(new Vec3(shadowEnd + texel * 1.5, 128, Ground), Up), Is.EqualTo(1), $"texel {texel:F2} m");
     }
 
-    /// <summary>Review 03 L2: a projector that gives no light is dropped before the cap, so it does not hold a slot a lamp could use.</summary>
+    /// <summary>A projector that gives no light is dropped before the cap, so it does not hold a slot a lamp could use.</summary>
     [Test]
     public void AProjectorThatGivesNoLightHoldsNoSlotUnderTheCap() {
         var lamps = Enumerable.Range(0, SceneLights.MaxLights).Select(i => new DataReader.PrimLight(Guid.NewGuid(), new Vector3(10 + i, 10, 30), default, null,

@@ -13,8 +13,8 @@ internal static class MaterialAlphaMode {
 internal readonly record struct MaterialAlpha(byte Mode, byte Cutoff);
 
 /// <summary>
-/// Limits for the bounded <c>primshapes.Materials</c> reader (brief-01-mesh-material-contract.md, "Proposed processing
-/// limits"). Tests inject smaller values with <c>with</c>; <see cref="Validate"/> rejects anything above the defaults.
+/// Limits for the bounded <c>primshapes.Materials</c> reader (ADRs 0024 to 0030).
+/// Tests inject smaller values with <c>with</c>; <see cref="Validate"/> rejects anything above the defaults.
 /// </summary>
 internal sealed record MaterialLimits {
     public int MaxBlobBytes { get; init; } = 64 * 1024;

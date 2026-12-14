@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Brief 04 implemented; Linux asset/pixel/zoom/cancellation tests and publish evidence recorded
+- Implementation: implemented; Linux asset/pixel/zoom/cancellation tests and publish evidence recorded
 - Supersedes: None; historical behavior in 0003/0004 has not been replaced
 - Superseded by: None
 
@@ -64,7 +64,7 @@ stability or cancellation/shutdown behavior has been demonstrated yet.
 - Pending evidence: synthetic geometry/quadrants/alpha tests, real JPEG 2000 decode,
   retry/timeouts/shared-read tests, repeated native-resource workload and Linux publish.
 
-### Implementation evidence recorded 2026-11-13 (brief 04)
+### Implementation evidence recorded 2026-11-13
 
 The application now uses task reads, scoped cancellation and Skia throughout.
 [0017](0017-skia-ownership-and-png-zoom-caches.md) selects bounded decoded-color

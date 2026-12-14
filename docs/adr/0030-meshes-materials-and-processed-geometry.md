@@ -4,7 +4,7 @@
 - Date: 2026-11-18
 - Recorded: 2026-11-18
 - Kind: Change
-- Implementation: Brief 01 steps 5a-5c; checks and reviews 05a/05b/05c in the execution record
+- Implementation: meshes, materials and processed geometry; checks and independent reviews recorded
 - Supersedes: [0026](0026-coarse-prim-meshes-and-depth.md), only the omission of mesh references (sculpt type 5) that remained after [0029](0029-viewer-faithful-sculpt-geometry.md)
 - Superseded by: None
 
@@ -16,8 +16,8 @@ changing their decisions.
 
 Mesh prims were omitted and an alpha-masked texture was shown with its averaged alpha, which hides
 cut-outs: a fence texture is mostly clear, so its mean alpha says nothing about which texels the
-viewer draws. Mesh assets are untrusted, compressed binary LLSD, a new parser surface. The brief
-asks for the high LOD only, simplified here, with undecodable or uncertain geometry omitted, never
+viewer draws. Mesh assets are untrusted, compressed binary LLSD, a new parser surface. The scope is
+the high LOD only, simplified here, with undecodable or uncertain geometry omitted, never
 boxed, and alpha-mask coverage taken from source texels, not averaged alpha. Assets are immutable by
 UUID, so processed results can be stored with the region.
 
@@ -118,7 +118,5 @@ a sculpt, mesh or mask face; the synthetic fixtures establish local contracts on
   (high LOD selection), `indra/llmath/llvolume.cpp` (`unpackVolumeFaces`, empty slots and buffers, mirror and
   invert), `indra/newview/llvovolume.cpp` (alpha pass selection and cutoff), `deferred/materialF.glsl`.
   Halcyon `OpenSim/Framework/RenderMaterials.cs` (fields 19 and 20).
-- [Contract](../execution/brief-01-mesh-material-contract.md), [execution record](../execution/brief-01.md) and independent reviews
-  [05a](../execution/brief-01-review-05a-findings.md), [05b](../execution/brief-01-review-05b-findings.md) and
-  [05c](../execution/brief-01-review-05c-findings.md).
+- [Contract](../evidence/mesh-and-material-limits.md).
 - Pending: any follow-up from the final integration run and from real Halcyon assets.

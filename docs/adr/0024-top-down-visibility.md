@@ -4,7 +4,7 @@
 - Date: 2026-11-17
 - Recorded: 2026-11-17
 - Kind: Change
-- Implementation: Brief 01 step 1; verification is recorded in the execution checkpoint
+- Implementation: top-down visibility
 - Supersedes: None; refines the visibility behavior of 0003 and 0017
 - Superseded by: None
 
@@ -51,10 +51,8 @@ must use the same combined-alpha, invisiprim and omit-if-uncertain contract.
 
 ## Evidence
 
-- [Pinned upstream findings](../execution/brief-01-source-evidence.md) identify
+- [Pinned upstream findings](../evidence/upstream-geometry.md) identify
   Firestorm invisiprim IDs, transparent built-ins and water shader semantics.
 - [Renderer](../../Source/Anaximander/Renderers/OBBRenderer/OBBRenderer.cs),
   [texture summary](../../Source/Anaximander/Texture/Texture.cs), and
   [visibility fixtures](../../Source/UnitTests/Rendering/VisibilityTests.cs).
-- [Execution record](../execution/brief-01.md) distinguishes actual checks and
-  independent review from selected architecture.

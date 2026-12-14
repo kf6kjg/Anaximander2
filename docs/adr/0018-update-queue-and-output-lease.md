@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Brief 06; isolated Kestrel, overlap, cancellation and ownership tests
+- Implementation: isolated Kestrel, overlap, cancellation and ownership tests
 - Supersedes: None; specifies open mechanisms in 0012 and 0013
 - Superseded by: None
 
@@ -55,7 +55,7 @@ The queue bounds retained update work and one worker prevents overlapping
 callbacks. Retry may repeat work if a client loses a completed response, so
 callbacks must remain redraw operations. Operators must configure keys and TLS
 deliberately. This mechanism does not settle TOML migration, moves across old/new
-zoom ancestors or estate-removal orchestration in brief 07.
+zoom ancestors or estate-removal orchestration.
 
 ## Evidence
 
@@ -69,7 +69,7 @@ exercises actual HTTPS without changing global certificate validation.
 lease until final disposal. [Migration notes](../http-api.md)
 describe wire differences and remaining integration work.
 
-### Brief 07 integration evidence recorded 2026-11-14
+### Integration evidence recorded 2026-11-14
 
 The owner/lease policy is retained. [0019](0019-typed-configuration-and-incremental-refresh.md)
 adds committed-coordinate retries and current-child ancestor composition; actual

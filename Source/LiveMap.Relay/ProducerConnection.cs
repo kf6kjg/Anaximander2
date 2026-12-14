@@ -151,7 +151,7 @@ namespace Anaximander.LiveMap.Relay
                             }
 
                             // The first control is the region's current step under the policy (what its subscribers need now). The session is
-                            // Active only once its hello is registered and sent, so no policy control can race it (review 02, L-2).
+                            // Active only once its hello is registered and sent, so no policy control can race it (L-2).
                             int step = _core.InitialStep(RegionId);
                             var hello = new RelayMessage
                             {
@@ -208,7 +208,7 @@ namespace Anaximander.LiveMap.Relay
         }
 
         /// <summary>
-        /// Sends a control (the plumbing stage D's quality decisions use). The session model checks it first (strictly increasing, in range),
+        /// Sends a control (the plumbing the quality decisions use). The session model checks it first (strictly increasing, in range),
         /// so later producer messages are checked against exactly what was sent. False when it was not sent.
         /// </summary>
         public Task<bool> SendControlAsync(Control control)
@@ -305,7 +305,7 @@ namespace Anaximander.LiveMap.Relay
             }
         }
 
-        /// <summary>The newest control sent in this session (for tests and stage D).</summary>
+        /// <summary>The newest control sent in this session (for tests and the quality policy).</summary>
         public Control NewestControl
         {
             get { lock (_modelGate) { return _model.NewestControl?.Clone(); } }

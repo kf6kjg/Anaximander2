@@ -15,7 +15,7 @@ using UnitTests.Rendering;
 namespace UnitTests.Plants;
 
 /// <summary>
-/// Synthetic plant inputs for Brief 05 T2: textures and prim rows invented here, never a library asset. A texture follows the viewer's
+/// Synthetic plant inputs: textures and prim rows invented here, never a library asset. A texture follows the viewer's
 /// species-texture layout (bark in the left half, the leaf art in the upper right quadrant, everything else transparent) and is served
 /// under the species' real texture UUID by a fake asset source, so the renderer reads exactly what it would from a grid store.
 /// </summary>

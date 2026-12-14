@@ -1,6 +1,6 @@
 ### defaults-check-inbound
 
-Producers only at 400 regions of 1,000 entities (20 MB/s) and 800 of 500 (20 MB/s), which the relay carried at 50% CPU: they should stay under the stage E inbound budget (24 MiB/s) and keep level 0.
+Producers only at 400 regions of 1,000 entities (20 MB/s) and 800 of 500 (20 MB/s), which the relay carried at 50% CPU: they should stay under the measured inbound budget (24 MiB/s) and keep level 0.
 
 | Point | Reps | prod_active_mean | prod_in_bps | prod_fps_per_region | relay_cpu_cores_mean | relay_cpu_cores_p95 | relay_cpu_us_per_kB_in | relay_rss_mb_max | step_down | step0_frac | load_cpu_cores_mean | loadgen_saturated |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -9,7 +9,7 @@ Producers only at 400 regions of 1,000 entities (20 MB/s) and 800 of 500 (20 MB/
 
 ### defaults-check-subscribers
 
-The 2,000 and 4,000-connection points of knee-subscribers (88 MB/s outbound at 2,000) with the stage E defaults (CPU 60%, inbound 24 MiB/s, outbound 100 MiB/s kept): the CPU gauge should leave the 2,000 point alone and act at 4,000.
+The 2,000 and 4,000-connection points of knee-subscribers (88 MB/s outbound at 2,000) with the defaults measured here (CPU 60%, inbound 24 MiB/s, outbound 100 MiB/s kept): the CPU gauge should leave the 2,000 point alone and act at 4,000.
 
 | Point | Reps | sub_connected_mean | sub_out_bps | relay_cpu_cores_mean | relay_cpu_cores_p95 | lat_p50_lvl0 | lat_p99_lvl0 | step_down | step0_frac | lvlupd0_ps | lvlupd1_ps | lvlupd2_ps | lvlupd3_ps | lvlupd4_ps | lvlupd5_ps | grp_z1_coarsened_clients | violations |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

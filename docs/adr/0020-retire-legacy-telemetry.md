@@ -4,7 +4,7 @@
 - Date: 2026-11-14
 - Recorded: 2026-11-14
 - Kind: Modernization
-- Implementation: Brief 07; projects/configuration removed, explicit local logging published/tested
+- Implementation: projects/configuration removed, explicit local logging published/tested
 - Supersedes: [0016](0016-telemetry-retention-or-retirement.md)
 - Superseded by: None
 
@@ -13,7 +13,7 @@
 The proposed evaluation in 0016 deliberately did not select retention. Inspection
 finds an enabled appender with an embedded token, a custom WebRequest transport,
 legacy global TLS handling and an unbounded crash handoff to a .exe filename that
-is absent from the main Linux publish. Compilation in brief 03 did not verify that
+is absent from the main Linux publish. Compilation did not verify that
 path. Retention requires maintaining an additional client protocol, credential
 surface and crash lifecycle unrelated to map generation. No production telemetry
 was contacted during evaluation.

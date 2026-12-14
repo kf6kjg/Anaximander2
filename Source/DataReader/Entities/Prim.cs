@@ -50,7 +50,7 @@ namespace DataReader {
         public const int GrassPCode = 95;
 
         /// <summary>
-        /// The geometry query (Brief 05, ADR 0039). Linden plants (PCode 255, 111 and 95) are selected; the viewer ignores their texture entry
+        /// The geometry query (ADR 0039). Linden plants (PCode 255, 111 and 95) are selected; the viewer ignores their texture entry
         /// and draws them at a size that depends on the species and not on the prim scale, so the nonempty-texture and size tests, which
         /// every other PCode still has to pass, do not apply to them: the renderer tests a plant's rendered size instead.
         /// Size rule for everything else (ADR 0044): a prim is kept when its largest axis exceeds 1 m, so a large flat plate or a tall thin pole
@@ -91,7 +91,7 @@ namespace DataReader {
         }
 
         /// <summary>
-        /// Most light-bearing rows read from one region database (Brief 04 E2; ADR 0034, amendment 2026-11-28). The renderer keeps only
+        /// Most light-bearing rows read from one region database (E2; ADR 0034, amendment 2026-11-28). The renderer keeps only
         /// its 128 brightest lights, so this is a guard against a pathological region, not a budget: a region with more candidate rows
         /// (prims whose ExtraParams hold a 16-byte light header) keeps the first <see cref="MaxLightRows"/> in UUID order and the read
         /// reports <see cref="PrimLightSet.Truncated"/>.
@@ -299,7 +299,7 @@ namespace DataReader {
 	}
 
     /// <summary>
-    /// What a light needs of a prim (Brief 04 E2, ADR 0034): where it is and its ExtraParams, nothing about its geometry. The position
+    /// What a light needs of a prim (E2, ADR 0034): where it is and its ExtraParams, nothing about its geometry. The position
     /// semantics are those of <see cref="Prim.ComputeWorldPosition"/>: a root or childless prim sits at its group position, a child at the
     /// group position plus its offset rotated by the root's rotation. A projector also needs the prim's own <see cref="Rotation"/> and
     /// <see cref="Scale"/> (ADR 0047).

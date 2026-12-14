@@ -4,19 +4,19 @@
 - Date: 2026-11-28
 - Recorded: 2026-11-28
 - Kind: Change
-- Implementation: Brief 04 stages E2 and E3; container-free unit and render tests with reviewed synthetic scenes; not compared with a viewer, not exercised against a live Halcyon or an operator grid; calibration constants are provisional
+- Implementation: E2 and E3; container-free unit and render tests with reviewed synthetic scenes; not compared with a viewer, not exercised against a live Halcyon or an operator grid; calibration constants are provisional
 - Supersedes: None; extends [0033](0033-region-environment-frame-and-water.md) (the frame and the E1 water function), which stays accepted as written
 - Superseded by: [0043](0043-light-and-shadow-every-region.md), only its skip of neutral stages ("Neutral stages are skipped", the light grade for a frame whose lighting equals the default's, and lights ignored when the lighting is neutral) and the amendment's "Defaults are untouched" light-query gate; the haze skip, which is the identity by construction, stands; [0044](0044-keep-prims-with-any-large-axis.md), only the statement that the geometry query excludes prims with any scale axis of 1 m or less (a prim is now kept when its largest axis exceeds 1 m); and [0047](0047-projectors-as-textured-frustum-lights.md), only that every prim light is summed as a point light (a light whose prim has a light-image parameter with a non-null texture is now a textured frustum light) and the amendment's list of what the light query selects (it now also reads the prim's own rotation and scale); [0049](0049-the-default-environment-follows-eep.md), only the normalization (gain relative to flat ground under the default frame, gamma relative to the default's), the E3 calibration relative to the default and its haze skip (the part 0043 kept), the moon's light scaled by `moon_brightness`, the unscaled sunlight colour and plain ambient (the viewer's sunlight scaling, `pow(ambient, 0.9) * 0.57` and luminance are now modelled), the sky gamma as a soft clip inside the light grade (now the viewer's display step on the finished picture), and the `WaterOverlay` composite in the water step while enabled
 
 ## Context
 
 [0033](0033-region-environment-frame-and-water.md) resolves one frame per region and fogs its water. The owner's direction for
-the rest of Brief 04's first streak: a night or foggy region must look that way on the map, with no readability floor;
+the rest of this work: a night or foggy region must look that way on the map, with no readability floor;
 fullbright and glowing faces and light-emitting prims stay visible; everything stays behind `[Environment] Enabled`; a region on
 the default frame, and the void ocean tile, render exactly as today; and the effect is written as a pure function of the surface
 colour, the surface and the frame, so a later browser shader can share the math and the server render can be its test
-reference (brief "Following the day cycle"). The owner's standing decisions apply: one renderer evolving in place, and shading
-baked into the base tiles. Viewer evidence: Firestorm `e5a7184a` (26.5.0) and [brief-04-eep-evidence.md](../execution/brief-04-eep-evidence.md);
+reference. The owner's standing decisions apply: one renderer evolving in place, and shading
+baked into the base tiles. Viewer evidence: Firestorm `e5a7184a` (26.5.0) and [environment settings](../evidence/environment-settings.md);
 described here, never copied.
 
 ## Decision

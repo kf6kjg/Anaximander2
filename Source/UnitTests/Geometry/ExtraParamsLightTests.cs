@@ -6,7 +6,7 @@ using NUnit.Framework;
 
 namespace UnitTests.Geometry;
 
-/// <summary>Reading the light parameter (kind 0x20) of a prim's ExtraParams (Brief 04 E2). Wire layout: Firestorm 26.5.0 <c>LLLightParams::unpack</c>.</summary>
+/// <summary>Reading the light parameter (kind 0x20) of a prim's ExtraParams (E2). Wire layout: Firestorm 26.5.0 <c>LLLightParams::unpack</c>.</summary>
 [TestFixture]
 public class ExtraParamsLightTests {
     private static readonly Guid Asset = Guid.Parse("12345678-9abc-def0-1234-56789abcdef0");

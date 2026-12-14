@@ -425,7 +425,7 @@ public class MeshSimplifierTests {
         Assert.That(status, Is.EqualTo(MeshStatus.Invalid));
     }
 
-    // ---- Review 05a F1/F7 ----------------------------------------------------------------------------------------
+    // ---- Fixes after review ----------------------------------------------------------------------------------------
 
     /// <summary>One planar face: hub H with v neighbours on an inner ring and on an outer ring (3v triangles, 2v+1 vertices).</summary>
     private static (LlsdMap Face, List<(long X, long Y)> Outer) Hub(int v) {
@@ -445,7 +445,7 @@ public class MeshSimplifierTests {
 
     [Test]
     public void AHubVertexInEveryRingCannotMakeTheWorkSuperLinearAndTheAccountingSeesAllOfIt() {
-        // Review 05a F1: every inner-ring vertex has the hub in its ring, and the hub's incidence list used to be rescanned
+        // Every inner-ring vertex has the hub in its ring, and the hub's incidence list used to be rescanned
         // and List.Remove'd for each of the ~v collapses (O(v^2), unaccounted). Counter-based assertions do not depend on timing.
         var (face, outer) = Hub(2500);
         var mesh = ParseOk(face);
@@ -495,7 +495,7 @@ public class MeshSimplifierTests {
 
     [Test]
     public void ABranchPointFanThatWindsTwiceAroundItsCentreIsNeverCollapsedEvenThoughEveryTriangleIsPositive() {
-        // Review 05a F7: a centre whose eight positive triangles cover 720 degrees (radii 10000 then 11000) passes every other
+        // A centre whose eight positive triangles cover 720 degrees (radii 10000 then 11000) passes every other
         // guard; only the "winds exactly once" test rejects it. Seventy disjoint triangles push the face over the detail-0 target.
         var points = new List<(int, int, int)> { (32768, 32768, 0) }; var indices = new List<int>();
         for (int k = 0; k < 8; ++k) {
@@ -511,7 +511,7 @@ public class MeshSimplifierTests {
 
     [Test]
     public void AFanWithOneFlippedTriangleIsNotCollapsedWhateverThePairedOrientationGuardsDo() {
-        // Review 05a F7: seed orientation (patch membership) and old-fan positivity guard the same hazard; this fan has one
+        // Seed orientation (patch membership) and old-fan positivity guard the same hazard; this fan has one
         // negative triangle (r2 is angularly before r1). The new-fan positivity guard also rejects it, so the three overlap.
         var points = new List<(int, int, int)> { (32768, 32768, 0) }; var indices = new List<int>();
         int[] angles = [0, 100, 60, 180, 240, 300];

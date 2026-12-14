@@ -8,7 +8,7 @@ namespace Anaximander.Eep;
 /// <para>
 /// Source: Halcyon <c>DefaultEnvironments.DefaultDayCycle()</c> as shipped in <c>bin/assets/EnvironmentPresetsAssetSet/halcyon-day.llsd</c>
 /// (asset <c>daycycle:halcyon-day:2</c>, id <see cref="AssetId"/>) at Halcyon <c>d881bc44cd9d010b3a6a43bf8859d4a487c60a95</c>,
-/// read 2026-11-28 (docs/execution/brief-04-eep-evidence.md section 1). Only the numbers of the keys a map uses are
+/// read 2026-11-28 (docs/evidence/environment-settings.md section 1). Only the numbers of the keys a map uses are
 /// transcribed, as values; no Halcyon code or file is copied. Halcyon is BSD-3-Clause (Copyright (c) 2015, InWorldz Inc.).
 /// </para>
 /// Halcyon's rule is that a changed default gets a new asset id; a NULL row cannot reveal that, so a newer Halcyon default is

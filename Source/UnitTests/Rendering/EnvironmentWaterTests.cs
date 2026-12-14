@@ -17,7 +17,7 @@ namespace UnitTests.Rendering {
 	[TestFixture, Category("Rendering")]
 	public class EnvironmentWaterTests {
 		/// <summary>
-		/// SHA-256 of the BGRA pixels of <see cref="EnvironmentScene"/> rendered by the starting commit 2324f1b (before Brief 04 R+E1),
+		/// SHA-256 of the BGRA pixels of <see cref="EnvironmentScene"/> rendered by the starting commit 2324f1b (before E1),
 		/// captured once in a disposable `git archive` export with the same scene file and the captured-02 library snapshot.
 		/// </summary>
 		private const string GoldenPlain = "BA0FC6CE85D05E9871292C579BBDF410A0AA7FF779F105EA2F5A2905AA09A60A";
@@ -276,7 +276,7 @@ namespace UnitTests.Rendering {
 		}
 
 		/// <summary>
-		/// L1 of review 02, now for the one path that still draws the overlay (environments disabled, ADR 0049): the pixel at image (x, row)
+		/// Now for the one path that still draws the overlay (environments disabled, ADR 0049): the pixel at image (x, row)
 		/// shows file pixel (x, 255 - row), on terrain and on a submerged prim fogged toward the painted pixel. The overlay's own colour is
 		/// recovered exactly as <c>with - without * 127 / 255</c> (alpha 128: result = premultiplied texel + base * (255 - 128) / 255, in integers).
 		/// </summary>

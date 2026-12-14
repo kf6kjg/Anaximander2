@@ -4,7 +4,7 @@
 - Date: 2026-11-14
 - Recorded: 2026-11-14
 - Kind: Modernization
-- Implementation: Brief 08; service and published-process fixtures, execution evidence in integration notes
+- Implementation: service and published-process fixtures, execution evidence in integration notes
 - Supersedes: None; supplies integration evidence for 0009–0013 and 0017–0019
 - Superseded by: None
 

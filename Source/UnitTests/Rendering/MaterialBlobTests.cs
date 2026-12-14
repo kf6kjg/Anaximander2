@@ -51,7 +51,7 @@ public class MaterialBlobTests {
         Assert.That(error, Is.Not.Null.And.Not.Empty, why);
     }
 
-    private static byte[] FixtureBytes(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "materials", name));
+    private static byte[] FixtureBytes(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", "materials", name));
 
     // ---- Every committed fixture through the production reader ---------------------------------------------------------
 
@@ -59,7 +59,7 @@ public class MaterialBlobTests {
     [TestCase("omitted-scalars.pb")]
     [TestCase("blend.pb")]
     public void CommittedFixturesReadExactlyTheModeAndCutoffRecordedInExpectedJson(string name) {
-        using var expected = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "expected.json")));
+        using var expected = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", "expected.json")));
         var record = expected.RootElement.GetProperty("materials/" + name);
         Assert.That(Read(FixtureBytes(name), out var materials, out var error), Is.True, error);
         // The asymmetric key distinguishes the .NET Guid byte layout from canonical network-order UUID bytes.

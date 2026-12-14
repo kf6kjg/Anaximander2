@@ -171,7 +171,7 @@ region draws its translated portion. This known limitation is retained, not a
 claim that issues19/23 are fixed by replacing bounds geometry. See
 `AdjacentTerrainTests` and the execution record before changing this policy.
 
-## Linden trees and grass (Brief 05, ADR 0039)
+## Linden trees and grass (ADR 0039)
 
 Rows of PCode 255 (Tree) and 111 (NewTree) draw as the viewer's species, always: there is no operator setting, and no second renderer. The species is
 `primshapes.State` (a value the table does not define falls back to the lowest defined species, as the viewer does; a NULL State is species 0), and the prim's own
@@ -206,7 +206,7 @@ texture entry, scale axes and materials are not used. Grass (PCode 95) is descri
 - **Known limits.** The height field treats everything below the top surface as solid, so a canopy's shadow smears from the trunk to the canopy's offset (ADR 0035). Plants are lit by the card or bark normal under the light grade, not the viewer's crossed-quad lighting. Wind, LOD
   switching, radius noise and billboards are not reproduced. Nothing here was compared with a viewer, and the library textures' presence in a grid's asset store is unverified.
 
-**Grass (stage T3).** A grass row (PCode 95) is drawn from its species (`State`; an undefined value falls back to species 0, as the viewer's grass does) and the committed
+**Grass.** A grass row (PCode 95) is drawn from its species (`State`; an undefined value falls back to species 0, as the viewer's grass does) and the committed
 **fixed blade layout** (`GrassLayout.g.cs`, version 1, written by `eng/plant-templates/grass-layout/generate.py` from a fixed seed and checked byte for byte with `--check`). The
 viewer draws each grass object's 32 blades from an unseeded generator once per session, so its layout cannot be copied; the committed layout is one draw from the
 distributions the viewer describes (offsets Gaussian with SD 0.15 per axis in units of the prim's scale, heading uniform in [0, pi), size factor w uniform in [0.5, 1.5)) and every
@@ -347,7 +347,7 @@ origin behind the -Z face) within the same 1.5 x radius sphere, with the texture
 focus distance toward the far plane, faded at the border; a missing or undecodable image projects the viewer's
 constant `0x7f` grey) and the viewer's legacy ambiance, which reaches only surfaces facing away from it. A null texture
 is an ordinary point light, whatever its other values; a light image without a light parameter is no light, and so is a projector
-(non-null texture) with a non-finite FOV, focus or ambiance. Every projector is **shadowed** (ADR 0047 amendment, Brief 04 P2) by a
+(non-null texture) with a non-finite FOV, focus or ambiance. Every projector is **shadowed** (ADR 0047 amendment) by a
 depth map of its own, a 256 x 256 perspective raster from the projector (near `dist + 0.01`, far `dist + 1.5 x radius`, as the
 viewer's) over the visibly opaque triangles the picture draws that face the projector inside its frustum, never over E4's height
 field, so a projector under an eave is not blocked by the roof above it. Terrain casts shadows onto terrain and prims (a ridge shades
@@ -371,7 +371,7 @@ measured in a Debug build, and cancellable within a step; capped at 256 m, with 
 direct term only: the ambient, prim lights and emissive faces are untouched. Order per pixel: surface colour, light with shadow,
 water fog, haze; a shadowed shallow-water pixel is darker, in deep water the fog colour hides it. A night with no body up
 casts nothing, and with `Enabled = false` nothing is cast and the picture is the classic one, byte-identical to before. The height
-field is not an output; it exists only during the render, and is the server reference for a later browser shader (stage F, deferred).
+field is not an output; it exists only during the render, and is the server reference for a later browser shader (deferred).
 
 Parcel environments ([ADR 0036](adr/0036-parcel-environments-as-a-per-pixel-frame-field.md)): a parcel with its own day cycle
 (`parcel_environment`, joined to `land.UUID`) shows it on the 4 m cells of its `land.Bitmap`, with **hard seams** (nearest cell, no
@@ -415,7 +415,7 @@ It also returns each prim's own rotation and scale, which only a projector uses 
 through the texture cache like a face texture (its existing colour summary, no new processed content), and only for the
 projectors that survive the 128-light cap, which ranks a projector as the point light it would be.
 
-Fixtures are synthesized ([brief04](../tests/fixtures/brief04/README.md)). Review images
+Fixtures are synthesized ([environment fixtures](../tests/fixtures/environment/README.md)). Review images
 are written as `environment-*.png` (water, default, default-lit (ADR 0049: the default environment by its own values), void-ocean, noon,
 dusk, night, moonlit, fog, hillshade, water and fog strip, night-small-lamps, deep-default-water), `water-surface-*.png` (ADR 0050: default and
 custom water with and without the surface, the missing map), `ocean-ring-*.png` (ADR 0051: a bottomless default region, the ring tile east of

@@ -11,7 +11,7 @@ using SkiaSharp;
 
 namespace UnitTests.Rendering {
 	/// <summary>
-	/// Brief 04 E1 scenes. This class uses only APIs that existed at the starting commit 2324f1b, so the same file renders the
+	/// E1 scenes. This class uses only APIs that existed at the starting commit 2324f1b, so the same file renders the
 	/// golden hashes in a disposable export of that commit (see EnvironmentWaterTests.GoldenHashes).
 	/// </summary>
 	internal static class EnvironmentScene {

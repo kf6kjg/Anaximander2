@@ -213,7 +213,7 @@ public class MaterialRenderTests {
         var cases = new (string Name, Primitive.TextureEntry Entry, byte[] Blob)[] {
             ("PBR identity", Entry(texture.Id, true, e => e.DefaultTexture.RenderMaterialID = new UUID(Pbr)), Blob(MaterialAlphaMode.Mask, 128)),
             ("PBR without legacy id", Entry(texture.Id, false, e => e.DefaultTexture.RenderMaterialID = new UUID(Pbr)), null),
-            ("truncated blob", Entry(texture.Id), File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "materials", "truncated.pb"))),
+            ("truncated blob", Entry(texture.Id), File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "geometry-fixtures", "materials", "truncated.pb"))),
             ("duplicate keys", Entry(texture.Id), MaterialBlobTests.Blob((Legacy, 2, 128), (Legacy, 1, 0))),
             ("no blob", Entry(texture.Id), null),
             ("unknown id", Entry(texture.Id), MaterialBlobTests.Blob((Guid.Parse("11111111-1111-1111-1111-111111111111"), 2, 128))),

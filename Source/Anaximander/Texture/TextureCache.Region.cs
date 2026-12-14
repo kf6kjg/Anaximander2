@@ -43,7 +43,7 @@ public sealed partial class TextureCache {
     /// reads upstream, and retains EVERY value the render used (immutable objects, so cache eviction cannot lose one).
     /// Commit writes exactly those used values: colors, plus one group per sculpt, mesh and mask-variant asset.
     /// <para>
-    /// Memory bound (review 05c F4). Loaded: the constructor decodes every entry of the region file, at most
+    /// Memory bound. Loaded: the constructor decodes every entry of the region file, at most
     /// <see cref="RegionTable.MaxFileBytes"/> (32 MiB) of payload, to about 1.1x that in objects, held for the render. Retained: every
     /// DISTINCT value the render used, each bounded by its codec (sculpt variant at most about 20 KB, simplified mesh at most
     /// 630,800 bytes, mask variant at most 5,472 bytes), with the number of distinct assets bounded by the region's prims. Because

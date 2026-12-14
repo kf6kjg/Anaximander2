@@ -108,8 +108,8 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
 }
 
 /// <summary>
-/// Which environment value the published void ocean (the ocean tile and the zoom fill) was drawn with, and what a change of it requires (ADR 0049,
-/// review 04 L1 and L2). An update calls <see cref="PrepareAsync"/> after its membership refresh and its renders and before any zoom output, then
+/// Which environment value the published void ocean (the ocean tile and the zoom fill) was drawn with, and what a change of it requires (ADR 0049).
+/// An update calls <see cref="PrepareAsync"/> after its membership refresh and its renders and before any zoom output, then
 /// <see cref="Commit"/> after every write succeeded. On a change the drawn value becomes unknown <i>before</i> the ocean tile is redrawn, so an
 /// update that fails anywhere after that leaves the next update to redraw everything again, whichever value it then sees.
 /// </summary>

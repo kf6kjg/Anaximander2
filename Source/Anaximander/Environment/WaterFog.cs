@@ -16,7 +16,7 @@ namespace Anaximander.Eep;
 /// <c>ks = 1 / max(c, 0.3)</c> comes from <c>llsettingsvo.cpp</c> (<c>WATER_FOG_LIGHT_CLAMP</c> 0.3), where <c>c</c> is the third
 /// component of <c>LLEnvironment::getClampedLightNorm()</c>. That vector is the light direction permuted into OpenGL axes by
 /// <c>toLightNorm</c> (region x, y, z to y, z, x), so its third component is the region <b>east</b> (x) component, not the
-/// vertical one; re-verified in source for this stage and followed as the viewer computes it.
+/// vertical one; re-verified in source and followed as the viewer computes it.
 /// </para>
 /// The surface colour's sRGB bytes are converted to linear light and back with the standard sRGB transfer functions (the
 /// viewer's <c>srgb_to_linear</c>); reflections are not modelled. Alpha is kept. Every frame, Halcyon's default included, fogs its water this

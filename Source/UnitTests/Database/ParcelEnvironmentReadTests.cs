@@ -11,7 +11,7 @@ using UnitTests.Rendering;
 
 namespace UnitTests.Database {
     /// <summary>
-    /// The parcel environment read against real MySQL (Brief 04 E5, ADR 0036): which parcels are returned, how the <c>land</c> bitmaps are read, the
+    /// The parcel environment read against real MySQL (E5, ADR 0036): which parcels are returned, how the <c>land</c> bitmaps are read, the
     /// bounds on rows, text and bytes, a missing table or column, failures and cancellation, and the render-time gate.
     /// </summary>
     public partial class DatabaseTests {
@@ -48,7 +48,7 @@ namespace UnitTests.Database {
 
         [Test]
         public async Task ParcelReadReturnsOnlyParcelsWithAnEnvironmentOfTheirOwnWithTheirBitmaps() {
-            string cycle = Brief04("murky-water.llsd"), overrides = Brief04("overrides-red-water.llsd");
+            string cycle = EnvironmentFixture("murky-water.llsd"), overrides = EnvironmentFixture("overrides-red-water.llsd");
             var west = CellsWhere((x, _) => x < 32);
             await WithParcelTables(async region => {
                 await AddParcel(_localId, Parcel1, west, cycle, overrides);
@@ -164,7 +164,7 @@ namespace UnitTests.Database {
 
         [Test]
         public async Task TextThatGrowsBetweenTheSizeReadAndTheTextReadIsNotTransferredAndItsParcelIsLeftOut() {
-            // L2 of review 02: the second read is bounded in SQL by the length the first one measured for that parcel and column, so a row that
+            // The second read is bounded in SQL by the length the first one measured for that parcel and column, so a row that
             // grew in between cannot make the transfer larger than the 4 MiB the first read budgeted; its parcel is left out, the others are kept.
             await WithParcelTables(async region => {
                 var ids = Enumerable.Range(1, 6).Select(i => Guid.Parse($"c0000000-0000-0000-0000-{i:D12}")).ToArray();
@@ -213,7 +213,7 @@ namespace UnitTests.Database {
             await SeedTerrain(_local, _localId, flat);
             await WithParcelTables(async region => {
                 // Parcel 1 owns the west half and has a night of its own. The region row is absent: Halcyon allows parcel environments then.
-                await AddParcel(_localId, Parcel1, CellsWhere((x, _) => x < 32), Brief04("night-only.llsd"));
+                await AddParcel(_localId, Parcel1, CellsWhere((x, _) => x < 32), EnvironmentFixture("night-only.llsd"));
                 await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
                 var enabled = Fixtures.Config(_output.FullName); enabled.Environment.Enabled = true;
                 var disabled = Fixtures.Config(_output.FullName);

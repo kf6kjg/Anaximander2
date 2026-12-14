@@ -4,7 +4,7 @@
 - Date: 2026-11-28
 - Recorded: 2026-11-28
 - Kind: Change
-- Implementation: Brief 04 stages R and E1; container-free unit/render tests and a narrow MySQL read check; not exercised against a live Halcyon, a real viewer-made cycle or an operator grid
+- Implementation: E1; container-free unit/render tests and a narrow MySQL read check; not exercised against a live Halcyon, a real viewer-made cycle or an operator grid
 - Supersedes: None; refines the water behavior of [0024](0024-top-down-visibility.md) only while `[Environment] Enabled` is true and a region's frame is not the default, and adds one read to the [0002](0002-read-core-and-region-databases-directly.md)/[0011](0011-database-compatibility-and-authoritative-snapshots.md) boundary
 - Superseded by: [0048](0048-environment-auto-detects-eep.md), only the default of `[Environment] Enabled` ("default false" below: now `"auto"`); [0043](0043-light-and-shadow-every-region.md), only its calibration rule that a region whose frame equals the default's renders exactly as with the setting off, as far as lighting goes (hillshade, face shading, cast shadows, prim lights); the default frame still keeps the configured water and beach palette and the void ocean tile still keeps the configured colors; [0049](0049-the-default-environment-follows-eep.md), only that a frame replaces the MapTileInfo palette "inside that region" while the default frame and the void ocean tile keep the configured colors (every frame, the default's included, now fogs its own water and the void ocean is the grid's default water and sky), and the configured `WaterOverlay` composite while environments are enabled (it now applies only with them disabled); extended (not superseded) by [0050](0050-water-surface-wavelets.md): the frame gains the water surface keys (schema 2) and E1's fogged water gains the viewer's wavelets
 
@@ -17,7 +17,7 @@ from `script_overrides`. A map tile is a still image, so it needs one frame per 
 The format has no noon marker: Halcyon's default cycle has its sun highest near position
 0.268, and 0.5 is its sunset. The owner selected an opt-in setting, default calibration,
 the highest-sun midday rule, applying script overrides, and the Firestorm 26.5.0 water
-fog. Evidence: [brief-04-eep-evidence.md](../execution/brief-04-eep-evidence.md).
+fog. Evidence: [environment settings](../evidence/environment-settings.md).
 
 ## Decision
 
@@ -152,7 +152,7 @@ frame and function; prim lights still need the ExtraParams 0x20 read.
   [render goldens](../../Source/UnitTests/Rendering/EnvironmentWaterTests.cs) (pixel
   hashes captured from the starting commit `2324f1b`), [row mapping](../../Source/UnitTests/Database/EnvironmentRowTests.cs)
   and [MySQL reads](../../Source/UnitTests/Database/EnvironmentReadTests.cs);
-  synthesized [fixtures](../../tests/fixtures/brief04/README.md) and
+  synthesized [fixtures](../../tests/fixtures/environment/README.md) and
   [DDL](../../tests/fixtures/database/region-environment.sql).
 - Upstream: Halcyon `d881bc44` (rdb upgrades 2 and 3, default cycle); Firestorm
   `e5a7184a` (26.5.0) `waterFogF.glsl`, `llsettingsvo.cpp` (`WATER_FOG_LIGHT_CLAMP`,

@@ -4,7 +4,7 @@
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
-- Implementation: Brief 06; Kestrel protocol, authentication, TLS and bounded scheduler tested
+- Implementation: Kestrel protocol, authentication, TLS and bounded scheduler tested
 - Supersedes: None; historical protocol in 0006 is retained pending implementation
 - Superseded by: None
 
@@ -63,7 +63,7 @@ Mock handlers cannot prove database refresh or tile correctness.
   and database-backed notification effects. No host port is complete yet.
 
 
-### Implementation evidence recorded 2026-11-13 (brief 06)
+### Implementation evidence recorded 2026-11-13
 
 Nancy/bootstrapper/enum converter and RestSharp are removed. Isolated Kestrel
 hosts use explicit System.Text.Json options, raw-key validation and bounded

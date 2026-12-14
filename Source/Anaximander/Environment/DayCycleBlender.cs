@@ -9,7 +9,7 @@ namespace Anaximander.Eep;
 /// the first above it (wrapping to the first); the span wraps across 1; one keyframe plays alone.
 /// </summary>
 internal static class DayCycleBlender {
-    /// <summary>Grid of the midday search (owner decision, Brief 04: about 256 samples, ties to the lowest position).</summary>
+    /// <summary>Grid of the midday search (owner decision, ADR 0049: about 256 samples, ties to the lowest position).</summary>
     internal const int MiddaySamples = 256;
     /// <summary>The position used when the ground-track sun never rises or never moves (the Windlight convention).</summary>
     internal const double FallbackPosition = 0.5;

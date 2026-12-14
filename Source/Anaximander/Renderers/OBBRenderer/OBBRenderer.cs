@@ -48,7 +48,7 @@ namespace Anaximander {
 		private readonly Color _beachColor;
 		private readonly Color[,] _waterOverlay;
 
-		// [Environment] Enabled (Brief 04, ADR 0033), resolved (ADR 0048): true, false, or auto as the grid's EEP schema decides, shared with the
+		// [Environment] Enabled (ADR 0033), resolved (ADR 0048): true, false, or auto as the grid's EEP schema decides, shared with the
 		// update scheduler so that neither probes. Off: no environment row is read and every pixel is as before. Read once per render.
 		private readonly EnvironmentSwitch _environment;
 		/// <summary>Test seam: where the region's environment row comes from. Production reads the region database on every render,
@@ -520,7 +520,7 @@ namespace Anaximander {
 					continue;
 
 				if (prim.IsPlant) {
-					// Trees only in this stage; grass is skipped without any read (Brief 05 T3). A plant's ExtraParams, texture entry and
+					// Trees only in this stage; grass is skipped without any read (ADR 0039). A plant's ExtraParams, texture entry and
 					// materials are the prim's own and not what the viewer draws, so none of them is looked at.
 					if (prim.IsTree) await plants.AddTreeAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
 					else await plants.AddGrassAsync(prim, pos, cancellationToken).ConfigureAwait(false);
