@@ -201,6 +201,11 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
   Accept-Encoding`, a validator of its own per representation; images are left alone). The index shrinks about twenty-fold, `Cesium.js` to 29%, and tiles to
   about half, the structure meshes most. The compressed body is kept in memory (up to 128 MB, least recently used out), because a file is replaced, never
   edited. On a loopback connection the saving is small; it pays when the map folder is served across a slow link or a tunnel.
+- **Camera presets** (`/3d?preset=NAME`, or `/3d?camera=regionX,regionY,localX,localY,z,heading,pitchDown[,fov]`) put the camera at a recorded eye
+  (region-local metres, heading clockwise from north, pitch below the horizon, vertical field of view 60 degrees by default) once the first view is
+  placed, so the same views can be shot before and after each change to terrain and water and matched in Firestorm. The table is
+  [view3d-presets.js](../eng/map-demo/view3d-presets.js), hooked in by `view3d-presets-page.js` through the extension point below;
+  [fidelity-capture.md](fidelity-capture.md) lists the presets and how to take the Firestorm shots, and `eng/fidelity/` measures them.
 - **Extension point:** `window.anax3d` (the `Cesium` namespace, widget and scene, `gridToWorld(x, y, z)`, `getView()`/`setView()`, the current
   `tileset`, counters), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
   says). The page that pushes

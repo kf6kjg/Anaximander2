@@ -407,6 +407,31 @@ with listen(MapSource(root), 0, None) as server:
     assert.equal(await field('tilesFailed'), '0');
     assert.ok(leafNames.every(name => responses().some(response => response.url.includes('/3d/' + name))));
     assert.equal(page.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+
+    // Camera presets: a named preset and a custom camera put the camera exactly at the recorded eye with the viewer's 60 degree
+    // vertical field of view; a bad name changes nothing and says so.
+    const cameraState = `(() => {
+      const {Cesium, widget, gridToWorld} = anax3d, camera = widget.camera;
+      const spec = anax3dPresets.find(document.body.dataset.preset) ?? {region: [1001, 1000], eye: [128, 128, 300]};
+      const want = gridToWorld(spec.region[0] * 256 + spec.eye[0], spec.region[1] * 256 + spec.eye[1], spec.eye[2]);
+      return {eyeError: Cesium.Cartesian3.distance(camera.positionWC, want), fovy: camera.frustum.fovy * 180 / Math.PI,
+        preset: document.body.dataset.preset};
+    })()`;
+    await goto(base + '/3d?camera=1001,1000,128,128,300,0,90', "document.body?.dataset.preset === 'custom'");
+    const custom = await evaluate(cameraState);
+    assert.ok(custom.eyeError < 0.01 && Math.abs(custom.fovy - 60) < 1e-6, JSON.stringify(custom));
+    await until(async () => (await pixels()).blue > 500, 'the blue region seen from straight above');
+    await goto(base + '/3d?preset=water-p30', "document.body?.dataset.preset === 'water-p30'");
+    const named = await evaluate(cameraState);
+    assert.ok(named.eyeError < 0.01 && Math.abs(named.fovy - 60) < 1e-6, JSON.stringify(named));
+    const heading = await evaluate('anax3d.getView().heading');
+    assert.ok(Math.abs(heading - Math.PI / 2) < 1e-9, 'water-p30 looks east');
+    // A different canvas shape keeps the vertical field of view.
+    await page.call('Emulation.setDeviceMetricsOverride', {width: 900, height: 900, deviceScaleFactor: 1, mobile: false});
+    await until(async () => { await evaluate('anax3d.widget.resize(); anax3d.scene.requestRender()'); return Math.abs((await evaluate(cameraState)).fovy - 60) < 1e-6; }, 'the field of view to hold at a square canvas');
+    await page.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 800, deviceScaleFactor: 1, mobile: false});
+    await goto(base + '/3d?preset=nowhere', "document.body?.dataset.preset === 'invalid'");
+    console.log('The 3D page placed its camera from a named preset and from a custom camera, at the recorded eye and the 60 degree vertical field of view, and refused an unknown preset.');
     console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, orbited, ' +
       'panned and zoomed, linked positions both ways with the 2D viewers, rebuilt its tileset after the index changed and both superseded ' +
       'contents were removed, and drew a coarse parent before its held-back leaves, with a load indicator that showed and then cleared, ' +

@@ -129,6 +129,11 @@ description = "Check demo HTTP isolation, view coordinates, destination links an
 depends = ["demo:vendor"]
 run = ["python3 eng/test-demo.py", "node --experimental-default-type=module --test eng/map-demo/*.test.js"]
 
+[tasks."test:fidelity"]
+description = "Check the terrain and water fidelity measurement scripts (CIEDE2000 against published values, synthetic fixtures; no grid, Pillow and numpy)"
+env = { PYTHONDONTWRITEBYTECODE = "1" }
+run = "python3 -m unittest discover -s eng/fidelity -p 'test_*.py'"
+
 [tasks."test:demo:database"]
 description = "Verify demo labels against an owned disposable MySQL container"
 run = "python3 eng/test-demo-database.py"
