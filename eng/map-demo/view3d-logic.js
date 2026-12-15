@@ -94,5 +94,19 @@ export function reloadSeconds(search) {
   return Number.isFinite(value) && value > 0 ? clamp(value, RELOAD_MIN_SECONDS, RELOAD_MAX_SECONDS) : RELOAD_SECONDS;
 }
 
+// How long the load indicator stays after the last tile arrived: a view change often asks for more tiles a moment later.
+export const IDLE_HIDE_MS = 400;
+
+// The load indicator's text and fill from a tileset's counts: tiles being requested, tiles being decoded, and tiles finished since the
+// indicator last showed. The total is what has been asked for so far, so a closer view that needs finer tiles lowers the fill again.
+export function loadSummary({pending, processing, done}) {
+  const open = Math.max(0, pending) + Math.max(0, processing);
+  if (open === 0) return {busy: false, percent: 100, text: 'All tiles loaded'};
+  const percent = Math.min(99, Math.floor(100 * done / (done + open)));
+  const part = (count, word) => count > 0 ? `${count.toLocaleString('en-US')} ${word}` : '';
+  const detail = [part(pending, 'requested'), part(processing, 'decoding')].filter(Boolean).join(', ');
+  return {busy: true, percent, text: `Loading 3D tiles: ${done.toLocaleString('en-US')} done, ${detail}`};
+}
+
 // The tileset's names change whenever its content does, so identical text means nothing to rebuild.
 export function indexChanged(previousText, nextText) { return previousText !== nextText; }

@@ -85,7 +85,7 @@ because its name changes whenever its content does. Both keep `X-Content-Type-Op
 **Reload.** The page fetches `tileset.json` (`cache: 'no-cache'`) every 60 seconds (`?reload=SECONDS` from 1 to 600 for tests and unusual hosts, always
 far under the smallest `[Tiles3D] RetainHours` of 1 hour) and when a hidden tab becomes visible after that long. If the text differs, it builds a
 new `Cesium3DTileset` from the new index, adds it, waits until it has the tiles the current view needs (or 30 s), then removes and destroys the old
-one. A long-lived page therefore never asks for a file retention has removed, and an unchanged index costs one conditional request. A missing tileset
+one (a rebuild only: the first load does not wait, see First load). A long-lived page therefore never asks for a file retention has removed, and an unchanged index costs one conditional request. A missing tileset
 shows a notice and is retried; a failed load keeps the old tileset on screen.
 
 **Policy.** The 3D page and the engine's files get a wider Content-Security-Policy than the 2D pages: `script-src 'self' 'unsafe-eval'`, `img-src 'self'
@@ -96,10 +96,45 @@ patching the vendored file to avoid it was rejected because the point of vendori
 
 **Extension point, empty.** The page exposes `window.anax3d`, a frozen object (the `Cesium` namespace, the widget and scene, `gridToWorld(x, y, z)`,
 `getView()`/`setView()`, the current `tileset` and counters), an empty hidden `#extension-panel`, and fires `anax3d:ready` on `window` once the first
-tileset is shown. The limits-pushing page and the 3D live layer build on this and on nothing else in the page. This stage adds no objects, sprites,
+tileset is on the scene and the first view is placed (see First load: its tiles may still be loading). The limits-pushing page and the 3D live layer build on this and on nothing else in the page. This stage adds no objects, sprites,
 avatars, baking, subscriber or relay connection. Following the owner's direction, a live object will be a model made by the same pipeline as the region
 tiles and moved in this scene by `gridToWorld`, not a second renderer; how it stays lit when rotated, how it is cached and shed, and what the wire
 protocol must carry are left open and decided later.
+
+**First load** (amended 2026-12-14, after the owner reported that the page "takes forever to show the map"; a refinement of the page, no change to
+ADR 0058's tileset or ADR 0060's contents). Measured on the development grid's 14-region tileset (95 `.glb` files, structures up to 1.5 MB), in
+headless Chrome with software WebGL, a cold profile and a loopback server: **the first terrain appeared after 32 s, of which 30 s was the page's own
+wait.** The first version created the tileset, then waited for its `initialTilesLoaded` event (30 s at most) *before* placing the camera. Until the
+camera is placed a tileset sees nothing of the grid and asks for no tile, so the event never came and the timeout ran out every time; the view was
+placed, and the first `.glb` requested, only after it. The fixes:
+- The first view is placed from `tileset.json` alone, before the tileset object is built, and the first build does not wait for anything. The
+  30 s wait stays for a rebuild (the old tileset is on screen while it waits; there is a view then). The page already fetches the index, so it
+  starts that fetch before it creates the WebGL widget, which takes hundreds of milliseconds on its own.
+- Coarse tiles draw first without any setting changed. CesiumJS's defaults (`skipLevelOfDetail` false, `preferLeaves` false, `maximumScreenSpaceError`
+  8) already request the shallow tiles before the deep ones (the tree's `geometricError` is 0 for a region and 8 x 2^(z-1) m above it, so the framing
+  view of the whole grid needs only zoom 4 to 8 tiles, 27 files and 0.6 MB), and the REPLACE refinement keeps a parent on screen until all of
+  its children are ready. The renderer's tileset needs no change, so neither does ADR 0058 or 0060. One limit remains and is left: a node's terrain and
+  structure are two contents of one tile (ADR 0060), and CesiumJS shows a tile only when both have arrived, so a leaf's terrain waits for its structure
+  (up to 1.5 MB); splitting them into separate nodes would change 0060's decision, and was not tried.
+- A **load indicator** is a `role="progressbar"` at the bottom of the map. Before any count exists it names what the page is waiting for (the engine,
+  the index, the tiles); then it shows the tileset's `loadProgress` counts (requested, decoding) with the tiles finished since it last went idle, and
+  hides 400 ms after the last tile arrived, the delay absorbing a view change that asks for more a moment later. The text is also its `aria-valuetext`;
+  a separate visually hidden `role="status"` says only "Loading 3D tiles" and "3D tiles loaded", not every count. `data-tiles-pending`,
+  `-processing`, `-busy`, `data-initial-tiles-loaded` and `data-all-tiles-loaded` on `<body>` expose the same state. `anax3d:ready` and
+  `data-ready` now mean the view is placed and the first tileset is on the scene, not that tiles are drawn.
+- `Cesium.js` is loaded `defer` (still before the page's module, in order), so the page's layout and the indicator paint while the 6 MB script
+  loads instead of after it. Nothing is inlined, so the policy above is unchanged.
+- **Compression.** `eng/demo.py` gzips pages, scripts, `tileset.json` and `.glb` for a client that accepts it, with `Vary: Accept-Encoding` and a
+  validator per representation (the `.glb` keeps its immutable policy, the index its `no-cache`). The compressed body is kept in memory, bounded to
+  128 MB, least recently used out, keyed by the file's device, inode, modification time and size, which is its version because files are replaced, never
+  edited. Images are left alone. `tileset.json` is 85 KB and 4.4 KB gzipped, `Cesium.js` 6.1 MB and 1.8 MB, the `.glb` set 14.1 MB and 7.9 MB. On
+  loopback this saves little time; it matters when the map folder is reached across a slow link. `.glb` caching was already immutable and is unchanged.
+
+Result, same tileset and method, medians of three interleaved runs on a machine that other work had loaded to a load average of about 85 on 32 cores
+(software WebGL was therefore slow, and the "after" runs ranged from 5.5 to 6.9 s; two quiet runs are given below): the framing view's first terrain at **34.7 s before
+and 6.3 s after**, all the tiles it needs at 34.7 s and 6.4 s; a close view of four structure-rich regions 34.9 s and 5.7 s for first terrain, 36.0 s
+and 6.7 s for all tiles; bytes fetched before first terrain 7.3 MB and 2.3 MB (close view 16.4 MB and 6.7 MB). Two runs on a quiet machine, before
+this compression: 32.3 s and 2.4 s cold, 31.4 s and 1.7 s with the engine cached. With a 2 MB/s link the framing view is 39.0 s and 5.9 s.
 
 ## Consequences
 
@@ -137,3 +172,9 @@ patching the vendored script to remove `eval` (an unauditable copy); committing 
   in 3D with its destination and back; the tileset loads and both fixture regions' colours are on screen with no failed request and the documented headers;
   orbit, pan and zoom move the view; the empty extension panel; and a one-second reload that swaps the index, deletes the superseded tile, draws the new one
   and shows no failure or console error.
+- First-load amendment (2026-12-14): the gzip routes (accepting and refusing clients, HEAD, a validator per representation, replacement, tiny files and
+  images left alone, the bounded cache) in `test-demo.py`; `loadSummary` in `view3d-logic.test.js`; and in `--only-3d` a two-level tileset whose leaf
+  requests the test holds back (CDP `Fetch`): the coarse parent is drawn, no leaf is, `initialTilesLoaded` is still unset, the progress bar is
+  visible with the right role, label, text and a value under 100, then the leaves replace the parent, the bar hides and the status announces it. The
+  before and after numbers above came from a throwaway Chrome harness (a recorder injected before the page's scripts, resource timing, a 2 MB/s
+  throttle for the slow link), not committed. Not measured on a hardware GPU, over a real network or on an operator grid.

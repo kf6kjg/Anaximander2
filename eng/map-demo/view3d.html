@@ -9,8 +9,10 @@
   <link rel="stylesheet" href="/vendor/cesium/Widgets/widgets.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/view3d.css">
-  <script src="/vendor/cesium/Cesium.js"></script>
+  <!-- Deferred, like the module after it and in document order: the 6 MB engine parses after the page's own layout is painted. -->
+  <script defer src="/vendor/cesium/Cesium.js"></script>
   <script type="module" src="/view3d-app.js"></script>
+  <noscript><style>#load-progress { display: none; }</style></noscript>
 </head>
 <body class="view3d-demo">
   <header>
@@ -29,6 +31,12 @@
         </form>
       </div>
       <div id="notice" role="status" hidden></div>
+      <!-- Load progress (ADR 0059). Visible from the first paint, while the engine itself is still loading; the page's script then
+           reports tiles. The bar is determinate once tiles are counted (aria-valuenow) and its text is the accessible value;
+           the separate visually hidden status announces only that loading began and ended, not every count. -->
+      <div id="load-progress" class="load-progress" role="progressbar" aria-label="3D map loading" aria-valuemin="0" aria-valuemax="100"
+           aria-valuetext="Loading the 3D engine (CesiumJS, about 6 MB)"><span class="load-bar"><span id="load-fill" class="load-fill"></span></span><span id="load-text">Loading the 3D engine (CesiumJS, about 6 MB)…</span></div>
+      <div id="load-status" class="sr-only" role="status"></div>
       <!-- Extension point (ADR 0059): later work fills this panel and listens for "anax3d:ready" on window. Empty and hidden now. -->
       <section id="extension-panel" class="extension-panel" aria-label="3D extension panel" hidden></section>
       <footer class="map-footer"><span><span class="status-dot"></span> <span id="tile-stats">No tiles yet</span></span><span id="position">Drag to orbit</span><span id="help">Drag orbit · Shift-drag pan · Wheel zoom</span></footer>

@@ -182,14 +182,28 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
 - Links to **Leaflet** and **Classic World Map** carry the pivot, a zoom that matches the 2D scale at the pivot (2^zoom CSS pixels per meter) and any
   destination, and the 2D viewers' **3D** link carries theirs; heading and pitch are not part of a location. The pivot is at a nominal height of
   25 m because a 2D position has none.
+- **Loading is progressive.** The first view is placed from the index alone, before any tile is fetched, so the coarse parent tiles draw as soon as they
+  arrive and finer tiles replace them as they load (a parent stays until all of its children are ready). A **progress bar** at the bottom of the
+  map shows what is outstanding ("Loading 3D tiles: 4 done, 3 requested, 1 decoding"; the fill is done over everything asked for so far, so a closer
+  view lowers it again) and hides about half a second after the last tile arrives. Before the first tile it says what the page is waiting for: the
+  engine (CesiumJS is 6 MB uncompressed, 1.8 MB gzipped, and loads without blocking the page), then the tileset index, then the tiles. It is a
+  `role="progressbar"` with the same text as its accessible value; a visually hidden status announces only that loading began and ended.
+  `<body>` carries `data-tiles-pending`, `data-tiles-processing`, `data-tiles-busy`, `data-initial-tiles-loaded` and `data-all-tiles-loaded` for tests
+  and measurements.
 - The page rebuilds its tileset from `tileset.json` every 60 seconds (`/3d?reload=SECONDS`, 1 to 600, to try it faster), so a long-lived page never
-  asks for a tile that [`[Tiles3D] RetainHours`](configuration-reference.md) has removed. Unchanged indexes cost one conditional request. The footer
-  counts loaded and failed tiles.
+  asks for a tile that [`[Tiles3D] RetainHours`](configuration-reference.md) has removed. Unchanged indexes cost one conditional request. A rebuild
+  keeps the old tileset on screen until the new one has the tiles the current view needs (at most 30 seconds); the first load never waits like that.
+  The footer counts loaded and failed tiles.
 - `/3d/` serves only `tileset.json` (`Cache-Control: no-cache`, always revalidated) and content-addressed `<zoom>-<x>-<y>-<hash>.glb` tiles
   (`public, max-age=31536000, immutable`), read-only, opened without following links; anything else in `3d/`, other directories and methods are
   refused. The 3D page's Content-Security-Policy additionally allows `unsafe-eval` and `blob:` for CesiumJS (the 2D pages do not get it).
+- The server **gzips** the pages, scripts, the tileset index and the `.glb` tiles for a client that sends `Accept-Encoding: gzip` (`Vary:
+  Accept-Encoding`, a validator of its own per representation; images are left alone). The index shrinks about twenty-fold, `Cesium.js` to 29%, and tiles to
+  about half, the structure meshes most. The compressed body is kept in memory (up to 128 MB, least recently used out), because a file is replaced, never
+  edited. On a loopback connection the saving is small; it pays when the map folder is served across a slow link or a tunnel.
 - **Extension point:** `window.anax3d` (the `Cesium` namespace, widget and scene, `gridToWorld(x, y, z)`, `getView()`/`setView()`, the current
-  `tileset`, counters), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` after the first tileset is shown. The page that pushes
+  `tileset`, counters), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
+  says). The page that pushes
   the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.
 
 ### CesiumJS
@@ -348,7 +362,9 @@ vectors, the read-only `3d/` routes and their headers, the pinned CesiumJS fetch
 both 2D viewers and their shared navigation, live activity and location links. A second Chrome with
 software WebGL (SwiftShader) then opens a generated two-region tileset on the 3D page: the Leaflet to 3D to Leaflet location round trip,
 both regions drawn in their colours, no failed request, the cache headers, orbit, pan and zoom, and a one-second reload after the index is replaced and a
-superseded tile deleted. Set `ANAX_DEMO_CHROME` to select a different Chrome executable. See
+superseded tile deleted; then a two-level tileset whose leaf requests the test holds back, to check that the coarse parent draws first, that the
+progress bar shows and its text and `aria-valuenow` are right, and that the leaves replace the parent and the bar clears and announces it. Set
+`ANAX_DEMO_CHROME` to select a different Chrome executable. See
 [ADR 0052](adr/0052-linked-2d-map-demos.md) for execution evidence.
 
 The database test builds its helper in a disposable workspace and runs only an

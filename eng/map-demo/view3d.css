@@ -12,3 +12,18 @@
 .view3d-demo .map-top { gap: 12px; }
 .extension-panel { position: absolute; right: 16px; top: 84px; z-index: 800; max-width: 320px; }
 .view3d-demo .cesium-widget-credits { font-size: 10px; }
+.load-progress {
+  position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); z-index: 800; display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px; border-radius: 6px; background: rgba(255, 254, 250, .94); color: var(--ink); font-size: 11px; pointer-events: none;
+  max-width: calc(100% - 48px);
+}
+.load-progress[hidden] { display: none; }
+.load-bar { flex: none; width: 120px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; position: relative; }
+.load-fill { display: block; height: 100%; width: 0; background: #6e8864; transition: width .2s; }
+/* Without a count (the engine or the index is still loading) the bar sweeps instead of filling. */
+.load-progress:not([aria-valuenow]) .load-fill { width: 35% !important; animation: load-sweep 1.2s ease-in-out infinite alternate; }
+@keyframes load-sweep { from { transform: translateX(0); } to { transform: translateX(186%); } }
+@media (prefers-reduced-motion: reduce) {
+  .load-fill { transition: none; }
+  .load-progress:not([aria-valuenow]) .load-fill { animation: none; width: 100% !important; opacity: .45; }
+}

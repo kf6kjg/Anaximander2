@@ -3,8 +3,8 @@
 // Only this page places it in the viewer's world: the grid's ENU frame at one point of the ellipsoid, shifted by `origin`
 // so numbers stay small. Nothing here is geographic and nothing is written back.
 import {readViewFragment, viewerNavigation} from './destination.js';
-import {RELOAD_SECONDS, framing, framingRegions, fromFragmentView, occupiedRegions, orbit, pan, region, reloadSeconds,
-  toFragmentView, zoomRange} from './view3d-logic.js';
+import {IDLE_HIDE_MS, RELOAD_SECONDS, framing, framingRegions, fromFragmentView, loadSummary, occupiedRegions, orbit, pan, region,
+  reloadSeconds, toFragmentView, zoomRange} from './view3d-logic.js';
 
 const $ = id => document.getElementById(id);
 const Cesium = window.Cesium;
@@ -13,12 +13,16 @@ const INITIAL_LOAD_TIMEOUT_MS = 30000;
 const updateLinks = viewerNavigation($('viewer-links'), '/3d');
 if (!Cesium) {
   // The engine is fetched, not committed (ADR 0059); the 2D viewers do not need it.
+  $('load-progress').hidden = true;
   $('tileset-state').textContent = 'CesiumJS is not installed';
   $('notice').textContent = 'The 3D page needs CesiumJS, which is fetched rather than committed. ' +
     'Run python3 eng/vendor-cesium.py from the repository root, then reload.';
   $('notice').hidden = false;
   throw new Error('CesiumJS is missing: run python3 eng/vendor-cesium.py');
 }
+// The index is fetched while the widget below creates its WebGL context, which takes hundreds of milliseconds on its own.
+let earlyIndex = fetchIndex();
+earlyIndex.catch(() => {}); // refreshTileset reports the failure when it awaits this
 const supplied = readViewFragment(location.hash);
 const intervalMs = reloadSeconds(location.search) * 1000;
 let target = supplied?.target ?? null;
@@ -35,6 +39,67 @@ function publishStats() {
   $('tile-stats').textContent = `${stats.loaded.toLocaleString()} tiles loaded` +
     (stats.failed ? `, ${stats.failed} failed` : '');
 }
+
+// Load progress (ADR 0059): what the tilesets still have to fetch or decode for the current view. A tileset's `loadProgress` event
+// reports requests in flight and tiles being decoded; the page adds the tiles finished since it last went idle, so the bar shows how
+// much of the work seen so far is done (the total grows as a closer view asks for finer tiles). It hides when nothing is left.
+const progress = (() => {
+  const bar = $('load-progress'), fill = $('load-fill'), text = $('load-text'), live = $('load-status');
+  const open = new Map(); // watched tileset -> {pending, processing}
+  let done = 0, hideTimer = 0, announced = false;
+  const show = summary => {
+    bar.hidden = false;
+    bar.setAttribute('aria-valuenow', summary.percent);
+    bar.setAttribute('aria-valuetext', summary.text);
+    fill.style.width = summary.percent + '%';
+    text.textContent = summary.text;
+  };
+  function update() {
+    let pending = 0, processing = 0;
+    for (const counts of open.values()) { pending += counts.pending; processing += counts.processing; }
+    const summary = loadSummary({pending, processing, done});
+    const data = document.body.dataset;
+    data.tilesPending = pending;
+    data.tilesProcessing = processing;
+    data.tilesBusy = summary.busy;
+    if (summary.busy) {
+      data.allTilesLoaded = 'false';
+      clearTimeout(hideTimer);
+      hideTimer = 0;
+      show(summary);
+      if (!announced) { announced = true; live.textContent = 'Loading 3D tiles'; }
+    } else if (!hideTimer && !bar.hidden) {
+      // A view change can ask for more tiles a moment after the last ones arrive: wait before hiding.
+      show(summary);
+      hideTimer = setTimeout(() => {
+        hideTimer = 0;
+        bar.hidden = true;
+        done = 0;
+        announced = false;
+        live.textContent = '3D tiles loaded';
+      }, IDLE_HIDE_MS);
+    }
+  }
+  return {
+    // Before any tileset exists the bar has no count to show, only what the page is waiting for.
+    waiting(message) {
+      bar.hidden = false;
+      bar.removeAttribute('aria-valuenow');
+      bar.setAttribute('aria-valuetext', message);
+      fill.style.width = '0%';
+      text.textContent = message;
+    },
+    watch(tileset) {
+      open.set(tileset, {pending: 0, processing: 0});
+      tileset.loadProgress.addEventListener((pending, processing) => { open.set(tileset, {pending, processing}); update(); });
+      tileset.initialTilesLoaded.addEventListener(() => { document.body.dataset.initialTilesLoaded = 'true'; });
+      tileset.allTilesLoaded.addEventListener(() => { document.body.dataset.allTilesLoaded = 'true'; });
+    },
+    unwatch(tileset) { open.delete(tileset); update(); },
+    stop() { clearTimeout(hideTimer); hideTimer = 0; bar.hidden = true; announced = false; },
+    loaded() { done++; },
+  };
+})();
 
 let widget;
 try {
@@ -152,18 +217,21 @@ async function fetchIndex() {
   return {text, json: JSON.parse(text)};
 }
 
-async function buildTileset(index) {
+// `wait` is false for the first tileset: the page has nothing else to show, so the coarse tiles must draw as they arrive.
+// A rebuild keeps the old tileset on screen until the new one has what the current view needs.
+async function buildTileset(wait) {
   const next = await Cesium.Cesium3DTileset.fromUrl(TILESET_URL, {maximumScreenSpaceError: 8});
   next.modelMatrix = gridModelMatrix();
-  next.tileLoad.addEventListener(() => { stats.loaded++; publishStats(); });
+  next.tileLoad.addEventListener(() => { stats.loaded++; publishStats(); progress.loaded(next); });
   next.tileFailed.addEventListener(error => {
     stats.failed++;
     publishStats();
     console.warn('3D tile failed', error.url, error.message);
   });
+  progress.watch(next);
   scene.primitives.add(next);
   scene.requestRender();
-  // Keep the old tileset until the new one has what the current view needs, then drop it.
+  if (!wait) return next;
   await new Promise(resolve => {
     const timer = setTimeout(resolve, INITIAL_LOAD_TIMEOUT_MS);
     next.initialTilesLoaded.addEventListener(() => { clearTimeout(timer); resolve(); });
@@ -176,8 +244,12 @@ async function refreshTileset() {
   reloading = true;
   lastCheck = performance.now();
   try {
-    const index = await fetchIndex();
+    if (!view) progress.waiting('Loading the tileset index…');
+    const fetching = earlyIndex ?? fetchIndex();
+    earlyIndex = null;
+    const index = await fetching;
     if (!index) {
+      progress.stop();
       $('tileset-state').textContent = 'No 3D tileset in this map folder';
       notice('There is no 3D tileset here. The renderer writes 3d/tileset.json beside the 2D tiles ([Tiles3D] Enabled), ' +
         'and the built-in sample has none.');
@@ -190,31 +262,40 @@ async function refreshTileset() {
     const rootBox = index.json.root?.boundingVolume?.box;
     const box = Array.isArray(rootBox) && rootBox.length === 12 && rootBox.every(Number.isFinite) ?
       rootBox : [128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 25];
-    if (firstIndex) origin = {x: Math.round(box[0] / 256) * 256, y: Math.round(box[1] / 256) * 256};
-    const next = await buildTileset(index);
-    const previous = tileset;
-    tileset = next;
-    if (previous) scene.primitives.remove(previous);
-    stats.lastIndex = index.text;
-    stats.revision++;
-    if (!firstIndex) stats.reloads++;
-    notice('');
-    $('tileset-state').textContent = `Tileset revision ${stats.revision}, checked ${new Date().toLocaleTimeString()}`;
-    publishStats();
-    if (firstIndex) {
-      firstIndex = false;
+    if (!view) {
+      // The first view is placed from the index alone, before the tileset object exists: a tileset looks at the camera to decide
+      // what to fetch, and with the default camera (which sees none of the grid) it would fetch nothing at all.
+      origin = {x: Math.round(box[0] / 256) * 256, y: Math.round(box[1] / 256) * 256};
       const shape = cameraShape();
       const regions = occupiedRegions(index.json);
       fitted = regions.length ? framingRegions(regions, shape) : framing(box, shape);
       view = supplied ? fromFragmentView(supplied.view, shape) : fitted;
       if (supplied) view.z = Math.max(view.z, 0);
       applyView();
+      report(); // the position readout and the 2D links are right from the first moment, not a frame later
+    }
+    progress.waiting('Loading 3D tiles…');
+    const next = await buildTileset(!firstIndex);
+    const previous = tileset;
+    tileset = next;
+    if (previous) {
+      scene.primitives.remove(previous);
+      progress.unwatch(previous);
+    }
+    stats.lastIndex = index.text;
+    stats.revision++;
+    if (!firstIndex) stats.reloads++;
+    notice('');
+    $('tileset-state').textContent = `Tileset revision ${stats.revision}, checked ${new Date().toLocaleTimeString()}`;
+    publishStats();
+    scene.requestRender();
+    if (firstIndex) {
+      firstIndex = false;
       document.body.dataset.ready = 'true';
       window.dispatchEvent(new CustomEvent('anax3d:ready', {detail: window.anax3d}));
-    } else {
-      scene.requestRender();
     }
   } catch (error) {
+    progress.stop();
     notice(`The 3D tileset could not be loaded (${error.message}). It will be tried again.`);
     $('tileset-state').textContent = 'Tileset unavailable';
     console.warn('3D tileset load failed', error);

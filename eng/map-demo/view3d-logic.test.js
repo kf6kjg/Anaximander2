@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readViewFragment, viewFragment} from './destination.js';
-import {fromFragmentView, framing, framingRegions, occupiedRegions, orbit, pan, rangeForZoom, region, reloadSeconds, toFragmentView, zoomForRange,
+import {fromFragmentView, framing, framingRegions, loadSummary, occupiedRegions, orbit, pan, rangeForZoom, region, reloadSeconds, toFragmentView, zoomForRange,
   zoomRange, PITCH_MAX, PITCH_MIN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
 
 const camera = {heightPx: 800, fovy: Math.PI / 3};
@@ -77,6 +77,17 @@ test('the first view frames the region tiles, not the mostly empty ancestors', (
   const view = framingRegions(occupiedRegions(index), camera);
   assert.deepEqual([view.x, view.y], [1001 * 256, 1001 * 256]);
   assert.ok(view.range * 2 * Math.tan(camera.fovy / 2) >= 512);
+});
+
+test('the load indicator counts what is finished against what has been asked for', () => {
+  assert.deepEqual(loadSummary({pending: 0, processing: 0, done: 12}), {busy: false, percent: 100, text: 'All tiles loaded'});
+  assert.deepEqual(loadSummary({pending: 3, processing: 1, done: 4}), {busy: true, percent: 50, text: 'Loading 3D tiles: 4 done, 3 requested, 1 decoding'});
+  assert.equal(loadSummary({pending: 2, processing: 0, done: 0}).percent, 0);
+  assert.equal(loadSummary({pending: 0, processing: 6, done: 0}).text, 'Loading 3D tiles: 0 done, 6 decoding');
+  // Never a full bar while something is open, and a closer view that asks for more lowers it again.
+  assert.equal(loadSummary({pending: 1, processing: 0, done: 5000}).percent, 99);
+  assert.ok(loadSummary({pending: 21, processing: 0, done: 9}).percent < loadSummary({pending: 1, processing: 0, done: 9}).percent);
+  assert.equal(loadSummary({pending: -1, processing: 0, done: 1}).busy, false);
 });
 
 test('region coordinates and the reload interval', () => {

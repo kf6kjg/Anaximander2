@@ -94,16 +94,16 @@ async function channel(url) {
 
 // A tiny, valid 3D Tiles tileset in the renderer's shape (ADR 0058): grid-metre frame, identity root transform, per-tile
 // translations, content-addressed .glb names. Two flat-coloured ramps stand in for two regions; the page needs no more.
-function ramp(color, height) {
+function ramp(color, height, size = 256) {
   const positions = Buffer.alloc(48), indices = Buffer.alloc(12);
-  [[0, 0, 0], [256, 0, 0], [256, height, -256], [0, height, -256]].forEach((p, i) => p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)));
+  [[0, 0, 0], [size, 0, 0], [size, height, -size], [0, height, -size]].forEach((p, i) => p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)));
   [0, 1, 2, 0, 2, 3].forEach((v, i) => indices.writeUInt16LE(v, i * 2));
   const json = Buffer.from(JSON.stringify({
     asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit'], scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
     meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1, material: 0}]}],
     materials: [{pbrMetallicRoughness: {baseColorFactor: [...color, 1], metallicFactor: 0, roughnessFactor: 1}, doubleSided: true,
       extensions: {KHR_materials_unlit: {}}}],
-    accessors: [{bufferView: 0, componentType: 5126, count: 4, type: 'VEC3', min: [0, 0, -256], max: [256, height, 0]},
+    accessors: [{bufferView: 0, componentType: 5126, count: 4, type: 'VEC3', min: [0, 0, -size], max: [size, height, 0]},
       {bufferView: 1, componentType: 5123, count: 6, type: 'SCALAR'}],
     bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 48, target: 34962}, {buffer: 0, byteOffset: 48, byteLength: 12, target: 34963}],
     buffers: [{byteLength: 60}],
@@ -180,6 +180,35 @@ async function writeTileset(folder, regions) {
   await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(index));
   await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
   return tiles.map(tile => tile.names);
+}
+
+// A two-level tileset: a coarse parent (zoom 2, 512 m square, geometricError 256) over two region tiles (zoom 1, error 0), the shape of
+// the renderer's quadtree (ADR 0058). A view of the pair needs the leaves, and the parent is what shows until they arrive.
+async function writeParentTileset(folder, {parent, leaves}) {
+  await mkdir(folder, {recursive: true});
+  const save = async (bytes, zoom, x, y) => {
+    const name = `${zoom}-${x}-${y}-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+    await writeFile(join(folder, name), bytes);
+    return name;
+  };
+  const translation = (x, y) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1];
+  const parentName = await save(ramp(parent, 10, 512), 2, 1000, 1000);
+  const leafNames = [];
+  const children = [];
+  for (const [index, color] of leaves.entries()) {
+    const name = await save(ramp(color, 20), 1, 1000 + index, 1000);
+    leafNames.push(name);
+    children.push({transform: translation(index * 256, 0), geometricError: 0, content: {uri: name},
+      boundingVolume: {box: [128, 128, 10, 128, 0, 0, 0, 128, 0, 0, 0, 10]}});
+  }
+  const index = {asset: {version: '1.1'}, geometricError: 1024, root: {
+    transform: translation(0, 0), geometricError: 512, refine: 'REPLACE',
+    boundingVolume: {box: [1000 * 256 + 256, 1000 * 256 + 128, 10, 256, 0, 0, 0, 128, 0, 0, 0, 10]},
+    children: [{transform: translation(1000 * 256, 1000 * 256), geometricError: 256, content: {uri: parentName},
+      boundingVolume: {box: [256, 128, 10, 256, 0, 0, 0, 128, 0, 0, 0, 10]}, children}]}};
+  await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(index));
+  await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
+  return {parentName, leafNames};
 }
 
 async function check3d() {
@@ -276,6 +305,9 @@ with listen(MapSource(root), 0, None) as server:
     await until(async () => { const seen = await pixels(); return seen.green > 500 && seen.orange > 500 && seen.magenta > 500 && seen; },
       'both regions and the structure content drawn', 60000);
     assert.equal(await field('tilesFailed'), '0');
+    // The first load's indicator is gone once the view's tiles are in (it is shown while they are outstanding, below).
+    await until(() => evaluate("document.getElementById('load-progress').hidden"), 'the load indicator to clear after the first load');
+    assert.equal(await field('allTilesLoaded'), 'true');
     const index = responses().find(response => response.url.endsWith('/3d/tileset.json'));
     assert.equal(index.status, 200);
     assert.equal(index.headers['Cache-Control'] ?? index.headers['cache-control'], 'no-cache');
@@ -338,9 +370,47 @@ with listen(MapSource(root), 0, None) as server:
     assert.equal(page.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
     const logged = page.events.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level));
     assert.deepEqual(logged.map(event => event.params.entry.text), []);
+
+    // Progressive loading and the load indicator (ADR 0059): the page places its view before the tileset has any tile, so a coarse parent
+    // draws while its leaves are still in flight, the indicator shows the work outstanding, and both clear once the leaves arrive.
+    const {parentName, leafNames} = await writeParentTileset(folder, {parent: yellow, leaves: [green, blue]});
+    await page.call('Fetch.enable', {patterns: [{urlPattern: '*/3d/1-*', requestStage: 'Request'}]});
+    const paused = () => page.events.filter(event => event.method === 'Fetch.requestPaused');
+    const bar = expression => evaluate(`(() => { const bar = document.getElementById('load-progress'); return ${expression}; })()`);
+    await goto(base + '/3d?reload=600#x=256256&y=256128&zoom=-0.25', "document.body?.dataset.ready === 'true'");
+    await until(async () => paused().length >= 2, 'both leaf requests to be held');
+    await until(async () => (await pixels()).yellow > 500, 'the parent drawn while its leaves are in flight', 60000);
+    const coarse = await pixels();
+    // (A few stray edge pixels of the parent's ramp can pass for a leaf's colour; a leaf drawn would be tens of thousands.)
+    assert.ok(coarse.green < 500 && coarse.blue < 500 && coarse.yellow > 20 * (coarse.green + coarse.blue), 'no leaf is drawn before its content arrived: ' + JSON.stringify(coarse));
+    assert.ok(responses().some(response => response.url.includes('/3d/' + parentName)), 'the parent was fetched');
+    assert.notEqual(await field('initialTilesLoaded'), 'true', 'the parent drew before the first view had all its tiles');
+    assert.equal(await field('ready'), 'true', 'the page was ready (view placed, tileset added) without waiting for the leaves');
+    assert.equal(await bar('bar.hidden'), false, 'the indicator is showing while tiles are outstanding');
+    assert.equal(await bar("bar.getAttribute('role') + '|' + bar.getAttribute('aria-label')"), 'progressbar|3D map loading');
+    assert.match(await bar("bar.getAttribute('aria-valuetext')"), /^Loading 3D tiles: \d+ done, \d+ requested/);
+    assert.ok(Number(await bar("bar.getAttribute('aria-valuenow')")) < 100);
+    assert.match(await bar("document.getElementById('load-text').textContent"), /Loading 3D tiles/);
+    assert.equal(await field('tilesBusy'), 'true');
+    assert.ok(Number(await field('tilesPending')) >= 2);
+    assert.equal(await evaluate("document.getElementById('load-status').textContent"), 'Loading 3D tiles');
+    // Let the leaves through: they replace the parent, the indicator clears and says so once.
+    for (const event of paused()) await page.call('Fetch.continueRequest', {requestId: event.params.requestId});
+    await page.call('Fetch.disable');
+    await until(async () => { const seen = last = await pixels(); return seen.green > 500 && seen.blue > 500 && seen.yellow * 20 < seen.green && seen; },
+      'the leaves drawn in place of the parent', 60000).catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
+    await until(() => bar('bar.hidden'), 'the load indicator to clear');
+    assert.equal(await field('tilesBusy'), 'false');
+    assert.equal(await field('allTilesLoaded'), 'true');
+    assert.equal(await field('initialTilesLoaded'), 'true');
+    assert.equal(await evaluate("document.getElementById('load-status').textContent"), '3D tiles loaded');
+    assert.equal(await field('tilesFailed'), '0');
+    assert.ok(leafNames.every(name => responses().some(response => response.url.includes('/3d/' + name))));
+    assert.equal(page.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
     console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, orbited, ' +
-      'panned and zoomed, linked positions both ways with the 2D viewers, and rebuilt its tileset after the index changed and both superseded ' +
-      'contents were removed, with no failed request.');
+      'panned and zoomed, linked positions both ways with the 2D viewers, rebuilt its tileset after the index changed and both superseded ' +
+      'contents were removed, and drew a coarse parent before its held-back leaves, with a load indicator that showed and then cleared, ' +
+      'with no failed request.');
   } finally {
     page?.close();
     await stop(gl);

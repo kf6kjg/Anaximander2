@@ -4,7 +4,9 @@
 import argparse
 import email.utils
 import errno
+import collections
 import functools
+import gzip
 import json
 import math
 import os
@@ -55,6 +57,43 @@ TILES3D = re.compile(r"(?P<index>tileset\.json)|[0-9]{1,2}-[0-9]{1,10}-[0-9]{1,1
 # A tileset.json is replaced in place, so it is always revalidated. A tile's name changes with its bytes, so it never is.
 CACHE_REVALIDATE = "no-cache"
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
+# Compression (ADR 0059): the engine, the pages, the tileset index and the glb tiles are sent gzipped to a client that accepts it;
+# images are already compressed. The compressed body is kept in memory (bounded) because the file it comes from is replaced,
+# never edited, so its identity (device, inode, mtime, size) is its version. Files outside the size window are sent as they are.
+GZIP_TYPES = frozenset({"text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8",
+                        "application/json", "application/wasm", "model/gltf-binary"})
+GZIP_MIN_BYTES = 1024
+GZIP_MAX_FILE_BYTES = 32 * 1024 * 1024
+GZIP_CACHE_BYTES = 128 * 1024 * 1024
+GZIP_LEVEL = 6
+
+
+class GzipCache:
+    """A bounded, least-recently-used store of compressed bodies, safe to share between request threads."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.size = 0
+        self.items = collections.OrderedDict()
+        self.lock = threading.Lock()
+
+    def get(self, key, read):
+        with self.lock:
+            body = self.items.get(key)
+            if body is not None:
+                self.items.move_to_end(key)
+                return body
+        body = gzip.compress(read(), compresslevel=GZIP_LEVEL, mtime=0)  # outside the lock; a rare duplicate is harmless
+        with self.lock:
+            if key not in self.items:
+                self.items[key] = body
+                self.size += len(body)
+            while self.size > self.limit and len(self.items) > 1:
+                self.size -= len(self.items.popitem(last=False)[1])
+        return body
+
+
+GZIP_CACHE = GzipCache(GZIP_CACHE_BYTES)
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
         ".png": "image/png", ".map": "application/json", ".json": "application/json", ".wasm": "application/wasm"}
 
@@ -379,11 +418,15 @@ class DemoHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError, UnicodeError):
             self.respond(b"Not found\n", "text/plain", 404)
 
-    def send_headers(self, length, mime, status=200, validators=None, cache=CACHE_REVALIDATE):
+    def send_headers(self, length, mime, status=200, validators=None, cache=CACHE_REVALIDATE, vary=False, encoding=None):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         if status != 304:
             self.send_header("Content-Length", str(length))
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+        if vary:
+            self.send_header("Vary", "Accept-Encoding")
         # Tiles are replaced atomically while the renderer runs: always revalidate (a
         # cheap 304 on loopback) rather than guess a lifetime. PNG is already compressed.
         self.send_header("Cache-Control", cache)
@@ -423,13 +466,36 @@ class DemoHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def accepts_gzip(self):
+        """True when Accept-Encoding names gzip (or *) with a non-zero quality."""
+        for item in self.headers.get("Accept-Encoding", "").split(","):
+            coding, _, params = item.partition(";")
+            if coding.strip().lower() in ("gzip", "x-gzip", "*"):
+                match = re.fullmatch(r"\s*q\s*=\s*([0-9.]+)\s*", params) if params.strip() else None
+                try:
+                    return match is None or float(match[1]) > 0
+                except ValueError:
+                    return False
+        return False
+
     def respond_file(self, stream, mime, cache=CACHE_REVALIDATE):
         info = os.fstat(stream.fileno())
         etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}-{info.st_ino:x}"'
         modified = email.utils.formatdate(info.st_mtime, usegmt=True)
+        # A compressible file in the size window has two representations; the compressed one has its own validator.
+        variant = mime in GZIP_TYPES and GZIP_MIN_BYTES <= info.st_size <= GZIP_MAX_FILE_BYTES
+        compressed = variant and self.accepts_gzip()
+        if compressed:
+            etag = etag[:-1] + '-gz"'
         if self.not_modified(etag, int(info.st_mtime)):
-            return self.send_headers(0, mime, 304, (etag, modified), cache)
-        self.send_headers(info.st_size, mime, 200, (etag, modified), cache)
+            return self.send_headers(0, mime, 304, (etag, modified), cache, vary=variant)
+        if compressed:
+            body = GZIP_CACHE.get((info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size), stream.read)
+            self.send_headers(len(body), mime, 200, (etag, modified), cache, vary=True, encoding="gzip")
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
+        self.send_headers(info.st_size, mime, 200, (etag, modified), cache, vary=variant)
         if self.command != "HEAD":
             while data := stream.read(64 * 1024):
                 self.wfile.write(data)

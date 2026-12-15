@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Disposable HTTP and filesystem-boundary checks for the independent map demo."""
+import gzip
 import hashlib
 import http.client
 import importlib.util
@@ -39,10 +40,10 @@ class DemoTests(unittest.TestCase):
         self.thread.join()
         self.temp.cleanup()
 
-    def request(self, path, method="GET"):
+    def request(self, path, method="GET", headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
-            connection.request(method, path)
+            connection.request(method, path, headers=headers or {})
             response = connection.getresponse()
             return response.status, dict(response.getheaders()), response.read()
         finally:
@@ -345,6 +346,59 @@ class DemoTests(unittest.TestCase):
             pending.replace(folder / "tileset.json")
             self.assertEqual(old.read(), b'{"asset":{"version":"1.1"}}')
         self.assertIn(b'"n":2', self.request("/3d/tileset.json")[2])
+
+    def test_3d_index_and_tiles_are_gzipped_only_for_clients_that_accept_it(self):
+        tile = "1-1000-1001-0123456789abcdef.glb"
+        folder = self.write_tileset()
+        body = b"glTF" + bytes(range(256)) * 40  # 10 KB, compressible
+        (folder / tile).write_bytes(body)
+        index = b'{"asset":{"version":"1.1"},"root":{"children":[' + b'{"geometricError":0},' * 200 + b'{}]}}'
+        (folder / "tileset.json").write_bytes(index)
+        for path, plain, mime, policy in (("/3d/" + tile, body, "model/gltf-binary", "public, max-age=31536000, immutable"),
+                                          ("/3d/tileset.json", index, "application/json", "no-cache")):
+            status, headers, data = self.request(path)  # no Accept-Encoding: the file as it is
+            self.assertEqual((status, data, headers.get("Content-Encoding")), (200, plain, None))
+            self.assertEqual(headers["Vary"], "Accept-Encoding")
+            status, zipped, packed = self.request(path, headers={"Accept-Encoding": "br, gzip;q=0.8"})
+            self.assertEqual((status, zipped.get("Content-Encoding"), zipped["Vary"]), (200, "gzip", "Accept-Encoding"))
+            self.assertEqual(gzip.decompress(packed), plain)
+            self.assertLess(len(packed), len(plain) // 2)
+            self.assertEqual(int(zipped["Content-Length"]), len(packed))
+            self.assertEqual((zipped["Content-Type"], zipped["Cache-Control"], zipped["X-Content-Type-Options"]), (mime, policy, "nosniff"))
+            self.assertNotEqual(zipped["ETag"], headers["ETag"])  # a representation of its own
+            # HEAD agrees with GET, and a client that refuses gzip gets the plain file.
+            head = self.request(path, "HEAD", {"Accept-Encoding": "gzip"})
+            self.assertEqual((head[0], head[2], int(head[1]["Content-Length"]), head[1]["ETag"]), (200, b"", len(packed), zipped["ETag"]))
+            for refusal in ("identity", "gzip;q=0", "br"):
+                self.assertEqual(self.request(path, headers={"Accept-Encoding": refusal})[2], plain, refusal)
+            # Each representation revalidates against its own validator, with the same cache policy on the 304.
+            for etag, accept in ((zipped["ETag"], "gzip"), (headers["ETag"], "identity")):
+                status, again, empty = self.request(path, headers={"If-None-Match": etag, "Accept-Encoding": accept})
+                self.assertEqual((status, empty, again["Cache-Control"], again["Vary"]), (304, b"", policy, "Accept-Encoding"))
+            self.assertEqual(self.request(path, headers={"If-None-Match": zipped["ETag"], "Accept-Encoding": "identity"})[0], 200)
+        # Replacing the index serves the new bytes, never the old compressed ones.
+        pending = folder / "tileset.json.tmp"
+        pending.write_bytes(index.replace(b"1.1", b"1.2"))
+        pending.replace(folder / "tileset.json")
+        self.assertEqual(gzip.decompress(self.request("/3d/tileset.json", headers={"Accept-Encoding": "gzip"})[2]), index.replace(b"1.1", b"1.2"))
+        # Tiny files, images and files over the window are left alone.
+        (folder / "tileset.json").write_bytes(b'{"asset":{"version":"1.1"}}')
+        status, headers, data = self.request("/3d/tileset.json", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual((data, headers.get("Content-Encoding"), headers.get("Vary")), (b'{"asset":{"version":"1.1"}}', None, None))
+        status, headers, data = self.request("/tiles/" + self.name, headers={"Accept-Encoding": "gzip"})
+        self.assertEqual((data, headers.get("Content-Encoding"), headers.get("Vary")), (self.image, None, None))
+
+    def test_the_gzip_cache_is_bounded_and_keeps_the_most_recent_bodies(self):
+        cache = demo.GzipCache(limit=300)
+        first = cache.get("a", lambda: b"a" * 1000)
+        self.assertEqual(gzip.decompress(first), b"a" * 1000)
+        self.assertIs(cache.get("a", lambda: self.fail("a hit must not read the file again")), first)
+        noise = [os.urandom(120) for _ in range(5)]
+        for index, data in enumerate(noise):
+            cache.get(index, lambda data=data: data)
+        self.assertLessEqual(cache.size, 300 + len(gzip.compress(noise[-1])))
+        self.assertIn(4, cache.items)
+        self.assertNotIn("a", cache.items)
 
     def test_3d_refuses_everything_but_owned_names_and_never_writes(self):
         tile = "1-1000-1001-0123456789abcdef.glb"
