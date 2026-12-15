@@ -285,6 +285,22 @@ with listen(MapSource(root), 0, None) as server:
       })()`);
     };
 
+    // With no location in the URL the 3D page shows what Leaflet shows first: the same centre, about the same zoom (the canvases differ a little),
+    // straight down and north up (ADR 0059, Controls).
+    await goto(base + '/', "String(document.querySelector('#map-subtitle')?.textContent).includes('regions')");
+    const fragmentOf = async link => new URLSearchParams(new URL(await evaluate(`document.querySelector('${link}').href`)).hash.slice(1));
+    await until(async () => (await fragmentOf('#viewer-links a[href^="/3d"]')).has('zoom'), 'Leaflet to publish its first view');
+    const leafletFirst = await fragmentOf('#viewer-links a[href^="/3d"]');
+    await goto(base + '/3d?reload=600', "document.body?.dataset.ready === 'true'");
+    const first = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
+    assert.equal(first.pitch, -Math.PI / 2, 'the first view looks straight down');
+    assert.equal(first.heading, 0, 'with north up');
+    assert.ok(Math.abs(first.x - Number(leafletFirst.get('x'))) < 1e-3 && Math.abs(first.y - Number(leafletFirst.get('y'))) < 1e-3,
+      `the same centre as Leaflet's first view: ${JSON.stringify([first, leafletFirst.toString()])}`);
+    const firstBack = await fragmentOf('#viewer-links a:not([aria-current])');
+    assert.ok(Math.abs(Number(firstBack.get('zoom')) - Number(leafletFirst.get('zoom'))) < 0.25,
+      `about the same zoom as Leaflet's first view: ${firstBack.get('zoom')} and ${leafletFirst.get('zoom')}`);
+
     // A position in Leaflet opens the same position in 3D and the other way round.
     await goto(base + '/#x=256300&y=256128&zoom=-0.25&destination=1000,1000,44,55,66', "String(document.querySelector('#map-subtitle')?.textContent).includes('regions')");
     const toThree = await evaluate(`document.querySelector('#viewer-links a[href^="/3d"]').href`);
@@ -293,11 +309,13 @@ with listen(MapSource(root), 0, None) as server:
     await until(async () => await evaluate("location.pathname === '/3d'") && await field('ready') === 'true', '3D page', 90000);
     const view = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
     assert.ok(Math.abs(view.x - 256300) < 1e-6 && Math.abs(view.y - 256128) < 1e-6, JSON.stringify(view));
+    assert.equal(view.pitch, -Math.PI / 2, 'a view from 2D arrives straight down');
+    assert.equal(view.heading, 0);
     const toLeaflet = new URL(await evaluate("document.querySelector('#viewer-links a:not([aria-current])').href"));
     assert.equal(toLeaflet.pathname, '/');
     const back = new URLSearchParams(toLeaflet.hash.slice(1));
     assert.ok(Math.abs(Number(back.get('x')) - 256300) < 1e-3 && Math.abs(Number(back.get('y')) - 256128) < 1e-3);
-    assert.ok(Math.abs(Number(back.get('zoom')) + 0.25) < 1e-3, back.get('zoom'));
+    assert.ok(Math.abs(Number(back.get('zoom')) + 0.25) < 1e-4, 'a round trip with no movement returns the same zoom: ' + back.get('zoom'));
     assert.equal(back.get('destination'), '1000,1000,44,55,66');
 
     // The tileset loads and its tiles render: both regions' colours are on screen and nothing failed.
@@ -316,27 +334,240 @@ with listen(MapSource(root), 0, None) as server:
     assert.equal(tile.headers['Cache-Control'] ?? tile.headers['cache-control'], 'public, max-age=31536000, immutable');
     assert.deepEqual(responses().filter(response => response.status >= 400).map(response => response.url), []);
 
-    // Orbit, pan and zoom move the view.
-    const before = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
-    const mouse = (type, x, y, button = 'left', buttons = 1) =>
-      page.call('Input.dispatchMouseEvent', {type, x, y, button, buttons, clickCount: 1});
-    const drag = async (from, to, button, buttons) => {
-      await mouse('mouseMoved', ...from, 'none', 0);
-      await mouse('mousePressed', ...from, button, buttons);
-      for (let step = 1; step <= 8; step++) await mouse('mouseMoved', from[0] + (to[0] - from[0]) * step / 8, from[1] + (to[1] - from[1]) * step / 8, button, buttons);
-      await mouse('mouseReleased', ...to, button, 0);
+    // Controls (ADR 0059, Controls): Google Maps' scheme, driven with real input events. `ground(x, y)` is the tileset surface under a screen
+    // point (grid metres) read from the depth buffer, so a gesture is judged by what is on screen, not by the page's own arithmetic.
+    const mouse = (type, x, y, button = 'left', buttons = 1, extra = {}) =>
+      page.call('Input.dispatchMouseEvent', {type, x, y, button, buttons, clickCount: 1, ...extra});
+    const drag = async (from, to, button = 'left', buttons = 1, modifiers = 0) => {
+      await mouse('mouseMoved', ...from, 'none', 0, {modifiers});
+      await mouse('mousePressed', ...from, button, buttons, {modifiers});
+      for (let step = 1; step <= 8; step++) {
+        await mouse('mouseMoved', from[0] + (to[0] - from[0]) * step / 8, from[1] + (to[1] - from[1]) * step / 8, button, buttons, {modifiers});
+      }
+      await mouse('mouseReleased', ...to, button, 0, {modifiers});
     };
-    await drag([575, 400], [675, 440], 'left', 1);
-    const orbited = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
-    assert.ok(orbited.heading !== before.heading && orbited.pitch < before.pitch, JSON.stringify([before, orbited]));
-    assert.equal(orbited.x, before.x);
-    await drag([575, 400], [515, 400], 'right', 2);
-    const panned = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
-    assert.ok(Math.hypot(panned.x - orbited.x, panned.y - orbited.y) > 10, JSON.stringify([orbited, panned]));
-    await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 575, y: 400, deltaX: 0, deltaY: -300});
-    const zoomed = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
-    assert.ok(zoomed.range < panned.range, JSON.stringify([panned, zoomed]));
-    await until(async () => (await pixels()).green > 0, 'tiles still drawn after orbit');
+    const touch = (type, points) => page.call('Input.dispatchTouchEvent', {type, touchPoints: points.map(([x, y], id) => ({x, y, id}))});
+    const keyDown = (name, modifiers = 0, text) =>
+      page.call('Input.dispatchKeyEvent', {type: 'keyDown', key: name, code: name, modifiers, text, windowsVirtualKeyCode: {ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40}[name] ?? 0});
+    const keyUp = (name, modifiers = 0) => page.call('Input.dispatchKeyEvent', {type: 'keyUp', key: name, code: name, modifiers});
+    const key = async (name, modifiers = 0, text) => { await keyDown(name, modifiers, text); await keyUp(name, modifiers); };
+    // Hold a key for a while; the motion eases out after release, so wait for it to stop before reading the view. Settling after a move
+    // may lift the camera off the ground a little, so its pitch is compared within a hundredth of a radian.
+    const holdKey = async (name, modifiers = 0, milliseconds = 600) => { await keyDown(name, modifiers); await delay(milliseconds); await keyUp(name, modifiers); await delay(700); };
+    const currentView = async () => JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
+    const settled = () => delay(700); // the page re-anchors and checks the ground 250 ms after a gesture
+    await evaluate(`window.ground = (x, y) => {
+      const {scene, Cesium, gridToWorld} = anax3d, V = Cesium.Cartesian3, box = scene.canvas.getBoundingClientRect();
+      scene.render();
+      const p = scene.pickPosition(new Cesium.Cartesian2(x - box.left, y - box.top));
+      if (!p) return null;
+      const o = gridToWorld(0, 0, 0), r = V.subtract(p, o, new V());
+      return [1, 0, 0].map((_, i) => { const e = V.subtract(gridToWorld(+(i === 0), +(i === 1), +(i === 2)), o, new V()); return V.dot(r, e); });
+    }`);
+    const ground = (x, y) => evaluate(`ground(${x}, ${y})`);
+    const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const PITCH_LOWEST = -Math.PI / 2 + 0.01, PITCH_HIGHEST = -0.07, STRAIGHT_DOWN = -Math.PI / 2; // dragging stops a little short of straight down
+    await settled();
+    const before = await currentView();
+
+    // Arriving from 2D (Leaflet at x 256300, y 256128, zoom -0.25 above): the 2D centre is at the middle of the canvas, the ground has the 2D
+    // scale (2^zoom CSS pixels per metre) there, and the pivot is on the ground the tileset has there, not a nominal height.
+    const middleAt = await evaluate(`(() => { const box = anax3d.scene.canvas.getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; })()`);
+    const middle = await ground(...middleAt);
+    const wanted = 2 ** 0.25; // metres per pixel at zoom -0.25
+    assert.ok(middle && apart(middle, [256300, 256128]) < 3 * wanted, `the 2D centre is at the middle of the canvas: ${JSON.stringify(middle)}`);
+    const row = [await ground(middleAt[0] - 50, middleAt[1]), await ground(middleAt[0] + 50, middleAt[1])];
+    const scale = apart(row[0], row[1]) / 100;
+    assert.ok(Math.abs(scale / wanted - 1) < 0.04, `the ground has the 2D scale: ${scale} m per pixel against ${wanted}`);
+    assert.ok(Math.abs(before.z - middle[2]) < 1, `the pivot is on the ground (${before.z} against ${middle[2]})`);
+
+    // Left-drag pans by grabbing the ground: the point under the cursor stays under the cursor (a metre is under a pixel here).
+    const grabbed = await ground(575, 400);
+    assert.ok(grabbed, 'there is terrain at the middle of the first view');
+    await drag([575, 400], [675, 450]);
+    await settled();
+    const panned = await currentView();
+    assert.ok(apart([panned.x, panned.y], [before.x, before.y]) > 50, 'the view moved: ' + JSON.stringify([before, panned]));
+    assert.ok(apart(await ground(675, 450), grabbed) < 2, `the grabbed point is under the cursor: ${JSON.stringify([grabbed, await ground(675, 450)])}`);
+    assert.equal(panned.heading, before.heading);
+    assert.equal(panned.pitch, before.pitch);
+
+    // Right-drag rotates (horizontal moves) and tilts (vertical moves) the view; Ctrl+left-drag does the same.
+    await drag([575, 400], [675, 360], 'right', 2);
+    await settled();
+    const orbited = await currentView();
+    assert.ok(Math.sin(orbited.heading - panned.heading) > 0.1, 'dragging right turns the heading up (clockwise): ' + JSON.stringify([panned, orbited]));
+    assert.ok(orbited.pitch > panned.pitch, 'dragging up tilts toward the horizon: ' + JSON.stringify([panned, orbited]));
+    assert.ok(Math.abs(orbited.range / panned.range - 1) < 0.05, 'turning keeps the distance');
+    await drag([575, 400], [475, 400], 'left', 1, 2);
+    await settled();
+    const ctrled = await currentView();
+    assert.ok(Math.sin(ctrled.heading - orbited.heading) < -0.1 && Math.abs(ctrled.pitch - orbited.pitch) < 1e-6, JSON.stringify([orbited, ctrled]));
+
+    // Pressing Ctrl during a left-drag switches it to turning at the next move, and releasing Ctrl switches it back to panning.
+    await mouse('mouseMoved', 575, 400, 'none', 0);
+    await mouse('mousePressed', 575, 400);
+    for (let step = 1; step <= 4; step++) await mouse('mouseMoved', 575 + step * 10, 400);
+    await settled();
+    const midPan = await currentView();
+    assert.ok(apart([midPan.x, midPan.y], [ctrled.x, ctrled.y]) > 10 && midPan.heading === ctrled.heading, 'a plain left-drag pans first');
+    for (let step = 1; step <= 8; step++) await mouse('mouseMoved', 615 + step * 12, 400, 'left', 1, {modifiers: 2});
+    await settled();
+    const midTurn = await currentView();
+    assert.ok(Math.abs(Math.sin((midTurn.heading - midPan.heading) / 2)) > 0.05, 'Ctrl pressed during the drag turns: ' + JSON.stringify([midPan, midTurn]));
+    for (let step = 1; step <= 4; step++) await mouse('mouseMoved', 711 - step * 10, 400 + step * 10);
+    await mouse('mouseReleased', 671, 440, 'left', 0);
+    await settled();
+    const midBack = await currentView();
+    assert.ok(midBack.heading === midTurn.heading && apart([midBack.x, midBack.y], [midTurn.x, midTurn.y]) > 10, 'Ctrl released during the drag pans again: ' + JSON.stringify([midTurn, midBack]));
+
+    // The tilt stops at straight down and just above the horizon, however far the drag goes.
+    await drag([575, 380], [575, 20], 'right', 2);
+    assert.ok(Math.abs((await currentView()).pitch - PITCH_HIGHEST) < 1e-9, 'the highest tilt is held');
+    await drag([575, 100], [575, 790], 'right', 2);
+    await drag([575, 100], [575, 790], 'right', 2);
+    assert.ok(Math.abs((await currentView()).pitch - PITCH_LOWEST) < 1e-9, 'straight down is held');
+    await settled();
+    await evaluate(`anax3d.setView({x: 256256, y: 256128, z: 25, heading: 0, pitch: ${-Math.PI / 4}, range: 1184})`); // a known view again
+    await settled();
+
+    // The wheel zooms toward the cursor: the point under it stays under it.
+    const aimed = await ground(800, 500);
+    assert.ok(aimed, 'there is terrain at the wheel cursor');
+    const distance = (await currentView()).range;
+    for (let tick = 0; tick < 4; tick++) {
+      await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 800, y: 500, deltaX: 0, deltaY: -100});
+      await delay(60);
+    }
+    await settled();
+    assert.ok((await currentView()).range < distance * 0.7, 'the wheel zoomed in');
+    assert.ok(apart(await ground(800, 500), aimed) < 2, `the point under the wheel cursor stayed: ${JSON.stringify([aimed, await ground(800, 500)])}`);
+    // A trackpad pinch arrives as ctrl+wheel and zooms the same way, out this time.
+    const pinchStart = (await currentView()).range;
+    for (let tick = 0; tick < 4; tick++) {
+      await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 800, y: 500, deltaX: 0, deltaY: 20, modifiers: 2});
+      await delay(60);
+    }
+    await settled();
+    assert.ok((await currentView()).range > pinchStart * 1.3, 'a ctrl+wheel pinch zoomed out');
+    assert.ok(apart(await ground(800, 500), aimed) < 2, 'and kept the point under the cursor');
+
+    // A double click zooms in toward the point: half the distance, the point still under the cursor.
+    await evaluate('anax3d.setView({x: 256256, y: 256128, z: 25, heading: 0, pitch: -0.7853981633974483, range: 1184})');
+    await settled();
+    const pointed = await ground(400, 450);
+    assert.ok(pointed, 'there is terrain at the double-click point');
+    const closer = (await currentView()).range;
+    await mouse('mouseMoved', 400, 450, 'none', 0);
+    for (const clickCount of [1, 2]) {
+      await page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: 400, y: 450, button: 'left', buttons: 1, clickCount});
+      await page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: 400, y: 450, button: 'left', buttons: 0, clickCount});
+    }
+    await until(async () => (await currentView()).range < closer * 0.55, 'the double click to zoom in');
+    await settled();
+    const doubled = await currentView();
+    assert.ok(Math.abs(doubled.range / closer - 0.5) < 0.05, JSON.stringify([closer, doubled.range]));
+    assert.ok(apart(await ground(400, 450), pointed) < 2, 'the double-clicked point stayed under the cursor');
+
+    // The keyboard, when the map has focus, as Google Maps': held Left and Right turn (Shift or not), Up and Down slide forward and back,
+    // Shift+Up and Shift+Down pitch down and up, Ctrl+arrows do nothing, plus and minus zoom.
+    await evaluate("document.getElementById('stage').focus()");
+    const keyed = await currentView();
+    await holdKey('ArrowLeft');
+    const left = await currentView();
+    assert.ok(Math.sin(left.heading - keyed.heading) < -0.05 && Math.abs(left.pitch - keyed.pitch) < 0.01, 'held Left turns anticlockwise: ' + JSON.stringify([keyed, left]));
+    await holdKey('ArrowRight', 8);
+    const turned = await currentView();
+    assert.ok(Math.sin(turned.heading - left.heading) > 0.05, 'held Shift+Right turns clockwise');
+    await holdKey('ArrowUp');
+    const slid = await currentView();
+    const moved = [slid.x - turned.x, slid.y - turned.y];
+    assert.ok(Math.hypot(...moved) > 10 && slid.heading === turned.heading && Math.abs(slid.pitch - turned.pitch) < 0.01, 'held Up slides: ' + JSON.stringify([turned, slid]));
+    assert.ok(moved[0] * Math.sin(turned.heading) + moved[1] * Math.cos(turned.heading) > 0.9 * Math.hypot(...moved), 'Up slides forward along the heading');
+    await holdKey('ArrowUp', 2);
+    assert.equal(JSON.stringify(await currentView()), JSON.stringify(slid), 'Ctrl+Up does nothing');
+    await holdKey('ArrowDown', 8);
+    const pitchedUp = await currentView();
+    assert.ok(pitchedUp.pitch > slid.pitch, 'Shift+Down pitches the camera up, toward the horizon');
+    await holdKey('ArrowUp', 8, 300);
+    assert.ok((await currentView()).pitch < pitchedUp.pitch, 'Shift+Up pitches the camera down');
+    await settled();
+    const keyZoom = await currentView();
+    await key('-', 0, '-');
+    assert.ok((await currentView()).range > keyZoom.range, 'minus zooms out');
+    await key('+', 8, '+');
+    await key('+', 8, '+');
+    assert.ok((await currentView()).range < keyZoom.range, 'plus zooms in');
+    await settled();
+
+    // The compass turns the map back to north; the tilt button toggles straight down.
+    assert.notEqual((await currentView()).heading, 0);
+    await evaluate("document.getElementById('compass').click()");
+    await until(async () => (await currentView()).heading === 0, 'the compass to turn the map to north');
+    assert.equal(await evaluate("document.getElementById('compass').getAttribute('aria-label')").then(label => label.startsWith('Compass: north is up')), true);
+    await evaluate("document.getElementById('tilt-toggle').click()");
+    await until(async () => (await currentView()).pitch === STRAIGHT_DOWN, 'the tilt button to look exactly straight down');
+    assert.equal(await evaluate("document.getElementById('tilt-toggle').getAttribute('aria-pressed')"), 'false');
+    await evaluate("document.getElementById('tilt-toggle').click()");
+    await until(async () => (await currentView()).pitch > PITCH_LOWEST + 0.3, 'the tilt button to tilt again');
+    await settled();
+    // Home returns to the first view: the grid's regions fitted, straight down, north up.
+    await evaluate("anax3d.setView({x: 256100, y: 256100, heading: 1, pitch: -0.4, range: 200})");
+    await evaluate("document.getElementById('stage').focus()");
+    await key('Home');
+    const home = await currentView();
+    assert.ok(home.pitch === STRAIGHT_DOWN && home.heading === 0 && Math.abs(home.x - first.x) < 1e-6 && Math.abs(home.y - first.y) < 1e-6 &&
+      Math.abs(home.range - first.range) < 1e-6, `Home returns to the first view: ${JSON.stringify([first, home])}`);
+    await settled();
+
+    // Touch: one finger pans by grabbing the ground, two pinch, twist and tilt.
+    await page.call('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
+    const fingered = await ground(575, 400);
+    await touch('touchStart', [[575, 400]]);
+    for (let step = 1; step <= 6; step++) { await touch('touchMove', [[575 + step * 15, 400 + step * 8]]); await delay(30); }
+    await touch('touchEnd', []);
+    await settled();
+    assert.ok(apart(await ground(665, 448), fingered) < 2, 'one finger holds the ground under it');
+    const pinchFrom = await currentView();
+    await touch('touchStart', [[500, 400], [650, 400]]);
+    for (let step = 1; step <= 6; step++) { await touch('touchMove', [[500 - step * 20, 400], [650 + step * 20, 400]]); await delay(30); }
+    await touch('touchEnd', []);
+    await settled();
+    const pinched = await currentView();
+    assert.ok(pinched.range < pinchFrom.range * 0.8, 'a pinch zooms');
+    assert.ok(Math.abs(pinched.heading - pinchFrom.heading) < 1e-6 && Math.abs(pinched.pitch - pinchFrom.pitch) < 1e-6, 'a plain pinch does not turn or tilt');
+    const around = (angle) => [[575 + 80 * Math.cos(angle), 400 + 80 * Math.sin(angle)], [575 - 80 * Math.cos(angle), 400 - 80 * Math.sin(angle)]];
+    await touch('touchStart', around(0));
+    for (let step = 1; step <= 10; step++) { await touch('touchMove', around(step * 0.07)); await delay(30); }
+    await touch('touchEnd', []);
+    await settled();
+    const twisted = await currentView();
+    assert.ok(twisted.heading !== pinched.heading && Math.abs(twisted.pitch - pinched.pitch) < 1e-6, 'a twist turns the view: ' + JSON.stringify([pinched, twisted]));
+    await touch('touchStart', [[500, 450], [650, 450]]);
+    for (let step = 1; step <= 8; step++) { await touch('touchMove', [[500, 450 - step * 20], [650, 450 - step * 20]]); await delay(30); }
+    await touch('touchEnd', []);
+    await settled();
+    assert.ok((await currentView()).pitch > twisted.pitch, 'two fingers dragged up tilt toward the horizon');
+    await page.call('Emulation.setTouchEmulationEnabled', {enabled: false});
+
+    // Limits: the distance has a floor and a ceiling, and the camera does not go under the terrain, tilted low and zoomed hard into the ramp.
+    await evaluate("anax3d.setView({x: 256128, y: 256100, z: 25, heading: 0, pitch: -0.07, range: 300})");
+    for (let tick = 0; tick < 14; tick++) { await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 575, y: 440, deltaX: 0, deltaY: -150}); await delay(60); }
+    await settled();
+    const lowest = await currentView();
+    assert.ok(lowest.range >= 8 - 1e-9 && lowest.range < 100, 'the distance floor: ' + lowest.range);
+    const clearance = await evaluate(`(() => { const {scene, Cesium} = anax3d, c = Cesium.Cartographic.fromCartesian(scene.camera.positionWC);
+      return c.height - scene.sampleHeight(c); })()`);
+    assert.ok(clearance > 1, 'the camera is above the terrain under it, by ' + clearance);
+    for (let tick = 0; tick < 40; tick++) { await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 575, y: 400, deltaX: 0, deltaY: 300}); await delay(20); }
+    await settled();
+    const farthest = (await currentView()).range;
+    assert.ok(farthest <= 30000 + 1e-6 && farthest > 20000, 'the distance ceiling for this small grid: ' + farthest);
+    await evaluate("anax3d.setView({x: 256300, y: 256128, z: 25, heading: 0, pitch: -0.7853981633974483, range: 600})");
+    await settled();
+    const zoomed = await currentView();
+    assert.ok(zoomed.range < 1500);
+    await until(async () => (await pixels()).green > 0, 'tiles still drawn after the gestures');
     const movedLink = new URLSearchParams(new URL(await evaluate("document.querySelector('#viewer-links a:not([aria-current])').href")).hash.slice(1));
     assert.ok(Math.abs(Number(movedLink.get('x')) - zoomed.x) < 1e-3);
     assert.ok(Number(movedLink.get('zoom')) > Number(back.get('zoom')));
@@ -426,14 +657,17 @@ with listen(MapSource(root), 0, None) as server:
     assert.ok(named.eyeError < 0.01 && Math.abs(named.fovy - 60) < 1e-6, JSON.stringify(named));
     const heading = await evaluate('anax3d.getView().heading');
     assert.ok(Math.abs(heading - Math.PI / 2) < 1e-9, 'water-p30 looks east');
+    await delay(1500); // tiles arriving must not pull a preset to the ground, as they do for the default view
+    const stayed = await evaluate(cameraState);
+    assert.ok(stayed.eyeError < 0.01 && (await evaluate('anax3d.getView().pitch')) === -Math.PI / 6, 'the preset stays: ' + JSON.stringify(stayed));
     // A different canvas shape keeps the vertical field of view.
     await page.call('Emulation.setDeviceMetricsOverride', {width: 900, height: 900, deviceScaleFactor: 1, mobile: false});
     await until(async () => { await evaluate('anax3d.widget.resize(); anax3d.scene.requestRender()'); return Math.abs((await evaluate(cameraState)).fovy - 60) < 1e-6; }, 'the field of view to hold at a square canvas');
     await page.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 800, deviceScaleFactor: 1, mobile: false});
     await goto(base + '/3d?preset=nowhere', "document.body?.dataset.preset === 'invalid'");
     console.log('The 3D page placed its camera from a named preset and from a custom camera, at the recorded eye and the 60 degree vertical field of view, and refused an unknown preset.');
-    console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, orbited, ' +
-      'panned and zoomed, linked positions both ways with the 2D viewers, rebuilt its tileset after the index changed and both superseded ' +
+    console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, took the Google Maps gestures ' +
+      '(grab-pan, right-drag and Ctrl-drag rotate and tilt, the pitch clamp, wheel and pinch zoom toward the cursor, double-click, keys, touch, the compass and tilt buttons, the distance and ground limits), linked positions both ways with the 2D viewers (straight down, the same centre and ground scale, the same zoom on the way back), rebuilt its tileset after the index changed and both superseded ' +
       'contents were removed, and drew a coarse parent before its held-back leaves, with a load indicator that showed and then cleared, ' +
       'with no failed request.');
   } finally {

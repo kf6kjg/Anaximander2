@@ -22,7 +22,7 @@
   </header>
   <main>
     <section id="stage-shell" class="map-shell" aria-label="3D map">
-      <div id="stage" tabindex="0" aria-label="3D grid map. Drag to orbit, shift-drag or right-drag to pan, scroll to zoom, arrow keys to pan."></div>
+      <div id="stage" tabindex="0" role="application" aria-roledescription="3D map" aria-label="3D grid map" aria-describedby="help"></div>
       <div class="map-top">
         <div class="map-title"><span class="map-icon" aria-hidden="true">⌘</span><div><strong>3D map</strong><small id="tileset-state">Loading the 3D tileset…</small></div></div>
         <form id="goto-form" class="goto-form" role="search">
@@ -30,6 +30,14 @@
           <label>, <input id="goto-y" type="number" min="0" max="16777215" step="1" required aria-label="Region Y"></label>
           <button type="submit">Go</button>
         </form>
+      </div>
+      <!-- Map controls (ADR 0059, Controls): the compass turns the map to north, the tilt button toggles straight down and tilted, and the
+           zoom buttons are one level. They duplicate the gestures for a pointer without them and for assistive technology. -->
+      <div id="map-controls" class="map-controls" role="group" aria-label="Map view controls">
+        <button id="compass" type="button" aria-label="Compass: north is up. Press to turn the map to north."><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2 17 13H7z" fill="#c4452f"/><path d="M12 22 7 13h10z" fill="#5d6b60"/></svg></button>
+        <button id="tilt-toggle" type="button" aria-label="Tilt the map" aria-pressed="true">3D</button>
+        <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+        <button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button>
       </div>
       <div id="notice" role="status" hidden></div>
       <!-- Load progress (ADR 0059). Visible from the first paint, while the engine itself is still loading; the page's script then
@@ -40,7 +48,7 @@
       <div id="load-status" class="sr-only" role="status"></div>
       <!-- Extension point (ADR 0059): later work fills this panel and listens for "anax3d:ready" on window. Empty and hidden now. -->
       <section id="extension-panel" class="extension-panel" aria-label="3D extension panel" hidden></section>
-      <footer class="map-footer"><span><span class="status-dot"></span> <span id="tile-stats">No tiles yet</span></span><span id="position">Drag to orbit</span><span id="help">Drag orbit · Shift-drag pan · Wheel zoom</span></footer>
+      <footer class="map-footer"><span><span class="status-dot"></span> <span id="tile-stats">No tiles yet</span></span><span id="position">Drag to pan</span><span id="help">Drag pan · Right-drag or Ctrl-drag rotate and tilt · Wheel zoom · Keys: ←→ turn, ↑↓ move, Shift+↑↓ tilt, + and -</span></footer>
     </section>
   </main>
   <noscript>This 3D map needs JavaScript and WebGL. Map output remains read only.</noscript>

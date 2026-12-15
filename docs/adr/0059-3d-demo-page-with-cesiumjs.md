@@ -59,9 +59,9 @@ the tracked list plus the licence, and nothing else under `vendor/cesium/` is se
 2D pages are unaffected. A third **3D** link joins
 the viewer links of the 2D pages. It has a CesiumJS `CesiumWidget` with no globe, imagery, sky or Cesium ion, a flat background (`#25484e`, the demo's
 ocean) and request-driven rendering. CesiumJS's own camera input is switched off: the page owns an orbit camera because the tileset has no globe
-under it. Drag orbits (heading and pitch) around a pivot, shift- or ctrl-drag and right or middle drag pan the pivot over the ground, the wheel and a
-pinch zoom the distance, the arrow keys pan, `+` and `-` zoom, and `Home` returns to the first view. Pitch stays above the ground. A region box
-(X, Y) moves the pivot to a region's centre. A first visit with no location frames the region tiles named in the index (not the root's box: ancestors
+under it. (Controls, below, replaced the original drag-to-orbit scheme on 2026-12-14 with Google Maps': drag pans, right-drag or Ctrl-drag turns and tilts,
+the wheel and a pinch zoom toward the cursor, keys, touch and compass and tilt buttons; `Home` returns to the first view.) Pitch stays above the ground. A region box
+(X, Y) moves the pivot to a region's centre. A first visit with no location shows what the 2D viewers show first (see Controls, Hand-off with the 2D viewers: the region tiles named in the index, not the root's box, whose ancestors
 cover whole mostly empty quadtree squares).
 
 **Frame.** The tileset's grid-metre frame (ADR 0058) is placed by this page alone: the ENU frame at one point of the ellipsoid, shifted by the first
@@ -71,9 +71,10 @@ the application's coordinate and UUID contracts are untouched.
 
 **Location links.** The 2D viewers' fragment `#x=…&y=…&zoom=…&destination=…` (grid metres, Leaflet zoom, ADR 0052) is the location. The 3D page reads
 it on arrival and writes the same fragment into its links to Leaflet and Classic as the view changes. Zoom z means 2^z CSS pixels per metre at the
-pivot, so the pivot's distance is derived from the viewport height and the vertical field of view, and back. The pivot's height is a nominal 25 m
-because a 2D position has none; a destination, if any, passes through unchanged. Heading and pitch are not part of the location, so a
-trip through a 2D viewer returns to the default tilt.
+pivot, so the pivot's distance is derived from the viewport height and the vertical field of view, and back. The pivot's height starts at a nominal 25 m
+because a 2D position has none, and moves to the tileset's ground there once its tiles are drawn (Controls); a destination, if any, passes through unchanged.
+Heading and pitch are not part of the location: a 2D viewer's location always opens straight down with north up (amended 2026-12-14; it opened at a 45 degree
+tilt), so a trip 2D, 3D, 2D with no movement returns the same position and zoom.
 
 **Serving `3d/`.** `/3d/<name>` opens `<MapTilePath>/3d/<name>` read-only through the same descriptor-relative, no-symlink opener as the tiles, and only for
 `tileset.json` and names that match ADR 0058's content pattern (`<zoom>-<x>-<y>-<16 hex>.glb`). Everything else under `3d/` is 404: other files,
@@ -136,6 +137,75 @@ and 6.3 s after**, all the tiles it needs at 34.7 s and 6.4 s; a close view of f
 and 6.7 s for all tiles; bytes fetched before first terrain 7.3 MB and 2.3 MB (close view 16.4 MB and 6.7 MB). Two runs on a quiet machine, before
 this compression: 32.3 s and 2.4 s cold, 31.4 s and 1.7 s with the engine cached. With a 2 MB/s link the framing view is 39.0 s and 5.9 s.
 
+**Controls** (amended 2026-12-14, after the owner said the camera "just feels wrong" and asked for "the same control scheme as Google Maps"; this replaces
+the orbit-on-left-drag scheme described under The page, which is kept above only as history). Google's help pages document few of these gestures (see
+the differences below), so the scheme is the owner's, checked against what Google publishes. The camera is still the page's own orbit state (pivot,
+heading, pitch, distance, no roll) driven by `camera.lookAtTransform`; the gesture arithmetic is pure and lives in `view3d-controls.js` with Node tests,
+and `view3d-app.js` only reads pointer, wheel, key and touch events, the depth buffer and `scene.sampleHeight`.
+
+| Input | Does |
+|---|---|
+| Left-drag (mouse, pen, one finger) | Pans by grabbing the ground: the point under the cursor at the start stays under the cursor |
+| Right-drag, middle-drag, Ctrl- or Cmd-left-drag | Horizontal moves turn the heading (a drag to the right raises it, swinging the view right; reversed 2026-12-15, the owner found it backwards), vertical moves tilt (up toward the horizon), about the point at the middle of the screen. Pressing or releasing Ctrl or Cmd during a left-drag switches between this and panning at the next move (amended 2026-12-15: the owner found a mid-drag Ctrl ignored) |
+| Wheel, and trackpad two-finger scroll | Zooms toward the cursor (the ground under it stays under it) |
+| Trackpad pinch (Chrome sends ctrl+wheel) | The same, with a larger step per unit of delta |
+| Double-click, double-tap | Zooms in one level toward the point, 250 ms, the point stays under the cursor |
+| Two fingers | Pinch zooms about the fingers' midpoint, which also holds the ground under it (so two fingers pan); a twist turns; both fingers up or down tilt. An 8 degree twist and a 12 px vertical move must happen before turning or tilting starts, so a pinch does not wobble |
+| Keys (map focused, `role="application"`, one tab stop) | Held arrows move smoothly, easing in and out over 0.35 s (amended 2026-12-15 to match Google Maps, per the owner): Left and Right turn the camera, Shift or not (Left anticlockwise seen from above, 60 degrees a second); Up and Down slide forward and back over the ground along the heading (0.8 view distances a second); Shift+Up pitches the camera down and Shift+Down up (45 degrees a second); Ctrl, Alt or Cmd with an arrow does nothing; `+` and `-` zoom half a level; `Home` returns to the first view |
+| Buttons | Compass (turns to north, its needle shows the heading), tilt (toggles exactly straight down and the default tilt, `aria-pressed`), zoom in and out (one level) |
+
+**Hand-off with the 2D viewers** (amended 2026-12-14, the owner: "Start Cesium facing straight down, akin to the 2D. Should make transitions between the modes look
+very similar"). The location fragment carries x, y and a Leaflet zoom z (2^z CSS pixels per metre, ADR 0052); that already fixed the distance, and what changed is
+the pose and the ground:
+- **Opening 3D from a 2D view** (and the first view with no location) is straight down (pitch exactly -90 degrees, as `setView` holds it) with north up, centred
+  on the 2D centre. The eye height over the pivot is `rangeForZoom`: the ground at the pivot has the 2D scale, 2^z CSS pixels per metre, computed from the 3D canvas's
+  CSS height and the camera's vertical field of view, which are the quantities that fix a metre's size on the screen. The 2D map has no height, so the pivot starts at
+  25 m and, once the tileset's tiles under the centre are drawn (`initialTilesLoaded` and `allTilesLoaded`), moves to the sampled ground height while the eye keeps
+  its distance, so the ground (not a nominal plane) has the 2D scale. That adjustment happens only while the view is still the one the page placed: any gesture, `setView`
+  or preset ends it, and a preset (`?preset=`, `?camera=`) is applied at `anax3d:ready` and so always wins.
+- **The first view with no location** is the 2D viewers' first view: the bounding box of the grid's regions (the region tiles named in the index; the root's box if there
+  are none), fitted with the padding Leaflet's `fitBounds` and the Classic viewer's `fittedView` use and at most zoom 0 (`defaultFit`, tested against `fittedView`).
+- **Back to 2D** writes the pivot's x and y and `zoomForRange(range)`: for a straight-down view the eye height over the ground at the centre, and for a tilted one the
+  distance to the ground at the screen's middle. The pivot is moved to the ground under the middle of the screen after every gesture (the settle step below), so
+  the scale is that of what is at the centre. A trip 2D, 3D, 2D with no movement returns the same zoom (to 1e-4) and centre.
+- **Home** and the tilt button agree: Home returns to the first view (straight down, north up, regions fitted, the pivot set on the ground there); the tilt button toggles
+  between exactly straight down and the default 45 degree tilt. Pitch is clamped (a little short of straight down) only by the gestures that change it; zooming, panning and
+  settling leave a straight-down view straight down.
+- Not matched: the 2D viewers show a flat picture and the 3D page a perspective one, so away from the centre the scales differ by the height of the ground
+  (a 40 m hill under a 800 m eye is 5 per cent bigger); 3D sizes the canvas under its own header and footer, so a fitted view differs in zoom by a few hundredths; the zoom
+  is not re-fitted when the window is resized (neither is it in 2D).
+
+**Limits.** Dragging, the keys and the touch tilt hold the pitch between 89.4 degrees down (a little short of straight down, so the heading stays defined) and 4 degrees below the horizon (`PITCH_MAX`
+-0.07 rad, as before). `anax3d.setView` (and so the camera presets) keeps the pitch it is given, so a preset can look exactly straight down; the distance and ground limits still apply to it. The distance to the pivot is held between 8 m and the larger of three times the first framing view and 30 km (at most 2000 km); a
+deep link outside it is brought inside. The camera is kept at least 3 m above the tileset surface under it: the page asks the scene for the height of the
+tileset below the camera (`sampleHeight`, reused for 100 ms while it moves and re-taken 250 ms after a gesture) and moves the pivot up with a camera that
+is too low, so the view follows a hill instead of stopping. Pan is not bounded: past the tileset is the flat ocean colour. Animations (double click,
+buttons) jump when `prefers-reduced-motion` is set. A gesture picks the ground from the depth buffer only while the last drawn frame is the current view
+(otherwise it uses the plane through the pivot), re-anchors the pivot to the ground at the middle of the screen when a turn starts and 250 ms after any gesture.
+There is no inertia after a drag.
+
+**Why custom handlers, not `ScreenSpaceCameraController`.** The aim was to use the controller's event mappings and write handlers only where it cannot
+express the behaviour. It was tried first, in headless Chrome on this page's fixture tileset: input enabled with the camera in the world frame (identity
+transform), `rotateEventTypes` left-drag, `tiltEventTypes` right-drag and Ctrl+left-drag and pinch, `zoomEventTypes` wheel and pinch, collision detection on,
+`enableCollision` on the tileset (set after it was built), with and without an invisible `Globe` (the controller picks the ground and zooms to the cursor only when it has one). Measured,
+for a 100 px by 50 px drag at 1.2 km: the controller's pan left the grabbed point 15 m (12 per cent of the move) from the cursor; its tilt turned 59 degrees per
+100 px, ignored the pitch limit and went through the terrain to a camera 1.2 km underground looking up, though collision detection was on. Its pan and
+tilt are spherical rotations about the Earth's centre built for a globe, and the grid frame is a flat patch at one point of the ellipsoid, so the behaviour is
+approximate by construction. Grab-and-hold, a pitch clamp, a distance clamp relative to this grid and ground clearance from the tileset are not things its event
+mappings can express, so the page keeps its own camera and the controller's inputs stay disabled (`enableInputs = false`), as before; only the
+input scheme changed. This changes the recorded sentence "default camera controller ... cannot move a pivot" only in detail (the controller was
+re-tried and still does not fit, now with numbers), so no new record is made.
+
+**Differences from Google Maps.** Google's help pages (checked 2026-12-14) document, for desktop, the arrow keys to move, Shift+arrows to move one square (not to
+rotate or tilt), `+` and `-` to zoom and Ctrl+/ for its shortcut list; they do not document right-drag, Ctrl+drag, double-click, touch gestures or trackpad
+gestures, nor the limits (one Google community answer mentions Ctrl+drag to rotate in satellite globe view and a compass that resets north; mobile twist and
+two-finger tilt are documented for Google Earth). So Shift+arrow turn and tilt, right-drag and the touch scheme are the owner's scheme, not something checked
+against Google's pages. Known differences: `+` and `-` zoom half a level here, there is no keyboard sideways move (the owner's description of Google's held arrows, 2026-12-15, replaced Google's documented "arrows move, Shift+arrows move a square"), there is no inertia
+(Google flings after a pan), no two-finger-tap zoom-out, no double-tap-and-drag zoom, no Shift+double-click zoom-out, the zoom range is bounded by this
+grid (Google goes to the whole planet), one fixed tilt limit (Google's is not documented), and the turn and tilt happen about the screen's middle rather
+than the point pressed. The vertical direction of a drag tilts the way a drag up toward the horizon (this repeats the old page); Google's direction was not verified.
+Trackpad two-finger scroll is taken as zoom, which is how Google Maps in a browser is believed to treat it; neither that nor the pinch was tried on a real trackpad.
+
 ## Consequences
 
 The repository gains a script, a hash list and the notices, not 10.1 MB of minified JavaScript, at the price of a first fetch: the 3D page and the
@@ -178,3 +248,10 @@ patching the vendored script to remove `eval` (an unauditable copy); committing 
   visible with the right role, label, text and a value under 100, then the leaves replace the parent, the bar hides and the status announces it. The
   before and after numbers above came from a throwaway Chrome harness (a recorder injected before the page's scripts, resource timing, a 2 MB/s
   throttle for the slow link), not committed. Not measured on a hardware GPU, over a real network or on an operator grid.
+- Controls amendment (2026-12-14): [gesture arithmetic](../../eng/map-demo/view3d-controls.js) and its [Node tests](../../eng/map-demo/view3d-controls.test.js)
+  (camera basis and rays, grab-pan holding the point under the cursor for many headings and pitches, zoom about a point, limits, ground lift, keys, wheel,
+  two-finger deltas, compass and tilt helpers); in `--only-3d` real input through CDP: a left-drag with the grabbed point back under the cursor (read from the depth
+  buffer, within 2 m, a metre is about a pixel), right-drag and Ctrl-drag changing heading and pitch, the pitch held at both limits, wheel and ctrl+wheel and
+  double-click zooms with the point still under the cursor, held arrows turning anticlockwise and clockwise, sliding forward along the heading and pitching with Shift, Ctrl+arrows ignored (amended 2026-12-15), plus and minus, the compass and tilt buttons, touch pan, pinch, twist and
+  two-finger tilt, the distance floor and ceiling and camera clearance above the terrain. Software WebGL only; not tried with a real touch screen, trackpad,
+  hardware GPU, the development grid's tileset or a large grid, and the feel (speeds, step sizes) has not been judged by the owner.

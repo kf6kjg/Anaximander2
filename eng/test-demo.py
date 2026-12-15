@@ -474,7 +474,7 @@ class DemoTests(unittest.TestCase):
             self.assertIn("script-src 'self';", strict, path)
             self.assertNotIn("eval", strict, path)
             self.assertNotIn("blob:", strict, path)
-        for path in ("/view3d-app.js", "/view3d-logic.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
+        for path in ("/view3d-app.js", "/view3d-logic.js", "/view3d-controls.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
             self.assertEqual(self.request(path)[0], 200, path)
 
     def require_cesium(self):

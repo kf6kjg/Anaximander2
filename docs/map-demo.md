@@ -177,11 +177,31 @@ with the map's lighting, unlit) with CesiumJS ([ADR 0059](adr/0059-3d-demo-page-
 (`[Tiles3D] Enabled`, on by default) and a browser with WebGL; the built-in sample has no tileset and says so. It reads the same folder as the 2D
 tiles, read-only, and draws only the terrain and water: no prims, labels, hatching or live activity.
 
-- Drag to orbit around the pivot, Shift- or Ctrl-drag (or right or middle drag) to pan, scroll or pinch to zoom, arrow keys to pan, `+` and `-` to
-  zoom, `Home` to return to the first view. The **Region** box moves the pivot to a region's centre. The first view frames the regions of the index.
+- **Controls** follow Google Maps ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md), Controls):
+
+  | Input | Does |
+  |---|---|
+  | Left-drag (one finger on touch) | Pans by grabbing the ground: the point under the cursor stays under it |
+  | Right-drag, middle-drag, Ctrl- or Cmd-left-drag | Left and right turn the view (a drag to the right swings it right), up and down tilt it (up toward the horizon). Pressing or releasing Ctrl or Cmd mid-drag switches between turning and panning |
+  | Wheel, trackpad scroll or pinch | Zooms toward the cursor |
+  | Double-click or double-tap | Zooms in one level toward the point |
+  | Two fingers | Pinch zooms, twist turns, both fingers up or down tilt |
+  | Arrow keys, held (map focused; Tab to it) | Left and right turn (Shift or not); up and down slide forward and back. Each eases in and out |
+  | Shift+Up, Shift+Down | Pitch the camera down and up |
+  | `+` and `-` | Zoom; `Home` returns to the first view |
+  | Buttons at the bottom right | Compass (turn to north), tilt (straight down or tilted), zoom in and out |
+
+  The tilt stops at straight down and just short of the horizon, the camera stays above the terrain, and zooming stops at 8 m and at about three
+  times the view that frames the whole tileset (at least 30 km). The **Region** box moves the pivot to a region's centre. The first view is the 2D viewers' first view: the
+  grid's regions fitted into the map, straight down and north up. Not like Google Maps: no inertia after a drag, `+` and `-` are half a level, no keyboard sideways move,
+  and there is no two-finger-tap zoom-out. Google's help pages do not document right-drag, touch or trackpad gestures or tilt limits; see the ADR.
 - Links to **Leaflet** and **Classic World Map** carry the pivot, a zoom that matches the 2D scale at the pivot (2^zoom CSS pixels per meter) and any
-  destination, and the 2D viewers' **3D** link carries theirs; heading and pitch are not part of a location. The pivot is at a nominal height of
-  25 m because a 2D position has none.
+  destination, and the 2D viewers' **3D** link carries theirs; heading and pitch are not part of a location.
+  A 2D location always opens in 3D **straight down with north up**, centred on the same point, with the ground at the 2D zoom's scale (2^zoom CSS
+  pixels per meter) for the 3D canvas's height and the camera's vertical field of view. The pivot starts at a nominal 25 m (a 2D position has no
+  height) and moves to the tileset's ground there once its tiles are drawn. Going back to 2D uses the 3D centre and the zoom for the eye height (the
+  distance to the ground at the screen's middle if tilted), so 2D, 3D, 2D with no movement returns the same view. `Home` returns to the first view, and
+  `?preset=` and `?camera=` still win over the default view.
 - **Loading is progressive.** The first view is placed from the index alone, before any tile is fetched, so the coarse parent tiles draw as soon as they
   arrive and finer tiles replace them as they load (a parent stays until all of its children are ready). A **progress bar** at the bottom of the
   map shows what is outstanding ("Loading 3D tiles: 4 done, 3 requested, 1 decoding"; the fill is done over everything asked for so far, so a closer
@@ -363,10 +383,10 @@ read-only access, traversal/symlink/FIFO denial, tile discovery, refresh,
 replacement-safe reads, filename overrides, vendor hashes, coordinate edges,
 zoom inversion, north-up fallback composition and magnified cropping, ring/hidden-manifest
 rules, conditional requests, ocean repeats, location URLs, live protocol
-vectors, the read-only `3d/` routes and their headers, the pinned CesiumJS fetch with its recorded hashes and licences, and the 2D pages without it. The browser task uses an owned Chrome profile and relay to exercise
+vectors, the read-only `3d/` routes and their headers, the 3D page's gesture arithmetic (grab-pan, zoom about a point, limits, keys, touch), the pinned CesiumJS fetch with its recorded hashes and licences, and the 2D pages without it. The browser task uses an owned Chrome profile and relay to exercise
 both 2D viewers and their shared navigation, live activity and location links. A second Chrome with
 software WebGL (SwiftShader) then opens a generated two-region tileset on the 3D page: the Leaflet to 3D to Leaflet location round trip,
-both regions drawn in their colours, no failed request, the cache headers, orbit, pan and zoom, and a one-second reload after the index is replaced and a
+both regions drawn in their colours, no failed request, the cache headers, the Google Maps gestures (real mouse, key and touch events: grab-pan with the point held under the cursor, right- and Ctrl-drag turn and tilt, Ctrl pressed and released mid-drag, held arrow keys turning, sliding and pitching, the tilt limits, wheel, pinch and double-click zoom toward the cursor, the compass and tilt buttons, the distance and terrain-clearance limits), and a one-second reload after the index is replaced and a
 superseded tile deleted; then a two-level tileset whose leaf requests the test holds back, to check that the coarse parent draws first, that the
 progress bar shows and its text and `aria-valuenow` are right, and that the leaves replace the parent and the bar clears and announces it. Set
 `ANAX_DEMO_CHROME` to select a different Chrome executable. See

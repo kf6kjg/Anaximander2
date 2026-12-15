@@ -9,7 +9,8 @@ export const PITCH_MAX = -0.07;
 export const RANGE_MIN = 8;
 export const RANGE_MAX = 2e6;
 export const NOMINAL_PIVOT_HEIGHT = 25; // a 2D position has no height: the viewers meet at a nominal ground level
-export const DEFAULT_PITCH = -Math.PI / 4;
+export const DEFAULT_PITCH = -Math.PI / 4;  // the tilt the tilt button goes to
+export const STRAIGHT_DOWN = -Math.PI / 2;  // the first view and every view arriving from a 2D viewer look straight down, north up
 export const RELOAD_SECONDS = 60;
 export const RELOAD_MIN_SECONDS = 1;
 export const RELOAD_MAX_SECONDS = 600; // well under the smallest [Tiles3D] RetainHours of 1 hour
@@ -24,10 +25,11 @@ export function zoomForRange(range, camera) {
   return clamp(-Math.log2(metersPerPixel(range, camera)), ZOOM_MIN, ZOOM_MAX);
 }
 
-// A drag of (dx, dy) CSS pixels turns the scene with the cursor: right lowers the heading, down lowers the pitch.
+// A drag of (dx, dy) CSS pixels turns and tilts the view: right raises the heading (the camera swings right, as in Google Maps; reversed
+// 2026-12-15 after the owner found it backwards), down lowers the pitch.
 export function orbit({heading, pitch}, dx, dy, radiansPerPixel = 0.005) {
   const turn = 2 * Math.PI;
-  return {heading: (((heading - dx * radiansPerPixel) % turn) + turn) % turn,
+  return {heading: (((heading + dx * radiansPerPixel) % turn) + turn) % turn,
     pitch: clamp(pitch - dy * radiansPerPixel, PITCH_MIN, PITCH_MAX)};
 }
 
@@ -49,18 +51,35 @@ export function zoomRange(range, wheelDelta, perPixel = 0.0015) {
 // The 2D viewers' location fragment (x, y, zoom, destination) from a 3D view and back.
 export function toFragmentView(view, camera) { return {x: view.x, y: view.y, zoom: zoomForRange(view.range, camera)}; }
 
-export function fromFragmentView(supplied, camera, heading = 0, pitch = DEFAULT_PITCH) {
+// A 2D location as a 3D view: straight down, north up, at the height where the ground under the pivot is `zoom` scale (the same
+// metres per screen pixel as the 2D viewer). The ground height of a 2D position is unknown, so the pivot starts at the nominal one.
+export function fromFragmentView(supplied, camera, heading = 0, pitch = STRAIGHT_DOWN) {
   return {x: supplied.x, y: supplied.y, z: NOMINAL_PIVOT_HEIGHT, heading, pitch,
     range: rangeForZoom(supplied.zoom, camera)};
 }
 
-// A view that frames a tileset's root bounding box (its tileset.json `box`, centre and three half-axes).
-export function framing(box, camera) {
-  const [cx, cy, cz] = box;
-  const extent = 2 * Math.max(Math.hypot(box[3], box[4], box[5]), Math.hypot(box[6], box[7], box[8]));
-  const span = Math.max(extent, 256);
-  return {x: cx, y: cy, z: Math.max(cz, NOMINAL_PIVOT_HEIGHT), heading: 0, pitch: DEFAULT_PITCH,
-    range: clamp(span * 1.1 / (2 * Math.tan(camera.fovy / 2)), RANGE_MIN, RANGE_MAX)};
+// The area the 2D viewers show first: the bounding box of the grid's regions, fitted into the map with the padding the viewers use
+// (Leaflet's `fitBounds` and the Classic viewer's `fittedView`, both at most zoom 0), and the 2D zoom that gives.
+export function defaultFit(extent, {width, height}) {
+  const available = (size, pad) => Math.max(size / 2, size - pad * 2, 1);
+  const zoom = Math.log2(Math.min(available(width, Math.min(70, width / 4)) / (extent.east - extent.west),
+    available(height, Math.min(85, height / 4)) / (extent.north - extent.south)));
+  return {x: (extent.west + extent.east) / 2, y: (extent.south + extent.north) / 2, zoom: clamp(Math.min(0, zoom), ZOOM_MIN, ZOOM_MAX)};
+}
+
+export const defaultView = (extent, camera) => fromFragmentView(defaultFit(extent, camera), camera);
+
+// The extent of a list of regions ({x, y} region numbers), or of a tileset root's bounding `box` (centre and three half axes, axis aligned)
+// when there are none; the 2D viewers' extent is the bounding box of the grid's regions.
+export function regionExtent(regions) {
+  const xs = regions.map(r => r.x), ys = regions.map(r => r.y);
+  return {west: Math.min(...xs) * 256, east: (Math.max(...xs) + 1) * 256, south: Math.min(...ys) * 256, north: (Math.max(...ys) + 1) * 256};
+}
+
+export function boxExtent(box) {
+  const halfX = Math.max(Math.abs(box[3]) + Math.abs(box[6]) + Math.abs(box[9]), 128);
+  const halfY = Math.max(Math.abs(box[4]) + Math.abs(box[7]) + Math.abs(box[10]), 128);
+  return {west: box[0] - halfX, east: box[0] + halfX, south: box[1] - halfY, north: box[1] + halfY};
 }
 
 // The region tiles (zoom 1, terrain named 1-x-y-hash.glb) of a tileset index. A node with structures has `contents`, terrain first
@@ -74,13 +93,6 @@ export function occupiedRegions(index) {
   };
   walk(index?.root);
   return found;
-}
-
-export function framingRegions(regions, camera) {
-  const xs = regions.map(r => r.x), ys = regions.map(r => r.y);
-  const west = Math.min(...xs) * 256, east = (Math.max(...xs) + 1) * 256;
-  const south = Math.min(...ys) * 256, north = (Math.max(...ys) + 1) * 256;
-  return framing([(west + east) / 2, (south + north) / 2, NOMINAL_PIVOT_HEIGHT, (east - west) / 2, 0, 0, 0, (north - south) / 2, 0, 0, 0, NOMINAL_PIVOT_HEIGHT], camera);
 }
 
 export function region({x, y}) {

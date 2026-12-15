@@ -1,7 +1,7 @@
 .view3d-demo main { display: block; }
 #stage-shell { height: 100%; background: #25484e; }
 #stage { position: absolute; inset: 0 0 44px 0; touch-action: none; outline-offset: -3px; }
-#stage:focus-visible { outline: 3px solid #d86c4d; }
+#stage:focus-visible, #stage:has(canvas:focus-visible) { outline: 3px solid #d86c4d; }
 #stage .cesium-widget, #stage canvas { width: 100%; height: 100%; display: block; }
 .goto-form {
   display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 6px;
@@ -27,3 +27,13 @@
   .load-fill { transition: none; }
   .load-progress:not([aria-valuenow]) .load-fill { animation: none; width: 100% !important; opacity: .45; }
 }
+.map-controls { position: absolute; right: 16px; bottom: 64px; z-index: 800; display: flex; flex-direction: column; gap: 6px; }
+.map-controls button {
+  width: 40px; height: 40px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: rgba(255, 254, 250, .94); color: var(--ink);
+  font: 600 16px/1 system-ui, sans-serif; cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.map-controls button:hover { background: #fff; }
+.map-controls button:focus-visible { outline: 3px solid #d86c4d; outline-offset: 1px; }
+.map-controls button[aria-pressed="true"] { background: #dfe8d9; }
+.map-controls svg { width: 24px; height: 24px; transition: transform .15s; }
+@media (prefers-reduced-motion: reduce) { .map-controls svg { transition: none; } }

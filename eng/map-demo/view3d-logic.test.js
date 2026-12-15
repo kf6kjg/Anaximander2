@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readViewFragment, viewFragment} from './destination.js';
-import {fromFragmentView, framing, framingRegions, loadSummary, occupiedRegions, orbit, pan, rangeForZoom, region, reloadSeconds, toFragmentView, zoomForRange,
-  zoomRange, PITCH_MAX, PITCH_MIN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
+import {fittedView} from './classic-view.js';
+import {boxExtent, defaultFit, defaultView, fromFragmentView, loadSummary, occupiedRegions, orbit, regionExtent, pan, rangeForZoom, region, reloadSeconds, toFragmentView, zoomForRange,
+  zoomRange, PITCH_MAX, PITCH_MIN, STRAIGHT_DOWN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
 
 const camera = {heightPx: 800, fovy: Math.PI / 3};
+const canvas = {width: 1150, height: 800, heightPx: 800, fovy: Math.PI / 3};
 const near = (actual, expected, tolerance = 1e-9) => assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} vs ${expected}`);
 
 test('zoom and range are inverse and 2D zoom is 2^zoom CSS pixels per metre', () => {
@@ -24,13 +26,15 @@ test('a 3D view survives the fragment round trip with the destination, and the f
   near(read.view.y, 256300, 1e-3);
   const back = fromFragmentView(read.view, camera);
   assert.ok(Math.abs(back.range - 900) / 900 < 1e-4);
-  assert.equal(back.pitch, -Math.PI / 4);
+  assert.equal(back.pitch, -Math.PI / 2, 'a view from a 2D viewer looks straight down');
+  assert.equal(back.heading, 0, 'and north up');
   assert.ok(readViewFragment(viewFragment(toFragmentView({...view, range: 2e6}, camera), null)));
 });
 
-test('orbit turns the scene with the cursor and keeps the pitch within its limits', () => {
+test('orbit turns the heading with a rightward drag and keeps the pitch within its limits', () => {
   const turned = orbit({heading: 0.1, pitch: -0.5}, 20, 10, 0.01);
-  near(turned.heading, 2 * Math.PI - 0.1);
+  near(turned.heading, 0.3);
+  near(orbit({heading: 0.1, pitch: -0.5}, -20, 0, 0.01).heading, 2 * Math.PI - 0.1);
   near(turned.pitch, -0.6);
   assert.equal(orbit({heading: 0, pitch: -1}, 0, -1e6).pitch, PITCH_MAX);
   assert.equal(orbit({heading: 0, pitch: -1}, 0, 1e6).pitch, PITCH_MIN);
@@ -57,14 +61,6 @@ test('wheel zoom is proportional and bounded', () => {
   assert.equal(zoomRange(1e6, 1e6), 2e6);
 });
 
-test('framing centres on the root box and sees all of it', () => {
-  const box = [256500, 256200, 40, 600, 0, 0, 0, 300, 0, 0, 0, 40];
-  const view = framing(box, camera);
-  assert.deepEqual([view.x, view.y], [256500, 256200]);
-  assert.ok(view.z >= 25);
-  assert.ok(view.range * 2 * Math.tan(camera.fovy / 2) >= 1200);
-});
-
 test('the first view frames the region tiles, not the mostly empty ancestors', () => {
   const index = {root: {children: [{content: {uri: '8-896-896-0123456789abcdef.glb'}, children: [
     {content: {uri: '1-1000-1000-0123456789abcdef.glb'}}, {content: {uri: '1-1001-1000-0123456789abcdef.glb'}},
@@ -74,9 +70,47 @@ test('the first view frames the region tiles, not the mostly empty ancestors', (
     {contents: [{uri: '1-1002-1001-structure-0123456789abcdef.glb'}]}]}]}};
   assert.deepEqual(occupiedRegions(index), [{x: 1000, y: 1000}, {x: 1001, y: 1000}, {x: 1001, y: 1001}]);
   assert.deepEqual(occupiedRegions({}), []);
-  const view = framingRegions(occupiedRegions(index), camera);
+  const extent = regionExtent(occupiedRegions(index));
+  assert.deepEqual(extent, {west: 1000 * 256, east: 1002 * 256, south: 1000 * 256, north: 1002 * 256});
+  const view = defaultView(extent, canvas);
   assert.deepEqual([view.x, view.y], [1001 * 256, 1001 * 256]);
-  assert.ok(view.range * 2 * Math.tan(camera.fovy / 2) >= 512);
+  assert.ok(view.range * 2 * Math.tan(canvas.fovy / 2) >= 512, 'the whole extent is in view');
+});
+
+
+test('the first view is the 2D viewers\' first view: the same centre and zoom, straight down and north up', () => {
+  for (const extent of [{west: 256000, south: 256000, east: 256512, north: 256256}, {west: 0, south: 0, east: 256, north: 256},
+      {west: 100000, south: 90000, east: 130000, north: 99000}, {west: 0, south: 0, east: 1e7, north: 1e7}]) {
+    for (const [width, height] of [[1150, 800], [900, 900], [390, 700]]) {
+      const ours = defaultFit(extent, {width, height}), theirs = fittedView(extent, width, height, 0);
+      near(ours.x, theirs.x); near(ours.y, theirs.y);
+      near(ours.zoom, Math.max(-10, theirs.zoom), 1e-9);
+    }
+  }
+  const view = defaultView({west: 256000, south: 256000, east: 256512, north: 256256}, canvas);
+  assert.equal(view.pitch, STRAIGHT_DOWN);
+  assert.equal(view.heading, 0);
+  assert.ok(defaultFit({west: 0, south: 0, east: 16, north: 16}, canvas).zoom <= 0, 'a tiny grid is not magnified beyond one pixel per metre, as in 2D');
+  assert.deepEqual(boxExtent([256500, 256200, 40, 600, 0, 0, 0, 300, 0, 0, 0, 40]), {west: 255900, east: 257100, south: 255900, north: 256500});
+  assert.deepEqual(boxExtent([128, 128, 25, 1, 0, 0, 0, 1, 0, 0, 0, 25]), {west: 0, east: 256, south: 0, north: 256});
+});
+
+test('a 2D zoom puts the ground at the same metres per pixel in 3D, and the way back finds the same zoom, for any canvas and tilt', () => {
+  for (const shape of [{heightPx: 800, fovy: Math.PI / 3}, {heightPx: 500, fovy: 0.76}, {heightPx: 1400, fovy: Math.PI / 3}]) {
+    for (const zoom of [-8, -3.25, -0.25, 0, 2.5, 4]) {
+      const view = fromFragmentView({x: 1, y: 2, zoom}, shape);
+      // Straight down, the eye height over the ground is the range, and the ground's scale at the centre follows from the field of view.
+      const metresPerPixel = 2 * view.range * Math.tan(shape.fovy / 2) / shape.heightPx;
+      near(1 / metresPerPixel, 2 ** zoom, 2 ** zoom * 1e-9);
+      const back = toFragmentView(view, shape);
+      near(back.zoom, zoom, 1e-9);
+      assert.equal(back.x, 1); assert.equal(back.y, 2);
+      // Tilted, the distance to the ground at the centre of the screen stands for the eye height.
+      near(toFragmentView({...view, pitch: -0.6, heading: 2}, shape).zoom, zoom, 1e-9);
+    }
+  }
+  // A canvas of another height needs another distance for the same zoom: the scale is per CSS pixel.
+  assert.ok(Math.abs(rangeForZoom(0, {heightPx: 1600, fovy: 1}) / rangeForZoom(0, {heightPx: 800, fovy: 1}) - 2) < 1e-9);
 });
 
 test('the load indicator counts what is finished against what has been asked for', () => {

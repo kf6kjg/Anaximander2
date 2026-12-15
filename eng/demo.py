@@ -40,6 +40,7 @@ STATIC.update({"leaflet-view.js", "classic-view.js", "classic.css", "destination
                "live-overlay.js", "live-subscriber.js", "live-wire.js", "region-list.js", "demo-sprites.js", "server-sprites.js"})
 STATIC.update({"view3d.html", "view3d-app.js", "view3d-logic.js", "view3d.css"})
 STATIC.update({"view3d-presets.js", "view3d-presets-page.js"})  # camera presets
+STATIC.add("view3d-controls.js")  # the 3D page's gesture arithmetic (ADR 0059, Controls)
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
     "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
