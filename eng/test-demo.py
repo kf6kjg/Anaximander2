@@ -2,12 +2,15 @@
 """Disposable HTTP and filesystem-boundary checks for the independent map demo."""
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from unittest.mock import Mock
 
 import demo
@@ -299,6 +302,184 @@ class DemoTests(unittest.TestCase):
         root = demo.WEB / "vendor/leaflet"
         for entry in json.loads((root / "provenance.json").read_text())["files"]:
             self.assertEqual(hashlib.sha256((root / entry["file"]).read_bytes()).hexdigest(), entry["sha256"])
+
+    def write_tileset(self, *names):
+        folder = self.root / "3d"
+        folder.mkdir(exist_ok=True)
+        (folder / "tileset.json").write_bytes(b'{"asset":{"version":"1.1"}}')
+        for name in names:
+            (folder / name).write_bytes(b"glTF" + name.encode())
+        return folder
+
+    def test_3d_tiles_are_served_read_only_with_the_viewer_contract_headers(self):
+        tile = "1-1000-1001-0123456789abcdef.glb"
+        folder = self.write_tileset(tile, "7-960-960-fedcba9876543210.glb")
+        status, headers, data = self.request("/3d/tileset.json")
+        self.assertEqual((status, data), (200, b'{"asset":{"version":"1.1"}}'))
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertEqual(headers["Cache-Control"], "no-cache")  # replaced in place: always revalidated
+        status, headers, data = self.request("/3d/" + tile)
+        self.assertEqual((status, data), (200, b"glTF" + tile.encode()))
+        self.assertEqual(headers["Content-Type"], "model/gltf-binary")
+        self.assertEqual(headers["Cache-Control"], "public, max-age=31536000, immutable")  # content-addressed name
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(self.request("/3d/7-960-960-fedcba9876543210.glb")[0], 200)
+        status, headers, data = self.request("/3d/" + tile, "HEAD")
+        self.assertEqual((status, data), (200, b""))
+        self.assertEqual(int(headers["Content-Length"]), len(b"glTF" + tile.encode()))
+        # Conditional requests keep the policy on a 304.
+        for path, policy in (("/3d/tileset.json", "no-cache"), ("/3d/" + tile, "public, max-age=31536000, immutable")):
+            etag = self.request(path)[1]["ETag"]
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            connection.request("GET", path, headers={"If-None-Match": etag})
+            response = connection.getresponse()
+            self.assertEqual((response.status, response.read(), response.getheader("Cache-Control")), (304, b"", policy))
+            connection.close()
+        # A replaced index is read afresh and an opened reader keeps its bytes.
+        with demo.open_public(self.root, "3d/tileset.json") as old:
+            pending = folder / "tileset.json.tmp"
+            pending.write_bytes(b'{"asset":{"version":"1.1"},"n":2}')
+            pending.replace(folder / "tileset.json")
+            self.assertEqual(old.read(), b'{"asset":{"version":"1.1"}}')
+        self.assertIn(b'"n":2', self.request("/3d/tileset.json")[2])
+
+    def test_3d_refuses_everything_but_owned_names_and_never_writes(self):
+        tile = "1-1000-1001-0123456789abcdef.glb"
+        folder = self.write_tileset(tile)
+        (folder / "operator.glb").write_bytes(b"not a content name")
+        (folder / "1-1-1-0123456789abcde.glb").write_bytes(b"short hash")
+        (folder / "1-1-1-0123456789ABCDEF.glb").write_bytes(b"upper hash")
+        (folder / "tileset.json.bak").write_bytes(b"backup")
+        (folder / ".hidden.glb").write_bytes(b"hidden")
+        (folder / "9-1-1-0123456789abcdef.glb.tmp").write_bytes(b"temporary")
+        (folder / "1-2-3-0123456789abcdef.glb").mkdir()
+        os.mkfifo(folder / "1-4-5-0123456789abcdef.glb")
+        (folder / "1-6-7-0123456789abcdef.glb").symlink_to(self.private)
+        hostile = ["/3d/", "/3d/operator.glb", "/3d/1-1-1-0123456789abcde.glb", "/3d/1-1-1-0123456789ABCDEF.glb",
+                   "/3d/tileset.json.bak", "/3d/.hidden.glb", "/3d/9-1-1-0123456789abcdef.glb.tmp",
+                   "/3d/1-2-3-0123456789abcdef.glb", "/3d/1-4-5-0123456789abcdef.glb", "/3d/1-6-7-0123456789abcdef.glb",
+                   "/3d/../private.toml", "/3d/%2e%2e/private.toml", "/3d/..%2fprivate.toml", "/3d/..%5cprivate.toml",
+                   "/3d/%2Fetc%2Fpasswd", "/3d/tileset.json%00", "/3d/tileset.json/", "/3d//tileset.json",
+                   "/3d/tileset.json?x=1/../../private.toml/", "/3d/%FF", "/3d/raw/map-1-1000-1001-objects.png",
+                   "/3d/" + self.name, "/3d/../" + self.name, "/tiles/3d/tileset.json", "/tiles/3d/" + tile]
+        for path in hostile:
+            with self.subTest(path=path):
+                status = self.request(path)[0]
+                self.assertTrue(status == 404 or (path.startswith("/3d/tileset.json?") and status == 200), (path, status))
+        for method in ("POST", "PUT", "DELETE"):
+            self.assertEqual(self.request("/3d/tileset.json", method)[0], 501, method)
+        # A linked or non-directory 3d folder is never followed.
+        (folder / "tileset.json").unlink()
+        self.assertEqual(self.request("/3d/tileset.json")[0], 404)
+        shutil_target = Path(self.temp.name) / "elsewhere"
+        shutil_target.mkdir()
+        (shutil_target / "tileset.json").write_bytes(b"outside")
+        for entry in list(folder.iterdir()):
+            if entry.is_dir() and not entry.is_symlink():
+                entry.rmdir()
+            else:
+                entry.unlink()
+        folder.rmdir()
+        folder.symlink_to(shutil_target, target_is_directory=True)
+        self.assertEqual(self.request("/3d/tileset.json")[0], 404)
+        folder.unlink()
+        folder.write_bytes(b"a file called 3d")
+        self.assertEqual(self.request("/3d/tileset.json")[0], 404)
+        self.assertEqual((shutil_target / "tileset.json").read_bytes(), b"outside")
+        self.assertEqual(self.private.read_bytes(), b"operator secrets")
+
+    def test_3d_is_absent_from_the_sample_and_the_page_and_engine_are_served(self):
+        with demo.DemoServer(("127.0.0.1", 0), demo.MapSource()) as sample:
+            thread = threading.Thread(target=sample.serve_forever, daemon=True)
+            thread.start()
+            try:
+                connection = http.client.HTTPConnection("127.0.0.1", sample.server_port, timeout=5)
+                connection.request("GET", "/3d/tileset.json")
+                self.assertEqual(connection.getresponse().status, 404)
+                connection.close()
+            finally:
+                sample.shutdown()
+                thread.join()
+        page = self.request("/3d")
+        self.assertEqual(page[0], 200)
+        self.assertEqual(page[1]["Content-Type"], "text/html; charset=utf-8")
+        self.assertIn(b"vendor/cesium/Cesium.js", page[2])
+        self.assertEqual(page[2], self.request("/view3d.html")[2])
+        # The engine needs eval, blob images and blob workers on its own page; no 2D page gets that, and no page gets inline scripts.
+        policy = page[1]["Content-Security-Policy"]
+        for needed in ("script-src 'self' 'unsafe-eval';", "img-src 'self' data: blob:", "worker-src 'self' blob:"):
+            self.assertIn(needed, policy)
+        for path in ("/", "/classic", "/app.js", "/vendor/leaflet/leaflet.js", "/api/demo"):
+            strict = self.request(path)[1]["Content-Security-Policy"]
+            self.assertIn("script-src 'self';", strict, path)
+            self.assertNotIn("eval", strict, path)
+            self.assertNotIn("blob:", strict, path)
+        for path in ("/view3d-app.js", "/view3d-logic.js", "/view3d.css"):
+            self.assertEqual(self.request(path)[0], 200, path)
+
+    def require_cesium(self):
+        """The engine is fetched, not committed (ADR 0059): tests that need its files fail loudly, never pass silently without them."""
+        if not (demo.WEB / "vendor/cesium/Cesium.js").is_file():
+            self.fail("CesiumJS is not in eng/map-demo/vendor/cesium. Run python3 eng/vendor-cesium.py (mise run test:demo does it first).")
+
+    def test_the_fetched_engine_files_are_served_and_nothing_else_under_the_vendor_folder(self):
+        self.require_cesium()
+        for path in ("/vendor/cesium/Cesium.js", "/vendor/cesium/Widgets/widgets.css", "/vendor/cesium/LICENSE.md"):
+            self.assertEqual(self.request(path)[0], 200, path)
+        self.assertEqual(self.request("/vendor/cesium/ThirdParty/draco_decoder.wasm", "HEAD")[1]["Content-Type"], "application/wasm")
+        # Only the listed files: not the package's other files, no escape.
+        for path in ("/vendor/cesium/ThirdParty.json", "/vendor/cesium/Workers/nothing.js",
+                     "/vendor/cesium/../leaflet/leaflet.js", "/vendor/cesium/%2e%2e/%2e%2e/demo.py", "/vendor/cesium/"):
+            self.assertEqual(self.request(path)[0], 404, path)
+
+    def test_without_the_fetched_engine_every_2d_page_works_and_the_3d_page_still_answers(self):
+        with tempfile.TemporaryDirectory(prefix="anax-demo-web-") as web:
+            for name in ("index.html", "view3d.html", "app.js"):
+                (Path(web) / name).write_bytes((demo.WEB / name).read_bytes())
+            with mock.patch.object(demo, "WEB", Path(web)):
+                for path in ("/", "/classic", "/3d", "/api/map"):
+                    self.assertEqual(self.request(path)[0], 200, path)
+                for path in ("/vendor/cesium/Cesium.js", "/vendor/cesium/LICENSE.md", "/vendor/cesium/Workers/createGeometry.js"):
+                    self.assertEqual(self.request(path)[0], 404, path)  # a plain 404, never a 500
+        self.assertIn(b"vendor-cesium.py", (demo.WEB / "view3d-app.js").read_bytes())  # the page says what to run
+
+    def test_cesium_pin_notices_and_recorded_hashes_are_tracked(self):
+        spec = importlib.util.spec_from_file_location("vendor_cesium", Path(demo.__file__).parent / "vendor-cesium.py")
+        vendor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vendor)
+        record = json.loads(vendor.LIST.read_text())
+        self.assertEqual((record["name"], record["version"], record["license"]), ("CesiumJS", "1.148.1", "Apache-2.0"))
+        self.assertEqual((record["version"], record["npmIntegrity"]), (vendor.VERSION, vendor.INTEGRITY))
+        self.assertTrue(vendor.INTEGRITY.startswith("sha512-"))
+        files = [entry["file"] for entry in record["files"]]
+        self.assertEqual(files, sorted(files))
+        self.assertIn("Cesium.js", files)
+        self.assertEqual(len(files), len(set(files)))
+        for entry in record["files"]:
+            self.assertRegex(entry["sha256"], r"[0-9a-f]{64}")
+            self.assertFalse(entry["file"].startswith(("/", "..")) or ".." in entry["file"].split("/"))
+        self.assertEqual(vendor.recorded(), {entry["file"]: entry["sha256"] for entry in record["files"]})
+        self.assertIn("Apache License", (vendor.NOTICES / "LICENSE.md").read_text())
+        for name in ("ThirdParty.json", "NOTICE.md"):
+            self.assertTrue((vendor.NOTICES / name).is_file(), name)
+        # The fetched folder is ignored by git, so it can never be committed by accident.
+        ignored = subprocess.run(["git", "check-ignore", "-q", "eng/map-demo/vendor/cesium/Cesium.js"], cwd=demo.ROOT)
+        self.assertEqual(ignored.returncode, 0)
+
+    def test_the_fetched_cesium_is_exactly_the_recorded_build_with_its_licence(self):
+        self.require_cesium()
+        spec = importlib.util.spec_from_file_location("vendor_cesium", Path(demo.__file__).parent / "vendor-cesium.py")
+        vendor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vendor)
+        root = demo.WEB / "vendor/cesium"
+        record = json.loads(vendor.LIST.read_text())
+        on_disk = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()} - {"LICENSE.md"}
+        self.assertEqual({entry["file"] for entry in record["files"]}, on_disk)  # nothing unrecorded, nothing missing
+        for entry in record["files"]:
+            self.assertEqual(hashlib.sha256((root / entry["file"]).read_bytes()).hexdigest(), entry["sha256"], entry["file"])
+        self.assertIn("Version 1.148.1", (root / "Cesium.js").read_text(errors="replace")[:400])
+        self.assertEqual((root / "LICENSE.md").read_bytes(), (vendor.NOTICES / "LICENSE.md").read_bytes())
+        self.assertTrue(vendor.folder_matches(vendor.recorded()))  # what makes the fetch a no-op
 
     def test_database_metadata_is_projected_and_failures_are_unknown(self):
         metadata = Mock()

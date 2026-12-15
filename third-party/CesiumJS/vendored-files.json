@@ -1,0 +1,402 @@
+{
+  "name": "CesiumJS",
+  "version": "1.148.1",
+  "license": "Apache-2.0",
+  "source": "https://registry.npmjs.org/cesium/-/cesium-1.148.1.tgz",
+  "npmIntegrity": "sha512-Lvx3l9KRI6QiPf8E/lkL869a/JzfjOVNeTEtmaqPsOo2Z2jXKets8LrsASCP5D9NgiFa0MCKKOQYGSgbRzWN3g==",
+  "obtainedWith": "python3 eng/vendor-cesium.py",
+  "files": [
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_0.json",
+      "sha256": "eacde1b661c07ae81779214f2ee1c840dd24ea56cdba38735d9f63bb51d3f534"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_1.json",
+      "sha256": "687cb449340f43ed67ccdb59e009c76642ec4a7dda63504c537f6c8b03371632"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_10.json",
+      "sha256": "3337da09252e812c2609fe17966824d9387600b16b5faeca3b279121ce951a55"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_11.json",
+      "sha256": "1213a76851024f19bedb1f1177099cc867876c9477214ce25c4aca5922ae0c59"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_12.json",
+      "sha256": "ecea15bed860ca0dd962e427ddc929c356c8de4f5ea0599dd4a4d117c9ba5fdc"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_13.json",
+      "sha256": "a7f459cda58803d906bb3e63d98f250c9211c16e99a964b39cab1af20c3c54a7"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_14.json",
+      "sha256": "051627ca694ce9a0585eea402b11a7e74b70c4a941863ee731e1537da77354b8"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_15.json",
+      "sha256": "ef41a0fb36667716e1aac3ed84c1e92fc0b80697a11434a08dfec80c10fa3b38"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_16.json",
+      "sha256": "17c2ec764a2b2d4a93558009e1eb02912757999f3dedea775c961d689bec6155"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_17.json",
+      "sha256": "95bbcd68070cff4725867054f6da18e6d79d1e7876efd116f046f6d99b6ffec7"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_18.json",
+      "sha256": "19ec8e50b7a8604bcd93bf20850f033e153242663107f372e3af09194f903497"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_19.json",
+      "sha256": "9d33b633af09f381d2aeabf1c08a80b327fea00105145310f706a7a2f3f3b395"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_2.json",
+      "sha256": "79e5007d0f7d284035286ff31e7959f1d8c5654261ffb5a01ec298fc7ecfdaf2"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_20.json",
+      "sha256": "d4a6ee787228e9ca38799199a6d69aaaf1a2401d0bad5f9b3ff30c30a6e35685"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_21.json",
+      "sha256": "deab5998d0e85929227c82fd4267f179940b77ac9fe3d9da51ee222745658773"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_22.json",
+      "sha256": "cbc988d6f44052aae9bea4d437b74f97a9a11d1370137cf3944d7a3dfdb00c28"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_23.json",
+      "sha256": "fe1cbcb3177839ba821ae202184f4862a17321525556c06e3c000ab02d449645"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_24.json",
+      "sha256": "336a61b2b5c63a31b169f19c95dfa4607874f2a2cdca3f5f6b995a2526e8090f"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_25.json",
+      "sha256": "7b9d89953db4bb5d4d51b287cbf01b2c1c0a4d1d2fcf3696b4682f77cb9a12c5"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_26.json",
+      "sha256": "03c47eff883b79a9863011ba286dea815320f274049ec9f71649c9a45b52db95"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_27.json",
+      "sha256": "d9d755dd689d6af3d117c82e5e07c2f9986e43fe966cd3520d4a8e28201d7c6e"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_3.json",
+      "sha256": "2c9ad7c9ca22e45f93354a078be51e63579cc67d960df3fb9cddd237a0fa7d05"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_4.json",
+      "sha256": "2019a8459a5795b4203d58cedc5ab54e0ab17c66084198106da4755ccd89321e"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_5.json",
+      "sha256": "b5cd2ed128bb530e920633cee2f9131687dc46673116fa482a59916945ab5e5e"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_6.json",
+      "sha256": "775adc76b9497c0abfb6a71ec77149abf1f160aeb6dd1380056391916dc9d3c6"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_7.json",
+      "sha256": "f3e330690aad3c977a66f3bb98952bcedd3c73886502e9477df9fe27855dd0cd"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_8.json",
+      "sha256": "5da58dafb2a105234978e29f659dbb75ca716222cdf35dae975a9f380fa97fb6"
+    },
+    {
+      "file": "Assets/IAU2006_XYS/IAU2006_XYS_9.json",
+      "sha256": "36dc6631c6018fc9cd3df3f649b74308bb5c6a3303ac7b59067c4b4fe1e564c0"
+    },
+    {
+      "file": "Assets/Images/ion-credit.png",
+      "sha256": "721870c1417e20d25e2d1b834e80c66908418e459dcf76c95bf2997dc0733289"
+    },
+    {
+      "file": "Assets/approximateTerrainHeights.json",
+      "sha256": "36466e2dc84f6c173b609ffc704bc021cd9fdb33c287570bf57e4f566b58e6a6"
+    },
+    {
+      "file": "Cesium.js",
+      "sha256": "6593bc54266c8335d3409010a2274abd39906e5c61d335c4d2dad8515ae87778"
+    },
+    {
+      "file": "ThirdParty/basis_transcoder.wasm",
+      "sha256": "96849a2719b431008533806199ad4e513ef5a5f632b87e452fb1eea961d5730e"
+    },
+    {
+      "file": "ThirdParty/draco_decoder.wasm",
+      "sha256": "385c0b1853b7b08b1aa3c2aafbd590b876f74e0418170e3b9527672dbe66402a"
+    },
+    {
+      "file": "ThirdParty/wasm_splats_bg.wasm",
+      "sha256": "530cb068ddd94b7267db1e1690ebdfcd94c552b2886d79398438841c42a1a14d"
+    },
+    {
+      "file": "Widgets/widgets.css",
+      "sha256": "702c5adf3d16ec7f1c03cc5fb7ecb823af6c59fa192789fb2c859ac7a11f4a0c"
+    },
+    {
+      "file": "Workers/chunk-DXU2K4ZL.js",
+      "sha256": "afd55730d5dd69fb0b6a911cdf97611ae7f6ebd1efe563b156f54aa32e05a6be"
+    },
+    {
+      "file": "Workers/chunk-EWYKXBW5.js",
+      "sha256": "73941caab56331beeb240c59c35e35635dd3bcb6482a16a133950f3475f7c2b5"
+    },
+    {
+      "file": "Workers/chunk-FCWOVGPB.js",
+      "sha256": "901ed2f9679db47226aa3bba63b7495b3e9ebda3906e69ccf5297674d1e453c4"
+    },
+    {
+      "file": "Workers/chunk-NBFL6WKQ.js",
+      "sha256": "f88e192db363a9b021b155ed53089ff91ab3fa8eae33b3ba3e138943203ea223"
+    },
+    {
+      "file": "Workers/chunk-NHZL336Z.js",
+      "sha256": "827eb18f623105d5720e302a13be56a93a30d55cfe783398dd112c358fff662a"
+    },
+    {
+      "file": "Workers/chunk-QHWUZVHL.js",
+      "sha256": "182317d1d4d0be9a8c785af08239017336ab558fef003f27ac8d98df84803511"
+    },
+    {
+      "file": "Workers/chunk-TTINHEKU.js",
+      "sha256": "9f79e899122b31cd497de0d97c53e129407de94827cedf106aab753aa7363e20"
+    },
+    {
+      "file": "Workers/chunk-W276L4L4.js",
+      "sha256": "fafbc238daf345be65d538f3a70bdcf214b3e70c6fccc2f1783e03e4b44f0d78"
+    },
+    {
+      "file": "Workers/chunk-XPNVKSB7.js",
+      "sha256": "061a1bada5ef594bb53c9a50874a245a7a2a832bdf8ca1629ca1026aadc1a1bd"
+    },
+    {
+      "file": "Workers/chunk-YOZ22G4X.js",
+      "sha256": "6ee5844d7cd7643a654511483d4edfc6efab093d4f2ff6fc1468f5f0aca95052"
+    },
+    {
+      "file": "Workers/combineGeometry.js",
+      "sha256": "8ffce1bd47ccabf417cbcac5da6f61fc26ac50f8301cf1f78e5b63127e2c0135"
+    },
+    {
+      "file": "Workers/createBoxGeometry.js",
+      "sha256": "5755b9318cc57da37a6982c2c3ce309e507f2a850afcf0e2befd938bc4b9c3b1"
+    },
+    {
+      "file": "Workers/createBoxOutlineGeometry.js",
+      "sha256": "aa9402c4afcc811f9b5af178ce75e77a14863475a8b94068605d9b228f72f444"
+    },
+    {
+      "file": "Workers/createCircleGeometry.js",
+      "sha256": "bf1a45c7e50d0b6cba16a516562a3ba769aa9e48e257a3fde19718144405c880"
+    },
+    {
+      "file": "Workers/createCircleOutlineGeometry.js",
+      "sha256": "b7e8c64d1590eb872dddfe8d9fa896fd8a106256db12074ebdc8d35bcc656dad"
+    },
+    {
+      "file": "Workers/createCoplanarPolygonGeometry.js",
+      "sha256": "2727fb11793feef3ed5c4def04cfb5d517bdcbcdce12e7918e4186350f9f7510"
+    },
+    {
+      "file": "Workers/createCoplanarPolygonOutlineGeometry.js",
+      "sha256": "d81ce07d09185052f9e2af361b9193098ff191b84be41e59161f3fadd5a86e3e"
+    },
+    {
+      "file": "Workers/createCorridorGeometry.js",
+      "sha256": "9be09d32767cb6761def0d407ed3ac4839c5f3d9a1a8edfa2f901f3beac271ed"
+    },
+    {
+      "file": "Workers/createCorridorOutlineGeometry.js",
+      "sha256": "ca0f1722e6c7d5abcd060b9f7e6282c8521c6e0c3984caed4e66fc29d348eb6e"
+    },
+    {
+      "file": "Workers/createCylinderGeometry.js",
+      "sha256": "432a6a8f21d02daf3639815f847017944ba61d4f8ba274d7d4903023396eeb42"
+    },
+    {
+      "file": "Workers/createCylinderOutlineGeometry.js",
+      "sha256": "b511e00b112f0a7c5823c93d52f19cb9bb64aa808770206b6608dac93f73f360"
+    },
+    {
+      "file": "Workers/createEllipseGeometry.js",
+      "sha256": "fb81639b3fc87f7b35b1d5a90b04cb46365afbd605e377522047650c4b3ae3fd"
+    },
+    {
+      "file": "Workers/createEllipseOutlineGeometry.js",
+      "sha256": "3f31be295ec08c36aad4bc779b64fb60f3b43f977158c8a8876243c5b76f2f1e"
+    },
+    {
+      "file": "Workers/createEllipsoidGeometry.js",
+      "sha256": "662c480d9afee352b09f84d3a8de4da3849c96dab0f797a6e6c2d64c001d396f"
+    },
+    {
+      "file": "Workers/createEllipsoidOutlineGeometry.js",
+      "sha256": "fdb3140a5007c375fc89f7884b0b3290bb833df42c2e18d3d95225fd7c2cdebc"
+    },
+    {
+      "file": "Workers/createFrustumGeometry.js",
+      "sha256": "bc9bd06ba8d9b040113329e3694b580ee2040923ee962618eec78a19dff1496a"
+    },
+    {
+      "file": "Workers/createFrustumOutlineGeometry.js",
+      "sha256": "28848d81a0dc2b6d86896ce6718a715c9a3c2db969263670bb7d643b56aac239"
+    },
+    {
+      "file": "Workers/createGeometry.js",
+      "sha256": "71d474c9762f499a3585cc262d2ff10c5ae19af346a6d0f9effad108c9e6a4e4"
+    },
+    {
+      "file": "Workers/createGroundPolylineGeometry.js",
+      "sha256": "1697b68a4a7fc6005bbf3ddb28a9b0e8d2d8fe930eb99b3adec8f695ee928562"
+    },
+    {
+      "file": "Workers/createPlaneGeometry.js",
+      "sha256": "74f95630f6ccc74182320c7450a5be1db7082dbd6399ca8b417f6b9d399bfe3b"
+    },
+    {
+      "file": "Workers/createPlaneOutlineGeometry.js",
+      "sha256": "67a799d738dc9fd9e4dc2ba4ef95cb0976e08d3d0f2496ade246b3c5b485a489"
+    },
+    {
+      "file": "Workers/createPolygonGeometry.js",
+      "sha256": "b5a3a0ee1019871e1c5cc89056c3c28636ad36f78a2be80c331807a92d8851a1"
+    },
+    {
+      "file": "Workers/createPolygonOutlineGeometry.js",
+      "sha256": "dc9fe4d0297f5df6bbe576a39da3a4956597e95ad7b08ee77fbdfdebd2b64fc6"
+    },
+    {
+      "file": "Workers/createPolylineGeometry.js",
+      "sha256": "df2a38bb38b02c58a087167f80f8c9a5ee868d71a085808b52ff87be369cc6d4"
+    },
+    {
+      "file": "Workers/createPolylineVolumeGeometry.js",
+      "sha256": "1482c7bed8d2876ae8daadd26e57cc16981776137a23faeebc0caa910bb0c317"
+    },
+    {
+      "file": "Workers/createPolylineVolumeOutlineGeometry.js",
+      "sha256": "284895f705047bbc4e97d7ecfd817bc585180ce0b5286fc7851253c2c6145da8"
+    },
+    {
+      "file": "Workers/createRectangleGeometry.js",
+      "sha256": "cd984a144df4fef2e53780318d3edc55efcf0b12413155201c61f5b4dc7acf95"
+    },
+    {
+      "file": "Workers/createRectangleOutlineGeometry.js",
+      "sha256": "f122972295c6c6cc745b0a9d8136c5b753d369a7d3807a515b5afce747e5462e"
+    },
+    {
+      "file": "Workers/createSimplePolylineGeometry.js",
+      "sha256": "936b3145bd3bdce77da93c8611b89b3f2eb69d6214a805ae6dc85462e09ec0c8"
+    },
+    {
+      "file": "Workers/createSphereGeometry.js",
+      "sha256": "6f2217b286b14a4685fc289df180ef444204587ad409b0ad56f261fa38f5f936"
+    },
+    {
+      "file": "Workers/createSphereOutlineGeometry.js",
+      "sha256": "45f8ebec9f814865076b1026f52b8e97f3361436da0c0aa1df060c86ba7277ff"
+    },
+    {
+      "file": "Workers/createTaskProcessorWorker.js",
+      "sha256": "7859983aded2e5e3d445379cca7ba07fa69bf9a748481b9f0a111b8205c6af27"
+    },
+    {
+      "file": "Workers/createVectorTileClampedPolylines.js",
+      "sha256": "7de63e015090b90c6e8f65138edf2b14819b734280873404e2b4d8657533f171"
+    },
+    {
+      "file": "Workers/createVectorTileGeometries.js",
+      "sha256": "117fee97cd58b00c15760d83129a11a540ef02299bb0511fc7bb8d89f03e50e2"
+    },
+    {
+      "file": "Workers/createVectorTilePoints.js",
+      "sha256": "f20f71756aa088cc42e78689c6c413a51582956eef55711c750248795730fc28"
+    },
+    {
+      "file": "Workers/createVectorTilePolygons.js",
+      "sha256": "55ff19bfc5dad948e0bbfed192aa3d745be067b1d6368644f6bd3d9e8720dfc8"
+    },
+    {
+      "file": "Workers/createVectorTilePolylines.js",
+      "sha256": "5f89017f9e6a5897ac2d2125f7ab5cc31ee22ed5864ad21332f473b43094fb71"
+    },
+    {
+      "file": "Workers/createVerticesFromCesium3DTilesTerrain.js",
+      "sha256": "f267750d8bfd728bd0a701e5f0ac6dbf0eb8ddfb5761baafdcdaf60a38097179"
+    },
+    {
+      "file": "Workers/createVerticesFromGoogleEarthEnterpriseBuffer.js",
+      "sha256": "db30a7fec3293b60d7530f60bb0e303fdb60626f200de3aac9a9367a075de4c2"
+    },
+    {
+      "file": "Workers/createVerticesFromHeightmap.js",
+      "sha256": "9fcbe5dca835c1eeb1e7576204548872b4008da26bc5ba1082c65497c810ecf1"
+    },
+    {
+      "file": "Workers/createVerticesFromQuantizedTerrainMesh.js",
+      "sha256": "bc9207b888c40dd65f6559adc0d07c863205699c7c73c68563813f9ee69bba90"
+    },
+    {
+      "file": "Workers/createWallGeometry.js",
+      "sha256": "6f2184f103ddbedd43f37a10d29ae800f9bb1f0e006416803e3bad3d2f1428a4"
+    },
+    {
+      "file": "Workers/createWallOutlineGeometry.js",
+      "sha256": "0ddc9750b06ee946df432fc778718d7fc2368ecb482fba9af6481267aebcc75a"
+    },
+    {
+      "file": "Workers/decodeDraco.js",
+      "sha256": "7970f614951567db7d9a2bd196750e910591c77768f65618d162ce19d9b912aa"
+    },
+    {
+      "file": "Workers/decodeGoogleEarthEnterprisePacket.js",
+      "sha256": "4d39ec48da562aecc361e7bc38217cd470f18dca6b4d6890f39e112e4463dc12"
+    },
+    {
+      "file": "Workers/decodeI3S.js",
+      "sha256": "3cc4cf3e61aad880c5fd01e5277d7dc072c9911ea4f59fd7f308103c51d78aaa"
+    },
+    {
+      "file": "Workers/gaussianSplatSorter.js",
+      "sha256": "d168de5b0a38dfe3f1a2792068a40655d166aef864ab4d0b9cca3ac51f21228b"
+    },
+    {
+      "file": "Workers/gaussianSplatTextureGenerator.js",
+      "sha256": "04c37a09eafd214b382421ab1dc90f038cd43504cf43ba4cc4d395c65ffd6d08"
+    },
+    {
+      "file": "Workers/incrementallyBuildTerrainPicker.js",
+      "sha256": "82b212ccd187f4fda9c6b47825cddf7da2f21405bd1e1b7e4d1909b8e79d6376"
+    },
+    {
+      "file": "Workers/transcodeKTX2.js",
+      "sha256": "71377adcad42fcb2f5671a6ef511ca28e799d8424d5968160453d47401101b1e"
+    },
+    {
+      "file": "Workers/transferTypedArrayTest.js",
+      "sha256": "eb0a8a28e2d2023a5e4103e148064bc5dbc8d2b9494561151c2e3dffaace213b"
+    },
+    {
+      "file": "Workers/upsampleQuantizedTerrainMesh.js",
+      "sha256": "f3e2391938c3708f6a628069a4f2ae524e8cc97e5cb9faf19cdbfc1a316cea1c"
+    },
+    {
+      "file": "Workers/upsampleVerticesFromCesium3DTilesTerrain.js",
+      "sha256": "d833d29ddc1cb0f5031a0b544e1fbc5dafdb0af6800953d3bc1dafbb7eb2d6ba"
+    }
+  ]
+}

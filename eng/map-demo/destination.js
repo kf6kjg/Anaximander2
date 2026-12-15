@@ -1,4 +1,4 @@
-const viewers = [{path: '/', name: 'Leaflet'}, {path: '/classic', name: 'Classic World Map'}];
+const viewers = [{path: '/', name: 'Leaflet'}, {path: '/classic', name: 'Classic World Map'}, {path: '/3d', name: '3D'}];
 const MAX_GRID = 16777215;
 const GRID_EDGE = (MAX_GRID + 1) * 256;
 

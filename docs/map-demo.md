@@ -1,6 +1,6 @@
-# Local 2D map demo
+# Local map demo
 
-Start the local 2D map demos from the repository root:
+Start the local map demos (two 2D viewers and a 3D page) from the repository root:
 
 ```sh
 mise run demo
@@ -10,8 +10,9 @@ Open the printed `http://127.0.0.1:8765` URL. It starts in **Leaflet**. Use
 **Demo viewers** to switch to **Classic World Map**, a separate Canvas 2D
 viewer limited to Firestorm world-map capabilities represented by the demo's
 data. The links on both pages carry the map center, fractional zoom and
-selected destination in the URL fragment.
-Leaflet 1.9.4 is bundled locally.
+selected destination in the URL fragment. The **3D** link opens the
+[3D page](#3d-page) at the same position.
+Leaflet 1.9.4 is bundled locally; CesiumJS 1.148.1 for the 3D page is [fetched once](#cesiumjs).
 The sample and image-only mode need Python 3.12+. MySQL labels also use the
 pinned .NET SDK: the launcher builds its small metadata reader automatically
 under ignored `artifacts/demo-metadata`. It references only Configuration and
@@ -19,8 +20,10 @@ the existing MySqlConnector package, outside the solution; no Halcyon library
 or simulator dependency is needed. The first build needs NuGet access or a
 populated package cache. Stop with Ctrl+C.
 
-The launcher selects `./maptiles`, then `$ANAX_DEV_ROOT/host/maps`, then
-`$ANAX_DEV_ROOT/host/maptiles` (dev root defaults to `artifacts/dev`). It uses the
+The launcher selects `./maptiles`, then the output of `mise run dev`
+(`$ANAX_DEV_ROOT/host/data/maps`, then `$ANAX_DEV_ROOT/container/data/maps`), then the
+older `$ANAX_DEV_ROOT/host/maps` and `$ANAX_DEV_ROOT/host/maptiles` (dev root defaults
+to `artifacts/dev`). It uses the
 first existing directory, even if empty. If none exists, it uses a clearly
 labeled synthetic sample generated in memory. It never creates, modifies,
 cleans or generates application output.
@@ -167,6 +170,41 @@ pixels per region. Leaflet is where to find the all-regions browser, grid and
 label switches, continuous live motion, bot symbols, object and vehicle
 sprites, density cells, and feed quality indicators.
 
+## 3D page
+
+**3D** (`/3d`) shows the renderer's 3D Tiles tileset ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md): terrain and water, drape baked
+with the map's lighting, unlit) with CesiumJS ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md)). It needs `3d/tileset.json` in the map folder
+(`[Tiles3D] Enabled`, on by default) and a browser with WebGL; the built-in sample has no tileset and says so. It reads the same folder as the 2D
+tiles, read-only, and draws only the terrain and water: no prims, labels, hatching or live activity.
+
+- Drag to orbit around the pivot, Shift- or Ctrl-drag (or right or middle drag) to pan, scroll or pinch to zoom, arrow keys to pan, `+` and `-` to
+  zoom, `Home` to return to the first view. The **Region** box moves the pivot to a region's centre. The first view frames the regions of the index.
+- Links to **Leaflet** and **Classic World Map** carry the pivot, a zoom that matches the 2D scale at the pivot (2^zoom CSS pixels per meter) and any
+  destination, and the 2D viewers' **3D** link carries theirs; heading and pitch are not part of a location. The pivot is at a nominal height of
+  25 m because a 2D position has none.
+- The page rebuilds its tileset from `tileset.json` every 60 seconds (`/3d?reload=SECONDS`, 1 to 600, to try it faster), so a long-lived page never
+  asks for a tile that [`[Tiles3D] RetainHours`](configuration-reference.md) has removed. Unchanged indexes cost one conditional request. The footer
+  counts loaded and failed tiles.
+- `/3d/` serves only `tileset.json` (`Cache-Control: no-cache`, always revalidated) and content-addressed `<zoom>-<x>-<y>-<hash>.glb` tiles
+  (`public, max-age=31536000, immutable`), read-only, opened without following links; anything else in `3d/`, other directories and methods are
+  refused. The 3D page's Content-Security-Policy additionally allows `unsafe-eval` and `blob:` for CesiumJS (the 2D pages do not get it).
+- **Extension point:** `window.anax3d` (the `Cesium` namespace, widget and scene, `gridToWorld(x, y, z)`, `getView()`/`setView()`, the current
+  `tileset`, counters), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` after the first tileset is shown. The page that pushes
+  the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.
+
+### CesiumJS
+
+CesiumJS 1.148.1 is Apache-2.0 and is **fetched, not committed** (10.1 MB; the owner declined to commit it). `mise run demo`, `test:demo` and
+`test:demo:browser` run `mise run demo:vendor` (`python3 eng/vendor-cesium.py`) first. It does nothing, offline, when
+[eng/map-demo/vendor/cesium](../eng/map-demo/vendor/cesium/) (git-ignored) already holds the recorded files. Otherwise it runs
+`npm pack cesium@1.148.1` in a temporary folder, checks the tarball against the pinned npm integrity and the files against the SHA-256 list
+tracked in [third-party/CesiumJS](../third-party/CesiumJS/vendored-files.json), and replaces the folder; `--tarball PATH` uses a downloaded
+`cesium-1.148.1.tgz` instead of the network. With neither network nor folder it stops with one message. Only the built files the page needs are
+kept (98 files: `Cesium.js`, the widget stylesheet, the workers, the Draco, Basis and splat wasm decoders and the three assets the widget
+requests at start-up); [NOTICE.md](../third-party/CesiumJS/NOTICE.md) lists what was left out. The licence and notices are tracked in
+`third-party/CesiumJS/` and copied beside the fetched files; keep them with any copy of the demo. The release archive does not include the demo or
+CesiumJS. Starting `python3 eng/demo.py` directly skips the fetch: the 2D viewers work without CesiumJS, and `/3d` then says to run the script.
+
 ## Destinations and Firestorm
 
 Click the map or find a region by name or grid coordinates. Edit local
@@ -281,8 +319,8 @@ tile the renderer replaced is picked up at once; responses are never compressed
 so the development grid's overview loads about 20 MB over loopback.
 
 The server binds only to loopback. It serves the demo pages from a fixed asset list,
-`/api/demo` (public demo options), `/api/map` (a public tile catalog), `/api/regions` (label fields), recognized public tile filenames and the
-configured ocean image. No directory listings, arbitrary output files, UUID
+`/api/demo` (public demo options), `/api/map` (a public tile catalog), `/api/regions` (label fields), recognized public tile filenames, the
+configured ocean image and, under `/3d/`, the 3D tileset index and its content-addressed tiles. No directory listings, arbitrary output files, UUID
 lookups, raw caches or configuration files are exposed. Requests open regular
 files read-only with descriptor-relative traversal and no symlink following;
 an atomic tile replacement does not change an already opened reader. There is
@@ -297,6 +335,7 @@ mise run test:demo
 mise run test:demo:database  # Docker: owned, disposable pinned MySQL fixture
 mise run test:demo:browser   # installed Google Chrome and the pinned .NET SDK
 mise run test:demo:browser -- --sprites  # also build the application with the locked Halcyon packages
+mise run test:demo:browser -- --only-3d  # just the 3D page checks, a few minutes on software WebGL
 ```
 
 This uses Python's standard library and Node 20.12+ for the coordinate tests;
@@ -304,10 +343,12 @@ Node is only needed for tests, not the launcher. The checks exercise HTTP
 read-only access, traversal/symlink/FIFO denial, tile discovery, refresh,
 replacement-safe reads, filename overrides, vendor hashes, coordinate edges,
 zoom inversion, north-up fallback composition and magnified cropping, ring/hidden-manifest
-rules, conditional requests, ocean repeats, location URLs and live protocol
-vectors. The browser task uses an owned Chrome profile and relay to exercise
-both viewers and their shared navigation, live activity and location links.
-Set `ANAX_DEMO_CHROME` to select a different Chrome executable. See
+rules, conditional requests, ocean repeats, location URLs, live protocol
+vectors, the read-only `3d/` routes and their headers, the pinned CesiumJS fetch with its recorded hashes and licences, and the 2D pages without it. The browser task uses an owned Chrome profile and relay to exercise
+both 2D viewers and their shared navigation, live activity and location links. A second Chrome with
+software WebGL (SwiftShader) then opens a generated two-region tileset on the 3D page: the Leaflet to 3D to Leaflet location round trip,
+both regions drawn in their colours, no failed request, the cache headers, orbit, pan and zoom, and a one-second reload after the index is replaced and a
+superseded tile deleted. Set `ANAX_DEMO_CHROME` to select a different Chrome executable. See
 [ADR 0052](adr/0052-linked-2d-map-demos.md) for execution evidence.
 
 The database test builds its helper in a disposable workspace and runs only an

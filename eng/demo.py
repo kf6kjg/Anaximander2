@@ -36,10 +36,26 @@ RING_LINE = re.compile(r"([0-9]{1,10}),([0-9]{1,10}) [0-9]+ [0-9]+ [0-9]+\Z")
 STATIC = {"index.html", "app.js", "coordinates.js", "labels.js", "style.css"}
 STATIC.update({"leaflet-view.js", "classic-view.js", "classic.css", "destination.js",
                "live-overlay.js", "live-subscriber.js", "live-wire.js", "region-list.js", "demo-sprites.js", "server-sprites.js"})
+STATIC.update({"view3d.html", "view3d-app.js", "view3d-logic.js", "view3d.css"})
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
     "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
     "images/marker-icon-2x.png", "images/marker-shadow.png"))
+# CesiumJS (ADR 0059): exactly the files of the tracked list, plus the licence kept beside them. The folder is fetched by
+# eng/vendor-cesium.py and git-ignored; when it is missing these requests are plain 404s and every 2D page is unaffected.
+CESIUM_LIST = ROOT / "third-party/CesiumJS/vendored-files.json"
+try:
+    CESIUM_FILES = [entry["file"] for entry in json.loads(CESIUM_LIST.read_text())["files"]]
+except (OSError, ValueError, KeyError, TypeError):
+    CESIUM_FILES = []
+STATIC.update("vendor/cesium/" + name for name in CESIUM_FILES + ["LICENSE.md"])
+# The 3D Tiles tileset the renderer writes under the map folder (ADR 0058): its index and content-addressed tiles, nothing else.
+TILES3D = re.compile(r"(?P<index>tileset\.json)|[0-9]{1,2}-[0-9]{1,10}-[0-9]{1,10}-[0-9a-f]{16}\.glb")
+# A tileset.json is replaced in place, so it is always revalidated. A tile's name changes with its bytes, so it never is.
+CACHE_REVALIDATE = "no-cache"
+CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
+MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+        ".png": "image/png", ".map": "application/json", ".json": "application/json", ".wasm": "application/wasm"}
 
 
 def tile_pattern(pattern):
@@ -236,6 +252,12 @@ class MapSource:
                     tiles=tiles, regions=regions, ocean=ocean, ringTiles=sum(1 for t in base if t.get("ring")),
                     metadataWarning=warning, ringWarning=ring_warning)
 
+    def tiles3d(self, name):
+        """Open a 3D Tiles file of the renderer's `3d/` folder read-only: its index or a content-addressed tile."""
+        if self.root is None or not TILES3D.fullmatch(name):
+            raise FileNotFoundError()
+        return open_public(self.root, "3d/" + name)
+
     def image(self, filename):
         if self.root is not None and filename in self.ocean_names:
             return open_public(self.root, filename)
@@ -329,6 +351,12 @@ class DemoHandler(BaseHTTPRequestHandler):
                     catalog = source.catalog()
                     result = {"regions": catalog["regions"], "metadataWarning": catalog["metadataWarning"]}
                 self.respond(json.dumps(result, separators=(",", ":")).encode(), "application/json")
+            elif path.startswith("/3d/"):
+                name = path[len("/3d/"):]
+                with self.server.source.tiles3d(name) as stream:
+                    index = TILES3D.fullmatch(name)["index"]
+                    self.respond_file(stream, "application/json" if index else "model/gltf-binary",
+                                      CACHE_REVALIDATE if index else CACHE_IMMUTABLE)
             elif path.startswith("/tiles/"):
                 filename = path[len("/tiles/"):]
                 result = self.server.source.image(filename)
@@ -339,12 +367,10 @@ class DemoHandler(BaseHTTPRequestHandler):
                     with result:
                         self.respond_file(result, mime)
             else:
-                relative = "index.html" if path in ("/", "/classic") else path.lstrip("/")
+                relative = {"/": "index.html", "/classic": "index.html", "/3d": "view3d.html"}.get(path, path.lstrip("/"))
                 if relative not in STATIC:
                     raise FileNotFoundError()
-                mime = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-                        ".css": "text/css; charset=utf-8", ".png": "image/png",
-                        ".map": "application/json"}.get(Path(relative).suffix, "text/plain; charset=utf-8")
+                mime = MIME.get(Path(relative).suffix, "text/plain; charset=utf-8")
                 with open_public(WEB, relative) as stream:
                     self.respond_file(stream, mime)
         except (BrokenPipeError, ConnectionResetError):
@@ -352,22 +378,28 @@ class DemoHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError, UnicodeError):
             self.respond(b"Not found\n", "text/plain", 404)
 
-    def send_headers(self, length, mime, status=200, validators=None):
+    def send_headers(self, length, mime, status=200, validators=None, cache=CACHE_REVALIDATE):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         if status != 304:
             self.send_header("Content-Length", str(length))
         # Tiles are replaced atomically while the renderer runs: always revalidate (a
         # cheap 304 on loopback) rather than guess a lifetime. PNG is already compressed.
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", cache)
         if validators:
             etag, modified = validators
             self.send_header("ETag", etag)
             if modified:
                 self.send_header("Last-Modified", modified)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         f"img-src 'self' data:; connect-src {self.server.connect_sources}; frame-ancestors 'none'; base-uri 'none'")
+        # CesiumJS (ADR 0059) needs three things the 2D pages do not: 'unsafe-eval' (its bundled Knockout runs
+        # (0, eval)("this") when the script loads; the same applies to WebAssembly decoders), blob: images from decoded
+        # tile textures, and blob: workers. Inline scripts stay refused, and only same-origin vendored scripts load.
+        wide = urlsplit(self.path).path.startswith(("/3d", "/view3d", "/vendor/cesium/"))
+        scripts = "script-src 'self' 'unsafe-eval'" if wide else "script-src 'self'"
+        images = "img-src 'self' data: blob:; worker-src 'self' blob:" if wide else "img-src 'self' data:"
+        self.send_header("Content-Security-Policy", f"default-src 'self'; {scripts}; style-src 'self' 'unsafe-inline'; "
+                         f"{images}; connect-src {self.server.connect_sources}; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
 
     def not_modified(self, etag, modified_seconds):
@@ -390,13 +422,13 @@ class DemoHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
-    def respond_file(self, stream, mime):
+    def respond_file(self, stream, mime, cache=CACHE_REVALIDATE):
         info = os.fstat(stream.fileno())
         etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}-{info.st_ino:x}"'
         modified = email.utils.formatdate(info.st_mtime, usegmt=True)
         if self.not_modified(etag, int(info.st_mtime)):
-            return self.send_headers(0, mime, 304, (etag, modified))
-        self.send_headers(info.st_size, mime, 200, (etag, modified))
+            return self.send_headers(0, mime, 304, (etag, modified), cache)
+        self.send_headers(info.st_size, mime, 200, (etag, modified), cache)
         if self.command != "HEAD":
             while data := stream.read(64 * 1024):
                 self.wfile.write(data)
@@ -452,7 +484,10 @@ def main():
     maps = args.maps
     dev_root = Path(os.environ.get("ANAX_DEV_ROOT", ROOT / "artifacts/dev"))
     if not args.sample and maps is None:
-        maps = next((p for p in (ROOT / "maptiles", dev_root / "host/maps", dev_root / "host/maptiles")
+        # `mise run dev` runs the app in <mode>/data with MapTilePath "maps" (eng/dev.py), so its live output is
+        # <mode>/data/maps; host/maps and host/maptiles are older layouts, kept as fallbacks.
+        maps = next((p for p in (ROOT / "maptiles", dev_root / "host/data/maps", dev_root / "container/data/maps",
+                                 dev_root / "host/maps", dev_root / "host/maptiles")
                      if p.is_dir()), None)
     if args.sample:
         maps = None

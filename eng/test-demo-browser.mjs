@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
@@ -89,6 +90,216 @@ async function channel(url) {
     },
     close: () => socket.close(),
   };
+}
+
+// A tiny, valid 3D Tiles tileset in the renderer's shape (ADR 0058): grid-metre frame, identity root transform, per-tile
+// translations, content-addressed .glb names. Two flat-coloured ramps stand in for two regions; the page needs no more.
+function ramp(color, height) {
+  const positions = Buffer.alloc(48), indices = Buffer.alloc(12);
+  [[0, 0, 0], [256, 0, 0], [256, height, -256], [0, height, -256]].forEach((p, i) => p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)));
+  [0, 1, 2, 0, 2, 3].forEach((v, i) => indices.writeUInt16LE(v, i * 2));
+  const json = Buffer.from(JSON.stringify({
+    asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit'], scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
+    meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1, material: 0}]}],
+    materials: [{pbrMetallicRoughness: {baseColorFactor: [...color, 1], metallicFactor: 0, roughnessFactor: 1}, doubleSided: true,
+      extensions: {KHR_materials_unlit: {}}}],
+    accessors: [{bufferView: 0, componentType: 5126, count: 4, type: 'VEC3', min: [0, 0, -256], max: [256, height, 0]},
+      {bufferView: 1, componentType: 5123, count: 6, type: 'SCALAR'}],
+    bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 48, target: 34962}, {buffer: 0, byteOffset: 48, byteLength: 12, target: 34963}],
+    buffers: [{byteLength: 60}],
+  }));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const bin = Buffer.concat([positions, indices]);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
+  const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
+  return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
+}
+
+async function writeTileset(folder, regions) {
+  await mkdir(folder, {recursive: true});
+  const tiles = [];
+  for (const {x, y, color, height} of regions) {
+    const bytes = ramp(color, height);
+    const name = `1-${x}-${y}-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+    await writeFile(join(folder, name), bytes);
+    const half = height / 2 || 0.5;
+    tiles.push({name, transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x * 256, y * 256, 0, 1], geometricError: 0,
+      boundingVolume: {box: [128, 128, half, 128, 0, 0, 0, 128, 0, 0, 0, half]}, content: {uri: name}});
+  }
+  const west = Math.min(...regions.map(r => r.x)) * 256, east = (Math.max(...regions.map(r => r.x)) + 1) * 256;
+  const south = Math.min(...regions.map(r => r.y)) * 256, north = (Math.max(...regions.map(r => r.y)) + 1) * 256;
+  const index = {asset: {version: '1.1'}, geometricError: 1024, root: {
+    transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], geometricError: 512, refine: 'REPLACE',
+    boundingVolume: {box: [(west + east) / 2, (south + north) / 2, 30, (east - west) / 2, 0, 0, 0, (north - south) / 2, 0, 0, 0, 30]},
+    children: tiles.map(({name, ...tile}) => tile)}};
+  // Atomically, as the renderer does: a viewer sees the old index or the new one.
+  await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(index));
+  await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
+  return tiles.map(tile => tile.name);
+}
+
+async function check3d() {
+  // The engine is fetched, not committed (ADR 0059): say what to run rather than fail on 404s.
+  try { await stat('eng/map-demo/vendor/cesium/Cesium.js'); } catch {
+    throw new Error('CesiumJS is not in eng/map-demo/vendor/cesium. Run python3 eng/vendor-cesium.py (mise run test:demo:browser does it first).');
+  }
+  const root = join(workspace, 'maps3d');
+  await mkdir(root, {recursive: true});
+  const server = child('python3', ['-c', `
+import sys
+from pathlib import Path
+sys.path.insert(0, 'eng')
+from demo import MapSource, listen, sample_tile
+root = Path(sys.argv[1])
+for x in (1000, 1001):
+    (root / f'map-1-{x}-1000-objects.png').write_bytes(sample_tile(1, x, 1000))
+with listen(MapSource(root), 0, None) as server:
+    print(f'Map demo: http://127.0.0.1:{server.server_port}', flush=True)
+    server.serve_forever()
+`, root]);
+  const base = await ready(server, 'Map demo: ');
+  const green = [0.2, 0.8, 0.3], orange = [0.95, 0.45, 0.05], blue = [0.1, 0.25, 0.95];
+  const folder = join(root, '3d');
+  const names = await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: orange, height: 40}]);
+  // A separate Chrome with software WebGL: the 2D checks run with the GPU off.
+  const profile = join(workspace, 'chrome3d');
+  const gl = child(process.env.ANAX_DEMO_CHROME || 'google-chrome', ['--headless', '--no-first-run', '--disable-background-networking',
+    '--disable-component-update', '--disable-default-apps', '--enable-unsafe-swiftshader', '--use-angle=swiftshader',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank']);
+  let page;
+  try {
+    const port = await until(async () => {
+      try { return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }, 'Chrome with WebGL');
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json());
+    page = await channel(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
+    await page.call('Runtime.enable');
+    await page.call('Network.enable');
+    await page.call('Log.enable');
+    await page.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 800, deviceScaleFactor: 1, mobile: false});
+    const evaluate = async expression => {
+      const result = await page.call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+      if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    };
+    const field = name => evaluate(`document.body?.dataset.${name}`);
+    const goto = async (url, ready) => {
+      await page.call('Page.navigate', {url});
+      await until(async () => await evaluate('location.href') === new URL(url).href && await evaluate(ready), url, 90000);
+    };
+    const responses = () => page.events.filter(event => event.method === 'Network.responseReceived').map(event => event.params.response);
+    const pixels = async () => {
+      const shot = await page.call('Page.captureScreenshot', {format: 'png'});
+      return evaluate(`(async () => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob('${shot.data}'), c => c.charCodeAt(0))], {type: 'image/png'}));
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context = canvas.getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        const {data} = context.getImageData(0, 0, bitmap.width, bitmap.height);
+        let green = 0, orange = 0, blue = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+          if (g > r + 60 && g > b + 60) green++;
+          if (r > g + 60 && g > b + 25) orange++;
+          if (b > r + 80 && b > g + 50) blue++;
+        }
+        return {green, orange, blue};
+      })()`);
+    };
+
+    // A position in Leaflet opens the same position in 3D and the other way round.
+    await goto(base + '/#x=256300&y=256128&zoom=-0.25&destination=1000,1000,44,55,66', "String(document.querySelector('#map-subtitle')?.textContent).includes('regions')");
+    const toThree = await evaluate(`document.querySelector('#viewer-links a[href^="/3d"]').href`);
+    assert.match(toThree, /\/3d#x=256300\.0000&y=256128\.0000&zoom=-0\.250000&destination=1000%2C1000%2C44%2C55%2C66$/);
+    await evaluate(`document.querySelector('#viewer-links a[href^="/3d"]').click()`);
+    await until(async () => await evaluate("location.pathname === '/3d'") && await field('ready') === 'true', '3D page', 90000);
+    const view = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
+    assert.ok(Math.abs(view.x - 256300) < 1e-6 && Math.abs(view.y - 256128) < 1e-6, JSON.stringify(view));
+    const toLeaflet = new URL(await evaluate("document.querySelector('#viewer-links a:not([aria-current])').href"));
+    assert.equal(toLeaflet.pathname, '/');
+    const back = new URLSearchParams(toLeaflet.hash.slice(1));
+    assert.ok(Math.abs(Number(back.get('x')) - 256300) < 1e-3 && Math.abs(Number(back.get('y')) - 256128) < 1e-3);
+    assert.ok(Math.abs(Number(back.get('zoom')) + 0.25) < 1e-3, back.get('zoom'));
+    assert.equal(back.get('destination'), '1000,1000,44,55,66');
+
+    // The tileset loads and its tiles render: both regions' colours are on screen and nothing failed.
+    await until(async () => Number(await field('tilesLoaded')) >= 2, 'both region tiles', 90000);
+    await until(async () => { const seen = await pixels(); return seen.green > 500 && seen.orange > 500 && seen; }, 'both regions drawn', 60000);
+    assert.equal(await field('tilesFailed'), '0');
+    const index = responses().find(response => response.url.endsWith('/3d/tileset.json'));
+    assert.equal(index.status, 200);
+    assert.equal(index.headers['Cache-Control'] ?? index.headers['cache-control'], 'no-cache');
+    const tile = responses().find(response => response.url.endsWith('.glb'));
+    assert.equal(tile.mimeType, 'model/gltf-binary');
+    assert.equal(tile.headers['Cache-Control'] ?? tile.headers['cache-control'], 'public, max-age=31536000, immutable');
+    assert.deepEqual(responses().filter(response => response.status >= 400).map(response => response.url), []);
+
+    // Orbit, pan and zoom move the view.
+    const before = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
+    const mouse = (type, x, y, button = 'left', buttons = 1) =>
+      page.call('Input.dispatchMouseEvent', {type, x, y, button, buttons, clickCount: 1});
+    const drag = async (from, to, button, buttons) => {
+      await mouse('mouseMoved', ...from, 'none', 0);
+      await mouse('mousePressed', ...from, button, buttons);
+      for (let step = 1; step <= 8; step++) await mouse('mouseMoved', from[0] + (to[0] - from[0]) * step / 8, from[1] + (to[1] - from[1]) * step / 8, button, buttons);
+      await mouse('mouseReleased', ...to, button, 0);
+    };
+    await drag([575, 400], [675, 440], 'left', 1);
+    const orbited = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
+    assert.ok(orbited.heading !== before.heading && orbited.pitch < before.pitch, JSON.stringify([before, orbited]));
+    assert.equal(orbited.x, before.x);
+    await drag([575, 400], [515, 400], 'right', 2);
+    const panned = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
+    assert.ok(Math.hypot(panned.x - orbited.x, panned.y - orbited.y) > 10, JSON.stringify([orbited, panned]));
+    await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 575, y: 400, deltaX: 0, deltaY: -300});
+    const zoomed = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
+    assert.ok(zoomed.range < panned.range, JSON.stringify([panned, zoomed]));
+    await until(async () => (await pixels()).green > 0, 'tiles still drawn after orbit');
+    const movedLink = new URLSearchParams(new URL(await evaluate("document.querySelector('#viewer-links a:not([aria-current])').href")).hash.slice(1));
+    assert.ok(Math.abs(Number(movedLink.get('x')) - zoomed.x) < 1e-3);
+    assert.ok(Number(movedLink.get('zoom')) > Number(back.get('zoom')));
+    assert.equal(await evaluate("document.getElementById('extension-panel').hidden && document.getElementById('extension-panel').childElementCount"), 0);
+    assert.equal(await evaluate('typeof anax3d.gridToWorld + typeof anax3d.setView'), 'functionfunction');
+
+    // A long-lived page reloads the index and rebuilds the tileset, so it never meets a file that retention removed.
+    const rebuilt = base + '/3d?reload=1#x=256256&y=256128&zoom=-0.25';
+    await goto(rebuilt, "document.body?.dataset.ready === 'true'");
+    await until(async () => (await pixels()).orange > 500, 'the orange region before the change', 60000);
+    assert.equal(await field('tilesetReloads'), '0');
+    const [, orangeName] = names;
+    const next = await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: blue, height: 40}]);
+    await unlink(join(folder, orangeName));      // retention has ended for the superseded tile
+    assert.ok(!next.includes(orangeName));
+    await until(async () => Number(await field('tilesetReloads')) >= 1, 'the page to reload the index', 30000);
+    await until(async () => { const seen = await pixels(); return seen.blue > 500 && seen.orange * 20 < seen.blue && seen; }, 'the new tile drawn and the old one gone', 60000);
+    assert.equal(await field('tilesFailed'), '0');
+    const failures = responses().filter(response => response.status >= 400).map(response => response.status + ' ' + response.url);
+    assert.deepEqual(failures, []);
+    const revalidated = responses().filter(response => response.url.endsWith('/3d/tileset.json'));
+    assert.ok(revalidated.length >= 3, 'the index was fetched again');
+    assert.equal(await field('tilesetRevision'), '2', 'polls of an unchanged index rebuild nothing');
+    assert.equal(page.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+    const logged = page.events.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level));
+    assert.deepEqual(logged.map(event => event.params.entry.text), []);
+    console.log('The 3D page loaded a tileset, drew its region tiles in software WebGL, orbited, panned and zoomed, linked positions both ways ' +
+      'with the 2D viewers, and rebuilt its tileset after the index changed and a superseded tile was removed, with no failed request.');
+  } finally {
+    page?.close();
+    await stop(gl);
+  }
+}
+
+if (process.argv.includes('--only-3d')) {
+  // Development shortcut: just the 3D page checks, without the 2D suite.
+  try { await check3d(); } finally {
+    for (const process of [...children].reverse()) await stop(process);
+    await rm(workspace, {recursive: true, force: true, maxRetries: 5});
+  }
+  process.exit(0);
 }
 
 const chrome = child(process.env.ANAX_DEMO_CHROME || 'google-chrome', [
@@ -441,6 +652,7 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
   assert.equal(await read('#open-viewer', 'href'), '');
   assert.match(await read('#handoff-status'), /offline/i);
   assert.equal(tab.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+  await check3d();
   console.log(`Rapid Leaflet zoom-out covered at most ${liveZoomTiles} tiles with live activity and ${staticZoomTiles} tiles on the static map.`);
   console.log(`Both 2D viewers passed navigation, shared layer settings, sprite heading, live motion, region updates, opt-out, density, tab resume, external-endpoint and teleport-link checks in ${version.Browser}.`);
 } finally {

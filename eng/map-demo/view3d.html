@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A local, read-only 3D viewer for Anaximander terrain and water tiles.">
+  <title>Anaximander · 3D map</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/cesium/Widgets/widgets.css">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/view3d.css">
+  <script src="/vendor/cesium/Cesium.js"></script>
+  <script type="module" src="/view3d-app.js"></script>
+</head>
+<body class="view3d-demo">
+  <header>
+    <a class="brand" href="/" aria-label="Anaximander map explorer"><span class="brand-icon" aria-hidden="true">a</span><span>Anaximander<small>MAP EXPLORER</small></span></a>
+    <nav aria-label="Demo viewers" id="viewer-links"></nav>
+  </header>
+  <main>
+    <section id="stage-shell" class="map-shell" aria-label="3D map">
+      <div id="stage" tabindex="0" aria-label="3D grid map. Drag to orbit, shift-drag or right-drag to pan, scroll to zoom, arrow keys to pan."></div>
+      <div class="map-top">
+        <div class="map-title"><span class="map-icon" aria-hidden="true">⌘</span><div><strong>3D map</strong><small id="tileset-state">Loading the 3D tileset…</small></div></div>
+        <form id="goto-form" class="goto-form" role="search">
+          <label>Region <input id="goto-x" type="number" min="0" max="16777215" step="1" required aria-label="Region X"></label>
+          <label>, <input id="goto-y" type="number" min="0" max="16777215" step="1" required aria-label="Region Y"></label>
+          <button type="submit">Go</button>
+        </form>
+      </div>
+      <div id="notice" role="status" hidden></div>
+      <!-- Extension point (ADR 0059): later work fills this panel and listens for "anax3d:ready" on window. Empty and hidden now. -->
+      <section id="extension-panel" class="extension-panel" aria-label="3D extension panel" hidden></section>
+      <footer class="map-footer"><span><span class="status-dot"></span> <span id="tile-stats">No tiles yet</span></span><span id="position">Drag to orbit</span><span id="help">Drag orbit · Shift-drag pan · Wheel zoom</span></footer>
+    </section>
+  </main>
+  <noscript>This 3D map needs JavaScript and WebGL. Map output remains read only.</noscript>
+</body>
+</html>

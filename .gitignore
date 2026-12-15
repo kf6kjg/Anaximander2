@@ -257,3 +257,6 @@ Source/DataReader/docs/
 
 # Python importer verification
 __pycache__/
+
+# CesiumJS for the 3D demo page: fetched by eng/vendor-cesium.py (ADR 0059), never committed
+eng/map-demo/vendor/cesium/

@@ -115,12 +115,18 @@ run = "python3 eng/dev.py down"
 description = "Follow the dev container's console logs"
 run = "python3 eng/dev.py logs"
 
+[tasks."demo:vendor"]
+description = "Fetch the pinned CesiumJS for the 3D demo page into the git-ignored eng/map-demo/vendor/cesium (no-op when it is in place)"
+run = "python3 eng/vendor-cesium.py"
+
 [tasks.demo]
-description = "Explore public 2D map tiles in the local Leaflet and Classic World Map demos"
+description = "Explore public map tiles in the local Leaflet, Classic World Map and 3D demos"
+depends = ["demo:vendor"]
 run = "python3 eng/demo.py"
 
 [tasks."test:demo"]
-description = "Check demo HTTP isolation, view coordinates, destination links and live protocol (no .NET or Docker)"
+description = "Check demo HTTP isolation, view coordinates, destination links and live protocol (no .NET or Docker; fetches CesiumJS once)"
+depends = ["demo:vendor"]
 run = ["python3 eng/test-demo.py", "node --experimental-default-type=module --test eng/map-demo/*.test.js"]
 
 [tasks."test:demo:database"]
@@ -128,5 +134,6 @@ description = "Verify demo labels against an owned disposable MySQL container"
 run = "python3 eng/test-demo-database.py"
 
 [tasks."test:demo:browser"]
-description = "Verify both 2D demos in headless Chrome with an owned live relay"
+description = "Verify the 2D demos and the 3D page in headless Chrome with an owned live relay (fetches CesiumJS once)"
+depends = ["demo:vendor"]
 run = "node --experimental-websocket eng/test-demo-browser.mjs"
