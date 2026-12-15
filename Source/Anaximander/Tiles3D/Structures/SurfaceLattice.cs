@@ -18,7 +18,9 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static double Estimate(double area, double spacing) => area / (spacing * spacing) + 1;
 
 		/// <summary>Calls <paramref name="visit"/> with every lattice point of <paramref name="t"/> at spacing <paramref name="s"/> and its barycentric weights.</summary>
-		internal static void Sample(SourceTriangle t, double s, Visit visit, CancellationToken cancellationToken) {
+		/// <param name="offsetX">Metres east of the triangle's frame in the frame the lattice aligns to (a region bake's grid position times 256,
+		/// ADR 0063: neighbours' lattices then coincide); 0 aligns it to the triangle's own frame.</param>
+		internal static void Sample(SourceTriangle t, double s, Visit visit, CancellationToken cancellationToken, double offsetX = 0, double offsetY = 0) {
 			if (!t.Normal(out double nx, out double ny, out double nz, out double area)) return;
 			double ax = Math.Abs(nx), ay = Math.Abs(ny), az = Math.Abs(nz);
 			int axis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
@@ -26,9 +28,9 @@ namespace Anaximander.Tiles3D.Structures {
 			double h = s * Math.Sqrt(dominant);
 			// Project on the dominant plane: (u, v) are the other two axes, in increasing order.
 			double P(int vertex, int component) => (vertex, component) switch {
-				(0, 0) => t.Ax, (0, 1) => t.Ay, (0, _) => t.Az,
-				(1, 0) => t.Bx, (1, 1) => t.By, (1, _) => t.Bz,
-				(_, 0) => t.Cx, (_, 1) => t.Cy, _ => t.Cz,
+				(0, 0) => t.Ax + offsetX, (0, 1) => t.Ay + offsetY, (0, _) => t.Az,
+				(1, 0) => t.Bx + offsetX, (1, 1) => t.By + offsetY, (1, _) => t.Bz,
+				(_, 0) => t.Cx + offsetX, (_, 1) => t.Cy + offsetY, _ => t.Cz,
 			};
 			int iu = axis == 0 ? 1 : 0, iv = axis == 2 ? 1 : 2;
 			double p0u = P(0, iu), p0v = P(0, iv), p1u = P(1, iu), p1v = P(1, iv), p2u = P(2, iu), p2v = P(2, iv);

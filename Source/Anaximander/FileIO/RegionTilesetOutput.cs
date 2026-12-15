@@ -184,42 +184,77 @@ namespace Anaximander {
 		/// bake is written under its own content name, a reused one is verified and read back for its height range; then the reuse record, if
 		/// the bake allows one, is written with the name staged.
 		/// </summary>
+		/// <remarks>A reused production bake (ADR 0063) has no drape: its terrain content is the published one named by
+		/// <see cref="RegionStructure.ReusedTerrain"/>, verified here, with the height range of the same terrain at the drape's size.</remarks>
 		internal void StageRegion(int x, int y, DataReader.Terrain terrain, SKBitmap drape, RegionStructure structure, CancellationToken cancellationToken) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (!Usable()) return;
-			var mesh = TileMesh.ForRegion(terrain, drape.Width, drape.Height);
 			var key = new NodeKey(1, x, y);
-			var entry = WriteContent(key, mesh, EncodePng(drape), cancellationToken);
-			StructureMesh structureMesh = null;
+			TileEntry entry;
+			if (drape != null) entry = WriteContent(key, TileMesh.ForRegion(terrain, drape.Width, drape.Height), EncodePng(drape), cancellationToken);
+			else if (structure is { Reused: true, ReusedTerrain: string terrainName }) {
+				if (Tileset.ParseName(terrainName) != key) throw new IOException($"The reused 3D tile {terrainName} belongs to another node.");
+				if (!IsPublishedTerrain(terrainName)) throw new IOException($"The reused 3D tile {terrainName} is no longer published.");
+				var (min, max) = TileMesh.ForRegion(terrain, _drapePixels, _drapePixels).HeightRange();
+				entry = new TileEntry(terrainName, min, max);
+			}
+			else throw new ArgumentNullException(nameof(drape), "A region's 3D tile needs its drape or a reused terrain content.");
 			string structureName = null;
+			StructureBounds? bounds = null;
+			double structureError = 0;
 			if (structure?.Mesh != null) {
-				structureMesh = structure.Mesh;
-				structureName = WriteStructureContent(key, structureMesh, cancellationToken);
+				structureName = WriteStructureContent(key, structure.Mesh, cancellationToken);
+				bounds = structure.Mesh.Bounds();
+				structureError = structure.Mesh.Error;
 			}
 			else if (structure is { Reused: true, ReusedName: string reused }) {
-				// The baker reuses only a name of this node; anything else is a defect, isolated as any staging failure.
+				// The baker reuses only a name of this node; anything else is a defect, isolated as any staging failure. Its extent and
+				// error come from its record; the baker verified the file.
 				if (Tileset.ParseStructureName(reused) != key) throw new IOException($"The reused 3D structure {reused} belongs to another node.");
-				if (!TryLoadStructure(reused, out structureMesh, out string error)) throw new IOException($"The reused 3D structure {reused} cannot be read back: {error}");
+				if (structure.ReusedBounds is not { } recorded) throw new IOException($"The reused 3D structure {reused} has no recorded extent.");
+				if (!IsPublishedStructure(reused)) throw new IOException($"The reused 3D structure {reused} is no longer published.");
 				structureName = reused;
+				bounds = recorded;
+				structureError = structure.ReusedError;
 			}
-			if (structureMesh != null) {
-				var (min, max) = structureMesh.HeightRange();
-				entry = entry with { Structure = structureName, MinUp = Math.Min(entry.MinUp, min), MaxUp = Math.Max(entry.MaxUp, max), StructureError = structureMesh.Error };
-			}
+			if (bounds is { } b) entry = WithStructure(entry, key, structureName, b, structureError);
 			cancellationToken.ThrowIfCancellationRequested();
 			_staged[(x, y)] = entry;
 			// The tile is staged now: a record that cannot be written costs only a bake at the next run.
-			try { structure?.Record?.Invoke(structureName, cancellationToken); }
+			try { structure?.Record?.Invoke(entry.Name, structureName, cancellationToken); }
 			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
 				LOG.Warn($"3D tile of the region at {x},{y} is staged, but its structure reuse record was not written; it is baked again next time: {e.Message}", e);
 			}
 		}
 
+		/// <summary>An entry with its node's structure: its name, error, and its extent and height range joined to the terrain's.</summary>
+		private static TileEntry WithStructure(TileEntry entry, NodeKey key, string structure, StructureBounds bounds, double error) =>
+			entry with {
+				Structure = structure, MinUp = Math.Min(entry.MinUp, bounds.MinUp), MaxUp = Math.Max(entry.MaxUp, bounds.MaxUp), StructureError = error,
+				Reach = (entry.Reach ?? Extent.Square(key.Size)).Union(bounds.Reach) is var reach && reach != Extent.Square(key.Size) ? reach : null,
+			};
+
 		/// <summary>Whether <paramref name="name"/> is one of our structure names with a regular file in the folder whose content matches it.</summary>
-		internal bool IsPublishedStructure(string name) {
-			if (Tileset.ParseStructureName(name) == null) return false;
+		internal bool IsPublishedStructure(string name) => Tileset.ParseStructureName(name) != null && IsPublished(name);
+
+		/// <summary>Whether <paramref name="name"/> is one of our terrain content names with a regular file in the folder whose content matches it.</summary>
+		internal bool IsPublishedTerrain(string name) => Tileset.ParseName(name) != null && IsPublished(name);
+
+		// Files verified in this process, by name, with the length and write time they were verified at: a file is hashed once,
+		// and again only when it has changed.
+		private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written)> _verified = new(StringComparer.Ordinal);
+
+		private bool IsPublished(string name) {
 			string path = Path.Combine(_folder, name);
-			try { return Inspect(path) == Kind.Regular && Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(name); }
+			try {
+				if (Inspect(path) != Kind.Regular) return false;
+				var info = new FileInfo(path);
+				var stamp = (info.Length, info.LastWriteTimeUtc);
+				if (_verified.TryGetValue(name, out var known) && known == stamp) return true;
+				if (Tileset.Hash(File.ReadAllBytes(path)) != Tileset.HashOf(name)) return false;
+				_verified[name] = stamp;
+				return true;
+			}
 			catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
 		}
 
@@ -247,7 +282,7 @@ namespace Anaximander {
 			if (!CanWrite) return false;
 			try {
 				var (drape, terrain, structure) = await render(cancellationToken).ConfigureAwait(false);
-				using (drape) StageRegion(x, y, terrain, drape.Bitmap, structure, cancellationToken);
+				using (drape) StageRegion(x, y, terrain, drape?.Bitmap, structure, cancellationToken);
 				return true;
 			}
 			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
@@ -533,10 +568,7 @@ namespace Anaximander {
 			// The published structure of this node, with its own height range (an index entry's range is its box, descendants included), or null.
 			TileEntry Keep(TileEntry was) {
 				if (was?.Structure == null || Tileset.ParseStructureName(was.Structure) != parent || !TryLoadStructure(was.Structure, out var kept, out _)) return null;
-				var (low, high) = kept.HeightRange();
-				return composedEntry with {
-					Structure = was.Structure, MinUp = Math.Min(composedEntry.MinUp, low), MaxUp = Math.Max(composedEntry.MaxUp, high), StructureError = kept.Error,
-				};
+				return WithStructure(composedEntry, parent, was.Structure, kept.Bounds(), kept.Error);
 			}
 			// Reuse: a parent's structure is a function of its children's published files (content-addressed names) and its zoom, so
 			// with every child's names unchanged and the same bake version it is kept, also in a full rebuild.
@@ -561,11 +593,8 @@ namespace Anaximander {
 					LOG.Warn($"3D structures of node {node} clustered with {bake.Cell} m cells ({bake.Passed})"
 						+ (parentStructure != null ? $"; its geometric error is at least {StructureBake.CoarseningError(bake.Cell)} m, and it does not meet its neighbours at its edges." : "."));
 				if (parentStructure == null) return composedEntry;
-				var (min, max) = parentStructure.HeightRange();
-				return composedEntry with {
-					Structure = WriteStructureContent(parent, parentStructure, cancellationToken),
-					MinUp = Math.Min(composedEntry.MinUp, min), MaxUp = Math.Max(composedEntry.MaxUp, max), StructureError = parentStructure.Error,
-				};
+				return WithStructure(composedEntry, parent, WriteStructureContent(parent, parentStructure, cancellationToken), parentStructure.Bounds(),
+					parentStructure.Error);
 			}
 			catch (StructureLimitException limit) {
 				LOG.Warn($"3D structures of node {node} omitted: {limit.Message}.");

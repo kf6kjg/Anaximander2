@@ -310,7 +310,7 @@ namespace Anaximander {
 		// E2 for one fragment: its own colour, lit at its own position by its own face normal; emissive faces pass unchanged.
 		// E4: the fragment is shadowed by what the caster field says shades its pixel at its own height (a submerged fragment stands on
 		// the water surface, which is what the field is clamped to), so a lower roof beside a tower is in the tower's shadow.
-		private SKColor Grade(Fragment fragment, LightGrade light, HeightShadow shadow, double waterHeight, int x, int y) {
+		private SKColor Grade(Fragment fragment, LightGrade light, ISunShadow shadow, double waterHeight, int x, int y) {
 			if (light == null || fragment.Index < 0) return fragment.Color;
 			ref readonly var triangle = ref CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
 			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
@@ -320,7 +320,7 @@ namespace Anaximander {
 		}
 
 		// E2 then E1 for a submerged fragment in linear light, with no clamp in between (ADR 0049 amendment, L4).
-		private SKColor GradeAndFog(Fragment fragment, LightGrade light, HeightShadow shadow, double waterHeight, EnvironmentFrame frame, int x, int y) {
+		private SKColor GradeAndFog(Fragment fragment, LightGrade light, ISunShadow shadow, double waterHeight, EnvironmentFrame frame, int x, int y) {
 			if (light == null || fragment.Index < 0) return WaterFog.Shade(fragment.Color, waterHeight - fragment.Depth, frame);
 			ref readonly var triangle = ref CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
 			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
@@ -330,7 +330,7 @@ namespace Anaximander {
 		}
 
 		private SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight, EnvironmentFrame frame,
-				WaterOverlay overlay, LightGrade light, HeightShadow shadow, int x, int y) {
+				WaterOverlay overlay, LightGrade light, ISunShadow shadow, int x, int y) {
 			if (fragment.Depth >= waterHeight) return Grade(fragment, light, shadow, waterHeight, x, y);
 			if (frame != null) {
 				// With environments every frame fogs its own water and the renderer passes no overlay (ADR 0049); the delegate stays for

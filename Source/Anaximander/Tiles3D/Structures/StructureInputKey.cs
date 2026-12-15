@@ -17,23 +17,38 @@ namespace Anaximander.Tiles3D.Structures {
 	internal static class StructureInputKey {
 		/// <summary>The code that decides a bake's output: the bake, the shared per-prim path and the texture processing.</summary>
 		internal static readonly string CodeVersion =
-			$"bake {StructureBake.BakeVersion}; geometry {StructureBake.GeometryVersion}; processor {TextureCache.ProcessorVersion}";
+			$"bake {StructureBake.BakeVersion}; geometry {StructureBake.GeometryVersion}; lighting {StructureBake.LightingVersion}; processor {TextureCache.ProcessorVersion}";
+
+		/// <summary>The tagged, length-prefixed field writer of a key (no two inputs share an encoding).</summary>
+		internal sealed class Writer {
+			private readonly IncrementalHash _hash;
+			private readonly byte[] _eight = new byte[8];
+			internal Writer(IncrementalHash hash) => _hash = hash;
+			internal void Int(long value) { BinaryPrimitives.WriteInt64LittleEndian(_eight, value); _hash.AppendData(_eight); }
+			internal void Double(double value) => Int(BitConverter.DoubleToInt64Bits(value));
+			internal void Float(float value) => Int(BitConverter.SingleToInt32Bits(value));
+			internal void Bytes(byte[] value) {
+				if (value == null) { Int(-1); return; }
+				Int(value.Length);
+				_hash.AppendData(value);
+			}
+			internal void Guid(Guid value) => _hash.AppendData(value.ToByteArray());
+			internal void Text(string value) => Bytes(value == null ? null : System.Text.Encoding.UTF8.GetBytes(value));
+		}
 
 		internal static string Compute(int x, int y, Func<int, int, double> height, double waterHeight, IEnumerable<Prim> prims, CancellationToken cancellationToken) =>
 			Compute(CodeVersion, x, y, height, waterHeight, prims, cancellationToken);
 
+		/// <param name="foreign">Whether a prim is another region's (ADR 0063: kept whole over a void edge only when it is the region's own); null: none is.</param>
+		/// <param name="context">The bake's other inputs (ADR 0063: neighbours, lighting, the drape's), written after the prims; null for none.</param>
 		internal static string Compute(string codeVersion, int x, int y, Func<int, int, double> height, double waterHeight, IEnumerable<Prim> prims,
-				CancellationToken cancellationToken) {
+				CancellationToken cancellationToken, Func<Prim, bool> foreign = null, Action<Writer> context = null) {
 			using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-			var eight = new byte[8];
-			void Int(long value) { BinaryPrimitives.WriteInt64LittleEndian(eight, value); hash.AppendData(eight); }
-			void Double(double value) { BinaryPrimitives.WriteInt64LittleEndian(eight, BitConverter.DoubleToInt64Bits(value)); hash.AppendData(eight); }
-			void Float(float value) => Int(BitConverter.SingleToInt32Bits(value));
-			void Bytes(byte[] value) {
-				if (value == null) { Int(-1); return; }
-				Int(value.Length);
-				hash.AppendData(value);
-			}
+			var writer = new Writer(hash);
+			void Int(long value) => writer.Int(value);
+			void Double(double value) => writer.Double(value);
+			void Float(float value) => writer.Float(value);
+			void Bytes(byte[] value) => writer.Bytes(value);
 			void OptionalInt(int? value) { Int(value.HasValue ? 1 : 0); Int(value ?? 0); }
 			void Vector(Vector3? value) { Int(value.HasValue ? 1 : 0); var v = value ?? default; Float(v.X); Float(v.Y); Float(v.Z); }
 			void Rotation(Quaternion? value) { Int(value.HasValue ? 1 : 0); var q = value ?? default; Float(q.X); Float(q.Y); Float(q.Z); Float(q.W); }
@@ -62,7 +77,9 @@ namespace Anaximander.Tiles3D.Structures {
 				}
 				else Int(0);
 				Bytes(prim.Texture); Bytes(prim.ExtraParams); Bytes(prim.Materials);
+				if (foreign != null) Int(foreign(prim) ? 1 : 0);
 			}
+			if (context != null) { Int(0x636F6E74); context(writer); } // "cont"
 			return Convert.ToHexStringLower(hash.GetHashAndReset());
 		}
 	}

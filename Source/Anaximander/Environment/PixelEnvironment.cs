@@ -21,7 +21,7 @@ internal sealed class PixelEnvironment {
     private readonly int[] _column;
     private readonly int[] _rowBase;
     private readonly EnvironmentLook[] _looks;
-    private readonly HeightShadow[] _shadows;
+    private readonly ISunShadow[] _shadows;
     private readonly WaterSurface[] _surfaces;
 
     internal EnvironmentField Field { get; }
@@ -33,7 +33,7 @@ internal sealed class PixelEnvironment {
         Field = field; Width = width; Height = height;
         int count = field.Frames.Count;
         _looks = new EnvironmentLook[count];
-        _shadows = new HeightShadow[count];
+        _shadows = new ISunShadow[count];
         _surfaces = new WaterSurface[count];
         if (field.IsUniform) return;
         var cells = new byte[ParcelBitmap.CellCount];
@@ -60,7 +60,7 @@ internal sealed class PixelEnvironment {
     /// <summary>The light grade at a pixel (null before <see cref="BuildLooks"/>).</summary>
     internal LightGrade LightAt(int x, int y) => _looks[IndexAt(x, y)]?.Light;
     /// <summary>The cast shadow at a pixel, or null.</summary>
-    internal HeightShadow ShadowAt(int x, int y) => _shadows[IndexAt(x, y)];
+    internal ISunShadow ShadowAt(int x, int y) => _shadows[IndexAt(x, y)];
 
     /// <summary>The water surface at a pixel (null before <see cref="BuildWaterSurfaces"/>).</summary>
     internal WaterSurface SurfaceAt(int x, int y) => _surfaces[IndexAt(x, y)];
@@ -90,7 +90,7 @@ internal sealed class PixelEnvironment {
     }
 
     /// <summary>Step 3: gives every frame of a group the sweep of its direction (null when the sweep is empty).</summary>
-    internal void SetShadow(int group, HeightShadow shadow) {
+    internal void SetShadow(int group, ISunShadow shadow) {
         for (int i = 0; i < _shadows.Length; ++i)
             if (Field.ShadowGroupOf(i) == group && _looks[i]?.Light.CastsShadows == true) _shadows[i] = shadow;
     }

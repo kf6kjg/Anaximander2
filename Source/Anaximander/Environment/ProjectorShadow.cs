@@ -109,7 +109,7 @@ internal sealed class TerrainCaster {
 /// </para>
 /// Immutable once built; safe to share across threads. Memory: <see cref="Resolution"/> squared floats (256 KiB).
 /// </summary>
-internal sealed class ProjectorShadowMap {
+internal sealed class ProjectorShadowMap : IProjectorShadow {
     /// <summary>Texels per side (provisional): 256 x 256 x 4 bytes = 256 KiB per projector, 32 MiB at the 128-light cap.</summary>
     internal const int Resolution = 256;
     /// <summary>The shadow map's near plane lies this far beyond the light's (the viewer's <c>near_clip = dist + 0.01</c>).</summary>
@@ -194,7 +194,7 @@ internal sealed class ProjectorShadowMap {
     /// 1 when nothing casts between it and the projector, 0 in full shadow, between at a shadow's edge. A receiver outside the map, or
     /// nearer than its near plane, is lit.
     /// </summary>
-    internal double Visibility(Vec3 point, Vec3 normal) {
+    public double Visibility(Vec3 point, Vec3 normal) {
         double lit = MapVisibility(point, normal);
         if (lit > 0 && _terrain != null && _terrain.Blocks(point, _projector.Origin)) return 0;
         return lit;

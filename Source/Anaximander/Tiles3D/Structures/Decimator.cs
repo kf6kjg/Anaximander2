@@ -213,6 +213,10 @@ namespace Anaximander.Tiles3D.Structures {
 				if (shared == 2 && around - 1 < 3) return false;
 				// Two boundary vertices joined across the surface (not along a boundary edge) would pinch it.
 				if (boundary[a] && boundary[b] && shared != 1) return false;
+				// A tile edge's vertices and the edges between them are its seam with the neighbour, who has the same ones (ADR 0063):
+				// no collapse may join two vertices on one tile edge line that were not joined, or put a moved vertex on a line it was not on.
+				int keep = locked[b] ? b : locked[a] ? a : Math.Min(a, b);
+				bool Joined(int w) { int m = MarkOf(w); return keep == a ? m is 1 or 2 : m is 2 or 3; }
 				// Every moved triangle keeps its facing and some area, and the new point stays near its current plane.
 				foreach (int v in (ReadOnlySpan<int>)[a, b])
 					for (int corner = first[v]; corner >= 0; corner = next[corner]) {
@@ -230,9 +234,17 @@ namespace Anaximander.Tiles3D.Structures {
 						double length = Math.Sqrt(cx * cx + cy * cy + cz * cz);
 						if (!(length > 1e-10)) return false;
 						if ((cx * nx + cy * ny + cz * nz) / length <= 0) return false;
+						foreach (int o in (ReadOnlySpan<int>)[i0, i1, i2]) {
+							if (o == v || !OnCommonLine(x, y, p[3 * o], p[3 * o + 1])) continue;
+							if (!locked[keep] || !Joined(o)) return false;
+						}
 					}
 				return true;
 			}
+
+			bool OnCommonLine(double x0, double y0, double x1, double y1) =>
+				Math.Abs(x0) <= edge && Math.Abs(x1) <= edge || Math.Abs(x0 - size) <= edge && Math.Abs(x1 - size) <= edge
+				|| Math.Abs(y0) <= edge && Math.Abs(y1) <= edge || Math.Abs(y0 - size) <= edge && Math.Abs(y1 - size) <= edge;
 
 			// Compact in the original order.
 			var map = new int[n];

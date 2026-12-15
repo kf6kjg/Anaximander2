@@ -470,7 +470,7 @@ namespace UnitTests.Rendering {
 		private static void Stage(RegionTilesetOutput output, int x, int y, StructureMesh structure, Action<string> recorded = null) {
 			using var drape = new SKBitmap(new SKImageInfo(16, 16, SKColorType.Bgra8888, SKAlphaType.Premul));
 			drape.Erase(SKColors.Green);
-			var record = recorded == null ? null : new Action<string, CancellationToken>((name, _) => recorded(name));
+			var record = recorded == null ? null : new Action<string, string, CancellationToken>((_, name, _) => recorded(name));
 			output.StageRegion(x, y, Fixtures.Terrain((_, _) => 21, 20), drape, new RegionStructure(structure, false, null, record), CancellationToken.None);
 		}
 
@@ -691,9 +691,9 @@ namespace UnitTests.Rendering {
 			reuse.Output.Commit(Set((2, 0), (5, 0)), true, false, null, CancellationToken.None);
 			Assert.That(reuse.Output.Current[new NodeKey(1, 2, 0)].Structure, Does.StartWith("1-2-0-structure-"));
 			// A key that matches but names another node's file is not reused either (a record written before the position was in the key).
-			string key = StructureInputKey.Compute(5, 0, (hx, hy) => terrain.GetBlendedHeight(hx, hy), terrain.WaterHeight,
-				StructureBake.Inputs(one, StructureBake.MaxPrimHeight(terrain)), CancellationToken.None);
-			reuse.Store.Value.CommitStructureRecord(RegionId, key, reuse.Output.Current[new NodeKey(1, 2, 0)].Structure);
+			string key = RegionStructureBaker.StructuresKey(RegionId, 5, 0, terrain, one);
+			reuse.Store.Value.CommitStructureRecord(RegionId, key, reuse.Output.Current[new NodeKey(1, 2, 0)].Structure,
+				bounds: new StructureBounds(Extent.Square(256), 20, 30));
 			// Swapped: each region is now at the other's node; both are baked, and each node shows its new region.
 			reuse.Output.BeginUpdate();
 			Assert.That((await reuse.Run(RegionId, 5, 0, terrain, one)).Reused, Is.False);
@@ -752,7 +752,7 @@ namespace UnitTests.Rendering {
 			var baker = new RegionStructureBaker(new OBBRenderer(Fixtures.Config("."), cache), store.Value, TimeSpan.FromMilliseconds(300));
 			var terrain = Fixtures.Terrain((_, _) => 20);
 			// A record for a region with no prims whose only listed miss is a texture: the re-read is all the reuse check does.
-			string key = StructureInputKey.Compute(0, 0, (hx, hy) => terrain.GetBlendedHeight(hx, hy), terrain.WaterHeight, [], CancellationToken.None);
+			string key = RegionStructureBaker.StructuresKey(RegionId, 0, 0, terrain, []);
 			store.Value.CommitStructureRecord(RegionId, key, null, [new AssetMiss(AssetMissKind.Texture, texture, 0)]);
 			var reused = await baker.BakeAsync(RegionId, 0, 0, terrain, Array.Empty<Prim>(), _ => false, CancellationToken.None);
 			Assert.That(reused.Reused, Is.True, "still absent");
@@ -771,6 +771,39 @@ namespace UnitTests.Rendering {
 			store.Value.CommitStructureRecord(RegionId, key, null, [new AssetMiss(AssetMissKind.Texture, texture, 0)]);
 			var slow = new RegionStructureBaker(new OBBRenderer(Fixtures.Config("."), cache), store.Value, TimeSpan.FromMinutes(5));
 			await Assert.CatchAsync<OperationCanceledException>(() => slow.BakeAsync(RegionId, 0, 0, terrain, Array.Empty<Prim>(), _ => false, cancelled.Token));
+		}
+
+		[Test]
+		public async Task TheReadsBeforeTheBakeHonourTheRenderDeadline() {
+			// The production bake's reads (terrain, prims, environment, lights and the adjacent terrains) run under the render
+			// deadline. A database that accepts the connection and never answers is cut by the 300 ms deadline, not by its 60 s timeouts.
+			var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+			listener.Start();
+			var held = new List<System.Net.Sockets.TcpClient>();
+			var accepting = Task.Run(async () => { try { while (true) held.Add(await listener.AcceptTcpClientAsync()); } catch (Exception) { } });
+			try {
+				int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+				var region = new Region($"Server=127.0.0.1;Port={port};Database=none;User ID=none;Password=none;Connection Timeout=60;Pooling=false", 60) {
+					Id = RegionId, Location = new Vector2(0, 0), Size = new Vector2(256, 256),
+				};
+				await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
+				var baker = new RegionStructureBaker(new OBBRenderer(Fixtures.Config("."), cache), null, TimeSpan.FromMilliseconds(300));
+				var clock = System.Diagnostics.Stopwatch.StartNew();
+				Assert.That(async () => await baker.BakeRegionAsync(region, 0, 0, StructureBake.AllNeighbours, _ => false, _ => false, CancellationToken.None),
+					Throws.InstanceOf<TimeoutException>());
+				Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
+				Assert.That(baker.Baked, Is.Zero, "nothing was baked");
+				// The caller's cancellation is not a deadline: it propagates as itself.
+				var slow = new RegionStructureBaker(new OBBRenderer(Fixtures.Config("."), cache), null, TimeSpan.FromMinutes(5));
+				using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+				await Assert.CatchAsync<OperationCanceledException>(() => slow.BakeRegionAsync(region, 0, 0, StructureBake.AllNeighbours, _ => false, _ => false,
+					cancelled.Token));
+			}
+			finally {
+				listener.Stop();
+				await accepting;
+				foreach (var client in held) client.Dispose();
+			}
 		}
 
 		[Test]
@@ -803,7 +836,7 @@ namespace UnitTests.Rendering {
 			Assert.That(Key([own], code: StructureInputKey.CodeVersion), Is.EqualTo(baseline));
 			Assert.That(Key([own], code: StructureInputKey.CodeVersion + " "), Is.Not.EqualTo(baseline));
 			Assert.That(StructureInputKey.CodeVersion, Is.EqualTo(
-				$"bake {StructureBake.BakeVersion}; geometry {StructureBake.GeometryVersion}; processor {TextureCache.ProcessorVersion}"));
+				$"bake {StructureBake.BakeVersion}; geometry {StructureBake.GeometryVersion}; lighting {StructureBake.LightingVersion}; processor {TextureCache.ProcessorVersion}"));
 		}
 
 		[Test]
@@ -878,9 +911,13 @@ namespace UnitTests.Rendering {
 			using var store = new Store();
 			string key = new string('a', 64);
 			var misses = new[] { new AssetMiss(AssetMissKind.Texture, Guid.NewGuid(), 0), new AssetMiss(AssetMissKind.Sculpt, Guid.NewGuid(), AssetMiss.SculptArg(1, true, false, 32)) };
-			store.Value.CommitStructureRecord(RegionId, key, "1-0-0-structure-0123456789abcdef.glb", misses);
+			var bounds = new StructureBounds(new Extent(-12.5, 0, 256, 263.25), 18.75, 41.5);
+			store.Value.CommitStructureRecord(RegionId, key, "1-0-0-structure-0123456789abcdef.glb", misses, terrain: "1-0-0-fedcba9876543210.glb", bounds: bounds,
+				structureError: 1.5);
 			var loaded = store.Value.LoadStructureRecord(RegionId);
-			Assert.That((loaded.Key, loaded.Name), Is.EqualTo((key, "1-0-0-structure-0123456789abcdef.glb")));
+			Assert.That((loaded.Key, loaded.Name, loaded.Terrain), Is.EqualTo((key, "1-0-0-structure-0123456789abcdef.glb", "1-0-0-fedcba9876543210.glb")));
+			Assert.That((loaded.Bounds, loaded.Error), Is.EqualTo(((StructureBounds?)bounds, 1.5)), "the extent and error, so a reuse reads no content back");
+			Assert.Throws<ArgumentException>(() => store.Value.CommitStructureRecord(RegionId, key, "1-0-0-structure-0123456789abcdef.glb"), "a name needs its extent");
 			Assert.That(loaded.Misses, Is.EqualTo(misses));
 			Assert.That(AssetMiss.SplitSculptArg(loaded.Misses[1].Arg), Is.EqualTo(((byte)1, true, false, 32)));
 			Assert.Throws<ArgumentException>(() => store.Value.CommitStructureRecord(RegionId, "ABC", null));
@@ -888,17 +925,24 @@ namespace UnitTests.Rendering {
 				Enumerable.Range(0, AssetMisses.MaxRecorded + 1).Select(_ => new AssetMiss(AssetMissKind.Texture, Guid.NewGuid(), 0)).ToArray()));
 			string path = Path.Combine(store.Directory.FullName, $"{RegionId:D}.structure3d");
 			// Another region's record under this name, or a damaged one: ignored with a warning; an older format is ignored quietly.
-			File.WriteAllText(path, $"anaximander-structure3d 2\n{Guid.Empty:D}\n{key}\nnone\n0\n");
+			File.WriteAllText(path, $"anaximander-structure3d 4\n{Guid.Empty:D}\n{key}\nnone\nnone\nnone\n0\n");
 			Assert.That(store.Value.LoadStructureRecord(RegionId), Is.Null);
 			File.WriteAllText(path, "garbage");
 			Assert.That(store.Value.LoadStructureRecord(RegionId), Is.Null);
-			File.WriteAllText(path, $"anaximander-structure3d 2\n{RegionId:D}\n{key}\nnone\n1\nTexture nonsense 0\n");
+			File.WriteAllText(path, $"anaximander-structure3d 4\n{RegionId:D}\n{key}\nnone\nnone\nnone\n1\nTexture nonsense 0\n");
 			Assert.That(store.Value.LoadStructureRecord(RegionId), Is.Null);
-			Assert.That(store.Warnings, Has.Count.EqualTo(3));
+			File.WriteAllText(path, $"anaximander-structure3d 4\n{RegionId:D}\n{key}\nnone\n1-0-0-structure-0123456789abcdef.glb\n0 0 256 256 20\n0\n");
+			Assert.That(store.Value.LoadStructureRecord(RegionId), Is.Null, "a malformed extent");
+			Assert.That(store.Warnings, Has.Count.EqualTo(4));
+			File.WriteAllText(path, $"anaximander-structure3d 3\n{RegionId:D}\n{key}\nnone\nnone\n0\n");
+			Assert.That(store.Value.LoadStructureRecord(RegionId), Is.Null, "the first format of ADR 0063 is ignored quietly");
+			Assert.That(store.Warnings, Has.Count.EqualTo(4));
 			File.WriteAllText(path, $"anaximander-structure3d 1\n{RegionId:D}\n{key}\nnone\n");
 			Assert.That(store.Value.LoadStructureRecord(RegionId), Is.Null);
+			File.WriteAllText(path, $"anaximander-structure3d 2\n{RegionId:D}\n{key}\nnone\n0\n");
+			Assert.That(store.Value.LoadStructureRecord(RegionId), Is.Null, "the format of ADR 0060 is ignored quietly");
 			Assert.That(store.Value.LoadStructureRecord(Guid.NewGuid()), Is.Null, "no record is not a warning");
-			Assert.That(store.Warnings, Has.Count.EqualTo(3));
+			Assert.That(store.Warnings, Has.Count.EqualTo(4));
 			// Member cleanup removes a non-member's record and keeps a member's.
 			store.Value.CommitStructureRecord(RegionId, key, null);
 			var other = Guid.NewGuid();
@@ -915,7 +959,7 @@ namespace UnitTests.Rendering {
 			var output = new RegionTilesetOutput(_folder.FullName, 1, 16);
 			using var drape = new SKBitmap(new SKImageInfo(16, 16, SKColorType.Bgra8888, SKAlphaType.Premul));
 			var structure = new RegionStructure(StructureBakeTests.BoxMesh(10, 10, 21, 20, 20, 25), false, null,
-				(_, _) => throw new ObjectDisposedException("store"));
+				(_, _, _) => throw new ObjectDisposedException("store"));
 			output.StageRegion(0, 0, Fixtures.Terrain((_, _) => 21, 20), drape, structure, CancellationToken.None);
 			output.Commit(Set((0, 0)), true, true, null, CancellationToken.None);
 			Assert.That(output.Current[new NodeKey(1, 0, 0)].Structure, Does.StartWith("1-0-0-structure-"));
@@ -1036,22 +1080,64 @@ namespace UnitTests.Rendering {
 			var east = StructureBakeTests.BoxMesh(236, 10, 21, 256, 20, 25);
 			var parent = StructureBake.BakeParent([Part(west), Part(east, 256)], 2, CancellationToken.None);
 			Assert.That(parent, Is.Not.Null);
-			var xs = Enumerable.Range(0, parent.VertexCount).Select(v => parent.Positions[3 * v]).ToList();
+			// Distinct positions: a textured content splits its vertices at chart seams (ADR 0063).
+			var xs = Enumerable.Range(0, parent.VertexCount).Select(v => (parent.Positions[3 * v], parent.Positions[3 * v + 1], parent.Positions[3 * v + 2])).Distinct()
+				.Select(p => p.Item1).ToList();
 			Assert.That(xs.Count(x => x == 0), Is.EqualTo(4), "the west face's corners, exactly on the edge");
 			Assert.That(xs.Count(x => x == 512), Is.EqualTo(4), "the east face's corners");
 			Assert.That(xs.Where(x => Math.Abs(x) < 0.01 || Math.Abs(x - 512) < 0.01), Has.All.Matches<double>(x => x == 0 || x == 512));
 			Assert.That(Glb.WriteStructure(StructureBake.BakeParent([Part(west), Part(east, 256)], 2, CancellationToken.None)), Is.EqualTo(Glb.WriteStructure(parent)),
 				"the same input gives the same bytes");
-			// Coincident boxes from two children: each cell's vertices merge with their mean colour, and the repeated triangles are dropped.
+			// Coincident boxes from two children: each cell's vertices merge, the repeated triangles are dropped, and the texels take the first
+			// child's colour (the transfer's tie goes to the lower child face, ADR 0063).
 			var one = StructureBake.BakeParent([Part(StructureBakeTests.BoxMesh(10, 10, 21, 20, 20, 25))], 2, CancellationToken.None);
 			var merged = StructureBake.BakeParent([Part(StructureBakeTests.BoxMesh(10, 10, 21, 20, 20, 25)),
 				Part(StructureBakeTests.BoxMesh(10, 10, 21, 20, 20, 25, 0, 0, 0))], 2, CancellationToken.None);
 			Assert.That(merged.TriangleCount, Is.EqualTo(one.TriangleCount));
 			Assert.That(Enumerable.Range(0, merged.VertexCount).Select(v => (merged.Colors[3 * v], merged.Colors[3 * v + 1], merged.Colors[3 * v + 2])),
-				Has.All.EqualTo(((byte)100, (byte)50, (byte)25)));
+				Has.All.EqualTo((one.Colors[0], one.Colors[1], one.Colors[2])));
 			// A box smaller than a cell collapses to one point: nothing is left.
 			Assert.That(StructureBake.BakeParent([Part(StructureBakeTests.BoxMesh(10.1, 10.1, 21.1, 10.2, 10.2, 21.2))], 2, CancellationToken.None), Is.Null);
 		}
+
+		[Test]
+		public void AParentKeepsASheetsOtherSideOnlyNextToItsBorder() {
+				// A slab thinner than a parent's cell (0.5 m at zoom 2) clusters into two opposite copies of its top. Away from the
+			// border the double-sided material shows one copy from both sides, so the other is dropped; next to a border both are kept, so the
+			// border edges keep the parity of their uses for the next level's rim test (an edge used once is a rim edge).
+			static StructureMesh Top(StructureMesh mesh, double z) => new(mesh.Positions, mesh.Colors, Enumerable.Range(0, mesh.TriangleCount)
+				.Where(t => Enumerable.Range(0, 3).All(k => mesh.Positions[3 * mesh.Indices[3 * t + k] + 2] == z))
+				.SelectMany(t => new[] { mesh.Indices[3 * t], mesh.Indices[3 * t + 1], mesh.Indices[3 * t + 2] }).ToArray());
+			static StructureMesh Parent(StructureMesh mesh) => StructureBake.BakeParent([new StructureBake.ParentPart(mesh, 0, 0)], 2, CancellationToken.None);
+			// The parent's triangles as corner positions, and its edges' uses (by position: an atlas splits vertices at its chart seams).
+			static List<(double, double, double)[]> Corners(StructureMesh mesh) => Enumerable.Range(0, mesh.TriangleCount).Select(t => Enumerable.Range(0, 3)
+				.Select(k => { int v = mesh.Indices[3 * t + k]; return (mesh.Positions[3 * v], mesh.Positions[3 * v + 1], mesh.Positions[3 * v + 2]); }).ToArray()).ToList();
+			static bool Reversed((double, double, double)[] a, (double, double, double)[] b) =>
+				Enumerable.Range(0, 3).Any(r => a[0] == b[r] && a[1] == b[(r + 2) % 3] && a[2] == b[(r + 1) % 3]);
+			var inside = Corners(Parent(StructureBakeTests.BoxMesh(100, 100, 21, 110, 110, 21.1)));
+			Assert.That(inside, Has.Count.EqualTo(Parent(Top(StructureBakeTests.BoxMesh(100, 100, 21, 110, 110, 21.1), 21.1)).TriangleCount), "inside: one copy");
+			Assert.That(inside.Any(a => inside.Any(b => Reversed(a, b))), Is.False);
+			// The copy kept is the one facing up (the top, with its colour and light), whichever comes first: BoxMesh lists the
+			// bottom first; reversed, the top comes first. A vertical sheet keeps its first copy.
+			static double Nz((double X, double Y, double Z)[] t) => (t[1].X - t[0].X) * (t[2].Y - t[0].Y) - (t[1].Y - t[0].Y) * (t[2].X - t[0].X);
+			static double Nx((double X, double Y, double Z)[] t) => (t[1].Y - t[0].Y) * (t[2].Z - t[0].Z) - (t[1].Z - t[0].Z) * (t[2].Y - t[0].Y);
+			static StructureMesh Backwards(StructureMesh mesh) => new(mesh.Positions, mesh.Colors,
+				Enumerable.Range(0, mesh.TriangleCount).Reverse().SelectMany(t => new[] { mesh.Indices[3 * t], mesh.Indices[3 * t + 1], mesh.Indices[3 * t + 2] }).ToArray());
+			Assert.That(inside.Select(Nz), Has.All.GreaterThan(0), "the top is kept, not the ceiling");
+			Assert.That(Corners(Parent(Backwards(StructureBakeTests.BoxMesh(100, 100, 21, 110, 110, 21.1)))).Select(Nz), Has.All.GreaterThan(0),
+				"in either order");
+			var wall = Corners(Parent(StructureBakeTests.BoxMesh(100, 100, 21, 100.1, 110, 31)));
+			Assert.That(wall, Is.Not.Empty);
+			Assert.That(inside, Is.Not.Empty);
+			Assert.That(wall.Select(Nx), Has.All.LessThan(0), "a vertical sheet keeps its first copy (BoxMesh lists the west face first)");
+			Assert.That(Corners(Parent(Backwards(StructureBakeTests.BoxMesh(100, 100, 21, 100.1, 110, 31)))).Select(Nx), Has.All.GreaterThan(0));
+			var border = Corners(Parent(StructureBakeTests.BoxMesh(0, 100, 21, 10, 110, 21.1)));
+			var uses = border.SelectMany(t => Enumerable.Range(0, 3).Select(k => (t[k], t[(k + 1) % 3])))
+				.Where(e => e.Item1.Item1 == 0 && e.Item2.Item1 == 0).GroupBy(e => e.Item1.CompareTo(e.Item2) < 0 ? e : (e.Item2, e.Item1)).ToList();
+			Assert.That(uses, Is.Not.Empty, "the slab has edges along the border line");
+			Assert.That(uses.Select(g => g.Count()), Has.All.EqualTo(2), "next to the border both copies stay: no border edge is open");
+		}
+
 
 		[Test]
 		public async Task ABakeOverItsBudgetIsBakedAgainCoarserUntilItFits() {
@@ -1073,8 +1159,8 @@ namespace UnitTests.Rendering {
 			var fine = await new RegionStructureBaker(renderer, null, TimeSpan.FromMinutes(5)).BakeAsync(RegionId, 0, 0, terrain, prims, _ => false, CancellationToken.None);
 			Assert.That(fine.Mesh.HeightRange().Max, Is.EqualTo(36).Within(0.4));
 			Assert.That(fine.Mesh.Error, Is.Zero);
-			Assert.That(Glb.WriteStructure(fine.Mesh), Is.EqualTo(Glb.WriteStructure(new StructureMesh(fine.Mesh.Positions, fine.Mesh.Colors, fine.Mesh.Indices))),
-				"a content at its own voxel has no error in its file");
+			Assert.That(Glb.ReadStructure(Glb.WriteStructure(fine.Mesh)).Error, Is.Zero, "a content at its own voxel has no error in its file");
+			Assert.That(System.Text.Encoding.UTF8.GetString(Glb.WriteStructure(fine.Mesh)), Does.Not.Contain("geometricError"));
 			// A parent: a 50 m sheet of 80,000 triangles clusters at 0.5 m with the production budget, and at 1 m with one that leaves 4 MiB.
 			var sheet = Sheet(200, 0.25, 10, 10, 30);
 			long sheetBytes = (long)sheet.Positions.Length * 8 + sheet.Colors.Length + (long)sheet.Indices.Length * 4 + (long)sheet.VertexCount * 4;
@@ -1126,7 +1212,8 @@ namespace UnitTests.Rendering {
 			// A region baked coarser (its content carries the error) and one at its own voxel; the parent clusters at its own cell.
 			var output = new RegionTilesetOutput(_folder.FullName, 2, 16);
 			var box = StructureBakeTests.BoxMesh(10, 10, 21, 20, 20, 25);
-			Stage(output, 0, 0, new StructureMesh(box.Positions, box.Colors, box.Indices) { Error = StructureBake.CoarseningError(8) });
+			var coarse = new StructureMesh(box.Positions, box.Colors, box.Indices) { Error = StructureBake.CoarseningError(8) };
+			Stage(output, 0, 0, coarse);
 			Stage(output, 1, 0, StructureBakeTests.BoxMesh(30, 10, 21, 40, 20, 26));
 			output.Commit(Set((0, 0), (1, 0)), true, true, null, CancellationToken.None);
 			var errors = IndexErrors();
@@ -1140,7 +1227,9 @@ namespace UnitTests.Rendering {
 			output.BeginUpdate();
 			using (var drape = new SKBitmap(new SKImageInfo(16, 16, SKColorType.Bgra8888, SKAlphaType.Premul))) {
 				drape.Erase(SKColors.Green);
-				output.StageRegion(0, 0, Fixtures.Terrain((_, _) => 21, 20), drape, new RegionStructure(null, true, name, null), CancellationToken.None);
+				output.StageRegion(0, 0, Fixtures.Terrain((_, _) => 21, 20), drape, new RegionStructure(null, true, name, null) {
+					ReusedBounds = coarse.Bounds(), ReusedError = coarse.Error,
+				}, CancellationToken.None);
 			}
 			byte[] published = File.ReadAllBytes(Index);
 			output.Commit(Set((0, 0), (1, 0)), true, false, null, CancellationToken.None);
@@ -1205,11 +1294,15 @@ namespace UnitTests.Rendering {
 			var west = StructureBake.BakeParent([new StructureBake.ParentPart(Fan(256, -5, Enumerable.Range(0, 5)), 256, 0)], 2, CancellationToken.None);
 			var east = StructureBake.BakeParent([new StructureBake.ParentPart(Fan(0, 5, Enumerable.Range(0, 5).Reverse()), 0, 0)], 2, CancellationToken.None);
 			List<(double Y, double Z)> Edge(StructureMesh mesh, double x) =>
-				Enumerable.Range(0, mesh.VertexCount).Where(v => mesh.Positions[3 * v] == x).Select(v => (mesh.Positions[3 * v + 1], mesh.Positions[3 * v + 2])).ToList();
+				Enumerable.Range(0, mesh.VertexCount).Where(v => mesh.Positions[3 * v] == x).Select(v => (mesh.Positions[3 * v + 1], mesh.Positions[3 * v + 2])).Distinct().ToList();
 			var a = Edge(west, 512);
 			Assert.That(a, Has.Count.EqualTo(1), "the five vertices are one edge cluster");
 			Assert.That(Edge(east, 0), Is.EqualTo(a), "the same position on both sides, to the bit");
 			Assert.That(a[0].Y, Is.EqualTo(10.22).Within(1e-6));
+			// An atlas splits a vertex at its chart seams, so one child can hold a position twice that its neighbour's holds once: a border
+			// cluster takes the mean of its distinct positions, so the copy does not move it (the grandparents' seam).
+			var split = StructureBake.BakeParent([new StructureBake.ParentPart(Fan(256, -5, [0, 0, 1, 2, 3, 4]), 256, 0)], 2, CancellationToken.None);
+			Assert.That(Edge(split, 512), Is.EqualTo(a), "a position held twice counts once");
 		}
 
 		[Test]
@@ -1273,21 +1366,31 @@ namespace UnitTests.Rendering {
 				Assert.That(l.BudgetBytes, Is.EqualTo(budget));
 				long sources = (long)l.EmittedTriangles * StructureLimits.BytesPerSourceTriangle, bricks = (long)l.MixedBricks * StructureLimits.BytesPerMixedBrick;
 				long samples = (long)l.KeptSamples * StructureLimits.BytesPerKeptSample, stack = (long)l.FloodStack * StructureLimits.BytesPerFloodEntry;
-				// Each phase's lines fit (a growing list holds up to 1.5 times its items, its line being a power of two).
-				Assert.That(sources * 3 / 2 + bricks, Is.LessThanOrEqualTo(budget), "emission");
-				Assert.That(sources + bricks + stack * 3 / 2, Is.LessThanOrEqualTo(budget), "flood, the stack in its own phase");
-				Assert.That(sources + bricks + samples * 3 / 2, Is.LessThanOrEqualTo(budget), "sampling");
-				Assert.That(bricks + samples + (long)l.SurfaceTriangles * StructureLimits.BytesPerSurfaceTriangle, Is.LessThanOrEqualTo(budget), "surface");
-				Assert.That((long)l.KeptSamples * StructureLimits.BytesPerColourSample, Is.LessThanOrEqualTo(budget), "colour");
+				long grid = l.GridBytes, colour = (long)l.KeptSamples * StructureLimits.BytesPerColourSample;
+				long index = (long)l.EmittedTriangles * SourceIndex.BytesPerSource, atlas = l.AtlasTexels * StructureAtlas.BytesPerTexel;
+				// Each phase's lines fit (a growing list holds up to 1.5 times its items, its line being a power of two); the grid is alive in all.
+				Assert.That(sources * 3 / 2 + bricks + grid, Is.LessThanOrEqualTo(budget), "emission");
+				Assert.That(sources + bricks + grid + stack * 3 / 2, Is.LessThanOrEqualTo(budget), "flood, the stack in its own phase");
+				Assert.That(sources + bricks + grid + samples * 3 / 2, Is.LessThanOrEqualTo(budget), "sampling");
+				Assert.That(bricks + grid + samples + (long)l.SurfaceTriangles * StructureLimits.BytesPerSurfaceTriangle, Is.LessThanOrEqualTo(budget), "surface");
+				Assert.That(colour, Is.LessThanOrEqualTo(budget), "colour");
+				Assert.That(sources + index + bricks + grid + colour + atlas, Is.LessThanOrEqualTo(budget), "texture: the sources, their index, the atlas");
 				Assert.That(new[] { l.EmittedTriangles, l.MixedBricks, l.FloodStack, l.KeptSamples }, Has.All.Matches<int>(Power));
-				// Each is the most its phases allow: twice the emitted or stack line, or one more surface triangle, passes one.
-				Assert.That(sources * 3 + bricks > budget || sources * 2 + bricks + samples * 3 / 2 > budget, Is.True, "emitted");
-				Assert.That(sources + bricks + stack * 3 > budget, Is.True, "flood stack");
-				Assert.That(bricks + samples + (l.SurfaceTriangles + 1L) * StructureLimits.BytesPerSurfaceTriangle > budget, Is.True, "surface");
+				Assert.That(l.AtlasTexels & (l.AtlasTexels - 1), Is.Zero);
+				// Each is the most its phases allow: twice the emitted or stack line, twice the atlas, or one more surface triangle, passes one.
+				Assert.That(sources * 3 + bricks + grid > budget || sources * 2 + bricks + grid + samples * 3 / 2 > budget
+					|| 2 * (sources + index) + bricks + grid + colour + budget / 6 > budget, Is.True, "emitted");
+				Assert.That(sources + bricks + grid + stack * 3 > budget, Is.True, "flood stack");
+				Assert.That(bricks + grid + samples + (l.SurfaceTriangles + 1L) * StructureLimits.BytesPerSurfaceTriangle > budget, Is.True, "surface");
+				Assert.That(sources + index + bricks + grid + colour + 2 * atlas > budget, Is.True, "atlas");
 			}
 			var p = StructureLimits.Production;
 			Assert.That((p.EmittedTriangles, p.MixedBricks, p.FloodStack, p.KeptSamples, p.SurfaceTriangles),
-				Is.EqualTo((4_194_304, 131_072, 67_108_864, 4_194_304, 3_187_671)));
+				Is.EqualTo((2_097_152, 131_072, 134_217_728, 4_194_304, 3_019_898)));
+			Assert.That((p.GridBytes, p.AtlasTexels), Is.EqualTo((64 * MiB, 8_388_608L)));
+			// The hierarchy's arrays per triangle are within its line at every size (its nodes counted).
+			foreach (int n in new[] { 1, 2, 4, 5, 10, 20, 40, 1000, 4097, 1 << 20 })
+				Assert.That(TriangleBvh.Bytes(n), Is.LessThanOrEqualTo((long)n * TriangleBvh.BytesPerTriangle), $"{n} triangles");
 			Assert.That(StructureBake.MemoryBudgetBytes * RegionStructureBaker.MaxConcurrentBakes, Is.EqualTo(3072 * MiB));
 			// The measured dense fixture (lab-04: 1,434,416 marching-cubes triangles, 453,281 kept samples, 8,106 mixed bricks, a flood stack of
 			// 4,768,505) is well inside every line; past one, the bake is done again coarser, not dropped.

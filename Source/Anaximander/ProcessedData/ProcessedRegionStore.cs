@@ -64,11 +64,16 @@ internal sealed class ProcessedRegionStore : IDisposable {
         }
     }
 
-    private const string StructureHeader = "anaximander-structure3d 2";
+    private const string StructureHeader = "anaximander-structure3d 4";
     private const int MaxStructureRecordBytes = 16384;
 
-    /// <summary>A region's structure reuse record (ADR 0060): the input key, the published name (null for "none") and the missed reads.</summary>
-    internal sealed record StructureRecord(string Key, string Name, IReadOnlyList<AssetMiss> Misses);
+    /// <summary>
+    /// A region's structure reuse record (ADR 0060; format 4, ADR 0063): the input key, the published structure name (null for "none"),
+    /// the missed reads, the published terrain content baked with it (null when the bake drew no drape, as a test's) and, with a name, the
+    /// structure's extent and geometric error (a reused region is staged without reading its content back).
+    /// </summary>
+    internal sealed record StructureRecord(string Key, string Name, IReadOnlyList<AssetMiss> Misses, string Terrain = null,
+        Tiles3D.Structures.StructureBounds? Bounds = null, double Error = 0);
 
     /// <summary>
     /// The region's structure reuse record: the input key (64 lowercase hex digits), the published structure content name (null for "none")
@@ -86,21 +91,37 @@ internal sealed class ProcessedRegionStore : IDisposable {
             source.ReadExactly(buffer);
             var lines = System.Text.Encoding.UTF8.GetString(buffer).Split('\n');
             if (lines.Length > 0 && lines[0].StartsWith("anaximander-structure3d ", StringComparison.Ordinal) && lines[0] != StructureHeader) return null;
-            if (lines.Length < 6 || lines[0] != StructureHeader || lines[1] != regionId.ToString("D") || lines[^1] != ""
-                || lines[2].Length != 64 || !IsLowerHex(lines[2]) || lines[3].Length == 0 || lines[3].Length > 256
-                || !int.TryParse(lines[4], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int count)
-                || count > AssetMisses.MaxRecorded || lines.Length != 6 + count)
+            if (lines.Length < 8 || lines[0] != StructureHeader || lines[1] != regionId.ToString("D") || lines[^1] != ""
+                || lines[2].Length != 64 || !IsLowerHex(lines[2]) || lines[3].Length == 0 || lines[3].Length > 256 || lines[4].Length == 0 || lines[4].Length > 256
+                || !int.TryParse(lines[6], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int count)
+                || count > AssetMisses.MaxRecorded || lines.Length != 8 + count)
                 throw new InvalidDataException("Not a structure record of this region.");
+            Tiles3D.Structures.StructureBounds? bounds = null;
+            double error = 0;
+            if (lines[4] == "none") { if (lines[5] != "none") throw new InvalidDataException("A structure record without a structure has an extent."); }
+            else {
+                var values = lines[5].Split(' ');
+                var parsed = new double[7];
+                if (values.Length != 7) throw new InvalidDataException("The structure record's extent is malformed.");
+                for (int i = 0; i < 7; ++i)
+                    if (!double.TryParse(values[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out parsed[i])
+                        || !double.IsFinite(parsed[i]))
+                        throw new InvalidDataException("The structure record's extent is malformed.");
+                if (parsed[0] > parsed[2] || parsed[1] > parsed[3] || parsed[4] > parsed[5] || parsed[6] < 0)
+                    throw new InvalidDataException("The structure record's extent is malformed.");
+                bounds = new Tiles3D.Structures.StructureBounds(new Tiles3D.Extent(parsed[0], parsed[1], parsed[2], parsed[3]), parsed[4], parsed[5]);
+                error = parsed[6];
+            }
             var misses = new List<AssetMiss>(count);
             for (int i = 0; i < count; ++i) {
-                var parts = lines[5 + i].Split(' ');
+                var parts = lines[7 + i].Split(' ');
                 if (parts.Length != 3 || !Enum.TryParse<AssetMissKind>(parts[0], out var kind) || !Enum.IsDefined(kind) || int.TryParse(parts[0], out _)
                     || !Guid.TryParseExact(parts[1], "D", out var id) || id == Guid.Empty
                     || !int.TryParse(parts[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int arg))
                     throw new InvalidDataException("A missed read in the structure record is malformed.");
                 misses.Add(new AssetMiss(kind, id, arg));
             }
-            return new StructureRecord(lines[2], lines[3] == "none" ? null : lines[3], misses);
+            return new StructureRecord(lines[2], lines[4] == "none" ? null : lines[4], misses, lines[3] == "none" ? null : lines[3], bounds, error);
         } catch (FileNotFoundException) {
             return null;
         } catch (Exception error) when (IsStoreError(error)) {
@@ -111,14 +132,23 @@ internal sealed class ProcessedRegionStore : IDisposable {
     }
 
     // Only the render owner may call this, after the region's 3D tile was staged from a bake with at most AssetMisses.MaxRecorded missed reads.
-    internal void CommitStructureRecord(Guid regionId, string key, string name, IReadOnlyList<AssetMiss> misses = null, CancellationToken cancellationToken = default) {
+    internal void CommitStructureRecord(Guid regionId, string key, string name, IReadOnlyList<AssetMiss> misses = null, CancellationToken cancellationToken = default,
+            string terrain = null, Tiles3D.Structures.StructureBounds? bounds = null, double structureError = 0) {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (key == null || key.Length != 64 || !IsLowerHex(key)) throw new ArgumentException("A 64-digit lowercase hex key is required.", nameof(key));
-        if (name == "none") throw new ArgumentException("The name 'none' is reserved.", nameof(name));
+        if (name == "none" || terrain == "none") throw new ArgumentException("The name 'none' is reserved.", nameof(name));
         misses ??= Array.Empty<AssetMiss>();
         if (misses.Count > AssetMisses.MaxRecorded) throw new ArgumentException("Too many missed reads for a record.", nameof(misses));
-        var text = new System.Text.StringBuilder($"{StructureHeader}\n{regionId:D}\n{key}\n{name ?? "none"}\n{misses.Count}\n");
+        if ((name == null) != (bounds == null)) throw new ArgumentException("A structure name needs its extent, and only a name has one.", nameof(bounds));
+        if (!(structureError >= 0) || !double.IsFinite(structureError)) throw new ArgumentOutOfRangeException(nameof(structureError));
+        string extent = "none";
+        if (bounds is { } b) {
+            double[] values = [b.Reach.MinX, b.Reach.MinY, b.Reach.MaxX, b.Reach.MaxY, b.MinUp, b.MaxUp, structureError];
+            if (!Array.TrueForAll(values, double.IsFinite)) throw new ArgumentException("The structure's extent is not finite.", nameof(bounds));
+            extent = string.Join(' ', Array.ConvertAll(values, v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+        }
+        var text = new System.Text.StringBuilder($"{StructureHeader}\n{regionId:D}\n{key}\n{terrain ?? "none"}\n{name ?? "none"}\n{extent}\n{misses.Count}\n");
         foreach (var miss in misses) {
             if (!Enum.IsDefined(miss.Kind) || miss.Id == Guid.Empty || miss.Arg < 0) throw new ArgumentException("A missed read is not recordable.", nameof(misses));
             text.Append(System.Globalization.CultureInfo.InvariantCulture, $"{miss.Kind} {miss.Id:D} {miss.Arg}\n");

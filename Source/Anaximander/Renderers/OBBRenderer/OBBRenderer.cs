@@ -489,7 +489,8 @@ namespace Anaximander {
 		}
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location, bool overheadHaze = true) {
+				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location, bool overheadHaze = true,
+				IDrapeShadows traced = null) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
 			// The tile's prims (ADR 0056): the region square, the asset share counted as the rasterizer will count it, emissive faces under an environment.
 			PrimPass objects = null;
@@ -509,7 +510,13 @@ namespace Anaximander {
 			ProjectorCasters casters = null;
 			if (environment != null) {
 				sceneLights = SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken));
-				if (CastProjectorShadows) casters = ProjectorCasters.For(sceneLights, new ProjectorShadowBudget(ProjectorShadowTriangles, ProjectorShadowTexelTests));
+				// The 3D drape (ADR 0063) shades its projectors by segments traced through the structure bake's voxel grid and the terrain instead
+				// of the 2D depth maps; the 2D tile is unchanged.
+				if (CastProjectorShadows && traced == null) casters = ProjectorCasters.For(sceneLights, new ProjectorShadowBudget(ProjectorShadowTriangles, ProjectorShadowTexelTests));
+				else if (CastProjectorShadows) {
+					var unshadowed = sceneLights;
+					sceneLights = unshadowed.WithProjectorShadows(index => traced.Projector(unshadowed.Lights[index].Projector));
+				}
 			}
 			plants.Casters = casters;
 			objects.Casters = casters;
@@ -548,7 +555,12 @@ namespace Anaximander {
 			long shadowMilliseconds = 0;
 			if (environment != null && CastShadows) {
 				var groups = Enumerable.Range(0, environment.Field.ShadowDirections.Count).Where(environment.GroupCasts).ToArray();
-				if (groups.Length > 0) {
+				if (groups.Length > 0 && traced != null) {
+					// The 3D drape (ADR 0063): each direction's sun share is traced from the receiver through the structure bake's voxel grid and the
+					// terrain, not read from the 2D height field.
+					foreach (int group in groups) environment.SetShadow(group, traced.Sun(environment.Field.ShadowDirections[group], mapbmp.Width, mapbmp.Height));
+				}
+				else if (groups.Length > 0) {
 					var clock = System.Diagnostics.Stopwatch.StartNew();
 					var field = new float[checked(mapbmp.Width * mapbmp.Height)];
 					rasterizer.BuildHeightField(terrain, field, terrain.WaterHeight, cancellationToken);
@@ -578,7 +590,7 @@ namespace Anaximander {
 			Volatile.Write(ref _lastShadowMilliseconds, shadowMilliseconds);
 			// E7 (ADR 0050): which pixels show the water surface on top, from the terrain pass and then the rasterizer's opaque tops.
 			var surface = environment != null && DrawWaterSurface ? new WaterSurfaceMask(mapbmp.Width, mapbmp.Height) : null;
-			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken);
+			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken, drape: traced != null);
 			// The overlay is indexed as the terrain pass has always indexed it: by the south-up row, the loop's `y`, while the rasterizer speaks
 			// image rows (row 0 north). Both must read the same overlay texel at the same image pixel. With environments there is no overlay
 			// (ADR 0049): the water is the frame's.
@@ -596,7 +608,8 @@ namespace Anaximander {
 				Volatile.Write(ref _lastWaterSurfaceMilliseconds, clock.ElapsedMilliseconds);
 			}
 			cancellationToken.ThrowIfCancellationRequested();
-			// E3 models the overhead map camera; the 3D drape (ADR 0058) is seen from any angle and skips it.
+			// E3 models the overhead map camera; the 3D drape (ADR 0058) is seen from any angle and skips it. E3 also carries the display step
+			// (DisplayTransform, via Haze), so the drape leaves here graded but not display-transformed, as the structure texels do (StructureLighting).
 			if (overheadHaze) environment?.ApplyHaze(mapbmp.Bitmap, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
 		}
@@ -693,7 +706,10 @@ namespace Anaximander {
 					images.Add(id, ProjectorTexture.Grey);
 					continue;
 				}
-				if (texture == null) LOG.Debug($"Projector texture {id} is missing; projecting the viewer's grey.");
+				if (texture == null) {
+					LOG.Debug($"Projector texture {id} is missing; projecting the viewer's grey.");
+					AssetMisses.Note(AssetMissKind.Texture, id); // A 3D bake's reuse record lists it (ADR 0063); nothing else reads it.
+				}
 				images.Add(id, texture == null ? ProjectorTexture.Grey : ProjectorTexture.From(texture));
 			}
 			cancellationToken.ThrowIfCancellationRequested();
@@ -746,6 +762,7 @@ namespace Anaximander {
 			cancellationToken.ThrowIfCancellationRequested();
 			try {
 				var texture = await _textures.GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false);
+				if (texture == null) AssetMisses.Note(AssetMissKind.Texture, id); // A 3D bake's reuse record lists it (ADR 0063).
 				if (texture == null && _waterMapWarned.TryAdd(id, true))
 					WarnEnvironment($"Water normal map {id} is missing; drawing its water with the viewer's default grey image as the viewer does (no glitter, mostly sky reflection).");
 				return texture == null ? WaterNormalMap.Grey : WaterNormalMap.From(texture);
@@ -798,8 +815,10 @@ namespace Anaximander {
 		// E2 on the terrain: every pixel's own unfogged colour (kept by the terrain pass) lit at the pixel's position by the terrain's slope,
 		// then the frame's water fog for submerged pixels, every frame alike (ADR 0049). The viewer lights a surface first and fogs it afterwards.
 		// E4: a terrain pixel is shadowed by the caster field at the water-clamped height of the same terrain sample the field used.
+		// The 3D drape (ADR 0063) lights each pixel at its own terrain sample, the point of the 3D ground it is draped on, so its
+		// traced projector and local-light shadows start where the mesh is; the 2D picture keeps its pixel centres.
 		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, WaterSurfaceMask surface,
-				CancellationToken cancellationToken) {
+				CancellationToken cancellationToken, bool drape = false) {
 			int width = mapbmp.Width, height = mapbmp.Height;
 			for (int x = 0; x < width; ++x) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -814,8 +833,13 @@ namespace Anaximander {
 					double sampleX = width == 256 ? x : 255 * columnRatio, sampleY = width == 256 ? y : 255 * rowRatio;
 					double ground = terrain.GetBlendedHeight(sampleX, sampleY);
 					if (!double.IsFinite(ground)) ground = 0;
-					double shaded = shadow == null ? 0 : shadow.Occlusion(x, yr, Math.Max(SurfaceRasterizer.TerrainDepthAt(terrain, x, yr, width, height), terrain.WaterHeight));
-					var point = new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
+					// The 2D height field asks a submerged bed at the water surface (its casters are clamped up to it); the 3D drape's traced shadow
+					// asks the bed at its own height, water never blocking light (ADR 0063).
+					double receiver = shadow != null && shadow.TracesFromBed ? ground
+						: Math.Max(SurfaceRasterizer.TerrainDepthAt(terrain, x, yr, width, height), terrain.WaterHeight);
+					double shaded = shadow == null ? 0 : shadow.Occlusion(x, yr, receiver);
+					var point = drape ? new SurfacePoint(sampleX, sampleY, ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded)
+						: new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
 					var bed = terrainColors[yr * width + x];
 					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, look.Light.Shade(bed, point)); continue; }
 					if (surface != null) surface.Water[yr * width + x] = true;

@@ -209,7 +209,7 @@ namespace Anaximander {
                         TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) { StructureDeadline = TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds) };
                     // ADR 0060: the region's structures, baked from the tile renderer's own per-prim path under the render deadline.
                     _structures = new Tiles3D.Structures.RegionStructureBaker(_tileGenerator.RegionRenderer, _processedStore,
-                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds));
+                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds), drapeSize: configSource.MapTileInfo.PixelScale);
                 }
 
                 LOG.Debug("Writing ocean tile.");
@@ -371,20 +371,19 @@ namespace Anaximander {
                     _tileWriter.WriteTile((int)region.Location.Value.X, (int)region.Location.Value.Y, 1, regionId, tile.Bitmap, ct);
                     processed.Commit(ct);
                 }
-                // ADR 0058: the region's 3D tile, from a terrain-only drape; written now, published when the update commits. Isolated from the
-                // 2D update: a failure other than cancellation is a warning and keeps the published 3D tile; nothing is drawn when the 3D folder or
-                // index belongs to the operator.
-                if (_tileset != null)
-                    await _tileset.StageRegionAsync((int)region.Location.Value.X, (int)region.Location.Value.Y, regionId.ToString(), async token => {
-                        var (drape, terrain) = await _tileGenerator.RenderRegionDrapeAsync(region, token).ConfigureAwait(false);
-                        try {
-                            // ADR 0060: the structures with the same terrain; reused when the region's bake input is unchanged.
-                            var structure = await _structures.BakeAsync(region, (int)region.Location.Value.X, (int)region.Location.Value.Y, terrain,
-                                _tileset.IsPublishedStructure, token).ConfigureAwait(false);
-                            return (drape, terrain, structure);
-                        }
-                        catch { drape.Dispose(); throw; }
+                // ADR 0058: the region's 3D tile; written now, published when the update commits. Isolated from the 2D update: a failure other
+                // than cancellation is a warning and keeps the published 3D tile; nothing is drawn when the 3D folder or index belongs to the operator.
+                // ADR 0060, 0063: the structures and the drape with their traced shadows are one bake, reused whole when its inputs are unchanged;
+                // structures are clipped only along edges with a member region (online, or offline with a known position).
+                if (_tileset != null) {
+                    int rx = (int)region.Location.Value.X, ry = (int)region.Location.Value.Y;
+                    int neighbours = Tiles3D.Structures.StructureBake.NeighbourMask((dx, dy) => _rdbMap.GetRegionByLocation(rx + dx, ry + dy) != null);
+                    await _tileset.StageRegionAsync(rx, ry, regionId.ToString(), async token => {
+                        var bake = await _structures.BakeRegionAsync(region, rx, ry, neighbours, _tileset.IsPublishedStructure, _tileset.IsPublishedTerrain, token)
+                            .ConfigureAwait(false);
+                        return (bake.Drape, bake.Terrain, bake.Structure);
                     }, ct).ConfigureAwait(false);
+                }
                 return;
             }
             int x = (int)region.Location.Value.X, y = (int)region.Location.Value.Y;

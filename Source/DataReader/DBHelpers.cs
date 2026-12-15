@@ -31,6 +31,8 @@ using MySqlConnector;
 
 namespace DataReader {
     public static class DBHelpers {
+        private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(DBHelpers));
+
         public static string Normalize(string connectionString) {
             try {
                 var builder = new MySqlConnectionStringBuilder(connectionString);
@@ -41,11 +43,38 @@ namespace DataReader {
             catch (ArgumentException) { throw new DatabaseException("Invalid MySQL connection options; see database migration notes."); }
         }
 
+        /// <summary>
+        /// Opens a connection. The caller's cancellation ends the wait at once (a server that accepts the connection and never
+        /// answers holds the driver's open until its connection timeout, past any render deadline); an open abandoned so is disposed when it ends,
+        /// so a late success goes back to the pool, and a late failure is observed and logged at debug.
+        /// </summary>
         internal static async Task<MySqlConnection> OpenAsync(string connectionString, CancellationToken cancellationToken) {
             var connection = new MySqlConnection(connectionString);
-            try { await connection.OpenAsync(cancellationToken).ConfigureAwait(false); return connection; }
+            var open = connection.OpenAsync(cancellationToken);
+            try { await open.WaitAsync(cancellationToken).ConfigureAwait(false); return connection; }
             catch (MySqlException error) { await connection.DisposeAsync(); throw Failure(error); }
+            catch when (!open.IsCompleted) {
+                _ = open.ContinueWith(Abandoned, connection, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                throw;
+            }
+            // The open faulted between the caller's cancellation and the filter above; its fault is observed the same way.
+            catch (OperationCanceledException) when (open.IsFaulted) { Abandoned(open, connection); throw; }
             catch { await connection.DisposeAsync(); throw; }
+        }
+
+        /// <summary>The end of an open abandoned by its caller's cancellation: a fault is observed and logged at debug, a cancellation logged,
+        /// and the connection disposed whatever the end.</summary>
+        internal static void Abandoned(Task open, object connection) {
+            try {
+                // Reading the exception observes it. Only its type and the server's error code are logged: a driver message may name the host or
+                // user. MySqlConnector 2.6 reports a failure after its token was cancelled (a closed socket, a server error packet) as a
+                // cancellation, so that is logged too.
+                if (open.IsFaulted && open.Exception?.GetBaseException() is { } error)
+                    LOG.Debug($"A database open abandoned by its caller's cancellation ended later with {error.GetType().Name}"
+                        + (error is MySqlException mysql ? $" (code {mysql.Number})." : "."));
+                else if (open.IsCanceled) LOG.Debug("A database open abandoned by its caller's cancellation ended later with its cancellation.");
+            }
+            finally { ((MySqlConnection)connection).Dispose(); }
         }
 
         internal static async Task<object> ScalarAsync(MySqlCommand command, CancellationToken cancellationToken) {

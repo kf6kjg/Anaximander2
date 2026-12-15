@@ -26,6 +26,10 @@ namespace Anaximander.Tiles3D.Structures {
 		private readonly int _maxMixed;
 		private readonly int _maxFloodStack;
 		private bool _flooded;
+		private sbyte[] _band;                    // per padded column: -1 the grid's own solid, 0 the occupied voxels alone, k > 0 strip k - 1's (null: none)
+		private bool[] _bandBrick;                // per brick column: holds a band column
+		private List<(VoxelGrid Grid, int I0, int J0)> _strips;
+		private List<(int Line, byte[] Owners)> _xLines, _yLines;
 
 		/// <param name="columnsX">Columns along x (east); rounded up to whole bricks, the extra columns take the last real column's ground.</param>
 		/// <param name="ground">The ground height (metres, the grid's own z frame) of each real column, x fastest.</param>
@@ -102,17 +106,95 @@ namespace Anaximander.Tiles3D.Structures {
 			return slot;
 		}
 
-		/// <summary>The voxel holding a point (floor), possibly outside the grid.</summary>
-		internal (int X, int Y, int Z) VoxelOf(double x, double y, double z) =>
-			((int)Math.Floor((x - OriginX) / Voxel), (int)Math.Floor((y - OriginY) / Voxel), (int)Math.Floor((z - Z0) / Voxel));
+		/// <summary>
+		/// The quantum (metres) a point is rounded to before it is sorted into a voxel: 2^-10 m. Neighbouring regions emit the same prim in
+		/// frames 256 m apart, in single precision, so its points differ by up to a few ten-thousandths of a metre; content on a voxel boundary
+		/// (whole and quarter metres are common) then falls on one side in one region and the other side in the next. Rounded, a point that close
+		/// to a boundary lands on it in both, and both sort it the same way (ADR 0063).
+		/// </summary>
+		internal const double Quantum = 1d / 1024;
 
-		/// <summary>Marks a voxel occupied; outside the grid or in the ground it changes nothing.</summary>
-		internal void MarkOccupied(int x, int y, int z) {
+		/// <summary>The voxel holding a point (floor, after rounding to <see cref="Quantum"/>), possibly outside the grid.</summary>
+		internal (int X, int Y, int Z) VoxelOf(double x, double y, double z) => (Index(x - OriginX), Index(y - OriginY), Index(z - Z0));
+
+		private int Index(double offset) => (int)Math.Floor(Math.Round(offset / Quantum) * Quantum / Voxel);
+
+		/// <summary>Marks a voxel occupied by a prim of the region with block code <paramref name="owner"/> (<see cref="Neighbourhood.Code"/>);
+		/// outside the grid or in the ground it changes nothing.</summary>
+		internal void MarkOccupied(int x, int y, int z, byte owner = SourceTriangle.OwnBlock) {
 			if (!Inside(x, y, z) || IsGround(x, y, z)) return;
 			int b = Brick(x >> Shift, y >> Shift, z >> Shift);
 			int slot = _slot[b];
 			if (slot < 0) slot = Allocate(b);
 			Set(_occupied[slot], Local(x, y, z));
+			if (_xLines != null)
+				foreach (var (line, owners) in _xLines)
+					if (x == line - 1 || x == line) LowerOwner(owners, (long)z * _ny + y, owner);
+			if (_yLines != null)
+				foreach (var (line, owners) in _yLines)
+					if (y == line - 1 || y == line) LowerOwner(owners, (long)z * _nx + x, owner);
+		}
+
+		/// <summary>Lowers the 4-bit owner entry <paramref name="i"/> of <paramref name="owners"/> (15: none) to <paramref name="owner"/>.</summary>
+		private static void LowerOwner(byte[] owners, long i, byte owner) {
+			int shift = (int)(i & 1) * 4;
+			int current = owners[i >> 1] >> shift & 0xF;
+			if (owner < current) owners[i >> 1] = (byte)(owners[i >> 1] & ~(0xF << shift) | owner << shift);
+		}
+
+		/// <summary>Bytes of <see cref="KeepOwners"/>'s arrays for the given lines in a grid of the given padded size: half a byte per voxel of
+		/// each line's plane.</summary>
+		internal static long OwnerBytes(int xLines, int yLines, long paddedX, long paddedY, long paddedZ) =>
+			xLines * ((paddedY * paddedZ + 1) / 2) + yLines * ((paddedX * paddedZ + 1) / 2);
+
+		/// <summary>
+		/// Keeps, for the occupied voxels on either side of the given column lines (<paramref name="xLines"/>: the boundary between columns c - 1
+		/// and c along x; <paramref name="yLines"/> along y), the least block code of the regions whose prims occupy them:
+		/// a face in a region edge's plane goes to that region. One 4-bit entry serves both sides of a line: a face in the plane has a solid,
+		/// occupied voxel on one side only (both occupied, both are solid and there is no face). Before any occupancy is marked.
+		/// </summary>
+		internal void KeepOwners(IEnumerable<int> xLines, IEnumerable<int> yLines) {
+			byte[] Fresh(long entries) { var a = new byte[(entries + 1) / 2]; Array.Fill(a, byte.MaxValue); return a; }
+			_xLines = new(); _yLines = new();
+			foreach (int line in xLines) _xLines.Add((line, Fresh((long)_ny * _nz)));
+			foreach (int line in yLines) _yLines.Add((line, Fresh((long)_nx * _nz)));
+		}
+
+		/// <summary>The least owner block code of the occupied voxels on either side of the kept line <paramref name="line"/> (<paramref name="axis"/>
+		/// 0: an x line, at <paramref name="along"/> = y; 1: a y line, at x) at layer <paramref name="z"/>, else <see cref="byte.MaxValue"/>.</summary>
+		internal byte OwnerAt(int axis, int line, int along, int z) {
+			var lines = axis == 0 ? _xLines : _yLines;
+			if (lines == null || z < 0 || z >= _nz || along < 0 || along >= (axis == 0 ? _ny : _nx)) return byte.MaxValue;
+			foreach (var (at, owners) in lines) {
+				if (at != line) continue;
+				long i = (long)z * (axis == 0 ? _ny : _nx) + along;
+				int code = owners[i >> 1] >> (int)(i & 1) * 4 & 0xF;
+				return code == 0xF ? byte.MaxValue : (byte)code;
+			}
+			return byte.MaxValue;
+		}
+
+		/// <summary>
+		/// Marks in <paramref name="target"/> (a grid on the same voxel lattice and layers, its column (0, 0) at this grid's column (<paramref name="i0"/>,
+		/// <paramref name="j0"/>)) every voxel occupied here that falls inside it.
+		/// </summary>
+		internal void CopyOccupiedInto(VoxelGrid target, int i0, int j0, CancellationToken cancellationToken) {
+			if (target.Voxel != Voxel || target.Z0 != Z0) throw new ArgumentException("Not the same lattice.", nameof(target));
+			for (int slot = 0; slot < _slotBrick.Count; ++slot) {
+				if ((slot & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+				int b = _slotBrick[slot];
+				int x0 = (b % _bx) << Shift, y0 = (b / _bx % _by) << Shift, z0 = (b / (_bx * _by)) << Shift;
+				if (x0 + Side <= i0 || y0 + Side <= j0 || x0 >= i0 + target._nx || y0 >= j0 + target._ny) continue;
+				var bits = _occupied[slot];
+				for (int w = 0; w < Words; ++w) {
+					ulong word = bits[w];
+					while (word != 0) {
+						int local = w * 64 + BitOperations.TrailingZeroCount(word);
+						word &= word - 1;
+						target.MarkOccupied(x0 + (local & Mask) - i0, y0 + (local >> Shift & Mask) - j0, z0 + (local >> (2 * Shift)));
+					}
+				}
+			}
 		}
 
 		internal bool IsOccupied(int x, int y, int z) {
@@ -140,10 +222,34 @@ namespace Anaximander.Tiles3D.Structures {
 			return slot >= 0 && _samples[slot] is ulong[] bits && Get(bits, Local(x, y, z));
 		}
 
+		/// <summary>
+		/// Sets the solid of the seam bands (ADR 0063), per real column (x fastest, <paramref name="columnsX"/> a row):
+		/// -1 this grid's own; 0 the occupied voxels alone (enclosed air there is air, and the samples' exterior test is "not occupied"); k &gt; 0
+		/// the solid of <paramref name="strips"/>[k - 1], a grid of the strip along a shared edge that both neighbours flood alike, its column
+		/// (0, 0) at this grid's column (I0, J0).
+		/// </summary>
+		internal void UseBandSolids(sbyte[] columns, int columnsX, List<(VoxelGrid Grid, int I0, int J0)> strips) {
+			_band = new sbyte[_nx * _ny];
+			Array.Fill(_band, (sbyte)-1);
+			_bandBrick = new bool[_bx * _by];
+			for (int i = 0; i < columns.Length; ++i) {
+				if (columns[i] < 0) continue;
+				int x = i % columnsX, y = i / columnsX;
+				_band[y * _nx + x] = columns[i];
+				_bandBrick[(y >> Shift) * _bx + (x >> Shift)] = true;
+			}
+			_strips = strips;
+		}
+
+		private int BandOf(int x, int y) => _band == null ? -1 : _band[y * _nx + x];
+
 		/// <summary>Exterior air after <see cref="Flood"/>. Outside the grid's columns or above it is exterior; below it is ground.</summary>
 		internal bool IsExterior(int x, int y, int z) {
 			if (z < 0) return false;
 			if (x < 0 || y < 0 || x >= _nx || y >= _ny || z >= _nz) return true;
+			int band = BandOf(x, y);
+			if (band == 0) return !IsGround(x, y, z) && !IsOccupied(x, y, z);
+			if (band > 0) { var (strip, i0, j0) = _strips[band - 1]; return strip.IsExterior(x - i0, y - j0, z); }
 			int b = Brick(x >> Shift, y >> Shift, z >> Shift);
 			int slot = _slot[b];
 			if (slot < 0) return !_groundBrick[b] && _airExterior[b];
@@ -153,11 +259,25 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>The structure solid: inside the grid, not ground and not exterior (occupied, or air the flood did not reach).</summary>
 		internal bool IsSolid(int x, int y, int z) {
 			if (!Inside(x, y, z)) return false;
+			int band = BandOf(x, y);
+			if (band == 0) return !IsGround(x, y, z) && IsOccupied(x, y, z);
+			if (band > 0) { var (strip, i0, j0) = _strips[band - 1]; return strip.IsSolid(x - i0, y - j0, z); }
 			int b = Brick(x >> Shift, y >> Shift, z >> Shift);
 			int slot = _slot[b];
 			if (slot < 0) return !_groundBrick[b] && !_airExterior[b];
 			int local = Local(x, y, z);
 			return !Get(_exterior[slot], local) && !IsGround(x, y, z);
+		}
+
+		/// <summary>
+		/// Whether brick (<paramref name="bx"/>, <paramref name="by"/>, <paramref name="bz"/>) holds no structure solid at all: a uniform ground
+		/// brick or a uniform air brick the flood reached (ADR 0063: a shadow ray crosses such a brick whole). Outside the grid it holds none.
+		/// </summary>
+		internal bool BrickHoldsNoSolid(int bx, int by, int bz) {
+			if (bx < 0 || by < 0 || bz < 0 || bx >= _bx || by >= _by || bz >= _bz) return true;
+			if (_bandBrick != null && _bandBrick[by * _bx + bx]) return false;
+			int b = Brick(bx, by, bz);
+			return _slot[b] < 0 && (_groundBrick[b] || _airExterior[b]);
 		}
 
 		private bool AirInSlot(int slot, int x, int y, int z) => !Get(_occupied[slot], Local(x, y, z)) && !IsGround(x, y, z);
@@ -279,8 +399,9 @@ namespace Anaximander.Tiles3D.Structures {
 				if ((b & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
 				int slot = _slot[b];
 				bool solid = slot >= 0 ? HasSolid(slot) : !_groundBrick[b] && !_airExterior[b];
-				if (!solid) continue;
 				int bz = b / (_bx * _by), by = b / _bx % _by, bx = b % _bx;
+				if (!solid && _bandBrick != null && _bandBrick[by * _bx + bx]) solid = slot >= 0 || BandStripSolid(bx, by, bz);
+				if (!solid) continue;
 				for (int dz = 0; dz < 2; ++dz)
 					for (int dy = 0; dy < 2; ++dy)
 						for (int dx = 0; dx < 2; ++dx)
@@ -288,6 +409,30 @@ namespace Anaximander.Tiles3D.Structures {
 			}
 			for (int b = 0; b < _slot.Length; ++b)
 				if (candidate[b]) yield return (b % _bx, b / _bx % _by, b / (_bx * _by));
+		}
+
+		/// <summary>Whether a strip mapped onto brick (bx, by, bz)'s band columns may hold solid there (brick by brick: at least, never less).</summary>
+		private bool BandStripSolid(int bx, int by, int bz) {
+			int x0 = bx << Shift, y0 = by << Shift, z0 = bz << Shift;
+			for (int k = 0; k < _strips.Count; ++k) {
+				var (strip, i0, j0) = _strips[k];
+				if (strip.AnySolid(x0 - i0, y0 - j0, z0, x0 - i0 + Mask, y0 - j0 + Mask, z0 + Mask)) return true;
+			}
+			return false;
+		}
+
+		/// <summary>Whether any brick overlapping voxels [x0, x1] x [y0, y1] x [z0, z1] may hold a solid voxel.</summary>
+		private bool AnySolid(int x0, int y0, int z0, int x1, int y1, int z1) {
+			int bx0 = Math.Max(0, x0 >> Shift), by0 = Math.Max(0, y0 >> Shift), bz0 = Math.Max(0, z0 >> Shift);
+			int bx1 = Math.Min(_bx - 1, x1 >> Shift), by1 = Math.Min(_by - 1, y1 >> Shift), bz1 = Math.Min(_bz - 1, z1 >> Shift);
+			if (x1 < 0 || y1 < 0 || z1 < 0) return false;
+			for (int bz = bz0; bz <= bz1; ++bz)
+				for (int by = by0; by <= by1; ++by)
+					for (int bx = bx0; bx <= bx1; ++bx) {
+						int b = Brick(bx, by, bz), slot = _slot[b];
+						if (slot >= 0 ? HasSolid(slot) : !_groundBrick[b] && !_airExterior[b]) return true;
+					}
+			return false;
 		}
 
 		/// <summary>Whether a mixed brick holds a solid voxel: occupied, or air the flood did not reach (never ground).</summary>

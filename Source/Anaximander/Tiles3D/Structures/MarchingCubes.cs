@@ -75,7 +75,21 @@ namespace Anaximander.Tiles3D.Structures {
 		/// frame, three per vertex) and triangle indices. Throws <see cref="StructureLimitException"/> past <paramref name="maxTriangles"/>.
 		/// </summary>
 		internal static (List<double> Positions, List<int> Indices) Extract(VoxelGrid grid, int x0, int y0, int x1, int y1, int maxTriangles,
-				CancellationToken cancellationToken) {
+				CancellationToken cancellationToken) =>
+			Extract(grid, (i, j) => i >= x0 && i < x1 && j >= y0 && j < y1, maxTriangles, cancellationToken);
+
+		/// <summary>As the rectangle overload, restricted to the columns (i, j) where <paramref name="column"/> holds (ADR 0063: a region's square,
+		/// its void margins and the bands it shares with its neighbours); a voxel of any other column is air, so the surface closes there. When
+		/// <paramref name="cube"/> is given, only the cubes whose highest corner's column it holds are meshed.</summary>
+		internal static (List<double> Positions, List<int> Indices) Extract(VoxelGrid grid, Func<int, int, bool> column, int maxTriangles,
+				CancellationToken cancellationToken, Func<int, int, bool> cube = null) {
+			var drawn = new bool[grid.SizeX * grid.SizeY];
+			var meshed = cube == null ? null : new bool[grid.SizeX * grid.SizeY];
+			for (int j = 0; j < grid.SizeY; ++j)
+				for (int i = 0; i < grid.SizeX; ++i) {
+					drawn[j * grid.SizeX + i] = column(i, j);
+					if (meshed != null) meshed[j * grid.SizeX + i] = cube(i, j);
+				}
 			int side = VoxelGrid.BrickSide, span = side + 1;
 			var positions = new List<double>();
 			var indices = new List<int>();
@@ -102,7 +116,7 @@ namespace Anaximander.Tiles3D.Structures {
 					for (int j = 0; j < span; ++j)
 						for (int i = 0; i < span; ++i) {
 							int gx = ox + i, gy = oy + j, gz = oz + k;
-							bool s = gx >= x0 && gx < x1 && gy >= y0 && gy < y1 && grid.IsSolid(gx, gy, gz);
+							bool s = gx >= 0 && gx < grid.SizeX && gy >= 0 && gy < grid.SizeY && drawn[gy * grid.SizeX + gx] && grid.IsSolid(gx, gy, gz);
 							solid[i + span * (j + span * k)] = s;
 							if (s) ++count;
 						}
@@ -110,6 +124,7 @@ namespace Anaximander.Tiles3D.Structures {
 				for (int k = 0; k < side; ++k)
 					for (int j = 0; j < side; ++j)
 						for (int i = 0; i < side; ++i) {
+							if (meshed != null && !meshed[(oy + j + 1) * grid.SizeX + ox + i + 1]) continue;
 							int config = 0;
 							for (int corner = 0; corner < 8; ++corner)
 								if (solid[i + (corner & 1) + span * (j + (corner >> 1 & 1) + span * (k + (corner >> 2 & 1)))]) config |= 1 << corner;

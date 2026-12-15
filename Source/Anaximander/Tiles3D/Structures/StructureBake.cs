@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Anaximander.Eep;
 using Anaximander.Geometry;
 using DataReader;
 
@@ -9,6 +10,8 @@ namespace Anaximander.Tiles3D.Structures {
 	/// <summary>What a region's prims submitted to the structure bake, and what the input budgets left out.</summary>
 	internal sealed class StructureSources {
 		internal List<SourceTriangle> Triangles { get; } = new();
+		/// <summary>Each submitted prim's first triangle and its id, in triangle order (the projector casters' own-prim rule, ADR 0047).</summary>
+		internal List<(int Start, Guid Prim)> Prims { get; } = new();
 		/// <summary>Prims omitted whole because the emitted-triangle or occupancy budget would have been passed.</summary>
 		internal int BudgetOmitted { get; set; }
 		/// <summary>Sculpt and mesh prims omitted by the 3D asset share.</summary>
@@ -28,9 +31,11 @@ namespace Anaximander.Tiles3D.Structures {
 	/// The stop lines of one bake, derived from its memory budget, so a runaway tile stops before it can exhaust memory. A bake
 	/// passes through phases; in each, the lines alive times their per-item figures fit the budget:
 	/// emission (sources while their list grows, bricks), flood (sources, bricks, the stack while it grows), sampling (sources, bricks, samples
-	/// while their list grows), surface (bricks, samples, marching-cubes triangles through decimation) and colour (samples and their index).
-	/// The sources are freed after sampling and the flood stack after the flood. Lists grow by doubling to a power-of-two line, so a growing
-	/// list costs at most 1.5 times its items. These are defensive bounds, not output caps: a tile that passes one is baked again coarser.
+	/// while their list grows), surface (bricks, samples, marching-cubes triangles through decimation), colour (samples and their index) and
+	/// texture (ADR 0063: the sources emitted again with their index, bricks, samples with their index and the atlas). The voxel grid's
+	/// column and brick arrays (<see cref="GridBytes"/>) are alive in every phase. The sources are freed after sampling and the flood stack
+	/// after the flood. Lists grow by doubling to a power-of-two line, so a growing list costs at most 1.5 times its items. These are defensive
+	/// bounds, not output caps: a tile that passes one is baked again coarser.
 	/// </summary>
 	internal sealed record StructureLimits {
 		/// <summary>An emitted source triangle (the struct is 144 bytes).</summary>
@@ -47,16 +52,30 @@ namespace Anaximander.Tiles3D.Structures {
 		/// A marching-cubes triangle through extraction, the support filter and decimation (positions, indices and the vertex index with their
 		/// growth, the decimator's quadrics, adjacency, edge map and heap): about 370 bytes by the data structures, 363 bytes per triangle by
 		/// peak resident memory between Region A and lab-04; 400 is used. A parent's clustered triangle is counted the same (it goes to the same
-		/// decimator).
+		/// decimator; its repeat map entry and up-ness, about 32 bytes, are dropped before decimation).
 		/// </summary>
 		internal const int BytesPerSurfaceTriangle = 400;
 		/// <summary>
 		/// A parent's vertex cluster, which is one vertex of the decimator's input: its key in the cell map (about 42 bytes with growth), its
-		/// fixed-point position sums (72), colour sums (36) and count (6), its mean position (24), and the decimator's per-vertex arrays (review
-		/// C3-5: position 24, quadric 80, weight 8, the flags, version, first, mark, mark stamp and map, 135 in all): about 315 bytes; 320 is
-		/// used. Its triangles are counted at <see cref="BytesPerSurfaceTriangle"/>.
+		/// fixed-point position sums (72), colour sums (36) and count (6), its border lines (2 with growth), its mean position (24),
+		/// and the decimator's per-vertex arrays (position 24, quadric 80, weight 8, the flags, version, first, mark, mark stamp and
+		/// map, 135 in all): about 317 bytes; 320 is used. Its triangles are counted at <see cref="BytesPerSurfaceTriangle"/>.
 		/// </summary>
 		internal const int BytesPerCluster = 320;
+		/// <summary>
+		/// A child vertex on a parent's border, counted for every child: its weld entry and welded id (about 72 bytes with
+		/// growth), the use counts of its border edges while its child is read (about 3 edges at 32), its rim set entry (about 24) and its
+		/// distinct position in its cluster's rim or border set (about 64 with growth): about 256; 272 is used.
+		/// </summary>
+		internal const int BytesPerBorderVertex = 272;
+		/// <summary>A voxel grid column (ADR 0063): its ground height (8) and ground count (4), the bake's band flag and marching cubes' solid and
+		/// meshed flags (3): 15; 16 is used.</summary>
+		internal const int BytesPerGridColumn = 16;
+		/// <summary>A brick's entry in the grid's brick arrays: its slot (4), its ground and exterior flags and the surface pass's mark (3).</summary>
+		internal const int BytesPerGridBrick = 7;
+		/// <summary>A child triangle in a parent's texture (ADR 0063): its hierarchy (<see cref="TriangleBvh.BytesPerTriangle"/>), its owner
+		/// (12) and its normal (24).</summary>
+		internal const int BytesPerParentTriangle = TriangleBvh.BytesPerTriangle + 36;
 
 		/// <summary>The production limits, from <see cref="StructureBake.MemoryBudgetBytes"/>.</summary>
 		internal static readonly StructureLimits Production = For(StructureBake.MemoryBudgetBytes);
@@ -68,22 +87,40 @@ namespace Anaximander.Tiles3D.Structures {
 		internal int FloodStack { get; private init; }
 		internal int KeptSamples { get; private init; }
 		internal int SurfaceTriangles { get; private init; }
+		/// <summary>
+		/// The voxel grid's column and brick arrays, bytes (<see cref="BytesPerGridColumn"/> per column and <see cref="BytesPerGridBrick"/> per
+		/// brick, padded to whole bricks): a grid grown over the void past it (ADR 0063) is baked again coarser.
+		/// </summary>
+		internal long GridBytes { get; private init; }
+		/// <summary>
+		/// Atlas texels per content (ADR 0063): what the texture phase leaves (the sources emitted again and their index,
+		/// <see cref="BytesPerSourceTriangle"/> + <see cref="SourceIndex.BytesPerSource"/> each at their line, the bricks, the kept samples with
+		/// their index and the grid) at <see cref="StructureAtlas.BytesPerTexel"/> per texel, a power of two, at least one 64 x 64 page.
+		/// </summary>
+		internal long AtlasTexels { get; private init; }
 
 		/// <summary>
-		/// The lines for <paramref name="budget"/> bytes: a sixth for the mixed bricks and a twenty-fourth for the kept samples (both powers of two);
-		/// the emitted triangles the largest power of two that fits emission and sampling; the flood stack the largest power of two that fits the
-		/// flood beside the sources and bricks; and the marching-cubes triangles whatever the surface phase has left.
+		/// The lines for <paramref name="budget"/> bytes: a sixth for the mixed bricks, a twenty-fourth for the kept samples (both powers of two)
+		/// and a twenty-fourth for the grid's arrays; the emitted triangles the largest power of two that fits emission and sampling and leaves the
+		/// texture phase a sixth of the budget for its atlas; the flood stack the largest power of two that fits the flood beside the sources and
+		/// bricks; the marching-cubes triangles whatever the surface phase has left; and the atlas whatever the texture phase has left.
 		/// </summary>
 		internal static StructureLimits For(long budget) {
 			static int Floor2(long value) => value < 1 ? 1 : (int)Math.Min(1L << 30, 1L << System.Numerics.BitOperations.Log2((ulong)value));
 			int bricks = Floor2(budget / 6 / BytesPerMixedBrick);
 			int samples = Floor2(budget / 24 / BytesPerKeptSample);
-			long bricksBytes = (long)bricks * BytesPerMixedBrick;
-			int emitted = Floor2(Math.Min((budget - bricksBytes) * 2 / (3 * BytesPerSourceTriangle),
-				(budget - bricksBytes - (long)samples * BytesPerKeptSample * 3 / 2) / BytesPerSourceTriangle));
-			int stack = Floor2((budget - (long)emitted * BytesPerSourceTriangle - bricksBytes) * 2 / (3 * BytesPerFloodEntry));
-			int surface = (int)Math.Max(1, Math.Min(int.MaxValue, (budget - bricksBytes - (long)samples * BytesPerKeptSample) / BytesPerSurfaceTriangle));
-			return new StructureLimits { BudgetBytes = budget, EmittedTriangles = emitted, MixedBricks = bricks, FloodStack = stack, KeptSamples = samples, SurfaceTriangles = surface };
+			long grid = budget / 24;
+			long bricksBytes = (long)bricks * BytesPerMixedBrick, fixedBytes = bricksBytes + grid;
+			long perSource = BytesPerSourceTriangle + SourceIndex.BytesPerSource;
+			long textureFixed = fixedBytes + (long)samples * BytesPerColourSample + budget / 6;
+			int emitted = Floor2(Math.Min(Math.Min((budget - fixedBytes) * 2 / (3 * BytesPerSourceTriangle),
+				(budget - fixedBytes - (long)samples * BytesPerKeptSample * 3 / 2) / BytesPerSourceTriangle), (budget - textureFixed) / perSource));
+			int stack = Floor2((budget - (long)emitted * BytesPerSourceTriangle - fixedBytes) * 2 / (3 * BytesPerFloodEntry));
+			int surface = (int)Math.Max(1, Math.Min(int.MaxValue, (budget - fixedBytes - (long)samples * BytesPerKeptSample) / BytesPerSurfaceTriangle));
+			long atlas = Math.Max(StructureAtlas.MinPage * StructureAtlas.MinPage, Floor2((budget - (long)emitted * perSource - fixedBytes
+				- (long)samples * BytesPerColourSample) / StructureAtlas.BytesPerTexel));
+			return new StructureLimits { BudgetBytes = budget, EmittedTriangles = emitted, MixedBricks = bricks, FloodStack = stack, KeptSamples = samples, SurfaceTriangles = surface,
+				GridBytes = grid, AtlasTexels = atlas };
 		}
 
 		/// <summary>Raises <paramref name="list"/>'s capacity for <paramref name="needed"/> items in powers of two, never past <paramref name="line"/>.</summary>
@@ -104,7 +141,14 @@ namespace Anaximander.Tiles3D.Structures {
 		/// The bake's version, part of a region's reuse key and of the index's mark that its parents' structures are current:
 		/// raise it whenever a region's or a parent's output for the same input can change, including the stop lines and the parents' clustering.
 		/// </summary>
-		internal const int BakeVersion = 4;
+		internal const int BakeVersion = 5;
+		/// <summary>
+		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
+		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
+		/// change a lit texel or the drape.
+		/// </summary>
+		internal const int LightingVersion = 1;
+		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(StructureBake));
 		/// <summary>
 		/// The version of the shared per-prim path the bake reads, part of the reuse key: raise it whenever a change to placement,
 		/// the parametric, sculpt or mesh geometry and its simplification tiers, the asset geometry cache, the face sampler (colours, alpha,
@@ -168,10 +212,16 @@ namespace Anaximander.Tiles3D.Structures {
 		/// times the scale diagonal. The region's prim list also holds the eight neighbours' prims, offset into its frame; only those near the
 		/// shared edges are inputs, so an edit elsewhere in a neighbour changes neither this region's key nor its bake.
 		/// </summary>
-		internal static List<Prim> Inputs(IEnumerable<Prim> prims, double maxPrimHeight) {
+		/// <param name="whole">The region whose own prims are all inputs, however far they reach (a region with a void edge draws them whole
+		/// there, ADR 0063); null for none.</param>
+		/// <param name="hood">The region's neighbourhood: a prim over a neighbour's square above that region's altitude line is
+		/// left out too, as its own region leaves it out; null for the region's own line only.</param>
+		internal static List<Prim> Inputs(IEnumerable<Prim> prims, double maxPrimHeight, Guid? whole = null, Neighbourhood hood = null) {
 			var inputs = new List<Prim>();
 			foreach (var prim in prims) {
-				if (prim.IsPlant || !OBBRenderer.TryPlace(prim, out var pos, out _) || OBBRenderer.AboveAltitude(pos, maxPrimHeight)) continue;
+				if (prim.IsPlant || !OBBRenderer.TryPlace(prim, out var pos, out _) || OBBRenderer.AboveAltitude(pos, maxPrimHeight)
+					|| hood != null && hood.AboveAltitude(pos)) continue;
+				if (whole.HasValue && prim.RegionId == whole) { inputs.Add(prim); continue; }
 				double reach = ReachFactor * prim.Scale.Length();
 				if (pos.X + reach <= -RegionMargin || pos.X - reach >= 256 + RegionMargin || pos.Y + reach <= -RegionMargin || pos.Y - reach >= 256 + RegionMargin)
 					continue;
@@ -184,31 +234,62 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static double MaxPrimHeight(Terrain terrain) => terrain.TerrainHeightMin + 256.0;
 
 		/// <summary>
+		/// The eight neighbour positions of a region (ADR 0063), one bit each: bit <see cref="NeighbourBit"/>(dx, dy). A set bit is a member region
+		/// there (online, or offline with a known position): the bake clips its structures along that edge or corner as before. A clear bit is the
+		/// void: the region's own prims are kept whole there, within the bake's margin.
+		/// </summary>
+		internal const int AllNeighbours = 0xFF;
+		internal static int NeighbourBit(int dx, int dy) {
+			if (dx is < -1 or > 1 || dy is < -1 or > 1 || dx == 0 && dy == 0) throw new ArgumentOutOfRangeException(nameof(dx));
+			int index = (dy + 1) * 3 + (dx + 1);
+			return 1 << (index > 4 ? index - 1 : index);
+		}
+		/// <summary>The neighbour mask of a region whose grid neighbours are given by <paramref name="occupied"/>(dx, dy).</summary>
+		internal static int NeighbourMask(Func<int, int, bool> occupied) {
+			int mask = 0;
+			for (int dy = -1; dy <= 1; ++dy)
+				for (int dx = -1; dx <= 1; ++dx)
+					if ((dx != 0 || dy != 0) && occupied(dx, dy)) mask |= NeighbourBit(dx, dy);
+			return mask;
+		}
+
+		/// <summary>
 		/// Runs a region's prims through the renderer's per-prim path in its all-facings mode, by the one prim loop of a region render, under the
 		/// input budgets (a prim that would pass the emitted-triangle or occupancy budget is omitted whole, in query order). Plants are passed over
-		/// in ADR 0060 (a later change adds them through the same loop).
+		/// in ADR 0060 (ADR 0080 adds them through the same loop). Each triangle carries its face's emissive flag (the 2D rule) and whether its prim
+		/// is another region's (<paramref name="own"/> given and the prim's region not it).
 		/// </summary>
 		internal static Task<StructureSources> EmitAsync(OBBRenderer renderer, Terrain terrain, IEnumerable<Prim> prims, CancellationToken cancellationToken) =>
 			EmitAsync(renderer, terrain, prims, RegionVoxel, StructureLimits.Production, cancellationToken);
 
 		/// <param name="voxel">The voxel the sources are for (the occupancy budget counts points at half of it).</param>
+		/// <param name="ownWhole">The region's own prims are emitted however far they reach (a void edge, ADR 0063).</param>
+		/// <param name="hood">The region's neighbourhood: the altitude rule over its neighbours' squares and the owner of each prim);
+		/// null for the region's own line, and the owner by the block holding a prim's centre.</param>
 		internal static async Task<StructureSources> EmitAsync(OBBRenderer renderer, Terrain terrain, IEnumerable<Prim> prims, double voxel, StructureLimits limits,
-				CancellationToken cancellationToken) {
+				CancellationToken cancellationToken, Guid? own = null, bool ownWhole = false, Neighbourhood hood = null) {
 			var sources = new StructureSources();
 			var triangles = sources.Triangles;
 			// One prim's triangles wait here until they are known to fit, so the tile's list never grows past its line.
 			var pending = new List<SourceTriangle>();
+			bool foreign = false;
+			byte owner = SourceTriangle.OwnBlock;
 			var pass = new OBBRenderer.PrimPass(renderer,
-				(a, b, c, ua, ub, uc, sampler, _) => pending.Add(new SourceTriangle(a.X, a.Y, a.Z, b.X, b.Y, b.Z, c.X, c.Y, c.Z, ua, ub, uc, sampler)),
+				(a, b, c, ua, ub, uc, sampler, emissive) => pending.Add(new SourceTriangle(a.X, a.Y, a.Z, b.X, b.Y, b.Z, c.X, c.Y, c.Z, ua, ub, uc, sampler, emissive, foreign, owner)),
 				DetailPixels, DetailPixels, regionBounded: true) {
 				AllFacings = true,
 				MeshDetail = MeshSimplifier.BakeDetail,
 				AssetTriangleShare = limits.EmittedTriangles,
 				RegionMargin = (float)RegionMargin,
+				ReadEmissive = true,
 			};
 			double occupancy = 0, spacing = voxel / 2;
 			await OBBRenderer.ForEachRegionPrimAsync(prims, MaxPrimHeight(terrain), (_, _, _) => Task.CompletedTask, async (prim, pos, rot) => {
 				pending.Clear();
+				if (hood != null && hood.AboveAltitude(pos)) return;
+				foreign = own.HasValue && prim.RegionId != own;
+				owner = !foreign ? SourceTriangle.OwnBlock : hood?.OwnerOf(prim.RegionId, pos) ?? Neighbourhood.CodeAt(pos);
+				pass.Unbounded = ownWhole && own.HasValue && !foreign;
 				await pass.AddAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
 				double points = 0;
 				foreach (var t in pending)
@@ -216,6 +297,7 @@ namespace Anaximander.Tiles3D.Structures {
 				if (triangles.Count + pending.Count > limits.EmittedTriangles || occupancy + points > MaxOccupancyPoints) ++sources.BudgetOmitted;
 				else {
 					StructureLimits.Reserve(triangles, triangles.Count + pending.Count, limits.EmittedTriangles);
+					if (pending.Count > 0) sources.Prims.Add((triangles.Count, prim.Id));
 					triangles.AddRange(pending);
 					occupancy += points;
 				}
@@ -225,37 +307,202 @@ namespace Anaximander.Tiles3D.Structures {
 		}
 
 		/// <summary>
-		/// A region tile's structure mesh from its sources (consumed: the list is emptied once sampled, to free its memory before the surface
-		/// work), or null when nothing of it survives. <paramref name="terrainAt"/> gives the terrain
-		/// height at a point of the region square (clamped by the caller to [0, 255]). Throws <see cref="StructureLimitException"/> past a stop line.
+		/// A region tile's structure mesh from its sources, or null when nothing of it survives: the geometry (<see cref="Geometry"/>), then its
+		/// texture (<see cref="Texture"/>) from a copy of the sources (production emits them again instead, see
+		/// <see cref="RegionStructureBaker"/>). <paramref name="terrainAt"/> gives the terrain height at a point of the region square (clamped by
+		/// the caller to [0, 255]). Throws <see cref="StructureLimitException"/> past a stop line.
 		/// </summary>
 		internal static StructureMesh BakeRegion(List<SourceTriangle> sources, Func<double, double, double> terrainAt, double waterHeight,
 				CancellationToken cancellationToken, BakeMeasurement measurement = null) =>
 			BakeRegion(sources, terrainAt, waterHeight, 0, StructureLimits.Production, cancellationToken, measurement);
 
 		/// <param name="level">The coarsening level: the voxel is <see cref="RegionVoxel"/> x 2^level, at most <see cref="MaxRegionCoarsening"/>.</param>
+		/// <param name="neighbours">The region's neighbour mask (<see cref="NeighbourBit"/>).</param>
+		/// <param name="lighting">The region's lighting; null bakes unlit albedo (environments disabled).</param>
+		/// <param name="world">The region's south-west corner in grid metres (its grid position times 256): the frame its lattices align to.</param>
 		internal static StructureMesh BakeRegion(List<SourceTriangle> sources, Func<double, double, double> terrainAt, double waterHeight, int level,
-				StructureLimits limits, CancellationToken cancellationToken, BakeMeasurement measurement = null) {
+				StructureLimits limits, CancellationToken cancellationToken, BakeMeasurement measurement = null, int neighbours = AllNeighbours,
+				StructureLighting lighting = null, (double East, double North) world = default) {
+			var copy = new List<SourceTriangle>(sources);
+			var geometry = Geometry(sources, terrainAt, waterHeight, level, neighbours, limits, cancellationToken, measurement, world);
+			if (geometry == null) return null;
+			var index = new SourceIndex(copy, null, geometry.Voxel, cancellationToken);
+			var tracer = new ShadowTracer(geometry.Grid, terrainAt, geometry.Voxel, index);
+			return Texture(geometry, index, lighting?.Bind(tracer), limits, cancellationToken, measurement);
+		}
+
+		/// <summary>
+		/// A region bake's geometry (ADR 0060, 0063): the decimated surface, the voxel grid after its flood (the shadow tracer's), the kept samples
+		/// and the visibility rule, for its texture. The grid is released with this object.
+		/// </summary>
+		internal sealed class RegionGeometry {
+			internal double Voxel { get; init; }
+			internal int Level { get; init; }
+			internal double[] Positions { get; init; }
+			internal int[] Indices { get; init; }
+			internal VoxelGrid Grid { get; init; }
+			internal List<Sample> Samples { get; init; }
+			/// <summary>Whether a point of a source triangle (foreign or not) is visible: in a column the region draws, above the ground and water.</summary>
+			internal Func<double, double, double, bool, bool> Visible { get; init; }
+		}
+
+		/// <summary>The region square's 3 x 3 block (0 west or south of it, 1 inside, 2 east or north) of a coordinate (metres).</summary>
+		private static int Block(double coordinate) => coordinate < 0 ? 0 : coordinate < 256 ? 1 : 2;
+		/// <summary>Whether the block (bx, by) is drawn by this region: its own square, or the void (no neighbour there).</summary>
+		private static bool Draws(int neighbours, int bx, int by) => bx == 1 && by == 1 || (neighbours & NeighbourBit(bx - 1, by - 1)) == 0;
+		/// <summary>Whether the block (bx, by) is a member region's: this region's square or a neighbour's.</summary>
+		private static bool Member(int neighbours, int bx, int by) => bx == 1 && by == 1 || (neighbours & NeighbourBit(bx - 1, by - 1)) != 0;
+
+		/// <summary>
+		/// Voxels on each side of an edge between two member regions over which both bake the same solid (ADR 0063): no ground (the
+		/// two terrains differ there), every prim occupies, every point of one is visible, and the solid is the occupied voxels alone (the flood
+		/// sees each region's whole grid, which differs), so the marching-cubes cubes that straddle the edge and the samples that support them
+		/// are the same in both. Four covers the cubes' corners, the support filter's reach and the samples' exterior tests.
+		/// </summary>
+		internal const int SeamBandVoxels = 4;
+
+		/// <summary>
+		/// The geometry of a region bake from its sources (consumed: the list is emptied once sampled, to free its memory before the surface work),
+		/// or null when nothing of it survives (ADR 0060, 0063).
+		/// <list type="bullet">
+		/// <item><b>Seams.</b> Along an edge or corner with a member neighbour, the surface is meshed one cube past the edge from the same solid
+		/// both regions bake there (<see cref="SeamBandVoxels"/>), then cut exactly at the edge: the two regions' rims are the same vertices.</item>
+		/// <item><b>The void.</b> Over a void edge only the region's own prims occupy and sample, whole and closed however far they reach (owner,
+		/// 2026-12-14): the grid grows past the margin to hold them, up to the neighbouring cell's far side, and the void has no ground.</item>
+		/// </list>
+		/// Every lattice aligns to the grid (<paramref name="world"/>), heights to whole voxels, so the solids neighbours bake agree.
+		/// </summary>
+		/// <param name="hood">The region's neighbourhood: a neighbour's ground under the margin over its square; null for the
+		/// region's own terrain at its nearest edge.</param>
+		internal static RegionGeometry Geometry(List<SourceTriangle> sources, Func<double, double, double> terrainAt, double waterHeight, int level, int neighbours,
+				StructureLimits limits, CancellationToken cancellationToken, BakeMeasurement measurement = null, (double East, double North) world = default,
+				Neighbourhood hood = null) {
 			if (level is < 0 or > MaxRegionCoarsening) throw new ArgumentOutOfRangeException(nameof(level));
+			if (sources.Count == 0) return null;
 			double v = RegionVoxel * (1 << level);
-			int marginColumns = (int)Math.Round(RegionMargin / v), inner = (int)Math.Round(256 / v), columns = inner + 2 * marginColumns;
-			var ground = new double[columns * columns];
-			double lowest = double.PositiveInfinity;
-			for (int j = 0; j < columns; ++j) {
+			int marginColumns = (int)Math.Round(RegionMargin / v), inner = (int)Math.Round(256 / v);
+			double band = SeamBandVoxels * v;
+			bool IsMember(int bx, int by) => Member(neighbours, bx, by);
+			bool IsDrawn(int bx, int by) => Draws(neighbours, bx, by);
+			// A point of a member block within the band of an edge whose other side is a member too.
+			bool Band(double x, double y) {
+				int bx = Block(x), by = Block(y);
+				if (!IsMember(bx, by)) return false;
+				return Math.Abs(x) < band && IsMember(x < 0 ? 1 : 0, by) || Math.Abs(x - 256) < band && IsMember(x < 256 ? 2 : 1, by)
+					|| Math.Abs(y) < band && IsMember(bx, y < 0 ? 1 : 0) || Math.Abs(y - 256) < band && IsMember(bx, y < 256 ? 2 : 1);
+			}
+			static bool Overlaps(double min, double max, int block) => block == 0 ? min < 0 : block == 1 ? max >= 0 && min < 256 : max >= 256;
+
+			// The grid's extent past the square on each side: the margin, or as far as the region's own prims reach over a void block there.
+			int west = marginColumns, east = marginColumns, south = marginColumns, north = marginColumns;
+			double lowestOpen = double.PositiveInfinity;
+			foreach (var t in sources) {
+				double minX = Math.Min(t.Ax, Math.Min(t.Bx, t.Cx)), maxX = Math.Max(t.Ax, Math.Max(t.Bx, t.Cx));
+				double minY = Math.Min(t.Ay, Math.Min(t.By, t.Cy)), maxY = Math.Max(t.Ay, Math.Max(t.By, t.Cy)), minZ = Math.Min(t.Az, Math.Min(t.Bz, t.Cz));
+				if (!double.IsFinite(minX + maxX + minY + maxY + minZ)) continue;
+				// Content over the band or the void, where there is no ground, sets how deep the grid goes.
+				if (Math.Abs(minX) < band || Math.Abs(maxX) < band || minX < 0 && maxX > 0 || Math.Abs(minX - 256) < band || Math.Abs(maxX - 256) < band || minX < 256 && maxX > 256
+					|| Math.Abs(minY) < band || Math.Abs(maxY) < band || minY < 0 && maxY > 0 || Math.Abs(minY - 256) < band || Math.Abs(maxY - 256) < band || minY < 256 && maxY > 256)
+					if (minX < 256 + RegionMargin && maxX > -RegionMargin && minY < 256 + RegionMargin && maxY > -RegionMargin) lowestOpen = Math.Min(lowestOpen, minZ);
+				if (t.Foreign) continue;
+				bool overVoid = false;
+				for (int by = 0; by < 3 && !overVoid; ++by)
+					for (int bx = 0; bx < 3 && !overVoid; ++bx) overVoid = !IsMember(bx, by) && Overlaps(minX, maxX, bx) && Overlaps(minY, maxY, by);
+				if (!overVoid) continue;
+				lowestOpen = Math.Min(lowestOpen, minZ);
+				if (minX < -RegionMargin) west = Math.Max(west, (int)Math.Min(inner, Math.Ceiling(-minX / v) + 1));
+				if (maxX > 256 + RegionMargin) east = Math.Max(east, (int)Math.Min(inner, Math.Ceiling((maxX - 256) / v) + 1));
+				if (minY < -RegionMargin) south = Math.Max(south, (int)Math.Min(inner, Math.Ceiling(-minY / v) + 1));
+				if (maxY > 256 + RegionMargin) north = Math.Max(north, (int)Math.Min(inner, Math.Ceiling((maxY - 256) / v) + 1));
+			}
+			// Whole bricks past the square on every side, so brick boundaries fall on a grid-wide lattice (16 voxels divide 256 m at every level)
+			// and neighbours sort the same voxels into the same bricks.
+			int Bricks(int columns) => (columns + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide * VoxelGrid.BrickSide;
+			west = Bricks(west); east = Bricks(east); south = Bricks(south); north = Bricks(north);
+			int columnsX = west + inner + east, columnsY = south + inner + north;
+			double originX = -west * v, originY = -south * v;
+			long Padded(int n) => (n + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide * (long)VoxelGrid.BrickSide;
+			if (Padded(columnsX) * Padded(columnsY) * StructureLimits.BytesPerGridColumn > limits.GridBytes)
+				throw new StructureLimitException($"the voxel grid's {columnsX} x {columnsY} columns pass its line of {limits.GridBytes} bytes");
+
+			// The strips both neighbours flood alike: along each edge shared with a member, the margin's width on each side
+			// and the edge's own length; within the band, away from the corners, the solid is the strip's.
+			var strips = new List<(int I0, int J0, int NI, int NJ)>();
+			sbyte Strip(bool shared, int i0, int j0, int ni, int nj) {
+				if (!shared) return 0;
+				strips.Add((i0, j0, ni, nj));
+				return (sbyte)strips.Count;
+			}
+			sbyte westStrip = Strip(IsMember(0, 1), west - marginColumns, south, 2 * marginColumns, inner);
+			sbyte eastStrip = Strip(IsMember(2, 1), west + inner - marginColumns, south, 2 * marginColumns, inner);
+			sbyte southStrip = Strip(IsMember(1, 0), west, south - marginColumns, inner, 2 * marginColumns);
+			sbyte northStrip = Strip(IsMember(1, 2), west, south + inner - marginColumns, inner, 2 * marginColumns);
+			// The band's solid at a column: its edge's strip away from the corners, else (the corners) the occupied voxels alone.
+			sbyte BandSolid(double x, double y) {
+				bool alongY = Block(y) == 1 && Math.Abs(y) >= band && Math.Abs(y - 256) >= band;
+				bool alongX = Block(x) == 1 && Math.Abs(x) >= band && Math.Abs(x - 256) >= band;
+				if (Math.Abs(x) < band && alongY && westStrip > 0) return westStrip;
+				if (Math.Abs(x - 256) < band && alongY && eastStrip > 0) return eastStrip;
+				if (Math.Abs(y) < band && alongX && southStrip > 0) return southStrip;
+				if (Math.Abs(y - 256) < band && alongX && northStrip > 0) return northStrip;
+				return 0;
+			}
+			// The lines a face may lie in and be cut at, with a member on one side somewhere along them: their faces go to their owners.
+			var xLines = new List<int>(); var yLines = new List<int>();
+			if (IsMember(0, 0) || IsMember(0, 1) || IsMember(0, 2)) xLines.Add(west);
+			if (IsMember(2, 0) || IsMember(2, 1) || IsMember(2, 2)) xLines.Add(west + inner);
+			if (IsMember(0, 0) || IsMember(1, 0) || IsMember(2, 0)) yLines.Add(south);
+			if (IsMember(0, 2) || IsMember(1, 2) || IsMember(2, 2)) yLines.Add(south + inner);
+
+			var ground = new double[columnsX * columnsY];
+			var bandColumn = new sbyte[columnsX * columnsY];
+			double lowestGround = double.PositiveInfinity;
+			for (int j = 0; j < columnsY; ++j) {
 				cancellationToken.ThrowIfCancellationRequested();
-				double y = Math.Clamp(-RegionMargin + (j + 0.5) * v, 0, 255);
-				for (int i = 0; i < columns; ++i) {
-					double x = Math.Clamp(-RegionMargin + (i + 0.5) * v, 0, 255);
-					double g = Math.Max(terrainAt(x, y), waterHeight);
-					ground[j * columns + i] = g;
-					lowest = Math.Min(lowest, g);
+				double cy = originY + (j + 0.5) * v;
+				for (int i = 0; i < columnsX; ++i) {
+					double cx = originX + (i + 0.5) * v;
+					double g;
+					bandColumn[j * columnsX + i] = -1;
+					int bx = Block(cx), by = Block(cy);
+					if (Band(cx, cy)) { g = double.NegativeInfinity; bandColumn[j * columnsX + i] = BandSolid(cx, cy); }
+					else if (!IsMember(bx, by)) g = double.NegativeInfinity; // the void: no ground and no sea floor
+					else if (hood?.GroundOf(bx, by) is { } owned) g = Math.Max(owned.Height(cx, cy), owned.Water);
+					else g = Math.Max(terrainAt(Math.Clamp(cx, 0, 255), Math.Clamp(cy, 0, 255)), waterHeight);
+					ground[j * columnsX + i] = g;
+					if (double.IsFinite(g)) lowestGround = Math.Min(lowestGround, g);
 				}
 			}
-			bool Visible(double x, double y, double z) =>
-				x >= 0 && x < 256 && y >= 0 && y < 256 && z >= terrainAt(Math.Min(x, 255), Math.Min(y, 255)) - TerrainSlack && z >= waterHeight;
-			var mesh = Bake(sources, v, -RegionMargin, columns, marginColumns, inner, ground, lowest, 256, Visible, limits, cancellationToken, measurement);
-			// A coarser bake carries its geometric error.
-			return mesh == null || level == 0 ? mesh : new StructureMesh(mesh.Positions, mesh.Colors, mesh.Indices) { Error = CoarseningError(v) };
+			if (!double.IsFinite(lowestGround)) lowestGround = waterHeight;
+			bool Visible(double x, double y, double z, bool foreign) {
+				if (Band(x, y)) return true;
+				int bx = Block(x), by = Block(y);
+				if (bx == 1 && by == 1) return z >= terrainAt(Math.Min(x, 255), Math.Min(y, 255)) - TerrainSlack && z >= waterHeight;
+				return !foreign && !IsMember(bx, by);
+			}
+			// Over the void only the region's own prims occupy (ADR 0063), so another region's prim never closes or shapes what this one draws there.
+			bool Occupies(double x, double y, bool foreign) => !foreign || IsMember(Block(x), Block(y));
+			int BlockOfColumn(int c, int edge, int count) => c < edge ? 0 : c < edge + inner ? 1 : 2;
+			bool DrawnColumn(int i, int j) => IsDrawn(BlockOfColumn(i, west, columnsX), BlockOfColumn(j, south, columnsY));
+			// The solid counts in the columns this region draws and the bands it shares with its neighbours.
+			// (The grid's columns padded to whole bricks past its far sides are air.)
+			bool SolidColumn(int i, int j) => i < columnsX && j < columnsY && (DrawnColumn(i, j) || bandColumn[j * columnsX + i] >= 0);
+			// A cube (by its highest corner) is meshed when any of its four columns is drawn; what lies past an edge is cut off after.
+			bool Cube(int i, int j) {
+				for (int dj = -1; dj <= 0; ++dj)
+					for (int di = -1; di <= 0; ++di) {
+						int ci = i + di, cj = j + dj;
+						if (ci >= 0 && cj >= 0 && ci < columnsX && cj < columnsY && DrawnColumn(ci, cj)) return true;
+					}
+				return false;
+			}
+			// Heights on whole bricks of a grid-wide lattice, so neighbours' cubes share their corners and their bricks; no deeper than the height
+			// line under the ground.
+			double lowest = Math.Max(Math.Min(lowestGround, lowestOpen), lowestGround - MaxHeightAboveGround);
+			double brick = VoxelGrid.BrickSide * v;
+			double z0 = (Math.Floor((lowest - v) / brick)) * brick;
+			return Surface(sources, v, level, originX, originY, columnsX, columnsY, ground, bandColumn, strips, xLines, yLines, z0, lowestGround + MaxHeightAboveGround,
+				Visible, Occupies, SolidColumn, Cube, (x, y) => IsDrawn(Block(x), Block(y)), world, limits, cancellationToken, measurement);
 		}
 
 		/// <summary>A child's published structure in its parent's frame: the child's mesh and its offset east and north (metres).</summary>
@@ -270,9 +517,11 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>
 		/// A parent tile's structure mesh from its children's published structures, by vertex clustering (owner, 2026-12-13): each vertex goes to
 		/// the cell of the parent's grid (<see cref="VoxelAt"/>(zoom) on a side, aligned to the node) that holds it, a cell's vertices merge into
-		/// one at their mean position with their mean colour, a triangle that collapses or repeats an earlier one is dropped, and the decimator
-		/// makes a light pass at half a cell. Vertices on the node's square edges cluster only along their edge, so they stay on it, the
-		/// decimator keeps them and neighbouring parents meet. A clustering that would pass the memory budget (the children's meshes counted)
+		/// one at their mean position with their mean colour, a triangle that collapses or repeats an earlier one is dropped (next to a border
+		/// only a repeat facing the same way),
+		/// and the decimator makes a light pass at half a cell. Vertices on the node's square edges are pinned to their edge and cluster only
+		/// with vertices on it, at the mean of the distinct rim positions in their cell (<see cref="RimVertices"/>), so the decimator keeps them
+		/// and neighbouring parents share their edge bit for bit. A clustering that would pass the memory budget (the children's meshes counted)
 		/// is done again with cells twice as large, until it fits; the mesh then carries the geometric error of its cell.
 		/// It carries its children's errors too, when larger. Null when nothing is left.
 		/// </summary>
@@ -282,28 +531,34 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static ParentBake BakeParent(IReadOnlyList<ParentPart> children, int zoom, StructureLimits limits, CancellationToken cancellationToken,
 				BakeMeasurement measurement = null) {
 			double size = 256d * (1L << (zoom - 1));
-			long childBytes = 0;
+			long childBytes = 0, childTriangles = 0;
 			double childError = 0;
 			foreach (var child in children) {
-				childBytes += (long)child.Mesh.Positions.Length * 8 + child.Mesh.Colors.Length + (long)child.Mesh.Indices.Length * 4 + (long)child.Mesh.VertexCount * 4;
+				childBytes += child.Mesh.Bytes();
+				childTriangles += child.Mesh.TriangleCount;
 				childError = Math.Max(childError, child.Mesh.Error);
 			}
 			string passed = null;
 			for (double cell = VoxelAt(zoom); ; cell *= 2) {
 				StructureMesh mesh;
-				try { mesh = Cluster(children, cell, size, limits.BudgetBytes - childBytes, cancellationToken, measurement); }
+				try {
+					var clustered = Cluster(children, cell, size, limits.BudgetBytes - childBytes, cancellationToken, measurement);
+					long texels = Math.Max(StructureAtlas.MinPage * StructureAtlas.MinPage,
+						Math.Min(limits.AtlasTexels, (limits.BudgetBytes - childBytes - childTriangles * StructureLimits.BytesPerParentTriangle) / StructureAtlas.BytesPerTexel));
+					mesh = clustered.Positions == null ? null : TextureParent(children, clustered.Positions, clustered.Indices, cell, texels, cancellationToken, measurement);
+				}
 				catch (StructureLimitException limit) when (cell * 4 <= size) {
 					passed = limit.Message;
 					continue;
 				}
 				double error = Math.Max(childError, cell > VoxelAt(zoom) ? CoarseningError(cell) : 0);
-				if (mesh != null && error > 0) mesh = new StructureMesh(mesh.Positions, mesh.Colors, mesh.Indices) { Error = error };
+				if (mesh != null && error > 0) mesh = mesh.WithError(error);
 				return new ParentBake(mesh, cell, passed);
 			}
 		}
 
-		private static StructureMesh Cluster(IReadOnlyList<ParentPart> children, double cell, double size, long available, CancellationToken cancellationToken,
-				BakeMeasurement measurement) {
+		private static (double[] Positions, int[] Indices) Cluster(IReadOnlyList<ParentPart> children, double cell, double size, long available,
+				CancellationToken cancellationToken, BakeMeasurement measurement) {
 			var clock = measurement?.Phase != null ? System.Diagnostics.Stopwatch.StartNew() : null;
 			void Done(string phase) { if (clock != null) { measurement.Phase(phase, clock.ElapsedMilliseconds); clock.Restart(); } }
 			const double edge = 1e-6;
@@ -312,17 +567,30 @@ namespace Anaximander.Tiles3D.Structures {
 			// Positions are summed in fixed point (2^-20 m), exactly, so a cluster's mean does not depend on the order of its members and two
 			// neighbouring parents give identical positions to the vertices they share on their common edge.
 			var sums = new List<Int128>();
-			var colourSums = new List<long>();
 			var counts = new List<int>();
+			// The border lines a cluster lies on: x = 0 (1), x = size (2), y = 0 (4), y = size (8); 0 inside.
+			var lines = new List<byte>();
+			// A border cluster's representative (owner): the mean of the distinct positions of its rim members, the vertices
+			// of the children's open edges along the border, which the neighbouring parent's children have too, bit for bit. A vertex on the
+			// border off the rim (a face lying in the border plane is one region's only) joins the cluster but does not move it. A border cluster
+			// with no rim member takes the mean of its members' distinct positions, so how often an atlas split a vertex at its chart seams does
+			// not move it either (the grandparents' seam).
+			var rimMembers = new Dictionary<int, HashSet<(Int128, Int128, Int128)>>();
+			var borderMembers = new Dictionary<int, HashSet<(Int128, Int128, Int128)>>();
 			var indices = new List<int>();
-			var seen = new HashSet<long>(Decimator.MixedKey.Instance);
+			// Each kept triangle's slot by its key, and how far up its child face points; both are dropped before decimation.
+			var seen = new Dictionary<long, int>(Decimator.MixedKey.Instance);
+			var up = new List<float>();
+			long border = 0;
 			void Check() {
-				if (counts.Count >= MaxClusters || (long)counts.Count * StructureLimits.BytesPerCluster + (long)(indices.Count / 3) * StructureLimits.BytesPerSurfaceTriangle > available)
+				if (counts.Count >= MaxClusters || (long)counts.Count * StructureLimits.BytesPerCluster + (long)(indices.Count / 3) * StructureLimits.BytesPerSurfaceTriangle
+						+ border * StructureLimits.BytesPerBorderVertex > available)
 					throw new StructureLimitException($"the parent's clustering at {cell} m passes the memory budget");
 			}
-			int ClusterOf(double x, double y, double z, byte r, byte g, byte b) {
-				// An edge vertex keeps its edge coordinate exactly and clusters only with vertices on the same edge.
-				int fx = Math.Abs(x) <= edge ? 1 : Math.Abs(x - size) <= edge ? 2 : 0, fy = Math.Abs(y) <= edge ? 1 : Math.Abs(y - size) <= edge ? 2 : 0;
+			int Flag(double c) => Math.Abs(c) <= edge ? 1 : Math.Abs(c - size) <= edge ? 2 : 0;
+			int ClusterOf(double x, double y, double z, bool rim) {
+				// A border vertex keeps its border coordinate exactly and clusters only with vertices on the same border line.
+				int fx = Flag(x), fy = Flag(y);
 				if (fx != 0) x = fx == 1 ? 0 : size;
 				if (fy != 0) y = fy == 1 ? 0 : size;
 				long cx = fx != 0 ? 0 : Math.Clamp((long)Math.Floor(x / cell) + 2048, 0, 4095);
@@ -333,96 +601,276 @@ namespace Anaximander.Tiles3D.Structures {
 					id = counts.Count;
 					cells.Add(key, id);
 					sums.Add(0); sums.Add(0); sums.Add(0);
-					colourSums.Add(0); colourSums.Add(0); colourSums.Add(0);
 					counts.Add(0);
+					lines.Add((byte)(fx | fy << 2));
 					Check();
 				}
 				sums[3 * id] += Fixed(x); sums[3 * id + 1] += Fixed(y); sums[3 * id + 2] += Fixed(z);
-				colourSums[3 * id] += r; colourSums[3 * id + 1] += g; colourSums[3 * id + 2] += b;
 				counts[id]++;
+				if (rim || fx != 0 || fy != 0) {
+					var sets = rim ? rimMembers : borderMembers;
+					if (!sets.TryGetValue(id, out var members)) sets.Add(id, members = new());
+					members.Add((Fixed(x), Fixed(y), Fixed(z)));
+				}
 				return id;
 			}
 			Span<int> corner = stackalloc int[3];
 			foreach (var child in children) {
 				var p = child.Mesh.Positions;
-				var c = child.Mesh.Colors;
 				var triangles = child.Mesh.Indices;
+				var rim = RimVertices(child, size, edge, cancellationToken, out int onBorder);
+				border += onBorder;
+				Check();
 				var local = new int[child.Mesh.VertexCount];
 				Array.Fill(local, -1);
 				for (int t = 0; t < triangles.Length; t += 3) {
 					if ((t & 0x3FFF) == 0) cancellationToken.ThrowIfCancellationRequested();
 					for (int k = 0; k < 3; ++k) {
 						int v = triangles[t + k];
-						if (local[v] < 0) local[v] = ClusterOf(p[3 * v] + child.East, p[3 * v + 1] + child.North, p[3 * v + 2], c[3 * v], c[3 * v + 1], c[3 * v + 2]);
+						if (local[v] < 0) local[v] = ClusterOf(p[3 * v] + child.East, p[3 * v + 1] + child.North, p[3 * v + 2], rim.Contains(v));
 						corner[k] = local[v];
 					}
 					int a = corner[0], b = corner[1], d = corner[2];
 					if (a == b || b == d || a == d) continue;
-					int lo = Math.Min(a, Math.Min(b, d)), hi = Math.Max(a, Math.Max(b, d)), mid = a + b + d - lo - hi;
-					if (!seen.Add((long)lo << 42 | (long)mid << 21 | (uint)hi)) continue;
+					// A repeat of an earlier triangle is dropped. Next to a border (an edge along a border line) only a repeat facing the same way
+					// is: one facing the other way is kept, so a border edge keeps the parity of its uses and is open only where a child's rim is,
+					// which the next level's rim test reads. Elsewhere the opposite copy is a fold or a sheet thinner than a
+					// cell, and the double-sided material already shows its one copy from both sides; of the two, the copy whose
+					// child face points further up is kept, whatever the order, so a thin roof seen from above shows its top, not its ceiling;
+					// a vertical sheet keeps the first. Both keys name the same three vertices, and a vertex set is always on or off
+					// a border, so the two kinds never meet.
+					bool nearBorder = (lines[a] & lines[b]) != 0 || (lines[b] & lines[d]) != 0 || (lines[a] & lines[d]) != 0;
+					var (r0, r1, r2) = nearBorder ? (a < b && a < d ? (a, b, d) : b < d ? (b, d, a) : (d, a, b))
+						: (Math.Min(a, Math.Min(b, d)), a + b + d - Math.Min(a, Math.Min(b, d)) - Math.Max(a, Math.Max(b, d)), Math.Max(a, Math.Max(b, d)));
+					float upward = Upward(p, triangles[t], triangles[t + 1], triangles[t + 2]);
+					if (seen.TryGetValue((long)r0 << 42 | (long)r1 << 21 | (uint)r2, out int slot)) {
+						if (nearBorder || !(upward > up[slot]) || SameTurn(indices, 3 * slot, a, b, d)) continue;
+						indices[3 * slot] = a; indices[3 * slot + 1] = b; indices[3 * slot + 2] = d;
+						up[slot] = upward;
+						continue;
+					}
+					seen.Add((long)r0 << 42 | (long)r1 << 21 | (uint)r2, indices.Count / 3);
+					up.Add(upward);
 					indices.Add(a); indices.Add(b); indices.Add(d);
 					Check();
 				}
 			}
 			seen = null;
+			up = null;
 			cells = null;
 			Done($"clustering at {cell} m ({counts.Count} clusters, {indices.Count / 3} triangles)");
-			if (indices.Count == 0) return null;
+			if (indices.Count == 0) return (null, null);
 			var positions = new double[counts.Count * 3];
 			for (int i = 0; i < counts.Count; ++i)
 				for (int k = 0; k < 3; ++k) positions[3 * i + k] = (double)sums[3 * i + k] / counts[i] / FixedScale;
-			var origins = new List<int>();
-			var (finalPositions, finalIndices) = Decimator.Decimate(positions, indices, cell / 2, size, cancellationToken, origins);
-			Done($"decimation ({finalIndices.Length / 3} triangles)");
-			if (finalIndices.Length == 0) return null;
-			var colours = new byte[finalPositions.Length];
-			for (int i = 0; i < origins.Count; ++i) {
-				int id = origins[i], n = counts[id];
-				for (int k = 0; k < 3; ++k) colours[3 * i + k] = (byte)((colourSums[3 * id + k] + n / 2) / n);
+			foreach (var (id, members) in borderMembers)
+				if (!rimMembers.ContainsKey(id)) rimMembers.Add(id, members);
+			borderMembers = null;
+			foreach (var (id, members) in rimMembers) {
+				Int128 sx = 0, sy = 0, sz = 0;
+				foreach (var (mx, my, mz) in members) { sx += mx; sy += my; sz += mz; }
+				positions[3 * id] = (double)sx / members.Count / FixedScale;
+				positions[3 * id + 1] = (double)sy / members.Count / FixedScale;
+				positions[3 * id + 2] = (double)sz / members.Count / FixedScale;
 			}
-			return new StructureMesh(finalPositions, colours, finalIndices);
+			rimMembers = null;
+			var (finalPositions, finalIndices) = Decimator.Decimate(positions, indices, cell / 2, size, cancellationToken);
+			Done($"decimation ({finalIndices.Length / 3} triangles)");
+			return finalIndices.Length == 0 ? (null, null) : (finalPositions, finalIndices);
+		}
+
+		/// <summary>The z component of the unit normal of a child's triangle (0 for a degenerate one): how far up it faces.</summary>
+		private static float Upward(double[] p, int i, int j, int k) {
+			double ux = p[3 * j] - p[3 * i], uy = p[3 * j + 1] - p[3 * i + 1], uz = p[3 * j + 2] - p[3 * i + 2];
+			double vx = p[3 * k] - p[3 * i], vy = p[3 * k + 1] - p[3 * i + 1], vz = p[3 * k + 2] - p[3 * i + 2];
+			double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+			return length > 0 && double.IsFinite(length) ? (float)(nz / length) : 0;
+		}
+
+		/// <summary>Whether the triangle at <paramref name="at"/> is (a, b, d) turned the same way (a rotation of it).</summary>
+		private static bool SameTurn(List<int> indices, int at, int a, int b, int d) {
+			int x = indices[at], y = indices[at + 1], z = indices[at + 2];
+			return (x, y, z) == (a, b, d) || (x, y, z) == (b, d, a) || (x, y, z) == (d, a, b);
+		}
+
+		/// <summary>
+		/// The rim vertices of a parent's child on the parent's border lines: the ends of the child's open edges (used by
+		/// one triangle, the mesh welded by position) that lie along one border line. The neighbouring parent's children have the same rim, bit
+		/// for bit (regions cut at their shared edge give identical open rims; a parent keeps its own on its border). A face lying in the border
+		/// plane is one side's only: its edges with that side's walls are not open, and its open edges are the other side's rim too.
+		/// </summary>
+		private static HashSet<int> RimVertices(ParentPart child, double size, double edge, CancellationToken cancellationToken, out int border) {
+			var mesh = child.Mesh;
+			var p = mesh.Positions;
+			int Line(int v) {
+				double x = p[3 * v] + child.East, y = p[3 * v + 1] + child.North;
+				return (Math.Abs(x) <= edge ? 1 : 0) | (Math.Abs(x - size) <= edge ? 2 : 0) | (Math.Abs(y) <= edge ? 4 : 0) | (Math.Abs(y - size) <= edge ? 8 : 0);
+			}
+			// The border vertices only, welded by position (an atlas splits vertices along its chart seams): their memory is counted per border
+			// vertex (StructureLimits.BytesPerBorderVertex).
+			var weld = new Dictionary<(double, double, double), int>();
+			var id = new Dictionary<int, int>();
+			for (int v = 0; v < mesh.VertexCount; ++v)
+				if (Line(v) != 0) {
+					var key = (p[3 * v], p[3 * v + 1], p[3 * v + 2]);
+					if (!weld.TryGetValue(key, out int w)) weld.Add(key, w = weld.Count);
+					id.Add(v, w);
+				}
+			border = id.Count;
+			var rim = new HashSet<int>();
+			if (border == 0) return rim;
+			weld = null;
+			var uses = new Dictionary<(int, int), int>();
+			var indices = mesh.Indices;
+			for (int t = 0; t < indices.Length; t += 3) {
+				if ((t & 0x3FFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+				for (int k = 0; k < 3; ++k) {
+					int a = indices[t + k], b = indices[t + (k + 1) % 3];
+					if (!id.TryGetValue(a, out int wa) || !id.TryGetValue(b, out int wb) || (Line(a) & Line(b)) == 0) continue;
+					var e = (Math.Min(wa, wb), Math.Max(wa, wb));
+					uses[e] = uses.GetValueOrDefault(e) + 1;
+				}
+			}
+			var rimIds = new HashSet<int>();
+			foreach (var ((a, b), u) in uses)
+				if (u == 1) { rimIds.Add(a); rimIds.Add(b); }
+			foreach (var (v, w) in id)
+				if (rimIds.Contains(w)) rim.Add(v);
+			return rim;
+		}
+
+		/// <summary>
+		/// A parent's texture (ADR 0063): the atlas of its clustered surface at its cell, each owned texel taking the colour of the child face its
+		/// line along the texel's normal meets first within <see cref="TransferCage"/> cells either way (facing the same way), else of the closest
+		/// child face: the child's texture, bilinear at the hit's texture coordinates, or its vertex colours. The children are lit already, so
+		/// nothing is lit again. Texels twice as large are tried when the atlas passes <paramref name="maxTexels"/>.
+		/// </summary>
+		private static StructureMesh TextureParent(IReadOnlyList<ParentPart> children, double[] positions, int[] indices, double cell, long maxTexels,
+				CancellationToken cancellationToken, BakeMeasurement measurement) {
+			var clock = measurement?.Phase != null ? System.Diagnostics.Stopwatch.StartNew() : null;
+			int total = 0;
+			foreach (var child in children) total += child.Mesh.TriangleCount;
+			var vertices = new double[(long)total * 9];
+			var owner = new (int Child, int Triangle, int Page)[total];
+			var normals = new Vec3[total];
+			int at = 0;
+			for (int c = 0; c < children.Count; ++c) {
+				var mesh = children[c].Mesh;
+				var pages = mesh.Textured ? mesh.TrianglePages() : null;
+				for (int t = 0; t < mesh.TriangleCount; ++t, ++at) {
+					for (int k = 0; k < 3; ++k) {
+						int v = mesh.Indices[3 * t + k];
+						vertices[9 * at + 3 * k] = mesh.Positions[3 * v] + children[c].East;
+						vertices[9 * at + 3 * k + 1] = mesh.Positions[3 * v + 1] + children[c].North;
+						vertices[9 * at + 3 * k + 2] = mesh.Positions[3 * v + 2];
+					}
+					owner[at] = (c, t, pages?[t] ?? 0);
+					normals[at] = StructureAtlas.Normal(vertices, [3 * at, 3 * at + 1, 3 * at + 2], 0);
+				}
+			}
+			var bvh = new TriangleBvh(vertices, cancellationToken);
+			vertices = null;
+			var hits = new List<(double T, int Index, double W0, double W1, double W2)>();
+			int Colour(int triangle, Vec3 point, Vec3 normal) {
+				hits.Clear();
+				bvh.Hits(point, normal, -TransferCage * cell, TransferCage * cell, hits);
+				hits.Sort((a, b) => { int d = Math.Abs(a.T).CompareTo(Math.Abs(b.T)); return d != 0 ? d : a.Index.CompareTo(b.Index); });
+				foreach (var hit in hits) {
+					if (!(normals[hit.Index].Dot(normal) > 0)) continue;
+					var (c, t, page) = owner[hit.Index];
+					return children[c].Mesh.ColourAt(t, page, hit.W0, hit.W1, hit.W2);
+				}
+				int closest = bvh.Closest(point, out double w0, out double w1, out double w2);
+				if (closest < 0) return FallbackGrey;
+				var (cc, ct, cp) = owner[closest];
+				return children[cc].Mesh.ColourAt(ct, cp, w0, w1, w2);
+			}
+			for (int coarsening = 0; ; ++coarsening) {
+				double texel = cell * (1 << coarsening);
+				try {
+					var mesh = StructureAtlas.Bake(positions, indices, texel, maxTexels, Colour, cancellationToken);
+					if (clock != null) measurement.Phase($"texture ({texel} m texels, {mesh.Pages.Count} page(s))", clock.ElapsedMilliseconds);
+					return mesh;
+				}
+				catch (StructureLimitException) when (coarsening < MaxTexelCoarsening) { }
+			}
 		}
 
 		/// <summary>The fixed-point unit of a parent's position sums: 2^-20 m.</summary>
 		private const double FixedScale = 1 << 20;
 		private static Int128 Fixed(double value) => (Int128)Math.Round(value * FixedScale);
 
-		private readonly record struct Sample(float X, float Y, float Z, int Rgb);
+		/// <summary>A kept coloured sample: its point, colour and whether its face is emissive.</summary>
+		internal readonly record struct Sample(float X, float Y, float Z, int Rgb, bool Emissive);
 
-		private static StructureMesh Bake(List<SourceTriangle> sources, double v, double origin, int columns, int marginColumns, int inner,
-				double[] ground, double lowest, double size, Func<double, double, double, bool> keep, StructureLimits limits,
-				CancellationToken cancellationToken, BakeMeasurement measurement) {
-			if (sources.Count == 0) return null;
+		private static RegionGeometry Surface(List<SourceTriangle> sources, double v, int level, double originX, double originY, int columnsX, int columnsY,
+				double[] ground, sbyte[] bandSolid, List<(int I0, int J0, int NI, int NJ)> strips, List<int> xLines, List<int> yLines, double z0, double topLine,
+				Func<double, double, double, bool, bool> keep, Func<double, double, bool, bool> occupies,
+				Func<int, int, bool> solidColumn, Func<int, int, bool> cube, Func<double, double, bool> drawn, (double East, double North) world,
+				StructureLimits limits, CancellationToken cancellationToken, BakeMeasurement measurement) {
 			var clock = measurement?.Phase != null ? System.Diagnostics.Stopwatch.StartNew() : null;
 			void Done(string phase) { if (clock != null) { measurement.Phase(phase, clock.ElapsedMilliseconds); clock.Restart(); } }
-			double z0 = lowest - v;
-			double top = z0, far = origin + columns * v;
+			double top = z0, farX = originX + columnsX * v, farY = originY + columnsY * v;
 			// The grid's height from what lies over its columns only.
 			foreach (var t in sources) {
-				if (Math.Max(t.Ax, Math.Max(t.Bx, t.Cx)) < origin || Math.Min(t.Ax, Math.Min(t.Bx, t.Cx)) > far
-					|| Math.Max(t.Ay, Math.Max(t.By, t.Cy)) < origin || Math.Min(t.Ay, Math.Min(t.By, t.Cy)) > far) continue;
+				if (Math.Max(t.Ax, Math.Max(t.Bx, t.Cx)) < originX || Math.Min(t.Ax, Math.Min(t.Bx, t.Cx)) > farX
+					|| Math.Max(t.Ay, Math.Max(t.By, t.Cy)) < originY || Math.Min(t.Ay, Math.Min(t.By, t.Cy)) > farY) continue;
 				top = Math.Max(top, Math.Max(t.Az, Math.Max(t.Bz, t.Cz)));
 			}
-			top = Math.Min(top, lowest + MaxHeightAboveGround);
+			top = Math.Min(top, topLine);
 			int layers = (int)Math.Ceiling((top - z0) / v) + 2;
-			var grid = new VoxelGrid(v, origin, origin, columns, columns, z0, layers, ground, limits.MixedBricks, cancellationToken, limits.FloodStack);
+			long bricks = (long)((columnsX + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide) * ((columnsY + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide)
+				* ((layers + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide);
+			static long Padded(int n) => (n + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide * (long)VoxelGrid.BrickSide;
+			long paddedLayers = Padded(layers);
+			long gridBytes = Padded(columnsX) * Padded(columnsY) * StructureLimits.BytesPerGridColumn + bricks * StructureLimits.BytesPerGridBrick
+				+ VoxelGrid.OwnerBytes(xLines.Count, yLines.Count, Padded(columnsX), Padded(columnsY), paddedLayers);
+			// The strips' grids are counted with the grid: their columns and bricks; their mixed bricks share the brick line.
+			foreach (var (_, _, ni, nj) in strips)
+				gridBytes += Padded(ni) * Padded(nj) * StructureLimits.BytesPerGridColumn
+					+ Padded(ni) / VoxelGrid.BrickSide * (Padded(nj) / VoxelGrid.BrickSide) * (paddedLayers / VoxelGrid.BrickSide) * StructureLimits.BytesPerGridBrick;
+			if (gridBytes > limits.GridBytes) throw new StructureLimitException($"the voxel grid's arrays ({gridBytes} bytes) pass their line of {limits.GridBytes} bytes");
+			var grid = new VoxelGrid(v, originX, originY, columnsX, columnsY, z0, layers, ground, limits.MixedBricks, cancellationToken, limits.FloodStack);
+			if (xLines.Count + yLines.Count > 0) grid.KeepOwners(xLines, yLines);
 
 			// Occupancy at half a voxel, each point also marking the voxel half a voxel inward.
 			double half = v / 2;
 			foreach (var t in sources) {
 				cancellationToken.ThrowIfCancellationRequested();
 				if (!t.Normal(out double nx, out double ny, out double nz, out _)) continue;
-				var level = SurfaceLattice.Level(t, half);
+				var mip = SurfaceLattice.Level(t, half);
+				bool foreign = t.Foreign;
+				byte owner = t.Owner;
 				SurfaceLattice.Sample(t, half, (x, y, z, w0, w1, w2) => {
 					// Content above the height stop line is dropped, so the grid keeps air over it for the flood.
-					if (z > top || !SurfaceLattice.Colour(t, level, w0, w1, w2, out _)) return;
+					if (z > top || !occupies(x, y, foreign) || !SurfaceLattice.Colour(t, mip, w0, w1, w2, out _)) return;
 					var (ax, ay, az) = grid.VoxelOf(x, y, z);
-					grid.MarkOccupied(ax, ay, az);
+					grid.MarkOccupied(ax, ay, az, owner);
 					var (bx, by, bz) = grid.VoxelOf(x - nx * half, y - ny * half, z - nz * half);
-					grid.MarkOccupied(bx, by, bz);
-				}, cancellationToken);
+					grid.MarkOccupied(bx, by, bz, owner);
+				}, cancellationToken, world.East, world.North);
 			}
 			Done("occupancy");
+			// The seam bands' strips: each a grid of its own over the strip, holding this grid's occupancy and ground there
+			// and flooded from its own sides and top. Both neighbours see the same prims and ground over a strip, so they flood it alike; enclosed
+			// air there is filled as anywhere else, and only what crosses the strip's far sides is open there.
+			if (bandSolid != null) {
+				var stripGrids = new List<(VoxelGrid Grid, int I0, int J0)>();
+				int bricksLeft = limits.MixedBricks - grid.MixedBricks;
+				foreach (var (i0, j0, ni, nj) in strips) {
+					var stripGround = new double[ni * nj];
+					for (int j = 0; j < nj; ++j)
+						for (int i = 0; i < ni; ++i) stripGround[j * ni + i] = ground[(j0 + j) * columnsX + i0 + i];
+					var strip = new VoxelGrid(v, originX + i0 * v, originY + j0 * v, ni, nj, z0, layers, stripGround, Math.Max(0, bricksLeft), cancellationToken,
+						limits.FloodStack);
+					grid.CopyOccupiedInto(strip, i0, j0, cancellationToken);
+					strip.Flood(cancellationToken);
+					bricksLeft -= strip.MixedBricks;
+					stripGrids.Add((strip, i0, j0));
+				}
+				grid.UseBandSolids(bandSolid, columnsX, stripGrids);
+				Done($"strips ({strips.Count})");
+			}
 			grid.Flood(cancellationToken);
 			Done("flood");
 
@@ -431,9 +879,10 @@ namespace Anaximander.Tiles3D.Structures {
 			foreach (var t in sources) {
 				cancellationToken.ThrowIfCancellationRequested();
 				if (!t.Normal(out double nx, out double ny, out double nz, out _)) continue;
-				var level = SurfaceLattice.Level(t, v);
+				var mip = SurfaceLattice.Level(t, v);
+				bool foreign = t.Foreign, emissive = t.Emissive;
 				SurfaceLattice.Sample(t, v, (x, y, z, w0, w1, w2) => {
-					if (z > top || !keep(x, y, z) || !SurfaceLattice.Colour(t, level, w0, w1, w2, out int rgb)) return;
+					if (z > top || !keep(x, y, z, foreign) || !SurfaceLattice.Colour(t, mip, w0, w1, w2, out int rgb)) return;
 					var (ax, ay, az) = grid.VoxelOf(x + nx * 0.75 * v, y + ny * 0.75 * v, z + nz * 0.75 * v);
 					var (bx, by, bz) = grid.VoxelOf(x + nx * 1.5 * v, y + ny * 1.5 * v, z + nz * 1.5 * v);
 					if (!grid.IsExterior(ax, ay, az) && !grid.IsExterior(bx, by, bz)) return;
@@ -441,8 +890,8 @@ namespace Anaximander.Tiles3D.Structures {
 					if (!grid.Inside(sx, sy, sz)) return;
 					if (samples.Count >= limits.KeptSamples) throw new StructureLimitException($"more than {limits.KeptSamples} kept surface samples");
 					grid.MarkSample(sx, sy, sz);
-					samples.Add(new Sample((float)x, (float)y, (float)z, rgb));
-				}, cancellationToken);
+					samples.Add(new Sample((float)x, (float)y, (float)z, rgb, emissive));
+				}, cancellationToken, world.East, world.North);
 			}
 			// The sources are spent: free them before the surface work.
 			sources.Clear();
@@ -456,8 +905,9 @@ namespace Anaximander.Tiles3D.Structures {
 			}
 			if (samples.Count == 0) return null;
 
-			var (positions, indices) = MarchingCubes.Extract(grid, marginColumns, marginColumns, marginColumns + inner, marginColumns + inner, limits.SurfaceTriangles, cancellationToken);
-			// The support filter: a triangle stays only with a kept sample in the 3 x 3 x 3 voxels round its centroid's voxel.
+			var (positions, indices) = MarchingCubes.Extract(grid, solidColumn, limits.SurfaceTriangles, cancellationToken, cube);
+			// The support filter: a triangle stays only with a kept sample in the 3 x 3 x 3 voxels round its centroid's voxel. It runs on the
+			// cubes as meshed, before the cut at the edges, so two neighbours decide a cube they share alike.
 			var supported = new List<int>(indices.Count);
 			for (int i = 0; i < indices.Count; i += 3) {
 				if ((i & 0x3FFF) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -470,62 +920,137 @@ namespace Anaximander.Tiles3D.Structures {
 						for (int dx = -1; dx <= 1 && !found; ++dx) found = grid.HasSample(cx + dx, cy + dy, cz + dz);
 				if (found) { supported.Add(a); supported.Add(b); supported.Add(c); }
 			}
-			Done($"surface ({indices.Count / 3} triangles, {supported.Count / 3} supported, {grid.MixedBricks} mixed bricks)");
-			grid = null;
-			if (supported.Count == 0) return null;
-			var (finalPositions, finalIndices) = Decimator.Decimate(positions, supported, v / 2, size, cancellationToken);
+			int meshed = indices.Count / 3;
+			indices = null;
+			// A face lying in an edge's plane goes to the region that owns what fills its solid side: at each vertex, the
+			// least owner of the occupied voxels on either side of the plane there (only the solid side is occupied), and the least of the three.
+			int PlaneOwner(Vec3 a, Vec3 b, Vec3 c, int axis) {
+				int least = byte.MaxValue;
+				foreach (var p in (ReadOnlySpan<Vec3>)[a, b, c]) {
+					var (ix, iy, iz) = grid.VoxelOf(p.X, p.Y, p.Z);
+					least = Math.Min(least, axis == 0 ? grid.OwnerAt(0, ix, iy, iz) : grid.OwnerAt(1, iy, ix, iz));
+				}
+				return least == byte.MaxValue ? -1 : least;
+			}
+			var cut = EdgeCut.Cut(positions, supported, drawn, limits.SurfaceTriangles, cancellationToken, PlaneOwner);
+			supported = null;
+			Done($"surface ({meshed} triangles, {cut.Count / 3} supported and cut at the edges, {grid.MixedBricks} mixed bricks)");
+			if (cut.Count == 0) return null;
+			var (finalPositions, finalIndices) = Decimator.Decimate(positions, cut, v / 2, 256, cancellationToken);
 			Done($"decimation ({finalIndices.Length / 3} triangles)");
 			if (finalIndices.Length == 0) return null;
-			var colours = Colour(finalPositions, samples, v, cancellationToken);
-			Done($"colour ({samples.Count} samples)");
-			return new StructureMesh(finalPositions, colours, finalIndices);
+			return new RegionGeometry { Voxel = v, Level = level, Positions = finalPositions, Indices = finalIndices, Grid = grid, Samples = samples, Visible = keep };
 		}
 
-		/// <summary>Each vertex's colour: the nearest kept sample's, searched in cells of two voxels out to <see cref="ColourReach"/> voxels.</summary>
-		private static byte[] Colour(double[] positions, List<Sample> samples, double v, CancellationToken cancellationToken) {
-			double cell = 2 * v;
-			long CellKey(long x, long y, long z) => (x & 0x1FFFFF) | (y & 0x1FFFFF) << 21 | (z & 0x1FFFFF) << 42;
-			var keyed = new (long Key, int Index)[samples.Count];
-			for (int i = 0; i < samples.Count; ++i) {
-				var s = samples[i];
-				keyed[i] = (CellKey((long)Math.Floor(s.X / cell), (long)Math.Floor(s.Y / cell), (long)Math.Floor(s.Z / cell)), i);
+		/// <summary>The cage of the colour transfer (ADR 0063): how far along a texel's normal, each way, it looks for a source face, in voxels.</summary>
+		internal const double TransferCage = 3;
+		/// <summary>How many times an atlas that passes its texel line is made again with texels twice as large before the bake is coarsened.</summary>
+		internal const int MaxTexelCoarsening = 3;
+
+		/// <summary>
+		/// A region bake's texture (ADR 0063): the atlas of its geometry at its voxel, each owned texel coloured from the source face its line
+		/// along the texel's normal meets first within <see cref="TransferCage"/> voxels either way (facing the same way, visible, opaque),
+		/// the nearest kept sample's colour when none; then lit by <paramref name="shade"/> (null: unlit albedo). <paramref name="sources"/> is
+		/// the bake's sources emitted again, indexed (the same index the projectors' shadows read). Throws <see cref="StructureLimitException"/>
+		/// when even coarser texels pass the line.
+		/// </summary>
+		internal static StructureMesh Texture(RegionGeometry geometry, SourceIndex sources, TexelShade shade, StructureLimits limits,
+				CancellationToken cancellationToken, BakeMeasurement measurement = null) {
+			var clock = measurement?.Phase != null ? System.Diagnostics.Stopwatch.StartNew() : null;
+			void Done(string phase) { if (clock != null) { measurement.Phase(phase, clock.ElapsedMilliseconds); clock.Restart(); } }
+			double v = geometry.Voxel;
+			var bvh = sources.Bvh;
+			var index = new SampleIndex(geometry.Samples, v);
+			Done($"transfer index ({sources.Count} sources)");
+			var mips = new TextureMip[sources.Count];
+			var mipKnown = new bool[sources.Count];
+			for (int coarsening = 0; ; ++coarsening) {
+				double texel = v * (1 << coarsening);
+				Array.Clear(mipKnown);
+				var hits = new List<(double T, int Index, double W0, double W1, double W2)>();
+				int Colour(int triangle, Vec3 point, Vec3 normal) {
+					hits.Clear();
+					bvh.Hits(point, normal, -TransferCage * v, TransferCage * v, hits);
+					hits.Sort((a, b) => { int d = Math.Abs(a.T).CompareTo(Math.Abs(b.T)); return d != 0 ? d : a.Index.CompareTo(b.Index); });
+					int rgb = -1;
+					bool emissive = false;
+					foreach (var hit in hits) {
+						var source = sources[hit.Index];
+						if (!(sources.Normal(hit.Index).Dot(normal) > 0)) continue;
+						var at = point + normal * hit.T;
+						if (!geometry.Visible(at.X, at.Y, at.Z, source.Foreign)) continue;
+						if (!mipKnown[hit.Index]) { mips[hit.Index] = SurfaceLattice.Level(source, texel); mipKnown[hit.Index] = true; }
+						if (!SurfaceLattice.Colour(source, mips[hit.Index], hit.W0, hit.W1, hit.W2, out int found)) continue;
+						rgb = found; emissive = source.Emissive;
+						break;
+					}
+					if (rgb < 0) {
+						int nearest = index.Nearest(point.X, point.Y, point.Z);
+						if (nearest >= 0) { rgb = geometry.Samples[nearest].Rgb; emissive = geometry.Samples[nearest].Emissive; }
+						else rgb = FallbackGrey;
+					}
+					return shade == null ? rgb : shade(rgb, emissive, point, normal);
+				}
+				try {
+					var mesh = StructureAtlas.Bake(geometry.Positions, geometry.Indices, texel, limits.AtlasTexels, Colour, cancellationToken);
+					Done($"texture ({texel} m texels, {mesh.Pages.Count} page(s))");
+					if (coarsening > 0) LOG.Warn($"A structure atlas was made with {texel} m texels: at finer texels it passed its line of {limits.AtlasTexels} texels.");
+					return geometry.Level == 0 ? mesh : mesh.WithError(CoarseningError(v));
+				}
+				catch (StructureLimitException) when (coarsening < MaxTexelCoarsening) { }
 			}
-			Array.Sort(keyed);
-			var ranges = new Dictionary<long, (int Start, int Count)>(Decimator.MixedKey.Instance);
-			for (int i = 0; i < keyed.Length;) {
-				int j = i;
-				while (j < keyed.Length && keyed[j].Key == keyed[i].Key) ++j;
-				ranges.Add(keyed[i].Key, (i, j - i));
-				i = j;
+		}
+
+		/// <summary>The kept samples by cells of two voxels, for each texel's fallback: the nearest within <see cref="ColourReach"/> voxels.</summary>
+		private sealed class SampleIndex {
+			private readonly List<Sample> _samples;
+			private readonly double _cell;
+			private readonly int _reach;
+			private readonly (long Key, int Index)[] _keyed;
+			private readonly Dictionary<long, (int Start, int Count)> _ranges = new(Decimator.MixedKey.Instance);
+			private static long CellKey(long x, long y, long z) => (x & 0x1FFFFF) | (y & 0x1FFFFF) << 21 | (z & 0x1FFFFF) << 42;
+
+			internal SampleIndex(List<Sample> samples, double v) {
+				_samples = samples;
+				_cell = 2 * v;
+				_reach = (int)Math.Ceiling(ColourReach * v / _cell);
+				_keyed = new (long, int)[samples.Count];
+				for (int i = 0; i < samples.Count; ++i) {
+					var s = samples[i];
+					_keyed[i] = (CellKey((long)Math.Floor(s.X / _cell), (long)Math.Floor(s.Y / _cell), (long)Math.Floor(s.Z / _cell)), i);
+				}
+				Array.Sort(_keyed);
+				for (int i = 0; i < _keyed.Length;) {
+					int j = i;
+					while (j < _keyed.Length && _keyed[j].Key == _keyed[i].Key) ++j;
+					_ranges.Add(_keyed[i].Key, (i, j - i));
+					i = j;
+				}
 			}
-			int reach = (int)Math.Ceiling(ColourReach * v / cell);
-			var colors = new byte[positions.Length];
-			for (int vertex = 0; vertex < positions.Length / 3; ++vertex) {
-				if ((vertex & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-				double px = positions[3 * vertex], py = positions[3 * vertex + 1], pz = positions[3 * vertex + 2];
-				long hx = (long)Math.Floor(px / cell), hy = (long)Math.Floor(py / cell), hz = (long)Math.Floor(pz / cell);
+
+			/// <summary>The nearest sample's index (ties to the earlier one), or -1 when none is within reach.</summary>
+			internal int Nearest(double px, double py, double pz) {
+				long hx = (long)Math.Floor(px / _cell), hy = (long)Math.Floor(py / _cell), hz = (long)Math.Floor(pz / _cell);
 				double best = double.PositiveInfinity;
-				int rgb = FallbackGrey, bestIndex = int.MaxValue;
-				for (int r = 0; r <= reach; ++r) {
+				int bestIndex = -1;
+				for (int r = 0; r <= _reach; ++r) {
 					// A sample in shell r is at least (r - 1) cells away: stop once the best is nearer.
-					if (r > 0 && best <= (r - 1) * cell * ((r - 1) * cell)) break;
+					if (r > 0 && best <= (r - 1) * _cell * ((r - 1) * _cell)) break;
 					for (long dz = -r; dz <= r; ++dz)
 						for (long dy = -r; dy <= r; ++dy)
 							for (long dx = -r; dx <= r; ++dx) {
 								if (Math.Max(Math.Abs(dx), Math.Max(Math.Abs(dy), Math.Abs(dz))) != r) continue;
-								if (!ranges.TryGetValue(CellKey(hx + dx, hy + dy, hz + dz), out var range)) continue;
+								if (!_ranges.TryGetValue(CellKey(hx + dx, hy + dy, hz + dz), out var range)) continue;
 								for (int k = range.Start; k < range.Start + range.Count; ++k) {
-									int index = keyed[k].Index;
-									var s = samples[index];
+									int index = _keyed[k].Index;
+									var s = _samples[index];
 									double ex = s.X - px, ey = s.Y - py, ez = s.Z - pz, d = ex * ex + ey * ey + ez * ez;
-									// Ties go to the earlier sample, so the result does not depend on the search order.
-									if (d < best || d == best && index < bestIndex) { best = d; bestIndex = index; rgb = s.Rgb; }
+									if (d < best || d == best && index < bestIndex) { best = d; bestIndex = index; }
 								}
 							}
 				}
-				colors[3 * vertex] = (byte)(rgb >> 16); colors[3 * vertex + 1] = (byte)(rgb >> 8); colors[3 * vertex + 2] = (byte)rgb;
+				return bestIndex;
 			}
-			return colors;
 		}
 	}
 }

@@ -14,7 +14,7 @@
   Not run on the development grid (it was down), an operator grid or a large grid; reviewed three times, with every finding addressed
 - Extends: [0058](0058-terrain-and-water-3d-tiles.md) (the same tileset, tree, names rules, retention, leases and isolation)
 - Supersedes: None
-- Superseded by: None
+- Superseded by: in part, [0063](0063-textured-lit-structures-and-traced-shadows.md): the interim vertex colour (`COLOR_0`, "no texture, UV"), replaced by a lit texture atlas; the clip of every region's structures at the region square ("kept when inside the region square"), now only along an edge or corner with a neighbour region, a region's own prims kept whole and closed over the void however far they reach; and the seam limits ("a tile's structure meets its neighbour's at the region edge only within the voxel", and parents meeting "only within a cell along" their shared edge), now an exact cut of the same solid in both regions and parents that keep their edge bit for bit (owner 2026-12-15). Everything else stands
 
 ## Context
 
@@ -164,9 +164,16 @@ of the complex surface within 0.01 / 0.05 / 0.1 / 0.25 m is 2.1 / 17.5 / 33.5 / 
 owner asked for, and that makes more parts recoverable; whether that is acceptable is an owner question.
 
 Known limits: vertices at a box's corners drift up to about 3T (decimation measures plane distance, not corners); a parent's vertices
-are cell means, so a seam between levels is within a parent cell, and two parents meet on their shared edge only within a cell along it;
-clustering can fold a sheet thinner than a cell onto itself (one side kept, the material being double-sided); a tile's structure meets
-its neighbour's at the region edge only within the voxel; a tile baked coarser after passing a stop line, region or parent, has that
+are cell means, so a seam between levels is within a parent cell, and two parents meet on their shared edge only within a cell along it
+(superseded by [0063](0063-textured-lit-structures-and-traced-shadows.md): a parent's border vertices are pinned and take
+the mean of their cell's distinct rim positions, so sibling parents share their edge bit for bit); clustering can fold a sheet thinner
+than a cell onto itself (one side kept, the material being double-sided; since 0063's amendments, both sides only next to a parent's border, and since
+a later amendment the side facing further up elsewhere); a tile's
+structure meets its neighbour's at the region edge only within the voxel (superseded by 0063: neighbours bake the same solid near the
+edge, give a face in the edge plane to the region owning its prim, and cut it exactly there, so their open rims are the same vertices
+and edges, except within one voxel of a corner whose diagonal neighbour is void, where each region draws its own prims whole over
+that void and a few rim edges can differ: 5 of 13,328 on the dev grid's (1021,1000)/(1021,1001) border, accepted by the owner
+2026-12-15); a tile baked coarser after passing a stop line, region or parent, has that
 voxel's or cell's detail and does not meet its neighbours at the seam (its edge vertices lie on the edge, but at its own spacing);
 a
 region with more than 128 reads that gave nothing is baked again at each startup, and each reuse repeats the recorded reads; the

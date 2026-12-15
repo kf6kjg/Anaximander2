@@ -288,6 +288,7 @@ namespace UnitTests.Rendering {
 			Assert.That(east.GetProperty("transform")[12].GetDouble(), Is.EqualTo(256));
 			Assert.That(east.GetProperty("geometricError").GetDouble(), Is.EqualTo(0));
 			var box = east.GetProperty("boundingVolume").GetProperty("box").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+			// The square: no structure reaches past it, and nothing is grown by a constant.
 			Assert.That(box[0], Is.EqualTo(128)); Assert.That(box[3], Is.EqualTo(128)); Assert.That(box[7], Is.EqualTo(128));
 			Assert.That(box[2] - box[11], Is.EqualTo(21).Within(1e-9), "the water quad at 21 m is below the flat 30 m terrain's skirts at 29 m");
 			Assert.That(box[2] + box[11], Is.EqualTo(30).Within(1e-9));

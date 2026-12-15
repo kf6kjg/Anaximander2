@@ -86,6 +86,27 @@ namespace DataReader {
             }
             catch { ReadFailed?.Invoke(); throw; }
         }
+        /// <summary>
+        /// The terrains of the adjacent regions with known coordinates (the eight positions round this one), each with its id and its offset in
+        /// whole regions from this one: read-only, for the 3D bake's ground, shadows and altitude rule along shared edges (ADR 0063). A region
+        /// with no terrain row is left out (its terrain is unknown, as over the void); any other read failure throws and revokes cleanup
+        /// authority like the other reads.
+        /// </summary>
+        public async Task<IReadOnlyList<AdjacentTerrain>> GetAdjacentTerrainsAsync(CancellationToken cancellationToken = default) {
+            try {
+                if (!Location.HasValue) throw new DatabaseException("Region has no known coordinates.");
+                var terrains = new List<AdjacentTerrain>();
+                foreach (var adjacent in _adjacentRegions ?? Array.Empty<Region>()) {
+                    if (!adjacent.Location.HasValue) continue;
+                    var offset = adjacent.Location.Value - Location.Value;
+                    var terrain = await Terrain.LoadAsync(adjacent._rdbConnectionString, adjacent.Id, cancellationToken, _timeout).ConfigureAwait(false);
+                    if (terrain == null) continue;
+                    terrains.Add(new AdjacentTerrain(adjacent.Id, (int)offset.X, (int)offset.Y, terrain));
+                }
+                return terrains;
+            }
+            catch { ReadFailed?.Invoke(); throw; }
+        }
         public Terrain GetTerrain() => GetTerrainAsync().GetAwaiter().GetResult();
         public async Task<Terrain> GetTerrainAsync(CancellationToken cancellationToken = default) {
             try {
@@ -129,4 +150,7 @@ namespace DataReader {
             finally { ProbeLimit.Release(); }
         }
     }
+
+    /// <summary>An adjacent region's terrain (<see cref="Region.GetAdjacentTerrainsAsync"/>): its id, its offset in whole regions and its terrain.</summary>
+    public sealed record AdjacentTerrain(Guid RegionId, int Dx, int Dy, Terrain Terrain);
 }

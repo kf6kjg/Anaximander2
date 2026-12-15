@@ -41,8 +41,20 @@ namespace Anaximander.Tiles3D {
 	/// 0 otherwise. The node's published error is the largest of its zoom's, this and its children's. Written to the index as tile
 	/// <c>extras</c> when there is one.
 	/// </param>
+	/// <param name="Reach">
+	/// How far the node's contents reach east and north in its own frame (ADR 0063): null for its square, which the terrain fills; a
+	/// structure over a void edge can reach past it. Read back from an index, it is the box's, which covers the descendants too.
+	/// </param>
 	internal sealed record TileEntry(string Name, double MinUp, double MaxUp, string Structure = null, bool StaleStructure = false, int StructureFailures = 0,
-		double StructureError = 0);
+		double StructureError = 0, Extent? Reach = null);
+
+	/// <summary>A horizontal extent in a node's frame, metres east and north.</summary>
+	internal readonly record struct Extent(double MinX, double MinY, double MaxX, double MaxY) {
+		internal static Extent Square(double size) => new(0, 0, size, size);
+		internal Extent Union(Extent other) =>
+			new(Math.Min(MinX, other.MinX), Math.Min(MinY, other.MinY), Math.Max(MaxX, other.MaxX), Math.Max(MaxY, other.MaxY));
+		internal Extent Shifted(double east, double north) => new(MinX + east, MinY + north, MaxX + east, MaxY + north);
+	}
 
 	/// <summary>
 	/// The names, tree and <c>tileset.json</c> of the 3D output (ADR 0058). The tileset frame is the grid frame (x east, y north, z up, metres,
@@ -124,14 +136,19 @@ namespace Anaximander.Tiles3D {
 		/// The <c>tileset.json</c> bytes for <paramref name="nodes"/> (every zoom from 1 to <paramref name="maxZoom"/>), nested as the quadtree.
 		/// </summary>
 		internal static byte[] Write(IReadOnlyDictionary<NodeKey, TileEntry> nodes, int maxZoom) {
-			// Each node's box covers its content and its descendants.
+			// Each node's box covers its contents as they are and its descendants' boxes: nothing is assumed to reach past the square.
 			var ranges = new Dictionary<NodeKey, (double Min, double Max)>();
+			var extents = new Dictionary<NodeKey, Extent>();
 			foreach (var key in nodes.Keys.OrderBy(k => k)) {
 				var entry = nodes[key];
 				double min = entry.MinUp, max = entry.MaxUp;
-				foreach (var child in key.Children())
+				var extent = entry.Reach ?? Extent.Square(key.Size);
+				foreach (var child in key.Children()) {
 					if (ranges.TryGetValue(child, out var r)) { min = Math.Min(min, r.Min); max = Math.Max(max, r.Max); }
+					if (extents.TryGetValue(child, out var e)) extent = extent.Union(e.Shifted(256d * (child.X - key.X), 256d * (child.Y - key.Y)));
+				}
 				ranges[key] = (min, max);
+				extents[key] = extent;
 			}
 			var tops = nodes.Keys.Where(k => k.Zoom == maxZoom).OrderBy(k => k).ToList();
 			var errors = GeometricErrors(nodes);
@@ -147,9 +164,9 @@ namespace Anaximander.Tiles3D {
 				// The root's box spans its children in the grid frame.
 				if (tops.Count == 0) Box(w, 0, 0, 0, 0, 0, 0);
 				else {
-					double minX = tops.Min(k => 256d * k.X), minY = tops.Min(k => 256d * k.Y);
-					double maxX = tops.Max(k => 256d * k.X + k.Size), maxY = tops.Max(k => 256d * k.Y + k.Size);
-					Box(w, minX, minY, ranges.Where(p => p.Key.Zoom == maxZoom).Min(p => p.Value.Min), maxX, maxY, ranges.Where(p => p.Key.Zoom == maxZoom).Max(p => p.Value.Max));
+					var all = tops.Select(k => extents[k].Shifted(256d * k.X, 256d * k.Y)).Aggregate((a, b) => a.Union(b));
+					Box(w, all.MinX, all.MinY, ranges.Where(p => p.Key.Zoom == maxZoom).Min(p => p.Value.Min), all.MaxX, all.MaxY,
+						ranges.Where(p => p.Key.Zoom == maxZoom).Max(p => p.Value.Max));
 				}
 				w.WriteNumber("geometricError", rootError);
 				w.WriteString("refine", "REPLACE");
@@ -164,7 +181,8 @@ namespace Anaximander.Tiles3D {
 					var range = ranges[key];
 					writer.WriteStartObject();
 					writer.WriteStartArray("transform"); foreach (double v in Translation(x - parentX, y - parentY)) writer.WriteNumberValue(v); writer.WriteEndArray();
-					Box(writer, 0, 0, range.Min, key.Size, key.Size, range.Max);
+					var extent = extents[key];
+					Box(writer, extent.MinX, extent.MinY, range.Min, extent.MaxX, extent.MaxY, range.Max);
 					writer.WriteNumber("geometricError", errors[key]);
 					writer.WriteString("refine", "REPLACE");
 					// A node with structures holds two contents (3D Tiles 1.1, ADR 0060): the terrain first, then the structure mesh.
@@ -249,6 +267,7 @@ namespace Anaximander.Tiles3D {
 					if (ParseName(name) is NodeKey key && tile.TryGetProperty("boundingVolume", out var volume) && volume.TryGetProperty("box", out var box)
 						&& box.GetArrayLength() == 12) {
 						double center = box[2].GetDouble(), half = Math.Abs(box[11].GetDouble());
+						double cx = box[0].GetDouble(), hx = Math.Abs(box[3].GetDouble()), cy = box[1].GetDouble(), hy = Math.Abs(box[7].GetDouble());
 						if (ParseStructureName(structure) != key) structure = null;
 						bool stale = false;
 						int failures = 0;
@@ -262,8 +281,13 @@ namespace Anaximander.Tiles3D {
 								&& coarse.TryGetDouble(out double e) && double.IsFinite(e) && e > 0)
 								structureError = e;
 						}
+						Extent? reach = null;
+						if (double.IsFinite(cx) && double.IsFinite(hx) && double.IsFinite(cy) && double.IsFinite(hy)) {
+							var read = new Extent(cx - hx, cy - hy, cx + hx, cy + hy);
+							if (read != Extent.Square(key.Size)) reach = read;
+						}
 						if (double.IsFinite(center) && double.IsFinite(half))
-							nodes[key] = new TileEntry(name, center - half, center + half, structure, stale, failures, structureError);
+							nodes[key] = new TileEntry(name, center - half, center + half, structure, stale, failures, structureError, reach);
 					}
 					if (tile.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array)
 						foreach (var child in children.EnumerateArray()) Visit(child);

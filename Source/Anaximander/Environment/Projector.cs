@@ -147,7 +147,7 @@ internal sealed record Projector {
     /// <summary>The prim that carries the projector: its own triangles never cast into its shadow map (the viewer's SL-11353).</summary>
     internal Guid Owner { get; init; }
     /// <summary>The projector's shadow map, or null before it is built (or for a test without one): then nothing shades it (ADR 0047, P2).</summary>
-    internal ProjectorShadowMap Shadow { get; init; }
+    internal IProjectorShadow Shadow { get; init; }
     /// <summary>The perspective's horizontal and vertical scale, <c>1 / (aspect tan(fov/2))</c> and <c>1 / tan(fov/2)</c>.</summary>
     internal double XScale => _xScale;
     internal double YScale => _yScale;
@@ -184,7 +184,7 @@ internal sealed record Projector {
     }
 
     internal Projector WithTexture(ProjectorTexture texture) => this with { Texture = texture };
-    internal Projector WithShadow(ProjectorShadowMap shadow) => this with { Shadow = shadow };
+    internal Projector WithShadow(IProjectorShadow shadow) => this with { Shadow = shadow };
 
     /// <summary>
     /// The projective texture coordinate of a point (<c>proj_tc</c>: the viewer's projector matrix, which maps the frustum to 0..1 on each

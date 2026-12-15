@@ -130,6 +130,11 @@ namespace Anaximander {
 			/// the square itself.
 			/// </summary>
 			internal float RegionMargin { get; init; }
+			/// <summary>
+			/// Lifts <c>regionBounded</c> for the next prims added (the 3D bake sets it for a region's own prims when it has a void edge: they are
+			/// drawn whole over the void however far they reach, ADR 0063).
+			/// </summary>
+			internal bool Unbounded { get; set; }
 			/// <summary>The mesh detail tier to read (the 3D bake's own tier, ADR 0060); null follows the prim's footprint at this density.</summary>
 			internal int? MeshDetail { get; init; }
 			internal long AssetTriangles { get; private set; }
@@ -158,7 +163,7 @@ namespace Anaximander {
 					// cannot be drawn with certainty (PBR, malformed blob, unknown id, default mode) are omitted too.
 					if (prim.Shape == null || prim.Shape.PCode != 9) return;
 					float meshReach = prim.Scale.Length() * 0.5f;
-					if (_regionBounded && (pos.X + meshReach <= -RegionMargin || pos.X - meshReach >= 256 + RegionMargin || pos.Y + meshReach <= -RegionMargin || pos.Y - meshReach >= 256 + RegionMargin)) return;
+					if (_regionBounded && !Unbounded && (pos.X + meshReach <= -RegionMargin || pos.X - meshReach >= 256 + RegionMargin || pos.Y + meshReach <= -RegionMargin || pos.Y - meshReach >= 256 + RegionMargin)) return;
 					if (!HasValidTextureEntry(prim.Texture)) return;
 					entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
 					// Face 0 may legitimately be an empty slot, so only a mesh whose every possible face is invisible skips the read.
@@ -179,7 +184,7 @@ namespace Anaximander {
 					// asset read when even that sphere lies wholly outside the region (the exact mesh bounds
 					// below are tighter, so this never changes a rendered result).
 					float reach = prim.Scale.Length() * 0.5f;
-					if (_regionBounded && (pos.X + reach <= -RegionMargin || pos.X - reach >= 256 + RegionMargin || pos.Y + reach <= -RegionMargin || pos.Y - reach >= 256 + RegionMargin)) return;
+					if (_regionBounded && !Unbounded && (pos.X + reach <= -RegionMargin || pos.X - reach >= 256 + RegionMargin || pos.Y + reach <= -RegionMargin || pos.Y - reach >= 256 + RegionMargin)) return;
 					// Cheap omissions come before the expensive asset read: a malformed texture entry, or a
 					// sculpt face that is invisible (alpha, invisiprim, unusable texture), never loads its map.
 					if (!HasValidTextureEntry(prim.Texture)) return;
@@ -202,7 +207,7 @@ namespace Anaximander {
 				if (Array.Exists(vertices, vertex => !IsFinite(vertex))) return;
 				float minX = vertices.Min(v => v.X), maxX = vertices.Max(v => v.X);
 				float minY = vertices.Min(v => v.Y), maxY = vertices.Max(v => v.Y);
-				if (_regionBounded && (minX >= 256 + RegionMargin || maxX <= -RegionMargin || minY >= 256 + RegionMargin || maxY <= -RegionMargin)) return;
+				if (_regionBounded && !Unbounded && (minX >= 256 + RegionMargin || maxX <= -RegionMargin || minY >= 256 + RegionMargin || maxY <= -RegionMargin)) return;
 				if (!HasValidTextureEntry(prim.Texture)) return;
 
 				entry ??= new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);

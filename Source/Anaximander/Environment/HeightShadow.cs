@@ -40,7 +40,7 @@ namespace Anaximander.Eep;
 /// </para>
 /// Immutable after <see cref="Cast"/>; any number of threads may query it.
 /// </summary>
-internal sealed class HeightShadow {
+internal sealed class HeightShadow : ISunShadow {
     /// <summary>The longest shadow, in metres along the light's horizontal direction: a region's width (nothing beyond the tile is known).
     /// A constant, not configuration (ADR 0035).</summary>
     internal const double DefaultMaxReachMetres = 256;
@@ -146,7 +146,7 @@ internal sealed class HeightShadow {
 
     /// <summary>Shadowing (0 lit, 1 fully shadowed) of a receiver at height <paramref name="receiver"/> on pixel (x, y) (row 0 is north).
     /// Outside the tile, or for a non-finite height, 0.</summary>
-    internal double Occlusion(int x, int y, double receiver) {
+    public double Occlusion(int x, int y, double receiver) {
         if (_plane == null || (uint)x >= (uint)Width || (uint)y >= (uint)Height || !double.IsFinite(receiver)) return 0;
         return Occlusion(_plane[y * Width + x], receiver);
     }
