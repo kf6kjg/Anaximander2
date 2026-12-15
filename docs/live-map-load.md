@@ -380,7 +380,6 @@ records the rejected outbound candidate. Superseded raw results stay in `artifac
 ## Reproduce
 
 ```sh
-export HalcyonLibraryRoot=$PWD/artifacts/vendor/halcyon/captured-02 HalcyonSnapshotId=...   # as for the build; the relay needs neither
 mise run load:live-map                       # publish, build, offline matrix, every default scenario (about 2.5 hours)
 mise exec -- dotnet artifacts/brief-03-e/build/bin/LiveMap.Load/release/LiveMap.Load.dll run \
   --relay-dll artifacts/brief-03-e/relay/LiveMap.Relay.dll --only knee-subscribers --self-cpus 0-7,16-23

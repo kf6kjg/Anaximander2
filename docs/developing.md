@@ -1,13 +1,11 @@
 # Running while you edit
 
-Development uses the pinned SDK and explicitly selected library snapshot from
+Development uses the pinned SDK and the locked NuGet packages from
 [building](building.md). Linux x64 is the verified platform. Start your local
 grid's MySQL and WHIP services separately; Anaximander does not provision a grid.
 
 ```sh
 mise install
-export HalcyonLibraryRoot=/absolute/path/to/imported-snapshot
-export HalcyonSnapshotId=INDEPENDENTLY_TRUSTED_MANIFEST_ID
 mise run dev:init
 ```
 

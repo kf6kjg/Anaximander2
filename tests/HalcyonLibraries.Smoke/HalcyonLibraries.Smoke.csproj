@@ -5,6 +5,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <Import Project="../../eng/HalcyonLibraries.props" />
-  <Import Project="../../eng/HalcyonLibraries.targets" />
+  <ItemGroup>
+    <PackageReference Include="Chattel" />
+    <PackageReference Include="Chattel-AssetTools" />
+    <PackageReference Include="CoreJ2K" />
+    <PackageReference Include="CoreJ2K.Skia" />
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
+  </ItemGroup>
 </Project>

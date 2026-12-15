@@ -18,8 +18,8 @@ dependencies or modify its working tree as a side effect of this application's w
 
 Build with `mise run build` and `mise run build-release`. `mise run test` is
 container-free; `mise run test:integration` requires Linux x64/Docker and a fresh
-publish. Select HalcyonLibraryRoot and independently trusted HalcyonSnapshotId
-explicitly; see docs/halcyon-libraries.md. Never add simulator refs.
+publish. The Halcyon libraries are published NuGet packages pinned by the committed
+packages.lock.json files (docs/halcyon-libraries.md). Never add simulator refs.
 Projects: Source/Anaximander, Configuration, DataReader, RestApi, UnitTests, and the live-map
 codec (LiveMap), its simulator-free stand-in producer (LiveMap.StandIn), LiveMap.Tests, and
 the separate relay executable LiveMap.Relay with LiveMap.Relay.Tests (docs/live-map-relay.md), and the

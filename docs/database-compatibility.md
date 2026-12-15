@@ -143,7 +143,6 @@ disposable MySQL fixtures, which also show the 1142 versus `information_schema` 
 ## Checks
 
 ```sh
-# Explicit HalcyonLibraryRoot/HalcyonSnapshotId selection is required as usual.
 mise run test-database -- -c Release
 ```
 

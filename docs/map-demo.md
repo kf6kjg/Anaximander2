@@ -15,7 +15,7 @@ Leaflet 1.9.4 is bundled locally.
 The sample and image-only mode need Python 3.12+. MySQL labels also use the
 pinned .NET SDK: the launcher builds its small metadata reader automatically
 under ignored `artifacts/demo-metadata`. It references only Configuration and
-the existing MySqlConnector package, outside the solution; no Halcyon snapshot
+the existing MySqlConnector package, outside the solution; no Halcyon library
 or simulator dependency is needed. The first build needs NuGet access or a
 populated package cache. Stop with Ctrl+C.
 
@@ -213,8 +213,8 @@ hiding a tab drops its stream so reopening starts from fresh state.
 
 ### Anax-rendered sprites
 
-Select the [verified library snapshot](halcyon-libraries.md) as for an Anax
-build, then start the sprite demonstration:
+The sprite demonstration builds the Anax application with its
+[locked Halcyon packages](halcyon-libraries.md), as for an ordinary build. Start it:
 
 ```sh
 mise run demo -- --sample --live --sprites
@@ -296,7 +296,7 @@ This is local development tooling, outside the solution and published service.
 mise run test:demo
 mise run test:demo:database  # Docker: owned, disposable pinned MySQL fixture
 mise run test:demo:browser   # installed Google Chrome and the pinned .NET SDK
-mise run test:demo:browser -- --sprites  # also select a trusted Halcyon library snapshot
+mise run test:demo:browser -- --sprites  # also build the application with the locked Halcyon packages
 ```
 
 This uses Python's standard library and Node 20.12+ for the coordinate tests;

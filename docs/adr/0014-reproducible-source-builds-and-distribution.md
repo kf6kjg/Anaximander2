@@ -1,12 +1,13 @@
 # 0014. Build and distribute from explicit, reproducible inputs
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0062
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
 - Implementation: Brief 09; source export, archive verification and GitHub workflow; hosted provisioning remains an owner action
 - Supersedes: None; legacy packaging has not yet been replaced
 - Superseded by: None
+- Partly superseded by: [0062](0062-halcyon-library-packages.md), only the verified library snapshot, the checksummed snapshot archive/manifest input through the importer, the library snapshot identities in provenance and the dispatch workflow's snapshot requirement and its dispatch-only trigger (Decision, Implementation decision): the libraries are NuGet packages pinned by lock files, restored in locked mode, and provenance records the lock-file hashes. The explicit-input and no-publication reasoning stands
 
 ## Context
 

@@ -1,113 +1,95 @@
-# Verified Halcyon library bridge
+# Halcyon library packages
 
-The application remains independent of the simulator. The bridge builds only
-Halcyon.Whip.Client, Chattel and Chattel-AssetTools in a disposable capture, using
-mise from the explicitly supplied source checkout. It never builds/cleans/stashes
-that checkout or reuses its outputs. Requires Python 3.12+ (archive data filter),
-Git, mise and the source's pinned .NET SDK. Public NuGet packages restore normally.
+The application reads and decodes grid assets with three libraries that Halcyon
+publishes on nuget.org. It consumes them as ordinary packages ([ADR 0062](adr/0062-halcyon-library-packages.md),
+which replaced the snapshot bridge of [ADR 0009](adr/0009-verified-halcyon-library-snapshots.md)).
+It has no simulator assembly or Halcyon project reference, and no build touches a
+Halcyon checkout. Never add one.
 
-```sh
-eng/import-halcyon-libs build --source ../halcyon \
-  --configuration Release --tfm net11.0 \
-  --destination artifacts/vendor/halcyon/my-snapshot
-```
+| Package | Version | Licence | Declared directly in |
+| --- | --- | --- | --- |
+| `Chattel` | 3.0.0 | MIT | Source/Anaximander, Source/UnitTests |
+| `Chattel-AssetTools` | 3.0.0 | MIT | Source/Anaximander, Source/UnitTests |
+| `Halcyon.Whip.Client` | 2.1.0 | Apache-2.0 | no project: it arrives through Chattel and its version is pinned in `Directory.Packages.props` |
 
-Optional `--rid linux-x64` produces a RID-specific snapshot; omission produces
-portable managed assemblies with platform assets supplied through packages.
-Destinations are immutable: choose a new directory each time. Staging occurs in
-its parent and is renamed only after build/validation success. Existing snapshots
-are never overwritten, including on failed imports/builds. There is no implicit
-current/latest selector. Record the printed snapshot ID alongside its path.
+All three target net10.0 and net11.0 and were built from Halcyon commit
+`0689eb6146702f3dfbe4c128abe2ca29f1242ecf` (the `repository commit` of each nuspec).
+Chattel depends on Halcyon.Whip.Client 2.1.0 and protobuf-net 3.4.40; Chattel-AssetTools
+on Chattel, CoreJ2K and CoreJ2K.Skia 2.4.1.108, SkiaSharp and
+SkiaSharp.NativeAssets.Linux.NoDependencies 3.119.4, and protobuf-net 3.4.40.
+Versions live in [Directory.Packages.props](../Directory.Packages.props); the
+`PackageReference` items are in `Source/Anaximander/Anaximander.csproj` and
+`Source/UnitTests/IntegrationTests.csproj`. Packages come from nuget.org (there is
+no `nuget.config`). They are repository-signed by nuget.org and have no author signature;
+no `trustedSigners` are configured, so signatures are not enforced on restore. The lock-file
+hashes are what pin them.
 
-The script captures the three source directories and explicit root build inputs
-(mise, Directory.Build/Packages props/targets, NuGet/global config, Package.props),
-including nonignored untracked files in those directories. Ignored files and
-operator data are excluded. Symlinks are rejected. Before/after capture hashes
-and Git state must agree. The captured bytes are immutable during compilation;
-subsequent source changes are recorded separately and cannot affect the build.
-New imports/project dependencies outside this known capture fail rather than
-silently use sibling source. Review the capture list when Halcyon changes its
-build conventions. The resolved graph rejects unexpected project dependencies.
+## Licences and notices
 
-Manifest schema 1 records HEAD, branch, status, full diff SHA-256, individual
-captured file hashes and aggregate identity, source-change observation, SDK,
-normalized build commands, configuration/TFM/RID, declared TFMs, package and
-assembly versions, runtime package closure and SHA-256 of every staged file.
-The ID is SHA-256 of canonical manifest content excluding the ID itself.
-Resolved assets inventories retain build-time absolute paths for evidence;
-consumers never use those paths. Manifest validation requires an independently
-selected expected ID and checks all payload hashes and unexpected files.
+The packages carry only a nuspec, a README and the DLLs, no licence file. Chattel and Chattel-AssetTools are MIT.
+Halcyon.Whip.Client is Apache-2.0. Chattel.dll also contains BSD-3-Clause code (`StratusAsset.cs`, copyright 2015
+InWorldz Halcyon Developers, whose notice must accompany binaries) and the MIT-licensed LibLog (copyright
+2011-2017 Damian Hickey). Their exact notices are tracked in [third-party/Halcyon](../third-party/Halcyon/NOTICE.md),
+read from the Halcyon repository at the packages' source commit, and shipped in every publish output
+(`third-party-notices/Halcyon/`) and in the release archive (`dependency-notices/Halcyon/`, checked by `eng/release.py`).
+A new package version needs them re-read from its `repository commit`.
 
-Only the three assemblies, available PDB/XML/deps files, resolved inventories,
-package inventory and notices are staged. Runtime package binaries/framework
-DLLs are not copied from Halcyon. SourceLink warns that the disposable capture
-has no Git directory; its PDB links are empty. Source hashes in the manifest
-supply provenance. Existing library compiler warnings remain visible.
+## Lock files and provenance
 
-## Consumer and runtime closure
+Every project has a committed `packages.lock.json` (`RestorePackagesWithLockFile`
+in [Directory.Build.props](../Directory.Build.props)). It records each resolved
+package, its version and its content hash. A restore in locked mode fails when a
+project's dependencies differ from the file or a downloaded package's hash differs
+from it, so the lock files are the provenance of the libraries.
 
-Import `eng/HalcyonLibraries.props` and `.targets` from a net11.0 project. Pass
-absolute `HalcyonLibraryRoot` and `HalcyonSnapshotId` explicitly. `HalcyonPython`
-defaults to python3. The targets validate before reference resolution, compilation
-and publish, including central declarations and the consumer's resolved package
-versions. No ordinary consumer build fetches DLLs or invokes the source build.
-The application imports this bridge directly. See [building](building.md) for
-consumer commands and [rendering](rendering.md) for native asset verification.
+- `mise run restore` restores in locked mode all 15 projects that have a lock file: the solution's 11, the two demo
+  helpers (`eng/map-demo/backend`, `eng/map-demo/live-host`) and the two smoke consumers (`tests/HalcyonLibraries.Smoke`,
+  `tests/Rendering.Smoke`). `mise run restore:update` re-resolves the same 15. A new project needs a line in both tasks.
+- CI (the whole job sets `RestoreLockedMode`, and its first step is `mise run restore`), `eng/test-integration.py`,
+  `eng/release.py` (including `--verify`), `eng/test-demo-database.py`, the demo launchers, `eng/dev.py` and
+  `mise run load:live-map` restore in locked mode.
+- The release archive's `release-provenance.json` records the SHA-256 of every lock file.
+- `RuntimeIdentifiers` is `linux-x64` for every project, so one lock file serves plain builds and the
+  `-r linux-x64` publish; locked mode would otherwise reject the publish. Two consequences: every restore of every
+  project also downloads the linux-x64 runtime packs (`Microsoft.NETCore.App.Runtime.linux-x64` and
+  `Microsoft.AspNetCore.App.Runtime.linux-x64`, 11.0.0), which are not in the lock files, so an offline cache needs them;
+  and publishing for another runtime identifier fails locked (NU1004) until that identifier is added to `RuntimeIdentifiers`
+  and the lock files are refreshed.
 
-[Directory.Packages.props](../Directory.Packages.props) declares the managed and
-native package closure, including protobuf-net, CoreJ2K, SkiaSharp and
-System.IO.Hashing. The selected snapshot manifest must match those versions;
-update the snapshot and central package graph together. SourceLink and its
-build-only dependencies stay out of the consumer.
+## Updating a package
 
-The Skia platform packages preserve the portable package graph; only Linux x64
-has execution evidence. Notices include the library licences, embedded third-party
-source copyright headers (including BSD StratusAsset) and package nuspec/license
-files. The props copy notices and manifest/package provenance to consumer output and
-publish directories. Keep them with any distributed snapshot/application.
+1. Change the version in `Directory.Packages.props` (and the matching ones for the
+   dependencies listed above, which must not be lower than what the new packages
+   require).
+2. `mise run restore:update`, then review the `packages.lock.json` diff: only the
+   intended packages and their dependencies should move.
+3. Re-read the notices in `third-party/Halcyon` from the new packages' source commit if a Halcyon package moved.
+4. `mise run build`, `mise run build-release`, `mise run test`,
+   `mise run test:integration`, and the release check in [delivery](delivery.md).
+5. Record a deliberate change in an ADR and commit the lock files with it.
 
-For the checked-in smoke consumer:
+A library change that is not yet published cannot be built against; publish the
+package first. If a package API moves (the move of `StratusAsset` from
+`InWorldz.Data.Assets.Stratus` to `Chattel.Stratus` was one), the compiler shows it.
+Chattel's `CHANGELOG.md` in the Halcyon repository lists what each version changed.
+
+## Runtime closure
+
+The Skia native library for Linux x64 arrives with
+`SkiaSharp.NativeAssets.Linux.NoDependencies` as `libSkiaSharp.so`
+beside the DLLs in a `-r linux-x64` publish output; JPEG 2000 is
+decoded by managed CoreJ2K. Only Linux x64 has execution evidence. The release script
+also copies each resolved package's nuspec and licence text into `dependency-notices/`.
+
+`tests/HalcyonLibraries.Smoke` is a small console consumer of the packages that
+persists and reads an asset through Chattel and decodes a JPEG 2000 fixture through
+AssetTools, CoreJ2K and Skia:
 
 ```sh
 mise exec -- dotnet publish tests/HalcyonLibraries.Smoke -c Release \
-  -r linux-x64 --self-contained false -o artifacts/smoke-publish \
-  -p:HalcyonLibraryRoot=/absolute/path/to/snapshot \
-  -p:HalcyonSnapshotId=EXPECTED_MANIFEST_ID
-mise exec -- dotnet artifacts/smoke-publish/HalcyonLibraries.Smoke.dll \
-  tests/fixtures/baseline/texture.jp2
-python3 eng/test-halcyon-import.py /absolute/path/to/snapshot
+  -r linux-x64 --self-contained false -p:RestoreLockedMode=true -o artifacts/smoke-publish
+mise exec -- dotnet artifacts/smoke-publish/HalcyonLibraries.Smoke.dll tests/fixtures/baseline/texture.jp2
 ```
 
-The smoke performs a real local Chattel protobuf persistence/read, byte equality,
-all 64 exact lossless JP2 pixel comparisons via AssetTools/CoreJ2K/Skia, disposal,
-and assembly identity checks. It uses disposable storage and no WHIP/DB service.
-See [rendering verification](rendering.md) and [service integration](integration-tests.md)
-for the application and network checks.
-
-## Portable archive and CI input
-
-```sh
-eng/import-halcyon-libs export --snapshot /absolute/path/to/snapshot \
-  --expected-id EXPECTED_MANIFEST_ID --archive /tmp/halcyon-snapshot.tar.gz
-eng/import-halcyon-libs import --archive /tmp/halcyon-snapshot.tar.gz \
-  --expected-id EXPECTED_MANIFEST_ID --destination /tmp/consumer/vendor
-```
-
-Export refuses an existing archive; import safely extracts into staging and runs
-the same manifest validation. The independently supplied expected ID authenticates
-the selected manifest identity; payload hashes detect corruption. Transfer it
-through a trusted channel, not solely inside an untrusted archive.
-
-CI requires an owner-provided snapshot archive and expected manifest ID,
-plus public NuGet access/cache and the SDK. The [GitHub workflow](delivery.md)
-also requires the independently trusted archive checksum. It has no default hosted
-snapshot source; provision these inputs before dispatching it. Archives, captured
-DLLs and outputs stay ignored under artifacts/.
-
-## Replacing the bridge
-
-A future separately tested change can replace private DLL references with
-published Chattel, Chattel-AssetTools and Halcyon.Whip.Client package identities.
-Remove bridge imports/validation and snapshot provisioning, resolve the new
-central graph and rerun decode/publish, map and real integration tests. Package
-availability does not by itself prove equivalent runtime closure.
+See [rendering](rendering.md) for the application's native rendering checks and
+[integration tests](integration-tests.md) for the service checks.

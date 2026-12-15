@@ -1,16 +1,9 @@
 name: Build and verify Linux archive
 on:
+  # Pull requests, forks included, run with a read-only token and no secrets (ADR 0062); pull_request_target is deliberately not used.
+  pull_request:
   workflow_dispatch:
     inputs:
-      snapshot_url:
-        description: Owner-provisioned HTTPS snapshot archive URL
-        required: true
-      snapshot_sha256:
-        description: Independently trusted archive SHA-256
-        required: true
-      snapshot_id:
-        description: Independently trusted manifest identity
-        required: true
       publish_image:
         description: Explicitly publish the verified image to GHCR
         type: boolean
@@ -21,31 +14,22 @@ on:
         required: true
 permissions:
   contents: read
+# A newer push to the same pull request cancels the superseded run; manual runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
-      HalcyonLibraryRoot: ${{ github.workspace }}/artifacts/vendor/ci
-      HalcyonSnapshotId: ${{ inputs.snapshot_id }}
-      SNAPSHOT_URL: ${{ inputs.snapshot_url }}
-      SNAPSHOT_SHA256: ${{ inputs.snapshot_sha256 }}
-      RELEASE_VERSION: ${{ inputs.version }}
+      # Every restore is locked to the committed packages.lock.json files (ADR 0062).
+      RestoreLockedMode: "true"
+      RELEASE_VERSION: ${{ inputs.version || '1.0.0-ci' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
-      - name: Import verified owner input
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts
-          curl --proto '=https' --tlsv1.2 -fsSL "$SNAPSHOT_URL" -o artifacts/snapshot.tar.gz
-          python3 - <<'PY'
-          import hashlib, os
-          from pathlib import Path
-          assert hashlib.sha256(Path('artifacts/snapshot.tar.gz').read_bytes()).hexdigest() == os.environ['SNAPSHOT_SHA256'], 'Snapshot archive checksum mismatch'
-          PY
-          eng/import-halcyon-libs import --archive artifacts/snapshot.tar.gz --expected-id "$HalcyonSnapshotId" --destination "$HalcyonLibraryRoot"
+      - run: mise run restore
       - run: mise run build
       - run: mise run build-release
       - run: mise run test -- -c Release --no-build
@@ -75,7 +59,7 @@ jobs:
           if-no-files-found: error
 
   publish-image:
-    if: ${{ inputs.publish_image }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_image }}
     needs: linux
     runs-on: ubuntu-24.04
     permissions:

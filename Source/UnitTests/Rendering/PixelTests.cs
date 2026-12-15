@@ -57,7 +57,7 @@ namespace UnitTests.Rendering {
 				using (var output = File.Create(path)) encoded.SaveTo(output);
 				config.MapTileInfo.WaterOverlay = path;
 				config.MapTileInfo.OceanOverlay = path;
-				await using var cache = new TextureCache((_, _) => Task.FromResult<InWorldz.Data.Assets.Stratus.StratusAsset>(null));
+				await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
 				var renderer = new OBBRenderer(config, cache);
 				using var terrain = new DirectBitmap(256, 256);
 				await renderer.RenderAsync(Fixtures.Terrain((x, y) => y < 128 ? 0 : 1000, water: 20), Vector2.Zero,
@@ -80,7 +80,7 @@ namespace UnitTests.Rendering {
 			var directory = Directory.CreateTempSubdirectory("anax-failure-");
 			try {
 				var prim = Fixtures.LinkedPrim(Guid.NewGuid());
-				await using var corrupt = new TextureCache((id, _) => Task.FromResult(new InWorldz.Data.Assets.Stratus.StratusAsset {
+				await using var corrupt = new TextureCache((id, _) => Task.FromResult(new Chattel.Stratus.StratusAsset {
 					Id = id,
 					Type = 0,
 					Data = new byte[] { 1, 2, 3 }
@@ -90,7 +90,7 @@ namespace UnitTests.Rendering {
 				await renderer.RenderAsync(Fixtures.Terrain(), Vector2.Zero, new[] { prim }, bitmap);
 				Assert.That(bitmap.Bitmap.GetPixel(196, 256), Is.EqualTo(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia()));
 				Assert.That(corrupt.CachedCount, Is.Zero);
-				await using var failing = new TextureCache((_, _) => Task.FromException<InWorldz.Data.Assets.Stratus.StratusAsset>(new IOException("upstream unavailable")));
+				await using var failing = new TextureCache((_, _) => Task.FromException<Chattel.Stratus.StratusAsset>(new IOException("upstream unavailable")));
 				var failed = new OBBRenderer(Fixtures.Config(directory.FullName, 512), failing);
 				await Assert.ThrowsAsync<IOException>(async () => await failed.RenderAsync(Fixtures.Terrain(), Vector2.Zero, new[] { prim }, bitmap));
 				using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
@@ -106,7 +106,7 @@ namespace UnitTests.Rendering {
 			try {
 				var asset = Fixtures.Asset();
 				var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-				var response = new TaskCompletionSource<InWorldz.Data.Assets.Stratus.StratusAsset>(TaskCreationOptions.RunContinuationsAsynchronously);
+				var response = new TaskCompletionSource<Chattel.Stratus.StratusAsset>(TaskCreationOptions.RunContinuationsAsynchronously);
 				await using var cache = new TextureCache((_, _) => { started.SetResult(); return response.Task; });
 				var terrain = Fixtures.Terrain(); Fixtures.Set(terrain, "TerrainTexture1", asset.Id);
 				using var bitmap = new DirectBitmap(256, 256); bitmap.Bitmap.Erase(SKColors.Green);
@@ -164,7 +164,7 @@ namespace UnitTests.Rendering {
 				int reads = 0;
 				await using var cache = new TextureCache((id, _) => {
 					Interlocked.Increment(ref reads);
-					return Task.FromResult(id == Guid.Empty ? null : new InWorldz.Data.Assets.Stratus.StratusAsset {
+					return Task.FromResult(id == Guid.Empty ? null : new Chattel.Stratus.StratusAsset {
 						Id = id,
 						Type = asset.Type,
 						Data = asset.Data

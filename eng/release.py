@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a Linux x64 framework-dependent archive from tracked source and a verified bridge."""
+"""Build a Linux x64 framework-dependent archive from tracked source, restoring in locked mode (ADR 0062)."""
 import argparse, hashlib, json, os, re, shutil, subprocess, tarfile, tempfile, urllib.request, xml.etree.ElementTree as ET, zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
@@ -38,8 +38,8 @@ def collect_notices(assets_path,notices):
     return packages
 
 def publish_relay(src,build,out,version,identity):
-    """Publishes Source/LiveMap.Relay into out with its dependency notices and provenance (no Halcyon snapshot is involved)."""
-    run('dotnet','publish','Source/LiveMap.Relay/LiveMap.Relay.csproj','-c','Release','-r','linux-x64','--self-contained','false',f'-p:ArtifactsPath={build}',f'-p:Version={version}',f'-p:InformationalVersion={version}+{identity}','-o',str(out),cwd=src)
+    """Publishes Source/LiveMap.Relay into out with its dependency notices and provenance."""
+    run('dotnet','publish','Source/LiveMap.Relay/LiveMap.Relay.csproj','-c','Release','-r','linux-x64','--self-contained','false','-p:RestoreLockedMode=true',f'-p:ArtifactsPath={build}',f'-p:Version={version}',f'-p:InformationalVersion={version}+{identity}','-o',str(out),cwd=src)
     packages=collect_notices(Path(build)/'obj/LiveMap.Relay/project.assets.json',out/'dependency-notices')
     provenance={'source_commit':identity,'version':version,'rid':'linux-x64','distribution':'framework-dependent','executable':'LiveMap.Relay','packages':packages,'spdx_license_revision':'31846481de7ea17d92f2f46fad76abe58b2e9bb0'}
     (out/'release-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
@@ -55,15 +55,19 @@ def main():
         with (work/'source.tar').open('wb') as f:subprocess.run(['git','archive',identity],cwd=ROOT,stdout=f,check=True)
         with tarfile.open(work/'source.tar') as t:t.extractall(src,filter='data')
         build=work/'build';pub=work/'Anaximander';
-        run('dotnet','publish','Source/Anaximander/Anaximander.csproj','-c','Release','-r','linux-x64','--self-contained','false',f'-p:ArtifactsPath={build}',f'-p:Version={a.version}',f'-p:InformationalVersion={a.version}+{identity}','-o',str(pub),cwd=src)
+        run('dotnet','publish','Source/Anaximander/Anaximander.csproj','-c','Release','-r','linux-x64','--self-contained','false','-p:RestoreLockedMode=true',f'-p:ArtifactsPath={build}',f'-p:Version={a.version}',f'-p:InformationalVersion={a.version}+{identity}','-o',str(pub),cwd=src)
         shutil.copy2(src/'LICENSE',pub/'LICENSE');shutil.copytree(src/'docs',pub/'docs')
-        manifest=json.loads((pub/'halcyon-provenance/manifest.json').read_text())
-        if manifest['id']!=os.environ['HalcyonSnapshotId']:raise RuntimeError('Snapshot identity mismatch')
         packages=collect_notices(build/'obj/Anaximander/project.assets.json',pub/'dependency-notices')
+        # The Halcyon packages carry no licence files; their notices (BSD-3-Clause StratusAsset, Apache-2.0 WHIP client, MIT Chattel and LibLog) are
+        # tracked in third-party/Halcyon (ADR 0062) and must be in the archive, beside the other notices and in the publish's third-party-notices.
+        expected=sorted(f.name for f in (src/'third-party/Halcyon').iterdir())
+        if 'StratusAsset-BSD-3-Clause-header.txt' not in expected or 'Halcyon.Whip.Client-LICENSE' not in expected:raise RuntimeError('third-party/Halcyon is incomplete')
+        shutil.copytree(src/'third-party/Halcyon',pub/'dependency-notices/Halcyon')
+        if sorted(f.name for f in (pub/'third-party-notices/Halcyon').iterdir())!=expected:raise RuntimeError('The publish lacks the Halcyon notices')
         # The live map relay (ADR 0045) ships beside the application as its own framework-dependent executable, with its own notices
         # and provenance; nothing in the application's own files changes.
         publish_relay(src,build,pub/'live-map-relay',a.version,identity)
-        provenance={'source_commit':identity,'version':a.version,'rid':'linux-x64','distribution':'framework-dependent','halcyon_snapshot':manifest['id'],'packages':packages,'spdx_license_revision':'31846481de7ea17d92f2f46fad76abe58b2e9bb0'}
+        provenance={'source_commit':identity,'version':a.version,'rid':'linux-x64','distribution':'framework-dependent','package_locks':{str(f.relative_to(src)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(src.rglob('packages.lock.json'))},'packages':packages,'spdx_license_revision':'31846481de7ea17d92f2f46fad76abe58b2e9bb0'}
         (pub/'release-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
         hashes={str(f.relative_to(pub)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(pub.rglob('*')) if f.is_file()}
         (pub/'SHA256SUMS.json').write_text(json.dumps(hashes,indent=2)+'\n')
@@ -74,10 +78,10 @@ def main():
             extracted=work/'extracted';extracted.mkdir()
             with tarfile.open(archive) as t:t.extractall(extracted,filter='data')
             env=dict(os.environ,ANAX_PROCESS_APP_DLL=str(extracted/'Anaximander/Anaximander.dll'),ANAX_TEST_CONTAINER_USER=f'{os.getuid()}:{os.getgid()}')
-            subprocess.run(['dotnet','test','Source/UnitTests/IntegrationTests.csproj','-c','Release',f'-p:ArtifactsPath={build}','--filter','TestCategory=Integration'],cwd=src,env=env,check=True)
+            subprocess.run(['dotnet','test','Source/UnitTests/IntegrationTests.csproj','-c','Release','-p:RestoreLockedMode=true',f'-p:ArtifactsPath={build}','--filter','TestCategory=Integration'],cwd=src,env=env,check=True)
             # The extracted relay executable, as an operator runs it, against the stand-in producer.
             relay_env=dict(os.environ,LIVEMAP_RELAY_DLL=str(extracted/'Anaximander/live-map-relay/LiveMap.Relay.dll'))
-            subprocess.run(['dotnet','test','Source/LiveMap.Relay.Tests/LiveMap.Relay.Tests.csproj','-c','Release',f'-p:ArtifactsPath={build}','--filter','TestCategory=RelayProcess'],cwd=src,env=relay_env,check=True)
+            subprocess.run(['dotnet','test','Source/LiveMap.Relay.Tests/LiveMap.Relay.Tests.csproj','-c','Release','-p:RestoreLockedMode=true',f'-p:ArtifactsPath={build}','--filter','TestCategory=RelayProcess'],cwd=src,env=relay_env,check=True)
         print(archive)
 
 if __name__=='__main__':main()

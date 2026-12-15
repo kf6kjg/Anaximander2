@@ -53,14 +53,14 @@ can contain operator data alongside binaries.
 ## Build and test
 
 Install mise, Python 3.12+ and Git, then install the pinned SDK. Restore requires
-NuGet access or a populated cache. Builds also require a
-[verified Halcyon library snapshot](docs/halcyon-libraries.md) and its independently
-trusted manifest ID. Ordinary builds consume that snapshot without building Halcyon.
+NuGet access or a populated cache. The Halcyon asset libraries are the
+[published NuGet packages](docs/halcyon-libraries.md) Chattel, Chattel-AssetTools and
+Halcyon.Whip.Client, pinned by the committed `packages.lock.json` files; no Halcyon
+checkout, snapshot or environment variable is involved.
 
 ```sh
 mise install
-export HalcyonLibraryRoot=/absolute/path/to/imported-snapshot
-export HalcyonSnapshotId=INDEPENDENTLY_TRUSTED_MANIFEST_ID
+mise run restore    # locked: fails if a package differs from the committed lock files
 mise run build
 mise run build-release
 mise run test -- -c Release

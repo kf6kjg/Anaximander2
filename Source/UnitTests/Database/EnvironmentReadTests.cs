@@ -34,7 +34,7 @@ namespace UnitTests.Database {
 
                 var config = UnitTests.Rendering.Fixtures.Config(_output.FullName);
                 config.Environment.Enabled = true;
-                await using var cache = new TextureCache((_, _) => Task.FromResult<InWorldz.Data.Assets.Stratus.StratusAsset>(null));
+                await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
                 var frame = await new OBBRenderer(config, cache).ResolveEnvironmentAsync(region, CancellationToken.None);
                 Assert.That(frame.IsDefault, Is.False);
                 Assert.That(frame.WaterFogColor, Is.EqualTo(new Vec3(0.6, 0.1, 0.1)));

@@ -28,7 +28,7 @@ using System.Drawing;
 using System.IO;
 using System.Collections.Immutable;
 using System.Threading;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using SkiaSharp;
 
 namespace Anaximander {

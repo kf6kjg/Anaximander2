@@ -1,6 +1,9 @@
 <Project>
   <PropertyGroup>
     <UseArtifactsOutput>true</UseArtifactsOutput>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Every restore sees the same runtime identifiers, so one lock file serves plain builds and the linux-x64 publish. -->
+    <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
     <ArtifactsPath>$(MSBuildThisFileDirectory)../../artifacts/smoke</ArtifactsPath>
   </PropertyGroup>
 </Project>

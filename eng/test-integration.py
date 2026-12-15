@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish and test without touching operator state. Requires an explicitly selected snapshot."""
+"""Publish and test without touching operator state. Restores in locked mode from the committed packages.lock.json files (ADR 0062)."""
 import hashlib
 import json
 import os
@@ -34,22 +34,17 @@ def main():
         artifacts = f"-p:ArtifactsPath={workspace / 'build'}"
         subprocess.run(["dotnet", "publish", "Source/Anaximander/Anaximander.csproj",
                         "-c", "Release", "-r", "linux-x64", "--self-contained", "false",
-                        artifacts, "-o", str(publish)], cwd=ROOT, check=True)
-        manifest = json.loads((publish / "halcyon-provenance/manifest.json").read_text())
-        expected = os.environ.get("HalcyonSnapshotId")
-        if manifest["id"] != expected:
-            sys.exit("Published provenance differs from the explicitly selected HalcyonSnapshotId.")
+                        "-p:RestoreLockedMode=true", artifacts, "-o", str(publish)], cwd=ROOT, check=True)
+        # Print the identities of the Halcyon libraries this publish carries, as evidence beside the locked restore.
         hashes = {}
         for name in ("Chattel.dll", "Chattel-AssetTools.dll", "Halcyon.Whip.Client.dll"):
-            digest = hashlib.sha256((publish / name).read_bytes()).hexdigest()
-            if digest != manifest["files"]["net11.0/" + name]:
-                sys.exit(f"Published {name} differs from the selected snapshot.")
-            hashes[name] = digest
-        print(json.dumps({"snapshot_id": expected, "published_dll_sha256": hashes,
-                          "runtime_image": runtime}), flush=True)
+            hashes[name] = hashlib.sha256((publish / name).read_bytes()).hexdigest()
+        if not (publish / "libSkiaSharp.so").exists():
+            sys.exit("Published output carries no linux-x64 SkiaSharp native asset.")
+        print(json.dumps({"published_dll_sha256": hashes, "runtime_image": runtime}), flush=True)
         env = dict(os.environ, ANAX_PROCESS_APP_DLL=str(publish / "Anaximander.dll"),
                    ANAX_TEST_CONTAINER_USER=f"{os.getuid()}:{os.getgid()}")
-        subprocess.run(["dotnet", "test", "Anaximander.slnx", "-c", "Release", artifacts,
+        subprocess.run(["dotnet", "test", "Anaximander.slnx", "-c", "Release", "-p:RestoreLockedMode=true", artifacts,
                         "--filter", "TestCategory=Integration", *sys.argv[1:]],
                        cwd=ROOT, env=env, check=True)
     print(f"Integration command completed in {time.monotonic() - started:.1f}s", flush=True)

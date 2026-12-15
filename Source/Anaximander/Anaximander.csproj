@@ -12,12 +12,19 @@
     <!-- Keep log4net's runtime dependency on the existing .NET 11 pin after telemetry retirement. -->
     <PackageReference Include="System.Configuration.ConfigurationManager" />
   </ItemGroup>
+  <!-- Halcyon libraries: published packages (ADR 0062); no simulator assembly or project reference. -->
+  <ItemGroup>
+    <PackageReference Include="Chattel" />
+    <PackageReference Include="Chattel-AssetTools" />
+    <PackageReference Include="CoreJ2K" />
+    <PackageReference Include="CoreJ2K.Skia" />
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../DataReader/DataReader.csproj" />
     <ProjectReference Include="../RestApi/RestApi.csproj" />
   </ItemGroup>
-  <Import Project="../../eng/HalcyonLibraries.props" />
-  <Import Project="../../eng/HalcyonLibraries.targets" />
   <ItemGroup>
     <None Update="Anaximander.sample.ini" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
@@ -25,5 +32,7 @@
   <ItemGroup><None Update="Anaximander.sample.toml;log4net.config" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
   <ItemGroup>
     <None Include="../../third-party/PrimMesher/*" Link="third-party-notices/PrimMesher/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Licence notices for the Halcyon library packages, which carry none (ADR 0062). -->
+    <None Include="../../third-party/Halcyon/*" Link="third-party-notices/Halcyon/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

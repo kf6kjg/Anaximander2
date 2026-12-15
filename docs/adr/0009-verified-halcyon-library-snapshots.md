@@ -1,12 +1,12 @@
 # 0009. Bridge asset libraries with verified Halcyon build snapshots
 
-- Status: Accepted
+- Status: Superseded by 0062
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
 - Implementation: Bridge and production task/Skia API wiring tested 2026-11-13
 - Supersedes: None; implements the selected library integration
-- Superseded by: None
+- Superseded by: [0062](0062-halcyon-library-packages.md), which replaces the whole bridge with the published packages
 
 ## Context
 

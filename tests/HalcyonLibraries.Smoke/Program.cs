@@ -1,6 +1,6 @@
 using Chattel;
 using ChattelAssetTools;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using System.Reflection;
 
 if (args.Length != 1) throw new ArgumentException("Pass the synthetic texture.jp2 fixture path.");

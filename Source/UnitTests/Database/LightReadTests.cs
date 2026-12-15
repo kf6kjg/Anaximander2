@@ -213,7 +213,7 @@ namespace UnitTests.Database {
                 var region = new RDBMap(_config).GetRegionByUUID(_localId);
                 Assert.That(await region.GetPrimsAsync(), Is.Empty);
 
-                await using var cache = new TextureCache((_, _) => Task.FromResult<InWorldz.Data.Assets.Stratus.StratusAsset>(null));
+                await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
                 var enabled = UnitTests.Rendering.Fixtures.Config(_output.FullName); enabled.Environment.Enabled = true;
                 var disabled = UnitTests.Rendering.Fixtures.Config(_output.FullName);
                 int enabledReads = 0, disabledReads = 0;

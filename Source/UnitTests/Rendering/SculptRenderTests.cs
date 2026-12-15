@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 using Anaximander;
 using Anaximander.Geometry;
 using DataReader;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using LibreMetaverse;
 using NUnit.Framework;
 using SkiaSharp;
@@ -576,8 +576,8 @@ public class SculptCacheTests {
     [Test]
     public async Task MissingAndUndecodableAssetsAreOmittedButRetriedEveryTime() {
         var good = TextureDecodeTests.Asset("sculpts/plane-16.jp2");
-        var corrupt = new InWorldz.Data.Assets.Stratus.StratusAsset { Id = good.Id, Type = 0, Data = good.Data.Select(b => (byte)(b ^ 0x5a)).ToArray() }; // no signature: undecodable
-        var current = (InWorldz.Data.Assets.Stratus.StratusAsset)null; int reads = 0; int persisted = 0;
+        var corrupt = new Chattel.Stratus.StratusAsset { Id = good.Id, Type = 0, Data = good.Data.Select(b => (byte)(b ^ 0x5a)).ToArray() }; // no signature: undecodable
+        var current = (Chattel.Stratus.StratusAsset)null; int reads = 0; int persisted = 0;
         await using var textures = new TextureCache((_, _) => { ++reads; return Task.FromResult(current); }, persist: _ => ++persisted);
         var cache = new AssetGeometryCache(textures.GetSculptMapAsync);
         var reference = Reference(good.Id);

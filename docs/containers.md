@@ -22,9 +22,9 @@ python3 eng/container-image.py \
 ```
 
 The context contains only the archive, Dockerfile and console log configuration;
-no owner data/source/snapshot folders are sent to Docker. Notices and provenance
-are retained. Build/push credentials are never image arguments. The GitHub dispatch
-workflow builds/saves the image and tests real MySQL/WHIP integration using its
+no owner data or source folders are sent to Docker. Notices and provenance
+are retained. Build/push credentials are never image arguments. The GitHub
+workflow (pull requests and dispatch) builds/saves the image and tests real MySQL/WHIP integration using its
 installed application with no publish-directory mount. `publish_image` defaults
 false; explicitly selecting true authorizes its gated GHCR publishing job.
 No local script pushes images. The workflow grants packages:write only to that
@@ -82,7 +82,7 @@ Run the real-service suite against the installed image application:
 ANAX_PROCESS_CONTAINER_IMAGE=anaximander:container-verified mise run test:integration
 ```
 
-Use the image tag you built and select the trusted library snapshot as described
+Use the image tag you built, with the locked packages as described
 in [building](building.md). The suite checks startup/render/drain behavior,
 including live=200 with startup/ready=503 during blocked initial database work,
 followed by all three returning 200 after rendering. Image filesystem checks cover

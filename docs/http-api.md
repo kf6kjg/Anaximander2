@@ -123,7 +123,7 @@ for exit codes and batch output coordination.
 
 ## Verification
 
-Run mise run test-http with an explicit verified Halcyon snapshot. The contract
+Run mise run test-http (restores the locked packages). The contract
 suite uses real HttpClient requests and ephemeral loopback listeners, including
 HTTPS, all enum names, both rules forms, malformed input, key rejection,
 sanitized errors, capacity-one overload, twenty concurrent serial callbacks,

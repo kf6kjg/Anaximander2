@@ -45,7 +45,7 @@ public class RegionReuseTests {
             }
             string path = Path.Combine(folder.FullName, region.ToString("D") + ".region");
             byte[] good = File.ReadAllBytes(path);
-            var late = new TaskCompletionSource<InWorldz.Data.Assets.Stratus.StratusAsset>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var late = new TaskCompletionSource<Chattel.Stratus.StratusAsset>(TaskCreationOptions.RunContinuationsAsynchronously);
             int rawWrites = 0;
             await using var cache = new TextureCache((_, _) => late.Task, persist: _ => ++rawWrites);
             var lateId = Guid.NewGuid();
@@ -93,7 +93,7 @@ public class RegionReuseTests {
         try {
             using var store = ProcessedRegionStore.TryOpen(folder.FullName, _ => { });
             var region = Guid.NewGuid();
-            await using var missing = new TextureCache((_, _) => Task.FromResult<InWorldz.Data.Assets.Stratus.StratusAsset>(null));
+            await using var missing = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
             using (var scope = missing.BeginRegion(store, region)) {
                 await missing.GetAsync(Guid.NewGuid()); scope.Commit();
             }
@@ -102,13 +102,13 @@ public class RegionReuseTests {
             int corruptReads = 0;
             await using (var corrupt = new TextureCache((_, _) => {
                 ++corruptReads;
-                return Task.FromResult(new InWorldz.Data.Assets.Stratus.StratusAsset { Id = corruptId, Type = 0, Data = new byte[] { 1, 2, 3 } });
+                return Task.FromResult(new Chattel.Stratus.StratusAsset { Id = corruptId, Type = 0, Data = new byte[] { 1, 2, 3 } });
             })) {
                 using var scope = corrupt.BeginRegion(store, region);
                 await Assert.ThrowsAsync<TextureDecodeException>(async () => await corrupt.GetAsync(corruptId));
                 scope.Commit();
             }
-            await using (var restarted = new TextureCache((_, _) => { ++corruptReads; return Task.FromResult<InWorldz.Data.Assets.Stratus.StratusAsset>(null); })) {
+            await using (var restarted = new TextureCache((_, _) => { ++corruptReads; return Task.FromResult<Chattel.Stratus.StratusAsset>(null); })) {
                 using var scope = restarted.BeginRegion(store, region);
                 await restarted.GetAsync(corruptId);
             }

@@ -1,0 +1,111 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net11.0": {
+      "Chattel": {
+        "type": "Direct",
+        "requested": "[3.0.0, )",
+        "resolved": "3.0.0",
+        "contentHash": "bMU/CpPZF7EUSeYfDIOppWFNkjLaw2xAi+kVbmHp9WFXKp2MsShy1Q+g4D5HCoQMEfuH0asF/y9tkkndaymXCA==",
+        "dependencies": {
+          "Halcyon.Whip.Client": "2.1.0",
+          "protobuf-net": "3.4.40"
+        }
+      },
+      "Chattel-AssetTools": {
+        "type": "Direct",
+        "requested": "[3.0.0, )",
+        "resolved": "3.0.0",
+        "contentHash": "+/rOwmbHyxwmu2kY83nBzJ/gk7WsMbV+q7mE9pXLAf7OogZXVZWUgiCuEptLpCWX5MjeP0HacYQvHGQJXa7zwQ==",
+        "dependencies": {
+          "Chattel": "3.0.0",
+          "CoreJ2K": "2.4.1.108",
+          "CoreJ2K.Skia": "2.4.1.108",
+          "SkiaSharp": "3.119.4",
+          "SkiaSharp.NativeAssets.Linux.NoDependencies": "3.119.4",
+          "protobuf-net": "3.4.40"
+        }
+      },
+      "CoreJ2K": {
+        "type": "Direct",
+        "requested": "[2.4.1.108, )",
+        "resolved": "2.4.1.108",
+        "contentHash": "428a3E0xlV5w1zWj7+3AaGZcZwEQXknTcXZriEYVgZw6cbzO6FBW3IiZ9loKeSukHWuPjtw5uTvmzV5wCCxcqw=="
+      },
+      "CoreJ2K.Skia": {
+        "type": "Direct",
+        "requested": "[2.4.1.108, )",
+        "resolved": "2.4.1.108",
+        "contentHash": "7PlUwX+5R6XZ4kULRDHlEbN6AZYl1jcG/4tbvbObu4Okdwds+PmplyhaLExlUVFEYlqyyM/QDfRXJlOUxoWqAA==",
+        "dependencies": {
+          "CoreJ2K": "2.4.1.108",
+          "SkiaSharp": "3.119.4"
+        }
+      },
+      "SkiaSharp": {
+        "type": "Direct",
+        "requested": "[3.119.4, )",
+        "resolved": "3.119.4",
+        "contentHash": "53NOSUZ1Us+91Sm0uCkIivh/k7jOowRErZT2sIWwPFN9mLUvdxnE6rS4sWo4255+Rd2MWUSF+j0NMZHD6Cke+Q==",
+        "dependencies": {
+          "SkiaSharp.NativeAssets.Win32": "3.119.4",
+          "SkiaSharp.NativeAssets.macOS": "3.119.4"
+        }
+      },
+      "SkiaSharp.NativeAssets.Linux.NoDependencies": {
+        "type": "Direct",
+        "requested": "[3.119.4, )",
+        "resolved": "3.119.4",
+        "contentHash": "iFnpOfZoim2SwhSPy0EJNZtQAaWM7D0A6Q1YvquwOXUdQAFrSy81Tfb1I4c0IHrrQnoVjcZPcwOc1+VM2ja77w=="
+      },
+      "protobuf-net.Core": {
+        "type": "Transitive",
+        "resolved": "3.4.40",
+        "contentHash": "UDQ8fbEKqpQktJfFyqkZ22S7P01sJWNmqkYjzbwZdZUHFwHIDigmWIzxmExF7NjbNoTqmv2Dfsu3rOpRHXK5EA=="
+      },
+      "SkiaSharp.NativeAssets.macOS": {
+        "type": "Transitive",
+        "resolved": "3.119.4",
+        "contentHash": "fgBOWEqbY012x7gMfJU4ezgz6dfhJb30Z6YdW35h85Zoe39+a8YNbAAwL29ihPfWoppg5AjvyKNzD1oCvlqWwA=="
+      },
+      "SkiaSharp.NativeAssets.Win32": {
+        "type": "Transitive",
+        "resolved": "3.119.4",
+        "contentHash": "XOpbx/4CReO2wYsq2s6rbvdauc6dntG4Zv499sHGTJ87bwZaFXszFkwql3+FIZMc8kUPeaj3Mx2ezIJmo8a1Kg=="
+      },
+      "Halcyon.Whip.Client": {
+        "type": "CentralTransitive",
+        "requested": "[2.1.0, )",
+        "resolved": "2.1.0",
+        "contentHash": "cUaGKbsMEnOWQZpfH9zfZrhcme9qp+uo2qLFASSQVyCxH+eeKesV2qcksI49Jap0pErYFSoqfbtNUvpScYeY0A=="
+      },
+      "protobuf-net": {
+        "type": "CentralTransitive",
+        "requested": "[3.4.40, )",
+        "resolved": "3.4.40",
+        "contentHash": "Gds96uOs0bZlDfLIYHRMee1xmrWxUTLM9HSOlDzUmyzkTGDcMWw3Lgx9TPUxD94r+/E/Y9OEL5Cf3PiTHn9bfw==",
+        "dependencies": {
+          "protobuf-net.Core": "3.4.40"
+        }
+      }
+    },
+    "net11.0/linux-x64": {
+      "SkiaSharp.NativeAssets.Linux.NoDependencies": {
+        "type": "Direct",
+        "requested": "[3.119.4, )",
+        "resolved": "3.119.4",
+        "contentHash": "iFnpOfZoim2SwhSPy0EJNZtQAaWM7D0A6Q1YvquwOXUdQAFrSy81Tfb1I4c0IHrrQnoVjcZPcwOc1+VM2ja77w=="
+      },
+      "SkiaSharp.NativeAssets.macOS": {
+        "type": "Transitive",
+        "resolved": "3.119.4",
+        "contentHash": "fgBOWEqbY012x7gMfJU4ezgz6dfhJb30Z6YdW35h85Zoe39+a8YNbAAwL29ihPfWoppg5AjvyKNzD1oCvlqWwA=="
+      },
+      "SkiaSharp.NativeAssets.Win32": {
+        "type": "Transitive",
+        "resolved": "3.119.4",
+        "contentHash": "XOpbx/4CReO2wYsq2s6rbvdauc6dntG4Zv499sHGTJ87bwZaFXszFkwql3+FIZMc8kUPeaj3Mx2ezIJmo8a1Kg=="
+      }
+    }
+  }
+}

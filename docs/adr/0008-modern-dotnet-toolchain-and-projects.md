@@ -1,12 +1,13 @@
 # 0008. Use mise, SDK projects and .NET 11
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0062
 - Date: 2026-11-13
 - Recorded: 2026-11-13
 - Kind: Modernization
 - Implementation: Complete SDK checkpoint (2026-11-13); Debug/Release, 73 tests and fresh Linux publish/startup verified
 - Supersedes: None; implements the selected modernization direction
 - Superseded by: None
+- Partly superseded by: [0062](0062-halcyon-library-packages.md), only "must match the staged library graph in 0009" (Context) and the snapshot-hash and bridge-diagnostic statements of its implementation note: package versions are now pinned by `Directory.Packages.props` and the lock files, and there is no snapshot selection
 
 ## Context
 
