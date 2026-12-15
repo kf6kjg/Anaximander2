@@ -102,6 +102,15 @@ operator/other-format files. Authentication rejection preserves every image.
 Twelve concurrent notifications converge to the known final terrain; a reader
 repeatedly decodes public and raw images while replacements occur.
 
+An estate member with no `regions` row and no `by_uuid` file (offline and never drawn) is
+an ordinary case ([ADR 0061](adr/0061-skip-members-with-unknown-positions.md)): the
+fixture's offline member loses its lookup file. The batch executable then exits 0, draws
+the other regions, logs one warning naming the member and removes nothing; with the file
+restored it converges and cleans up, and with every member unknown it draws and removes
+nothing. In-process coordinator cases check each removal path (dead tiles, lookups,
+processed data, 3D tileset, ocean ring) is held back and that a region coming online is
+drawn, gets its `by_uuid` file and re-enables cleanup. These need no extra fixture.
+
 Real WHIP tests cover misses followed by insertion under the same ID, malformed
 asset fallback, server stop/reconnect, paused-server reply deadlines/retry and
 SIGTERM during a pending read. Main/RDB service outages and recovery preserve

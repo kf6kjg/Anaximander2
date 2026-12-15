@@ -207,6 +207,47 @@ namespace UnitTests.Rendering {
 			Assert.That(IsLand(11, 10), Is.True);
 		}
 
+		// ADR 0061: while a member's position is unknown, the ring neither draws over a tile that is not its own nor removes one of its own.
+		[Test]
+		public async Task AnUnknownPositionHoldsBackEveryRemovalAndOverwriteOfTheRing() {
+			// A tile of someone else at a ring position (the last image of a member whose position is unknown) is left as it is.
+			Region(11, 10);
+			var output = Output();
+			var held = await output.UpdateAsync(true, Set((10, 10)), default, cleanup: false);
+			Assert.That(IsLand(11, 10), Is.True, "not drawn over");
+			Assert.That(_drawn, Does.Not.Contain((11, 10)));
+			Assert.That(_drawn, Has.Count.EqualTo(7));
+			Assert.That(output.IsOwnedTile(11, 10), Is.False);
+			Assert.That(held.Ring, Does.Contain((11, 10)), "still kept from the base-tile sweep as a ring position");
+			Assert.That(held.Live, Does.Not.Contain((11, 10)));
+			output.Commit();
+			// Every ring tile of ours stays when no region is left to ring (all positions unknown), file and manifest entry alike.
+			var kept = await output.UpdateAsync(true, Set(), default, cleanup: false);
+			foreach (var (x, y) in held.Live) Assert.That(File.Exists(Tile(x, y)), Is.True, $"{x},{y}");
+			Assert.That(output.Owned.Values.Select(e => (e.X, e.Y)), Is.EquivalentTo(held.Live));
+			Assert.That(kept.Changed, Is.Empty);
+			// Once every position is known the same update removes them, and replaces the tile that is not the ring's.
+			var released = await output.UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(IsLand(11, 10), Is.False);
+			await output.UpdateAsync(true, Set(), default);
+			foreach (var (x, y) in held.Live) Assert.That(File.Exists(Tile(x, y)), Is.False, $"{x},{y}");
+			Assert.That(output.Owned, Is.Empty);
+			Assert.That(released.Drawn, Is.EqualTo(1));
+		}
+
+		// ADR 0061: holding removals back does not leave a region's own tile listed as a ring tile of ours.
+		[Test]
+		public async Task AHeldBackUpdateStillForgetsARingTileThatARegionNowOccupies() {
+			var output = Output();
+			await output.UpdateAsync(true, Set((10, 10)), default);
+			Assert.That(output.IsOwnedTile(11, 10), Is.True);
+			Region(11, 10);
+			await output.UpdateAsync(true, Set((10, 10), (11, 10)), default, cleanup: false);
+			Assert.That(output.IsOwnedTile(11, 10), Is.False);
+			Assert.That(IsLand(11, 10), Is.True, "the region's tile is never removed");
+			Assert.That(File.ReadAllText(Manifest), Does.Not.Contain("11,10 "));
+		}
+
 		// A lost manifest degrades to re-adopting the current scheme's names, not to freezing the ring.
 		[Test]
 		public async Task ALostManifestDoesNotFreezeTheRing() {

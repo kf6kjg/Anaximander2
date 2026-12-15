@@ -27,11 +27,18 @@ namespace Anaximander;
 // The 3D tileset (ADR 0058, tileset): the render callback writes and stages each rendered region's 3D tile; after the 2D zoom and cleanup this
 // update recomposes the changed 3D ancestors and replaces the tileset index last, then removes superseded 3D files past their retention, inside
 // this serialized section.
+//
+// Members with an unknown position (ADR 0061) are skipped, never a reason to stop: every located member renders and publishes as usual, one
+// warning per update names the unknown ones, and every removal is held back while any exists (the dead-tile sweep, the processed-data sweep, the
+// ring's removals and overwrites, the 3D tileset's drops and retention cleanup). A member whose position was known keeps it (RDBMap carries the
+// last snapshot's position over), so it still equals its committed entry and is not treated as removed.
 internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer,
     Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null, Func<CancellationToken, Task> membershipRefreshed = null,
     EnvironmentSwitch environment = null, Func<bool, CancellationToken, Task> environmentChanged = null,
     Func<CancellationToken, Task<SkiaSharp.SKColor>> voidOcean = null, OceanRingOutput ring = null,
-    Func<CancellationToken, Task<DirectBitmap>> farOcean = null, RegionTilesetOutput tileset = null) {
+    Func<CancellationToken, Task<DirectBitmap>> farOcean = null, RegionTilesetOutput tileset = null, Action<string> warn = null) {
+    private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(MapUpdateCoordinator));
+    private readonly Action<string> _warn = warn ?? LOG.Warn;
     // Replaced wholesale and never mutated in place, so IsKnown may be read from any thread.
     private volatile Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
     private readonly HashSet<Vector2> _pending = new();
@@ -51,6 +58,19 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
 
     private static Dictionary<Guid, (Vector2? Location, bool Online)> Capture(RDBMap map) => map.GetRegionUUIDs()
         .ToDictionary(id => id, id => (map.GetRegionByUUID(id).Location, map.GetRegionByUUID(id).IsListedAsOnline()));
+
+    /// <summary>
+    /// The one warning of a run or refresh that has members of unknown position (ADR 0061): which they are, that they are skipped, when they
+    /// will be drawn, and that removal waits.
+    /// </summary>
+    internal static string UnlocatedWarning(IReadOnlyCollection<Guid> unlocated, int members) {
+        string ids = string.Join(", ", unlocated.Select(id => id.ToString("D")));
+        string scope = unlocated.Count == members
+            ? $"Every one of the {members} estate member(s) has an unknown position, so no region is drawn and nothing is removed"
+            : $"{unlocated.Count} of {members} estate member(s) have an unknown position and are skipped; the others are drawn as usual";
+        return $"{scope}. Unknown: {ids}. Each will be drawn once it comes online or its by_uuid file is restored. "
+            + "Tile cleanup is withheld until every member's position is known.";
+    }
 
     /// <summary>
     /// Whether the void ocean must be redrawn because the resolved environment value differs from the one the output was drawn with (ADR 0049),
@@ -79,8 +99,13 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         if (membershipRefreshed != null) await membershipRefreshed(ct).ConfigureAwait(false);
         var current = Capture(map);
         if (!current.ContainsKey(id) && !_committed.ContainsKey(id)) throw new InvalidOperationException("Unknown region notification.");
-        // Incomplete coordinates must never erase a possibly still occupied quadrant.
-        if (!map.CanAuthorizeCleanup) throw new DatabaseException("Incomplete member coordinates; retaining existing map output.");
+        // A member with no known position is skipped, not a reason to stop (ADR 0061). One that was located keeps its position: RDBMap carries
+        // the last snapshot's location over when its row disappears, so it still compares equal to its committed entry and is not treated as removed.
+        var unlocated = map.GetUnlocatedRegionIds();
+        if (unlocated.Count > 0) _warn(UnlocatedWarning(unlocated, current.Count));
+        // Incomplete coordinates must never erase a possibly still occupied quadrant: every removal below waits for a complete snapshot.
+        bool cleanup = unlocated.Count == 0;
+        if (cleanup && !map.CanAuthorizeCleanup) throw new DatabaseException("Incomplete member coordinates; retaining existing map output.");
         var changed = new HashSet<Guid> { id };
         foreach (var member in current.Keys.Union(_committed.Keys))
             if (!current.TryGetValue(member, out var now) || !_committed.TryGetValue(member, out var old) || now != old) changed.Add(member);
@@ -96,7 +121,7 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         // A flip redraws the void ocean: the ocean tile now, and every live ancestor bottom-up (each level is rebuilt before the next reads it).
         var redrawn = await _ocean.PrepareAsync(enabled, current.Values.Select(value => value.Location), ct).ConfigureAwait(false);
         OceanRingOutput.Result ocean = null;
-        if (ring != null) ocean = await ring.UpdateAsync(enabled == true, RegionPositions(current.Values.Select(v => v.Location)), ct).ConfigureAwait(false);
+        if (ring != null) ocean = await ring.UpdateAsync(enabled == true, RegionPositions(current.Values.Select(v => v.Location)), ct, cleanup).ConfigureAwait(false);
         var coordinates = _pending.Concat(affected.Select(member => current[member].Location.Value)).Concat(redrawn)
             .Concat(ocean?.Changed.Select(p => new Vector2(p.X, p.Y)) ?? Array.Empty<Vector2>()).Distinct().ToArray();
         SkiaSharp.SKColor? fill = enabled == true && voidOcean != null ? await voidOcean(ct).ConfigureAwait(false) : null;
@@ -104,11 +129,11 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         using var zoom = new SuperTileGenerator(config, map, enabled, fill, far?.Bitmap, ocean?.Live);
         zoom.RegenerateAncestors(coordinates, ct);
         ct.ThrowIfCancellationRequested();
-        writer.RemoveDeadTiles(map, zoom.LiveNodeIds(), ct, ocean?.Ring);
+        if (cleanup) writer.RemoveDeadTiles(map, zoom.LiveNodeIds(), ct, ocean?.Ring);
         // The 3D tileset (ADR 0058): the regions rendered above, their changed ancestors, the index last, then the superseded files past retention.
         // A failed 3D commit is a warning and is retried by the next update; it never fails this 2D update.
-        tileset?.CommitOrDefer(RegionPositions(current.Values.Select(v => v.Location)), authoritative: true, rebuildAll: false, map.AcquireCleanupLease, ct);
-        cleanupProcessed?.Invoke(ct);
+        tileset?.CommitOrDefer(RegionPositions(current.Values.Select(v => v.Location)), authoritative: cleanup, rebuildAll: false, map.AcquireCleanupLease, ct);
+        if (cleanup) cleanupProcessed?.Invoke(ct);
         _committed = current;
         _ocean.Commit(enabled);
         _pending.Clear();

@@ -183,6 +183,12 @@ namespace DataReader {
         public void UpdateMap() => UpdateMapAsync().GetAwaiter().GetResult();
         public void DeleteOldMapEntries() => UpdateMap(); // Authoritative discovery includes membership/removal together.
         public int GetRegionCount() => Volatile.Read(ref _snapshot).Regions.Count;
+        /// <summary>
+        /// The members whose position is unknown: no row in <c>regions</c>, no earlier position in this process and no <c>by_uuid/&lt;id&gt;</c> lookup file
+        /// (ADR 0061). They keep their membership and are never drawn; while any exists <see cref="CanAuthorizeCleanup"/> is false.
+        /// </summary>
+        public IReadOnlyList<Guid> GetUnlocatedRegionIds() =>
+            Volatile.Read(ref _snapshot).Regions.Values.Where(region => !region.HasKnownCoordinates()).Select(region => region.Id).Order().ToArray();
         public IEnumerable<Guid> GetRegionUUIDs() => Volatile.Read(ref _snapshot).Regions.Keys.ToArray();
         public Region GetRegionByUUID(Guid id) => Volatile.Read(ref _snapshot).Regions.GetValueOrDefault(id);
         public Region GetRegionByLocation(int x, int y) => Volatile.Read(ref _snapshot).Coordinates.GetValueOrDefault(new Vector2(x, y));

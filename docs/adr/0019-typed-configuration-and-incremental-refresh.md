@@ -7,6 +7,7 @@
 - Implementation: typed readers, conversion, executable and MySQL/image tests
 - Supersedes: None; specifies mechanisms left open in 0013, preserving 0011/0018
 - Superseded by: None
+- Partly superseded by: [0061](0061-skip-members-with-unknown-positions.md), only "Unknown member coordinates stop output changes until lookup data is available" (Decision) and "Unknown-coordinate grids require restoring lookup data" (Consequences): a member with an unknown position is now skipped and cleanup is withheld
 
 ## Context
 

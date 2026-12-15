@@ -176,7 +176,10 @@ namespace Anaximander {
                 return 1;
             }
 
-            if (!_rdbMap.CanAuthorizeCleanup) throw new DatabaseException("Some estate members have no known coordinates; retain output and restore coordinate lookup files before retrying.");
+            // A member with no known position (offline and never drawn, no by_uuid file) is skipped, not a reason to stop (ADR 0061): one warning
+            // names it, every other region is drawn, and every removal stays withheld while it exists.
+            var unlocated = _rdbMap.GetUnlocatedRegionIds();
+            if (unlocated.Count > 0) LOG.Warn(MapUpdateCoordinator.UnlocatedWarning(unlocated, _rdbMap.GetRegionCount()));
             watch.Stop();
             LOG.Info($"Loaded region DB in {watch.ElapsedMilliseconds} ms for a total of {_rdbMap.GetRegionCount()} regions, resulting in an average of {(float)watch.ElapsedMilliseconds / Math.Max(1, _rdbMap.GetRegionCount())} ms / region.");
             watch.Restart();
@@ -232,7 +235,7 @@ namespace Anaximander {
                 // The ocean ring (ADR 0051): with environments enabled, the empty positions next to a region; the whole ring at startup.
                 var regionPositions = _rdbMap.GetRegionUUIDs().Select(id => _rdbMap.GetRegionByUUID(id)?.Location).Where(l => l.HasValue)
                     .Select(l => ((int)l.Value.X, (int)l.Value.Y)).ToHashSet();
-                var ring = await _oceanRing.UpdateAsync(zoomEnabled, regionPositions, _renderStop.Token).ConfigureAwait(false);
+                var ring = await _oceanRing.UpdateAsync(zoomEnabled, regionPositions, _renderStop.Token, cleanup: unlocated.Count == 0).ConfigureAwait(false);
                 watch.Stop();
                 LOG.Info($"Ocean ring: {ring.Ring.Count} position(s), {ring.Drawn} tile(s) drawn, {ring.Changed.Count} written or removed, in {watch.ElapsedMilliseconds} ms.");
                 watch.Restart();
@@ -339,7 +342,8 @@ namespace Anaximander {
 
         private static void CleanupTiles(IEnumerable<string> nodes, IReadOnlySet<(int X, int Y)> ring) {
             if (!_rdbMap.CanAuthorizeCleanup) {
-                LOG.Warn("Tile cleanup withheld: the database snapshot or member coordinates are incomplete.");
+                // Members of unknown position were named in the startup warning (ADR 0061).
+                if (_rdbMap.GetUnlocatedRegionIds().Count == 0) LOG.Warn("Tile cleanup withheld: the database snapshot is incomplete.");
                 return;
             }
             _tileWriter.RemoveDeadTiles(_rdbMap, nodes, _renderStop.Token, ring);
@@ -355,7 +359,7 @@ namespace Anaximander {
         private static async Task UpdateRegionTileAsync(Guid regionId, CancellationToken ct) {
             ct.ThrowIfCancellationRequested();
             var region = _rdbMap.GetRegionByUUID(regionId);
-            if (region?.Location == null) return; // Unknown offline coordinates retain membership and withhold cleanup.
+            if (region?.Location == null) return; // Unknown position (ADR 0061): skipped; membership is retained and cleanup withheld.
             var defaults = _configSource.DefaultTiles;
             bool online = region.IsListedAsOnline();
             string mode = online ? defaults.CrashedRegion : defaults.OfflineRegion;

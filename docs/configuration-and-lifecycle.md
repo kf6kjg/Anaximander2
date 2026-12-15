@@ -128,9 +128,13 @@ old raw caches exist.
 
 Offline members use previous or persisted by_uuid coordinates. `ignore` preserves a
 previous tile; a new known-coordinate offline member gets ocean if no tile exists.
-`image` and `color` use the configured placeholder. Unknown member coordinates
-withhold rendering/cleanup and return an actionable error until lookup information
-is restored. A genuinely empty authoritative grid is a successful batch.
+`image` and `color` use the configured placeholder. A member whose position is
+unknown (no `regions` row, no earlier position and no `by_uuid` file) is skipped
+([ADR 0061](adr/0061-skip-members-with-unknown-positions.md)): every other region
+draws and publishes, and each run or refresh logs one warning naming the region IDs.
+Every removal is withheld while any position is unknown. The region is drawn, its
+`by_uuid` file written and cleanup allowed again once it comes online or its lookup
+file is restored. A genuinely empty authoritative grid is a successful batch.
 
 Cleanup happens only after all intended renders/zoom writes succeed and while a
 successful authoritative membership lease is held. DB/read/render failures and

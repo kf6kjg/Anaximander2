@@ -61,7 +61,8 @@ one snapshot. Failure/cancellation retains the previous region objects/indexes.
 Online changes replace old coordinates correctly. Offline coordinates reuse the
 last snapshot or valid by_uuid/<id> X,Y text. Unknown offline coordinates retain
 membership and withhold cleanup authority, rather than proving a public tile dead.
-The application logs withheld cleanup and can still render known regions.
+The application skips such members, logs one warning naming them per run or refresh
+and still renders and publishes every known region ([ADR 0061](adr/0061-skip-members-with-unknown-positions.md)).
 
 Cleanup requires a lease over a successful, complete snapshot. Starting/failing a
 refresh or failing a terrain/prim read revokes authority. Publication cannot race

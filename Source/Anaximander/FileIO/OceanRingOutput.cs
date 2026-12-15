@@ -131,8 +131,13 @@ namespace Anaximander {
 		/// <summary>
 		/// Brings the ring up to date for the regions at <paramref name="regions"/>: with <paramref name="enabled"/> false, or a ring above
 		/// <see cref="MaxRingTiles"/>, there is no ring and every ring tile of ours is removed. Only tiles whose key, mask or file changed are drawn.
+		/// <para>
+		/// <paramref name="cleanup"/> false (a member's position is unknown, ADR 0061; <paramref name="regions"/> then lacks it) holds every
+		/// removal back: no ring tile of ours is deleted (its manifest entry stays) and a regular file that is not ours at a ring position is left
+		/// as it is instead of being drawn over, since it may be the last tile of the member whose position is unknown.
+		/// </para>
 		/// </summary>
-		internal async Task<Result> UpdateAsync(bool enabled, IReadOnlySet<(int X, int Y)> regions, CancellationToken cancellationToken) {
+		internal async Task<Result> UpdateAsync(bool enabled, IReadOnlySet<(int X, int Y)> regions, CancellationToken cancellationToken, bool cleanup = true) {
 			ArgumentNullException.ThrowIfNull(regions);
 			cancellationToken.ThrowIfCancellationRequested();
 			var old = ReadManifest();
@@ -161,6 +166,13 @@ namespace Anaximander {
 					lock (_warned)
 						if (_warned.Add(p))
 							LOG.Warn($"Ocean ring position {p.X},{p.Y} holds '{name}', which is not a regular tile file; leaving it untouched (ADR 0051).");
+					continue;
+				}
+				if (!cleanup && kind == Kind.Regular && !old.ContainsKey(name)) {
+					foreign.Add(name);
+					lock (_warned)
+						if (_warned.Add(p))
+							LOG.Warn($"Ocean ring position {p.X},{p.Y} holds '{name}', which is not the ring's, while a member's position is unknown; leaving it untouched (ADR 0061).");
 					continue;
 				}
 				var entry = new Entry(p.X, p.Y, mask, scheme, format, key);
@@ -192,6 +204,9 @@ namespace Anaximander {
 			var final = new Dictionary<string, Entry>(pending, StringComparer.Ordinal);
 			foreach (var (name, entry) in stale) {
 				cancellationToken.ThrowIfCancellationRequested();
+				// Held back: the file and its manifest entry stay until every position is known (ADR 0061). A region's own tile is the one exception
+				// to keeping the entry: dropping it deletes nothing, and it must not leave the region's tile looking like the ring's.
+				if (!cleanup && !protectedNames.Contains(name)) continue;
 				final.Remove(name);
 				if (protectedNames.Contains(name)) continue;
 				string path = Path.Combine(_writer.TileFolder, name);
