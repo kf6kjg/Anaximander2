@@ -70,6 +70,7 @@ public sealed partial class TextureCache {
         if (threshold < 1) throw new ArgumentOutOfRangeException(nameof(threshold));
         MaskFlight flight;
         var key = (id, threshold);
+        bool bake = AssetMisses.InBake; // Read on the caller's flow: the flight below runs without it.
         // Read on the caller's context: shared flights run without any ambient render scope.
         var scope = _regionScope.Value;
         // The private processed store first (like colors): a stored variant is served and registered as used, seeds the
@@ -91,7 +92,7 @@ public sealed partial class TextureCache {
             }
             if (!_maskFlights.TryGetValue(key, out flight)) {
                 var created = flight = new MaskFlight();
-                using (ExecutionContext.SuppressFlow()) created.Task = Task.Run(() => LoadMaskAsync(id, threshold, created));
+                using (ExecutionContext.SuppressFlow()) created.Task = Task.Run(() => LoadMaskAsync(id, threshold, created, bake));
                 _maskFlights.Add(key, created);
                 _runningMaskFlights.Add(created);
                 _ = created.Task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
@@ -119,7 +120,7 @@ public sealed partial class TextureCache {
         }
     }
 
-    private async Task<MaskVariant> LoadMaskAsync(Guid id, byte threshold, MaskFlight flight) {
+    private async Task<MaskVariant> LoadMaskAsync(Guid id, byte threshold, MaskFlight flight, bool bake) {
         var waiters = flight.Waiters;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, flight.Abandon.Token);
         deadline.CancelAfter(_readTimeout);
@@ -131,7 +132,7 @@ public sealed partial class TextureCache {
                 TaskScheduler.Default);
             var asset = await read.WaitAsync(ct).ConfigureAwait(false);
             if (asset == null) return null; // Never memoize misses.
-            await _decoders.WaitAsync(ct).ConfigureAwait(false);
+            await AcquireDecoderAsync(bake, ct).ConfigureAwait(false);
             MaskVariant variant;
             try {
                 ct.ThrowIfCancellationRequested();
@@ -151,7 +152,7 @@ public sealed partial class TextureCache {
                     if (waiters.Any(waiter => !waiter.IsCancellationRequested)) _persist?.Invoke(asset);
                 }
             }
-            finally { _decoders.Release(); }
+            finally { ReleaseDecoder(bake); }
             lock (_gate) {
                 ct.ThrowIfCancellationRequested();
                 RememberMask(id, variant);

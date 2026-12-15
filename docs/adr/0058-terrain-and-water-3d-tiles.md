@@ -9,6 +9,7 @@
   owner's decisions, retention is age-based and RTIN is rewritten from the paper with a true per-sample bound; amended again after
   two further reviews
   (findings fixed)); `Tiles3D/Rtin.cs`, `Tiles3D/TileMesh.cs`, `Tiles3D/Glb.cs`, `Tiles3D/Tileset.cs`, `FileIO/RegionTilesetOutput.cs`, `OBBRenderer.RenderDrapeAsync` (`Renderers/OBBRenderer/OBBRenderer.Drape.cs`, and the haze switch of `DrawObjectsAsync`), `TileGenerator.RenderRegionDrapeAsync`, `[Tiles3D] Enabled` and `RetainHours`, the startup commit in `Program` and the update commit in `MapUpdateCoordinator`. Container-free unit tests, a process integration assertion, dev-grid batch runs with a byte-for-byte 2D comparison and a CesiumJS load in headless Chrome (Evidence); not run against an operator grid, not measured on large grids; reviewed three times, every finding resolved
+- Extended by: [0060](0060-structure-mesh-in-3d-tiles.md), static structures as a second content on the same nodes
 - Supersedes: None
 - Superseded by: None
 

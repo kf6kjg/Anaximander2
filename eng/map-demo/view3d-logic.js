@@ -63,12 +63,12 @@ export function framing(box, camera) {
     range: clamp(span * 1.1 / (2 * Math.tan(camera.fovy / 2)), RANGE_MIN, RANGE_MAX)};
 }
 
-// The region tiles (zoom 1, named 1-x-y-hash.glb) of a tileset index. Ancestors cover whole aligned quadtree squares, mostly
-// ocean, so the first view frames these rather than the root's box.
+// The region tiles (zoom 1, terrain named 1-x-y-hash.glb) of a tileset index. A node with structures has `contents`, terrain first
+// (ADR 0060). Ancestors cover whole aligned quadtree squares, mostly ocean, so the first view frames these rather than the root's box.
 export function occupiedRegions(index) {
   const found = [];
   const walk = node => {
-    const match = /^1-([0-9]+)-([0-9]+)-[0-9a-f]{16}\.glb$/.exec(String(node?.content?.uri ?? ''));
+    const match = /^1-([0-9]+)-([0-9]+)-[0-9a-f]{16}\.glb$/.exec(String(node?.content?.uri ?? node?.contents?.[0]?.uri ?? ''));
     if (match) found.push({x: Number(match[1]), y: Number(match[2])});
     for (const child of node?.children ?? []) walk(child);
   };

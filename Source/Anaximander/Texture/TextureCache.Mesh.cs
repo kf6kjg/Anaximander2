@@ -55,16 +55,17 @@ public sealed partial class TextureCache {
     /// </summary>
     internal async Task<GeometryMesh> GetMeshAsync(Guid id, int detail, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
-        if ((uint)detail >= (uint)MeshSimplifier.DetailTriangles.Length) throw new ArgumentOutOfRangeException(nameof(detail));
+        if ((uint)detail > (uint)MeshSimplifier.BakeDetail) throw new ArgumentOutOfRangeException(nameof(detail));
         MeshFlight flight;
         var key = (id, detail);
+        bool bake = AssetMisses.InBake; // Read on the caller's flow: the flight below runs without it.
         lock (_gate) {
             ObjectDisposedException.ThrowIf(_disposal != null, this);
             if (id == Guid.Empty) return null;
             if (!_meshFlights.TryGetValue(key, out flight)) {
                 var created = flight = new MeshFlight();
                 var limits = MeshLimits;
-                using (ExecutionContext.SuppressFlow()) created.Task = Task.Run(() => LoadMeshAsync(id, detail, limits, created));
+                using (ExecutionContext.SuppressFlow()) created.Task = Task.Run(() => LoadMeshAsync(id, detail, limits, created, bake));
                 _meshFlights.Add(key, created);
                 _runningMeshFlights.Add(created);
                 _ = created.Task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
@@ -90,7 +91,7 @@ public sealed partial class TextureCache {
         }
     }
 
-    private async Task<GeometryMesh> LoadMeshAsync(Guid id, int detail, MeshLimits limits, MeshFlight flight) {
+    private async Task<GeometryMesh> LoadMeshAsync(Guid id, int detail, MeshLimits limits, MeshFlight flight, bool bake) {
         var waiters = flight.Waiters;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, flight.Abandon.Token);
         deadline.CancelAfter(_readTimeout);
@@ -103,7 +104,7 @@ public sealed partial class TextureCache {
             var asset = await read.WaitAsync(ct).ConfigureAwait(false);
             if (asset == null) return null; // Never memoize misses.
             if (asset.Type != MeshAssetType || asset.Data == null || asset.Data.Length == 0 || asset.Data.Length > limits.MaxAssetBytes) return null;
-            await _decoders.WaitAsync(ct).ConfigureAwait(false);
+            await AcquireDecoderAsync(bake, ct).ConfigureAwait(false);
             try {
                 ct.ThrowIfCancellationRequested();
                 var log = log4net.LogManager.GetLogger(typeof(TextureCache));
@@ -135,7 +136,7 @@ public sealed partial class TextureCache {
                 }
                 return mesh;
             }
-            finally { _decoders.Release(); }
+            finally { ReleaseDecoder(bake); }
         }
         catch (OperationCanceledException error) when (!_stop.IsCancellationRequested && !flight.Abandon.IsCancellationRequested) {
             throw new TimeoutException($"Mesh {id} exceeded its {_readTimeout} read/decode deadline.", error);

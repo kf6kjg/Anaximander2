@@ -57,6 +57,7 @@ namespace Anaximander {
         private static OceanRingOutput _oceanRing;
         // The 3D tileset (ADR 0058); null when [Tiles3D] Enabled is false.
         private static RegionTilesetOutput _tileset;
+        private static Tiles3D.Structures.RegionStructureBaker _structures;
         private static MapUpdateCoordinator _updates;
         private static EnvironmentRenderScheduler _environmentRenders;
         // The one resolved [Environment] Enabled (ADR 0048): the renderer and the scheduler read it, only this process resolves it.
@@ -199,9 +200,14 @@ namespace Anaximander {
                 _oceanRing = new OceanRingOutput(_tileWriter, (tile, near, ct) => _tileGenerator.RenderRingTileAsync(tile, near, ct),
                     ct => _tileGenerator.RingKeyAsync(ct), configSource.MapTileInfo.PixelScale, startupConfig.MaxParallelism);
                 // ADR 0058: the 3D tileset's folder and published index, read before the renders stage their region tiles.
-                if (configSource.Tiles3D.Enabled)
+                if (configSource.Tiles3D.Enabled) {
+                    // ADR 0060: parent structure bakes run under the same render deadline as region bakes.
                     _tileset = new RegionTilesetOutput(configSource.Folders.MapTilePath, configSource.TileZooming.HighestZoomLevel, configSource.MapTileInfo.PixelScale,
-                        TimeSpan.FromHours(configSource.Tiles3D.RetainHours));
+                        TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) { StructureDeadline = TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds) };
+                    // ADR 0060: the region's structures, baked from the tile renderer's own per-prim path under the render deadline.
+                    _structures = new Tiles3D.Structures.RegionStructureBaker(_tileGenerator.RegionRenderer, _processedStore,
+                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds));
+                }
 
                 LOG.Debug("Writing ocean tile.");
                 // Generate & replace ocean tile
@@ -354,16 +360,27 @@ namespace Anaximander {
             bool online = region.IsListedAsOnline();
             string mode = online ? defaults.CrashedRegion : defaults.OfflineRegion;
             if (online && (mode.Equals("ignore", StringComparison.OrdinalIgnoreCase) || await region.IsCurrentlyAccessibleAsync(ct))) {
-                using var processed = _textures.BeginRegion(_processedStore, regionId, ct);
-                using var tile = await _tileGenerator.RenderRegionTileAsync(region, ct).ConfigureAwait(false);
-                _tileWriter.WriteTile((int)region.Location.Value.X, (int)region.Location.Value.Y, 1, regionId, tile.Bitmap, ct);
-                processed.Commit(ct);
+                // The processed-data scope covers the 2D render only; it ends before the 3D stage so the bake neither retains values for a
+                // commit that already ran nor keeps the loaded scope while it waits for a bake slot (ADR 0060).
+                using (var processed = _textures.BeginRegion(_processedStore, regionId, ct)) {
+                    using var tile = await _tileGenerator.RenderRegionTileAsync(region, ct).ConfigureAwait(false);
+                    _tileWriter.WriteTile((int)region.Location.Value.X, (int)region.Location.Value.Y, 1, regionId, tile.Bitmap, ct);
+                    processed.Commit(ct);
+                }
                 // ADR 0058: the region's 3D tile, from a terrain-only drape; written now, published when the update commits. Isolated from the
                 // 2D update: a failure other than cancellation is a warning and keeps the published 3D tile; nothing is drawn when the 3D folder or
                 // index belongs to the operator.
                 if (_tileset != null)
-                    await _tileset.StageRegionAsync((int)region.Location.Value.X, (int)region.Location.Value.Y, regionId.ToString(),
-                        token => _tileGenerator.RenderRegionDrapeAsync(region, token), ct).ConfigureAwait(false);
+                    await _tileset.StageRegionAsync((int)region.Location.Value.X, (int)region.Location.Value.Y, regionId.ToString(), async token => {
+                        var (drape, terrain) = await _tileGenerator.RenderRegionDrapeAsync(region, token).ConfigureAwait(false);
+                        try {
+                            // ADR 0060: the structures with the same terrain; reused when the region's bake input is unchanged.
+                            var structure = await _structures.BakeAsync(region, (int)region.Location.Value.X, (int)region.Location.Value.Y, terrain,
+                                _tileset.IsPublishedStructure, token).ConfigureAwait(false);
+                            return (drape, terrain, structure);
+                        }
+                        catch { drape.Dispose(); throw; }
+                    }, ct).ConfigureAwait(false);
                 return;
             }
             int x = (int)region.Location.Value.X, y = (int)region.Location.Value.Y;

@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using Anaximander.Tiles3D;
+using Anaximander.Tiles3D.Structures;
 using SkiaSharp;
 
 namespace Anaximander {
@@ -30,7 +31,7 @@ namespace Anaximander {
 	/// </para>
 	/// <para>
 	/// <b>Ownership.</b> Ours: <c>tileset.json</c> (replaced, never deleted) and non-empty regular files whose names match
-	/// <see cref="Tileset.ParseName"/>. Never touched: symbolic links, directories, empty or special files, any other name and anything outside the
+	/// <see cref="Tileset.ParseName"/> or, for structure contents (ADR 0060), <see cref="Tileset.ParseStructureName"/>. Never touched: symbolic links, directories, empty or special files, any other name and anything outside the
 	/// folder's top level. A <c>3d</c> that is a link or not a directory, or an index that is a link or not a non-empty regular file, belongs to the
 	/// operator: 3D output is skipped with one warning and nothing in the folder is written or removed.
 	/// </para>
@@ -91,6 +92,17 @@ namespace Anaximander {
 		internal string Folder => _folder;
 		/// <summary>Tests only: called with the new index's nodes just before the index file is replaced.</summary>
 		internal Action<IReadOnlyDictionary<NodeKey, TileEntry>> BeforeIndexReplaced { get; set; }
+		/// <summary>Tests only: called in a parent's structure bake, with its deadline token, just before the bake.</summary>
+		internal Action<NodeKey, CancellationToken> BeforeParentBake { get; set; }
+		/// <summary>The deadline of a parent's structure bake (ADR 0060): the render deadline, as for a region's bake.</summary>
+		internal TimeSpan StructureDeadline { get; init; } = Timeout.InfiniteTimeSpan;
+		/// <summary>The stop lines of a parent's structure bake; tests force a small budget.</summary>
+		internal StructureLimits ParentLimits { get; init; } = StructureLimits.Production;
+		/// <summary>
+		/// Whether the published parents' structures were baked by this bake version (the index's <c>asset.tilesetVersion</c>), so a parent whose
+		/// children are unchanged may keep its structure.
+		/// </summary>
+		private bool _parentStructuresCurrent;
 		/// <summary>The published index as this process knows it (the one read at startup until the first commit).</summary>
 		internal IReadOnlyDictionary<NodeKey, TileEntry> Current => _current;
 
@@ -121,22 +133,39 @@ namespace Anaximander {
 		private void SeedUnreferenced() {
 			if (!Usable() || !Directory.Exists(_folder)) return;
 			long now = _clock.GetTimestamp();
-			var named = _current.Values.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+			var named = Named(_current);
 			try {
 				foreach (string path in Directory.EnumerateFiles(_folder)) {
 					string name = Path.GetFileName(path);
-					if (Tileset.ParseName(name) != null && !named.Contains(name)) _unreferencedSince.TryAdd(name, now);
+					if (Tileset.ParseOwnedName(name) != null && !named.Contains(name)) _unreferencedSince.TryAdd(name, now);
 				}
 			}
 			// A later cleanup pass starts the clock for anything missed here, which only keeps files longer.
 			catch (Exception e) when (e is IOException or UnauthorizedAccessException) { LOG.Warn($"3D tile folder cannot be listed: {e.Message}"); }
 		}
 
+		/// <summary>Every content name an index names: terrain and structure.</summary>
+		private static HashSet<string> Named(IReadOnlyDictionary<NodeKey, TileEntry> nodes) {
+			var named = new HashSet<string>(StringComparer.Ordinal);
+			foreach (var entry in nodes.Values) {
+				named.Add(entry.Name);
+				if (entry.Structure != null) named.Add(entry.Structure);
+			}
+			return named;
+		}
+
+		private static bool SameContent(TileEntry a, TileEntry b) => a.Name == b.Name && a.Structure == b.Structure;
+
 		private Dictionary<NodeKey, TileEntry> ReadIndex() {
 			var empty = new Dictionary<NodeKey, TileEntry>();
 			if (!Usable() || Inspect(_index) != Kind.Regular) return empty;
 			if (new FileInfo(_index).Length > Tileset.MaxIndexBytes) { LOG.Warn("The 3D tileset index is too large to be ours; it is ignored."); return empty; }
-			try { return Tileset.Read(File.ReadAllBytes(_index)); }
+			try {
+				byte[] bytes = File.ReadAllBytes(_index);
+				var nodes = Tileset.Read(bytes);
+				_parentStructuresCurrent = Tileset.ReadVersion(bytes) == Tileset.Version;
+				return nodes;
+			}
 			catch (InvalidDataException e) { LOG.Warn($"The 3D tileset index cannot be read and is ignored: {e.Message}"); return empty; }
 		}
 
@@ -147,14 +176,51 @@ namespace Anaximander {
 		/// Writes a region's tile from the terrain and drape it was rendered with and stages it for the next <see cref="Commit"/>. Safe to call from
 		/// parallel renders. Nothing references the file until the index is replaced.
 		/// </summary>
-		internal void StageRegion(int x, int y, DataReader.Terrain terrain, SKBitmap drape, CancellationToken cancellationToken) {
+		internal void StageRegion(int x, int y, DataReader.Terrain terrain, SKBitmap drape, CancellationToken cancellationToken) =>
+			StageRegion(x, y, terrain, drape, null, cancellationToken);
+
+		/// <summary>
+		/// As <see cref="StageRegion(int, int, DataReader.Terrain, SKBitmap, CancellationToken)"/>, with the region's structures (ADR 0060): a fresh
+		/// bake is written under its own content name, a reused one is verified and read back for its height range; then the reuse record, if
+		/// the bake allows one, is written with the name staged.
+		/// </summary>
+		internal void StageRegion(int x, int y, DataReader.Terrain terrain, SKBitmap drape, RegionStructure structure, CancellationToken cancellationToken) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (!Usable()) return;
 			var mesh = TileMesh.ForRegion(terrain, drape.Width, drape.Height);
 			var key = new NodeKey(1, x, y);
 			var entry = WriteContent(key, mesh, EncodePng(drape), cancellationToken);
+			StructureMesh structureMesh = null;
+			string structureName = null;
+			if (structure?.Mesh != null) {
+				structureMesh = structure.Mesh;
+				structureName = WriteStructureContent(key, structureMesh, cancellationToken);
+			}
+			else if (structure is { Reused: true, ReusedName: string reused }) {
+				// The baker reuses only a name of this node; anything else is a defect, isolated as any staging failure.
+				if (Tileset.ParseStructureName(reused) != key) throw new IOException($"The reused 3D structure {reused} belongs to another node.");
+				if (!TryLoadStructure(reused, out structureMesh, out string error)) throw new IOException($"The reused 3D structure {reused} cannot be read back: {error}");
+				structureName = reused;
+			}
+			if (structureMesh != null) {
+				var (min, max) = structureMesh.HeightRange();
+				entry = entry with { Structure = structureName, MinUp = Math.Min(entry.MinUp, min), MaxUp = Math.Max(entry.MaxUp, max), StructureError = structureMesh.Error };
+			}
 			cancellationToken.ThrowIfCancellationRequested();
 			_staged[(x, y)] = entry;
+			// The tile is staged now: a record that cannot be written costs only a bake at the next run.
+			try { structure?.Record?.Invoke(structureName, cancellationToken); }
+			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
+				LOG.Warn($"3D tile of the region at {x},{y} is staged, but its structure reuse record was not written; it is baked again next time: {e.Message}", e);
+			}
+		}
+
+		/// <summary>Whether <paramref name="name"/> is one of our structure names with a regular file in the folder whose content matches it.</summary>
+		internal bool IsPublishedStructure(string name) {
+			if (Tileset.ParseStructureName(name) == null) return false;
+			string path = Path.Combine(_folder, name);
+			try { return Inspect(path) == Kind.Regular && Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(name); }
+			catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
 		}
 
 		/// <summary>Whether 3D output can be written at all (the folder and index are not the operator's); warns once when not.</summary>
@@ -166,13 +232,22 @@ namespace Anaximander {
 		/// deadline, a file error) is logged as a warning naming the region and leaves its published 3D tile as it is; the caller's cancellation
 		/// propagates. Returns whether the region was staged.
 		/// </summary>
+		internal System.Threading.Tasks.Task<bool> StageRegionAsync(int x, int y, string region,
+				Func<CancellationToken, System.Threading.Tasks.Task<(DirectBitmap Drape, DataReader.Terrain Terrain)>> render, CancellationToken cancellationToken) =>
+			StageRegionAsync(x, y, region, async ct => {
+				var (drape, terrain) = await render(ct).ConfigureAwait(false);
+				return (drape, terrain, (RegionStructure)null);
+			}, cancellationToken);
+
+		/// <summary>As the drape-only overload, with the region's structures from the same render (ADR 0060); the same isolation applies to both.</summary>
 		internal async System.Threading.Tasks.Task<bool> StageRegionAsync(int x, int y, string region,
-				Func<CancellationToken, System.Threading.Tasks.Task<(DirectBitmap Drape, DataReader.Terrain Terrain)>> render, CancellationToken cancellationToken) {
+				Func<CancellationToken, System.Threading.Tasks.Task<(DirectBitmap Drape, DataReader.Terrain Terrain, RegionStructure Structure)>> render,
+				CancellationToken cancellationToken) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (!CanWrite) return false;
 			try {
-				var (drape, terrain) = await render(cancellationToken).ConfigureAwait(false);
-				using (drape) StageRegion(x, y, terrain, drape.Bitmap, cancellationToken);
+				var (drape, terrain, structure) = await render(cancellationToken).ConfigureAwait(false);
+				using (drape) StageRegion(x, y, terrain, drape.Bitmap, structure, cancellationToken);
 				return true;
 			}
 			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
@@ -203,6 +278,22 @@ namespace Anaximander {
 			Directory.CreateDirectory(_folder);
 			AtomicFile.Write(path, stream => stream.Write(bytes), cancellationToken);
 			return entry;
+		}
+
+		/// <summary>Writes a structure content under its content name unless a regular file with that name and hash is already there.</summary>
+		private string WriteStructureContent(NodeKey key, StructureMesh mesh, CancellationToken cancellationToken) {
+			byte[] bytes = Glb.WriteStructure(mesh);
+			string name = Tileset.StructureNameFor(key, bytes);
+			string path = Path.Combine(_folder, name);
+			switch (Inspect(path)) {
+				case Kind.Other: throw new IOException($"The 3D structure name '{path}' is taken by a link, directory or special file; remove it to let 3D output continue.");
+				case Kind.Regular:
+					if (Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(name)) return name;
+					break; // Ours by name, but damaged: replaced below.
+			}
+			Directory.CreateDirectory(_folder);
+			AtomicFile.Write(path, stream => stream.Write(bytes), cancellationToken);
+			return name;
 		}
 
 		/// <summary>
@@ -243,7 +334,7 @@ namespace Anaximander {
 			int written = regions.Count;
 			var dirty = new HashSet<NodeKey>();
 			foreach (var key in old.Keys.Where(k => k.Zoom == 1).Union(next.Keys.Where(k => k.Zoom == 1)))
-				if (!old.TryGetValue(key, out var a) || !next.TryGetValue(key, out var b) || a.Name != b.Name) dirty.Add(key);
+				if (!old.TryGetValue(key, out var a) || !next.TryGetValue(key, out var b) || !SameContent(a, b)) dirty.Add(key);
 			int composed = 0;
 			for (int zoom = 2; zoom <= _maxZoom; ++zoom) {
 				var parents = next.Keys.Where(k => k.Zoom == zoom - 1).Select(k => k.Parent).ToHashSet();
@@ -251,12 +342,12 @@ namespace Anaximander {
 					cancellationToken.ThrowIfCancellationRequested();
 					bool recompose = rebuildAll || !old.ContainsKey(parent) || parent.Children().Any(dirty.Contains);
 					if (!recompose) { next[parent] = old[parent]; continue; }
-					var entry = Compose(parent, next, dirty, fresh, ref composed, cancellationToken);
+					var entry = Compose(parent, old, next, dirty, fresh, ref composed, cancellationToken);
 					if (entry == null) { dirty.Add(parent); continue; }
 					next[parent] = entry;
 					fresh.Add(parent);
 					composed++;
-					if (!old.TryGetValue(parent, out var was) || was.Name != entry.Name) dirty.Add(parent);
+					if (!old.TryGetValue(parent, out var was) || !SameContent(was, entry)) dirty.Add(parent);
 				}
 				// A parent that lost every child is gone; its own parent must notice.
 				foreach (var key in old.Keys.Where(k => k.Zoom == zoom && !next.ContainsKey(k))) dirty.Add(key);
@@ -268,15 +359,16 @@ namespace Anaximander {
 			// Parent last: every file it names is complete on disk.
 			AtomicFile.Write(_index, stream => stream.Write(index), cancellationToken);
 			_current = next;
+			_parentStructuresCurrent = true;
 			_staged.Clear();
 			_unpublished.Clear();
 			_rebuildPending = false;
 			// Retention clock: what the new index names is protected; what it superseded starts its clock now.
 			long now = _clock.GetTimestamp();
-			var named = next.Values.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+			var named = Named(next);
 			foreach (string name in named) _unreferencedSince.Remove(name);
-			foreach (var entry in old.Values)
-				if (!named.Contains(entry.Name)) _unreferencedSince.TryAdd(entry.Name, now);
+			foreach (string name in Named(old))
+				if (!named.Contains(name)) _unreferencedSince.TryAdd(name, now);
 			int removed = 0, retained = 0;
 			// The index is published: cleanup is deferrable and never fails the commit. Cancellation stops it quietly; a file that
 			// cannot be removed is warned about and the rest go on, and any other failure stops it with a warning. A later
@@ -289,7 +381,7 @@ namespace Anaximander {
 					foreach (string path in Directory.EnumerateFiles(_folder)) {
 						if (cancellationToken.IsCancellationRequested) { complete = false; break; }
 						string name = Path.GetFileName(path);
-						if (Tileset.ParseName(name) == null || named.Contains(name)) continue;
+						if (Tileset.ParseOwnedName(name) == null || named.Contains(name)) continue;
 						seen.Add(name);
 						// The age is an extra condition on top of ownership, never a replacement for it.
 						if (_unreferencedSince.TryAdd(name, now) || _clock.GetElapsedTime(_unreferencedSince[name], now) <= _retain) { retained++; continue; }
@@ -355,10 +447,13 @@ namespace Anaximander {
 			}
 		}
 
-		/// <summary>Whether a published file is a regular file whose content matches its name.</summary>
+		/// <summary>Whether a published tile's files (terrain, and structure when it has one) are regular files whose content matches their names.</summary>
 		private bool Verified(TileEntry entry) {
-			string path = Path.Combine(_folder, entry.Name);
-			try { return Inspect(path) == Kind.Regular && Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(entry.Name); }
+			bool Matches(string name) {
+				string path = Path.Combine(_folder, name);
+				return Inspect(path) == Kind.Regular && Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(name);
+			}
+			try { return Matches(entry.Name) && (entry.Structure == null || Matches(entry.Structure)); }
 			catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
 		}
 
@@ -369,20 +464,22 @@ namespace Anaximander {
 		/// <paramref name="next"/> with a warning. A child written or composed for this commit that cannot be read fails it. Null when no child
 		/// is left.
 		/// </summary>
-		private TileEntry Compose(NodeKey parent, Dictionary<NodeKey, TileEntry> next, HashSet<NodeKey> dirty, HashSet<NodeKey> fresh,
-				ref int composed, CancellationToken cancellationToken) {
+		private TileEntry Compose(NodeKey parent, IReadOnlyDictionary<NodeKey, TileEntry> old, Dictionary<NodeKey, TileEntry> next, HashSet<NodeKey> dirty,
+				HashSet<NodeKey> fresh, ref int composed, CancellationToken cancellationToken) {
 			var heights = new double[TileMesh.GridSize * TileMesh.GridSize];
 			Array.Fill(heights, double.NaN);
 			double spacing = parent.Size / (TileMesh.GridSize - 1);
 			using var drape = new SKBitmap(new SKImageInfo(_drapePixels, _drapePixels, SKColorType.Bgra8888, SKAlphaType.Premul));
 			drape.Erase(SKColors.Black);
 			int present = 0;
+			// The children's published structures, kept as loaded: expanded only if the parent is baked.
+			var structures = new List<StructureBake.ParentPart>();
 			using (var canvas = new SKCanvas(drape))
 			using (var paint = new SKPaint { BlendMode = SKBlendMode.Src }) {
 				foreach (var child in parent.Children()) {
 					if (!next.TryGetValue(child, out var entry)) continue;
 					cancellationToken.ThrowIfCancellationRequested();
-					if (!TryLoad(entry, out var content, out var image, out string error)) {
+					if (!TryLoad(entry, out var content, out var image, out var structure, out string error)) {
 						// Written or composed moments ago for this commit: a transient fault, so fail the commit and let it be retried.
 						if (fresh.Contains(child)) throw new IOException($"3D tile {entry.Name} written in this update cannot be read back: {error}");
 						// A missing or damaged parent file is derived data: rebuild it from its children, which stay in the tree. A
@@ -390,14 +487,14 @@ namespace Anaximander {
 						string path = Path.Combine(_folder, entry.Name);
 						bool operatorOwned = Inspect(path) == Kind.Other;
 						if (operatorOwned) error = $"'{path}' is now a link, directory or special file and is left alone";
-						var rebuilt = child.Zoom > 1 && !operatorOwned ? Compose(child, next, dirty, fresh, ref composed, cancellationToken) : null;
+						var rebuilt = child.Zoom > 1 && !operatorOwned ? Compose(child, old, next, dirty, fresh, ref composed, cancellationToken) : null;
 						if (rebuilt != null) {
 							LOG.Warn($"3D tile {entry.Name} cannot be read ({error}); it is rebuilt from its children.");
 							next[child] = rebuilt;
 							fresh.Add(child);
 							composed++;
-							if (rebuilt.Name != entry.Name) dirty.Add(child);
-							if (!TryLoad(rebuilt, out content, out image, out error))
+							if (!SameContent(rebuilt, entry)) dirty.Add(child);
+							if (!TryLoad(rebuilt, out content, out image, out structure, out error))
 								throw new IOException($"3D tile {rebuilt.Name} written in this update cannot be read back: {error}");
 						}
 						else {
@@ -413,6 +510,7 @@ namespace Anaximander {
 					using (image) {
 						double east = (child.X - parent.X) * 256d, north = (child.Y - parent.Y) * 256d;
 						TileMesh.SampleSurface(content, heights, spacing, east, north);
+						if (structure != null) structures.Add(new StructureBake.ParentPart(structure, east, north));
 						// Image rows run north to south: the northern children take the top half.
 						float half = _drapePixels / 2f;
 						float left = child.X > parent.X ? half : 0, top = child.Y > parent.Y ? 0 : half;
@@ -427,12 +525,74 @@ namespace Anaximander {
 			var mesh = new TileMesh(parent.Size);
 			mesh.AddSurface(heights, spacing, TileMesh.MaxError(parent.Zoom));
 			if (mesh.Terrain.Count == 0) return null;
-			return WriteContent(parent, mesh, EncodePng(drape), cancellationToken);
+			var composedEntry = WriteContent(parent, mesh, EncodePng(drape), cancellationToken);
+			if (structures.Count == 0) return composedEntry;
+			old.TryGetValue(parent, out var published);
+			// The failure count and stale mark belong to the bake that published them: under another bake version they start again.
+			if (published != null && !_parentStructuresCurrent) published = published with { StaleStructure = false, StructureFailures = 0 };
+			// The published structure of this node, with its own height range (an index entry's range is its box, descendants included), or null.
+			TileEntry Keep(TileEntry was) {
+				if (was?.Structure == null || Tileset.ParseStructureName(was.Structure) != parent || !TryLoadStructure(was.Structure, out var kept, out _)) return null;
+				var (low, high) = kept.HeightRange();
+				return composedEntry with {
+					Structure = was.Structure, MinUp = Math.Min(composedEntry.MinUp, low), MaxUp = Math.Max(composedEntry.MaxUp, high), StructureError = kept.Error,
+				};
+			}
+			// Reuse: a parent's structure is a function of its children's published files (content-addressed names) and its zoom, so
+			// with every child's names unchanged and the same bake version it is kept, also in a full rebuild.
+			if (_parentStructuresCurrent && published?.Structure != null && !published.StaleStructure && published.StructureFailures == 0 && parent.Children().All(child =>
+					old.TryGetValue(child, out var a) ? next.TryGetValue(child, out var b) && SameContent(a, b) : !next.ContainsKey(child))
+				&& Keep(published) is { } unchanged)
+				return unchanged;
+			// The parent's structures (ADR 0060): the children's published structures clustered on the parent's cell grid (owner, 2026-12-13).
+			string node = $"{parent.Zoom}-{parent.X}-{parent.Y}";
+			try {
+				StructureBake.ParentBake bake;
+				RegionStructureBaker.Slots.Wait(cancellationToken);
+				try {
+					using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+					deadline.CancelAfter(StructureDeadline);
+					BeforeParentBake?.Invoke(parent, deadline.Token);
+					bake = StructureBake.BakeParent(structures, parent.Zoom, ParentLimits, deadline.Token);
+				}
+				finally { RegionStructureBaker.Slots.Release(); }
+				var parentStructure = bake.Mesh;
+				if (bake.Passed != null)
+					LOG.Warn($"3D structures of node {node} clustered with {bake.Cell} m cells ({bake.Passed})"
+						+ (parentStructure != null ? $"; its geometric error is at least {StructureBake.CoarseningError(bake.Cell)} m, and it does not meet its neighbours at its edges." : "."));
+				if (parentStructure == null) return composedEntry;
+				var (min, max) = parentStructure.HeightRange();
+				return composedEntry with {
+					Structure = WriteStructureContent(parent, parentStructure, cancellationToken),
+					MinUp = Math.Min(composedEntry.MinUp, min), MaxUp = Math.Max(composedEntry.MaxUp, max), StructureError = parentStructure.Error,
+				};
+			}
+			catch (StructureLimitException limit) {
+				LOG.Warn($"3D structures of node {node} omitted: {limit.Message}.");
+				return composedEntry;
+			}
+			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
+				// Isolated per node: a deterministic fault must not block every later commit. After a first failure the node keeps its
+				// published structure, marked stale; after a second in a row, whatever the cause, it has terrain only until a bake succeeds (owner
+				// 2026-12-13). The count is published with the node.
+				string reason = e is OperationCanceledException ? $"it passed the render deadline of {StructureDeadline.TotalSeconds:0} s" : e.Message;
+				int failures = Math.Min(published?.StructureFailures ?? 0, 1 << 20) + 1;
+				var kept = failures == 1 ? Keep(published) : null;
+				LOG.Warn($"3D structures of node {node} not rebuilt ({reason}); " + (kept != null
+					? "its published structure is kept, marked stale, and rebuilt when the node is next composed (a child changes, or the next start); a second failure in a row leaves the node with terrain only."
+					: $"it has terrain only until a bake succeeds ({failures} failure(s) in a row)."), e);
+				return kept != null ? kept with { StaleStructure = true, StructureFailures = failures } : composedEntry with { StructureFailures = failures };
+			}
 		}
-		/// <summary>Reads a published tile's content and decoded drape; false, with the reason, when it is missing, damaged or unreadable.</summary>
-		private bool TryLoad(TileEntry entry, out GlbContent content, out SKBitmap image, out string error) {
+
+		/// <summary>
+		/// Reads a published tile's content, decoded drape and structure (null when it has none); false, with the reason, when any of its files
+		/// is missing, damaged or unreadable.
+		/// </summary>
+		private bool TryLoad(TileEntry entry, out GlbContent content, out SKBitmap image, out StructureMesh structure, out string error) {
 			content = null;
 			image = null;
+			structure = null;
 			error = null;
 			try {
 				string path = Path.Combine(_folder, entry.Name);
@@ -440,6 +600,8 @@ namespace Anaximander {
 				var bytes = File.ReadAllBytes(path);
 				if (Tileset.Hash(bytes) != Tileset.HashOf(entry.Name)) throw new InvalidDataException("content does not match its name");
 				content = Glb.Read(bytes);
+				if (entry.Structure != null && !TryLoadStructure(entry.Structure, out structure, out string structureError))
+					throw new InvalidDataException($"its structure {entry.Structure}: {structureError}");
 				image = SKBitmap.Decode(content.Png) ?? throw new InvalidDataException("the drape cannot be decoded");
 				return true;
 			}
@@ -447,6 +609,25 @@ namespace Anaximander {
 				image?.Dispose();
 				image = null;
 				content = null;
+				structure = null;
+				error = e.Message;
+				return false;
+			}
+		}
+
+		/// <summary>Reads a published structure content; false, with the reason, when it is missing, damaged or unreadable.</summary>
+		private bool TryLoadStructure(string name, out StructureMesh structure, out string error) {
+			structure = null;
+			error = null;
+			try {
+				string path = Path.Combine(_folder, name);
+				if (Inspect(path) != Kind.Regular) throw new InvalidDataException("missing or not a regular file");
+				var bytes = File.ReadAllBytes(path);
+				if (Tileset.Hash(bytes) != Tileset.HashOf(name)) throw new InvalidDataException("content does not match its name");
+				structure = Glb.ReadStructure(bytes);
+				return true;
+			}
+			catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) {
 				error = e.Message;
 				return false;
 			}

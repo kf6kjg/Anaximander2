@@ -17,6 +17,11 @@ namespace Anaximander {
 		private readonly Dictionary<Guid, List<CancellationToken>> _waiters = new();
 		private readonly CancellationTokenSource _stop = new();
 		private readonly SemaphoreSlim _decoders;
+		/// <summary>
+		/// The 3D structure bake's share of <see cref="_decoders"/> (ADR 0060): a read started by a bake takes one of these before a
+		/// shared slot, so bake reads hold at most half the slots and 2D reads always find the rest. With one slot there is nothing to reserve.
+		/// </summary>
+		private readonly SemaphoreSlim _bakeDecoders;
 		private readonly Func<Guid, CancellationToken, Task<StratusAsset>> _read;
 		private readonly Action<StratusAsset> _persist;
 		private readonly TimeSpan _readTimeout;
@@ -42,13 +47,18 @@ namespace Anaximander {
 				throw new ArgumentOutOfRangeException(nameof(readTimeout));
 			_read = read; _persist = persist; _capacity = capacity;
 			_decoders = new SemaphoreSlim(maxDecoders);
+			_bakeDecoders = new SemaphoreSlim(Math.Max(1, maxDecoders / 2));
 		}
 
 		public int CachedCount { get { lock (_gate) return _colors.Count; } }
 		public int PendingCount { get { lock (_gate) return _pending.Count; } }
 
-		public async Task<Texture> GetAsync(Guid id, Color? fallback = null, CancellationToken cancellationToken = default) =>
-			await GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false) ?? new Texture(fallback);
+		public async Task<Texture> GetAsync(Guid id, Color? fallback = null, CancellationToken cancellationToken = default) {
+			var texture = await GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false);
+			if (texture != null) return texture;
+			AssetMisses.Note(AssetMissKind.Texture, id); // The 3D bake's reuse record lists it (ADR 0060); nothing else reads it.
+			return new Texture(fallback);
+		}
 
 		/// <summary>
 		/// As <see cref="GetAsync"/>, but null instead of a fallback when the id is null or the asset store has no such asset (a miss is never
@@ -66,6 +76,7 @@ namespace Anaximander {
 			}
 			Task<Texture> operation;
 			List<CancellationToken> waiters;
+			bool bake = AssetMisses.InBake; // Read on the caller's flow: the flight below runs without it.
 			lock (_gate) {
 				ObjectDisposedException.ThrowIf(_disposal != null, this);
 				if (id == Guid.Empty) return null;
@@ -77,7 +88,7 @@ namespace Anaximander {
 				if (!_pending.TryGetValue(id, out operation)) {
 					// Start outside the caller's thread, including connector entry/local I/O.
 					waiters = new List<CancellationToken>();
-					using (ExecutionContext.SuppressFlow()) operation = Task.Run(() => LoadAsync(id, waiters));
+					using (ExecutionContext.SuppressFlow()) operation = Task.Run(() => LoadAsync(id, waiters, bake));
 					_pending.Add(id, operation);
 					_waiters.Add(id, waiters);
 					_ = operation.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
@@ -97,7 +108,26 @@ namespace Anaximander {
 			finally { lock (_gate) waiters.Remove(cancellationToken); }
 		}
 
-		private async Task<Texture> LoadAsync(Guid id, List<CancellationToken> waiters) {
+		/// <summary>Takes a decoder slot: for a read a 3D bake started (<paramref name="bake"/>), its share first.</summary>
+		private async Task AcquireDecoderAsync(bool bake, CancellationToken ct) {
+			if (bake) await _bakeDecoders.WaitAsync(ct).ConfigureAwait(false);
+			try { await _decoders.WaitAsync(ct).ConfigureAwait(false); }
+			catch { if (bake) _bakeDecoders.Release(); throw; }
+		}
+
+		private void ReleaseDecoder(bool bake) {
+			_decoders.Release();
+			if (bake) _bakeDecoders.Release();
+		}
+
+		/// <summary>Tests only: the decoder slots a 3D bake's reads may still take.</summary>
+		internal int BakeDecoderSlotsAvailable => _bakeDecoders.CurrentCount;
+		/// <summary>Tests only: the texture reads started as a 3D bake's (so their decode takes the bake's share).</summary>
+		internal int BakeTextureReads => Volatile.Read(ref _bakeTextureReads);
+		private int _bakeTextureReads;
+
+		private async Task<Texture> LoadAsync(Guid id, List<CancellationToken> waiters, bool bake) {
+			if (bake) Interlocked.Increment(ref _bakeTextureReads);
 			using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
 			deadline.CancelAfter(_readTimeout);
 			var ct = deadline.Token;
@@ -108,7 +138,7 @@ namespace Anaximander {
 					TaskScheduler.Default);
 				var asset = await read.WaitAsync(ct).ConfigureAwait(false);
 				if (asset == null) return null; // Never memoize misses or caller-specific fallback.
-				await _decoders.WaitAsync(ct).ConfigureAwait(false);
+				await AcquireDecoderAsync(bake, ct).ConfigureAwait(false);
 				Texture texture;
 				try {
 					ct.ThrowIfCancellationRequested();
@@ -121,7 +151,7 @@ namespace Anaximander {
 						if (waiters.Any(waiter => !waiter.IsCancellationRequested)) _persist?.Invoke(asset);
 					}
 				}
-				finally { _decoders.Release(); }
+				finally { ReleaseDecoder(bake); }
 				lock (_gate) {
 					ct.ThrowIfCancellationRequested();
 					Remember(id, texture);
@@ -162,7 +192,7 @@ namespace Anaximander {
 			try { await DrainMasksAsync().ConfigureAwait(false); }
 			catch { /* Mask loads are observed by their callers. */ }
 			lock (_gate) { _colors.Clear(); _lru.Clear(); }
-			_decoders.Dispose(); _stop.Dispose();
+			_decoders.Dispose(); _bakeDecoders.Dispose(); _stop.Dispose();
 		}
 	}
 }

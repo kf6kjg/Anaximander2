@@ -46,6 +46,47 @@ namespace Anaximander {
 		}
 
 		/// <summary>
+		/// The one prim loop of a region render (ADR 0056, 0060): every prim the query returned, in its order, placed by <see cref="TryPlace"/> and
+		/// kept from the altitude policy (issue #23: a locally owned prim centre at or above <paramref name="maxPrimHeight"/> is omitted), goes to
+		/// <paramref name="plant"/> when it is a Linden plant and to <paramref name="other"/> otherwise. The 2D tile and the 3D structure bake both
+		/// walk their prims through this.
+		/// </summary>
+		internal static async Task ForEachRegionPrimAsync(IEnumerable<Prim> prims, double maxPrimHeight,
+				Func<Prim, Vector3, Quaternion, Task> plant, Func<Prim, Vector3, Quaternion, Task> other, CancellationToken cancellationToken) {
+			foreach (var prim in prims) {
+				cancellationToken.ThrowIfCancellationRequested();
+				if (!TryPlace(prim, out var pos, out var rot)) continue;
+				if (AboveAltitude(pos, maxPrimHeight)) continue;
+				if (prim.IsPlant) await plant(prim, pos, rot).ConfigureAwait(false);
+				else await other(prim, pos, rot).ConfigureAwait(false);
+			}
+		}
+
+		/// <summary>The altitude policy (issue #23): a prim centre inside the region square at or above <paramref name="maxPrimHeight"/> is omitted.</summary>
+		internal static bool AboveAltitude(Vector3 pos, double maxPrimHeight) =>
+			pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight;
+
+		/// <summary>
+		/// Repeats a read the 3D structure bake missed (ADR 0060) outside any bake: true when it still gives nothing (the asset is
+		/// still absent, or still over a limit or invalid), false when it now gives something. A failed read (a deadline, a transport error) is
+		/// false too: unknown, so the caller bakes. The caller's cancellation propagates.
+		/// </summary>
+		internal async Task<bool> ReadsNothingAsync(AssetMiss miss, CancellationToken cancellationToken) {
+			try {
+				switch (miss.Kind) {
+					case AssetMissKind.Texture: return await _textures.GetIfPresentAsync(miss.Id, cancellationToken).ConfigureAwait(false) == null;
+					case AssetMissKind.Mask: return await _textures.GetMaskAsync(miss.Id, (byte)miss.Arg, cancellationToken).ConfigureAwait(false) == null;
+					case AssetMissKind.Mesh: return await _assetGeometry.GetMeshAsync(miss.Id, miss.Arg, cancellationToken).ConfigureAwait(false) == null;
+					case AssetMissKind.Sculpt:
+						var (type, mirror, invert, sides) = AssetMiss.SplitSculptArg(miss.Arg);
+						return await _assetGeometry.GetSculptAsync(new SculptReference(miss.Id, type, mirror, invert), sides, cancellationToken).ConfigureAwait(false) == null;
+					default: return false;
+				}
+			}
+			catch (Exception) when (!cancellationToken.IsCancellationRequested) { return false; }
+		}
+
+		/// <summary>
 		/// One render's non-plant prims. Everything it keeps (the omitted-mesh memo, the asset share counters) dies with the render.
 		/// The render loop is sequential; the shared asset and mesh caches it reads are the renderer's and are thread-safe.
 		/// </summary>
@@ -79,6 +120,18 @@ namespace Anaximander {
 			internal bool ReadEmissive { get; init; }
 			/// <summary>The projector shadow casters collecting this render's triangles, or null.</summary>
 			internal ProjectorCasters Casters { get; set; }
+			/// <summary>
+			/// Submit every triangle of a drawn face, the downward ones included (the 3D structure bake, ADR 0060). False (the 2D picture) keeps
+			/// the top-down cut: only an upward face reaches the sink.
+			/// </summary>
+			internal bool AllFacings { get; init; }
+			/// <summary>
+			/// Metres the region square is grown by on every side for <c>regionBounded</c> (the 3D bake's margin, ADR 0060); 0 (the 2D picture) is
+			/// the square itself.
+			/// </summary>
+			internal float RegionMargin { get; init; }
+			/// <summary>The mesh detail tier to read (the 3D bake's own tier, ADR 0060); null follows the prim's footprint at this density.</summary>
+			internal int? MeshDetail { get; init; }
 			internal long AssetTriangles { get; private set; }
 			internal int ShareOmitted { get; private set; }
 
@@ -105,12 +158,12 @@ namespace Anaximander {
 					// cannot be drawn with certainty (PBR, malformed blob, unknown id, default mode) are omitted too.
 					if (prim.Shape == null || prim.Shape.PCode != 9) return;
 					float meshReach = prim.Scale.Length() * 0.5f;
-					if (_regionBounded && (pos.X + meshReach <= 0 || pos.X - meshReach >= 256 || pos.Y + meshReach <= 0 || pos.Y - meshReach >= 256)) return;
+					if (_regionBounded && (pos.X + meshReach <= -RegionMargin || pos.X - meshReach >= 256 + RegionMargin || pos.Y + meshReach <= -RegionMargin || pos.Y - meshReach >= 256 + RegionMargin)) return;
 					if (!HasValidTextureEntry(prim.Texture)) return;
 					entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
 					// Face 0 may legitimately be an empty slot, so only a mesh whose every possible face is invisible skips the read.
 					if (AllMeshFacesInvisible(entry, materials)) return;
-					var meshKey = (meshReference.Asset, MeshSimplifier.DetailForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)));
+					var meshKey = (meshReference.Asset, MeshDetail ?? MeshSimplifier.DetailForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)));
 					if (_omittedMeshes.Contains(meshKey)) return;
 					ChargeRead?.Invoke(meshKey.Asset);
 					mesh = await _owner._assetGeometry.GetMeshAsync(meshKey.Asset, meshKey.Item2, cancellationToken).ConfigureAwait(false);
@@ -126,7 +179,7 @@ namespace Anaximander {
 					// asset read when even that sphere lies wholly outside the region (the exact mesh bounds
 					// below are tighter, so this never changes a rendered result).
 					float reach = prim.Scale.Length() * 0.5f;
-					if (_regionBounded && (pos.X + reach <= 0 || pos.X - reach >= 256 || pos.Y + reach <= 0 || pos.Y - reach >= 256)) return;
+					if (_regionBounded && (pos.X + reach <= -RegionMargin || pos.X - reach >= 256 + RegionMargin || pos.Y + reach <= -RegionMargin || pos.Y - reach >= 256 + RegionMargin)) return;
 					// Cheap omissions come before the expensive asset read: a malformed texture entry, or a
 					// sculpt face that is invisible (alpha, invisiprim, unusable texture), never loads its map.
 					if (!HasValidTextureEntry(prim.Texture)) return;
@@ -149,7 +202,7 @@ namespace Anaximander {
 				if (Array.Exists(vertices, vertex => !IsFinite(vertex))) return;
 				float minX = vertices.Min(v => v.X), maxX = vertices.Max(v => v.X);
 				float minY = vertices.Min(v => v.Y), maxY = vertices.Max(v => v.Y);
-				if (_regionBounded && (minX >= 256 || maxX <= 0 || minY >= 256 || maxY <= 0)) return;
+				if (_regionBounded && (minX >= 256 + RegionMargin || maxX <= -RegionMargin || minY >= 256 + RegionMargin || maxY <= -RegionMargin)) return;
 				if (!HasValidTextureEntry(prim.Texture)) return;
 
 				entry ??= new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
@@ -172,7 +225,7 @@ namespace Anaximander {
 					// The projectors that see this triangle (facing them, inside their frustum), or null. A face that only a projector could need
 					// is not even textured when none sees it.
 					var seeing = shadowing == null ? null : casters.Seeing(shadowing, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]));
-					if (downward && seeing == null)
+					if (downward && seeing == null && !AllFacings)
 						continue;
 					if (!faceTextures.TryGetValue(face, out var sampler)) {
 						sampler = await FaceTextureAsync(prim, (uint)face, entry.GetFace((uint)face), materials, cancellationToken).ConfigureAwait(false);
@@ -183,7 +236,7 @@ namespace Anaximander {
 					if (seeing != null)
 						casters.Add(seeing, prim.Id, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), sampler,
 							sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale), sampler.Transform(mesh.Vertices[c], prim.Scale));
-					if (downward) continue;
+					if (downward && !AllFacings) continue;
 					// Fullbright and glow are read from the face's texture-entry fields (bump byte bit 5; the glow byte).
 					bool emissive = false;
 					if (faceEmissive != null && !faceEmissive.TryGetValue(face, out emissive)) {

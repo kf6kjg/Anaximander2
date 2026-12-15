@@ -61,6 +61,13 @@ internal static class MeshSimplifier {
     /// <summary>Target output triangles per quantized detail (part of the cache key); the last is the hard cap.</summary>
     internal static readonly int[] DetailTriangles = [64, 256, 1024, 8192];
     /// <summary>
+    /// The 3D structure bake's own tier (ADR 0060), one past <see cref="DetailTriangles"/>: the same exact collapse toward the last target,
+    /// but a mesh that cannot get under the output caps is still returned, exact, up to the parser's input bounds
+    /// (<see cref="MeshLimits.MaxTotalTriangles"/>, <see cref="MeshLimits.MaxTotalVertices"/>). It never reaches the processed store or the 2D
+    /// picture, which still omit such a mesh.
+    /// </summary>
+    internal static int BakeDetail => DetailTriangles.Length;
+    /// <summary>
     /// Footprints (render pixels, larger horizontal extent) below which the next lower detail is used. Thresholds follow the sculpt
     /// rule (ADR 0029): small prims get few triangles so regions with thousands of them stay inside the 262,144-triangle raster budget.
     /// </summary>
@@ -97,9 +104,13 @@ internal static class MeshSimplifier {
         ArgumentNullException.ThrowIfNull(mesh);
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validate();
-        if ((uint)detail >= (uint)DetailTriangles.Length) throw new ArgumentOutOfRangeException(nameof(detail));
+        if ((uint)detail > (uint)BakeDetail) throw new ArgumentOutOfRangeException(nameof(detail));
         var work = new MeshWork(cancellationToken, limits.Checkpoint);
-        int target = Math.Min(DetailTriangles[detail], limits.MaxOutputTriangles);
+        bool bake = detail == BakeDetail;
+        int target = Math.Min(DetailTriangles[Math.Min(detail, DetailTriangles.Length - 1)], limits.MaxOutputTriangles);
+        // The hard caps: one simplified mesh, or for the bake tier the parser's own input bounds.
+        int triangleCap = bake ? limits.MaxTotalTriangles : limits.MaxOutputTriangles;
+        int vertexCap = bake ? limits.MaxTotalVertices : limits.MaxOutputVertices;
 
         var faces = new List<SimplifiedFace>();
         foreach (var slot in mesh.Slots) {
@@ -115,9 +126,8 @@ internal static class MeshSimplifier {
         var simplifiers = new FaceSimplifier[faces.Count];
         bool exhausted = false;
         try {
-            if (cleanTriangles > target || cleanVertices > limits.MaxOutputVertices) {
+            if (cleanTriangles > target || cleanVertices > vertexCap) {
                 // Pass 1: each face gets its proportional share of the target.
-                int vertexCap = limits.MaxOutputVertices;
                 for (int i = 0; i < faces.Count; ++i) {
                     var face = faces[i];
                     int triangleShare = Math.Max((int)((long)face.TriangleCount * target / cleanTriangles), Math.Min(face.TriangleCount, 16));
@@ -159,7 +169,7 @@ internal static class MeshSimplifier {
         }
         // The hard caps are the contract: a mesh that exact collapses cannot bring inside them is omitted. The target alone is advisory.
         if (triangles == 0) { status = MeshStatus.Invalid; return null; }
-        if (triangles > limits.MaxOutputTriangles || vertices > limits.MaxOutputVertices) { status = MeshStatus.LimitExceeded; return null; }
+        if (triangles > triangleCap || vertices > vertexCap) { status = MeshStatus.LimitExceeded; return null; }
         status = MeshStatus.Ok;
         return new SimplifiedMesh(result.ToImmutable(), inputTriangles, cleanTriangles, cleanVertices, budget.Pops, budget.Steps, budget.Collapses, exhausted, budget.ListVisits);
     }

@@ -513,21 +513,11 @@ namespace Anaximander {
 			}
 			plants.Casters = casters;
 			objects.Casters = casters;
-			foreach (var prim in prims) {
-				cancellationToken.ThrowIfCancellationRequested();
-				if (!TryPlace(prim, out var pos, out var rot)) continue;
-				if (pos.X >= 0f && pos.X < 256f && pos.Y >= 0f && pos.Y < 256f && pos.Z >= maxPrimHeight)
-					continue;
-
-				if (prim.IsPlant) {
-					// Trees only in this stage; grass is skipped without any read (ADR 0039). A plant's ExtraParams, texture entry and
-					// materials are the prim's own and not what the viewer draws, so none of them is looked at.
-					if (prim.IsTree) await plants.AddTreeAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
-					else await plants.AddGrassAsync(prim, pos, cancellationToken).ConfigureAwait(false);
-					continue;
-				}
-				await objects.AddAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
-			}
+			// The one prim loop (shared with the 3D structure bake, ADR 0060). A plant's ExtraParams, texture entry and materials are the prim's
+			// own and not what the viewer draws, so none of them is looked at.
+			await ForEachRegionPrimAsync(prims, maxPrimHeight,
+				(prim, pos, rot) => prim.IsTree ? plants.AddTreeAsync(prim, pos, rot, cancellationToken) : plants.AddGrassAsync(prim, pos, cancellationToken),
+				(prim, pos, rot) => objects.AddAsync(prim, pos, rot, cancellationToken), cancellationToken).ConfigureAwait(false);
 
 			LastAssetShare = (objects.AssetTriangles, objects.ShareOmitted);
 			plants.Finish();
@@ -1081,7 +1071,7 @@ namespace Anaximander {
 					// The face is opaque here: a mask material on a face below 0.999 alpha resolves to ordinary blending.
 					byte threshold = PrimMaterials.EffectiveThreshold(material.Cutoff);
 					var variant = await textures.GetMaskAsync(id, threshold, cancellationToken).ConfigureAwait(false);
-					if (variant == null) return default; // Missing asset: never memoized, nothing to show.
+					if (variant == null) { AssetMisses.Note(AssetMissKind.Mask, id, threshold); return default; } // Missing asset: never memoized, nothing to show.
 					texture = variant.ToTexture();
 				}
 				else texture = await textures.GetAsync(id, Color.Transparent, cancellationToken).ConfigureAwait(false);

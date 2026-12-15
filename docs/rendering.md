@@ -175,7 +175,8 @@ claim that issues19/23 are fixed by replacing bounds geometry. See
 ## 3D tiles: terrain and water
 
 [ADR 0058](adr/0058-terrain-and-water-3d-tiles.md) writes a [3D Tiles 1.1](https://docs.ogc.org/cs/22-025r4/22-025r4.html)
-tileset beside the 2D map, on by default (`[Tiles3D] Enabled = true`). Structures are not part of it yet.
+tileset beside the 2D map, on by default (`[Tiles3D] Enabled = true`). Static structures are a second content on the same nodes
+([ADR 0060](adr/0060-structure-mesh-in-3d-tiles.md); see **Structures** below); plants are not part of it yet.
 
 - **Files.** `MapTilePath/3d/tileset.json` and `MapTilePath/3d/<z>-<x>-<y>-<hash>.glb`: z is the 2D zoom (1 = one region), x and y the node's
   south-west region coordinates aligned as the 2D zoom tiles, hash the first 16 hex digits of the file's SHA-256. Serve the folder as static
@@ -203,6 +204,21 @@ tileset beside the 2D map, on by default (`[Tiles3D] Enabled = true`). Structure
 - **Isolated from 2D.** A failed drape render or staging never fails a region's 2D update or a startup run: it is a warning naming the
   region, which keeps its published 3D tile until the region is next rendered. A failed 3D commit is a warning too: the published index
   stays, and the next update retries the commit (with nothing new drawn, at most every 5 minutes), so on a quiet grid 3D can lag 2D. Only cancellation propagates. No drape is drawn while the operator owns `3d/` or its index.
+- **Structures.** A node with structures lists two contents, terrain first, and the second is `3d/<z>-<x>-<y>-structure-<hash>.glb`: one
+  unlit mesh with a vertex colour (ADR 0063 will replace it with a texture and baked lighting). It is not the prims: the region's visible
+  static surface (the same prim loop, face sampler and omission rules as 2D, every facing, an 8 m margin, plants skipped, and of the
+  neighbours' prims only those that can reach that margin) is sampled,
+  turned into 0.25 m voxels with thin sheets thickened to two voxels, cut at the terrain and the water plane, its enclosed interiors filled,
+  remeshed by marching cubes and simplified to within half a voxel (0.125 m). Parents cluster their children's structure files on a
+  grid of 0.25 m doubled per zoom (mean positions and colours, a light simplification) and are kept when those files are unchanged. Meshes above the 2D 8,192-triangle cap are used in 3D under their own
+  budget and cache, and a bake takes at most half the texture decoders; 2D is unchanged byte for byte. Bounded per tile by stop lines
+  derived from a 1.5 GiB memory budget per bake (two bakes at once) and the render deadline; a prim past the input bound is omitted
+  with a warning, a tile past a memory bound is baked again with larger voxels or cells (with a warning, and the larger geometric error
+  that implies published on its node; such a tile does not meet its neighbours at the seam), and a failed region bake keeps the region's published
+  tile; a failed parent keeps its last structure once and then has terrain only until a bake succeeds. A region whose inputs are unchanged reuses its
+  published structure at startup (an input key in the processed store's `<region>.structure3d`). A file an operator puts in `3d/` that
+  matches the structure name is treated as owned, and a downgrade to a build without structures leaves structure files in place.
+  Measured on the measurement fixtures: Region A 2.7 s and about 0.2 GB, 74 KB; `lab-04` 6.9 s and 0.65 GB, 736 KB.
 - **Size.** On the development grid at `PixelScale = 512`: region tiles 0.19 to 0.43 MB, 44 nodes for 12 regions, 5.3 MB in all; the
   startup 3D commit took about 1 s. The drape is PNG, so tiles grow with `PixelScale` squared.
 

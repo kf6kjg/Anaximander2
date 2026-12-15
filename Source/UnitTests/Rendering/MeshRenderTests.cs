@@ -570,7 +570,9 @@ public class MeshCacheTests {
         Assert.That(fine.Triangles.Length, Is.EqualTo(3200)); Assert.That(cache.CachedCount, Is.EqualTo(2));
         Assert.That(await cache.GetMeshAsync(asset.Id, 0), Is.SameAs(coarse));
         Assert.That(reads, Is.EqualTo(2));
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => cache.GetMeshAsync(asset.Id, 4));
+        // Detail 4 is the 3D structure bake's tier (ADR 0060); the first value past it is refused.
+        Assert.That(MeshSimplifier.BakeDetail, Is.EqualTo(4));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => cache.GetMeshAsync(asset.Id, MeshSimplifier.BakeDetail + 1));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => cache.GetMeshAsync(asset.Id, -1));
         Assert.That(await cache.GetMeshAsync(Guid.Empty, 3), Is.Null);
         // Sculpt entry points never serve a mesh reference.

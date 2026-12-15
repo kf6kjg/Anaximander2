@@ -118,27 +118,68 @@ function ramp(color, height) {
   return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
 }
 
+// A structure content in the renderer's shape (ADR 0060): an unlit mesh coloured per vertex (COLOR_0), here one closed box
+// 56 m square and 60 m tall in the middle of the region, so it stands out of either ramp.
+function block(color) {
+  const corners = [];
+  for (const up of [0, 60]) for (const [east, north] of [[100, 100], [156, 100], [156, 156], [100, 156]]) corners.push([east, up, -north]);
+  // Counter-clockwise seen from outside in the y-up frame: bottom, top, then the four walls.
+  const faces = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+  const positions = Buffer.alloc(corners.length * 12), colors = Buffer.alloc(corners.length * 4), indices = Buffer.alloc(faces.length * 6);
+  corners.forEach((p, i) => { p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)); [...color, 1].forEach((v, j) => colors.writeUInt8(Math.round(v * 255), i * 4 + j)); });
+  faces.flat().forEach((v, i) => indices.writeUInt16LE(v, i * 2));
+  const json = Buffer.from(JSON.stringify({
+    asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit'], scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
+    meshes: [{primitives: [{attributes: {POSITION: 0, COLOR_0: 1}, indices: 2, material: 0}]}],
+    materials: [{pbrMetallicRoughness: {baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 1}, doubleSided: true,
+      extensions: {KHR_materials_unlit: {}}}],
+    accessors: [{bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [100, 0, -156], max: [156, 60, -100]},
+      {bufferView: 1, componentType: 5121, normalized: true, count: 8, type: 'VEC4'},
+      {bufferView: 2, componentType: 5123, count: faces.length * 3, type: 'SCALAR'}],
+    bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 96, target: 34962}, {buffer: 0, byteOffset: 96, byteLength: 32, target: 34962},
+      {buffer: 0, byteOffset: 128, byteLength: indices.length, target: 34963}],
+    buffers: [{byteLength: 128 + indices.length}],
+  }));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const bin = Buffer.concat([positions, colors, indices]);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
+  const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
+  return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
+}
+
 async function writeTileset(folder, regions) {
   await mkdir(folder, {recursive: true});
   const tiles = [];
-  for (const {x, y, color, height} of regions) {
+  for (const {x, y, color, height, structure} of regions) {
     const bytes = ramp(color, height);
     const name = `1-${x}-${y}-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
     await writeFile(join(folder, name), bytes);
-    const half = height / 2 || 0.5;
-    tiles.push({name, transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x * 256, y * 256, 0, 1], geometricError: 0,
-      boundingVolume: {box: [128, 128, half, 128, 0, 0, 0, 128, 0, 0, 0, half]}, content: {uri: name}});
+    const top = structure ? 60 : height;
+    const half = top / 2 || 0.5;
+    // Terrain first, then the structures, as separate contents of one node (3D Tiles 1.1 `contents`, ADR 0060).
+    const contents = [{uri: name}];
+    if (structure) {
+      const shell = block(structure);
+      const shellName = `1-${x}-${y}-structure-${createHash('sha256').update(shell).digest('hex').slice(0, 16)}.glb`;
+      await writeFile(join(folder, shellName), shell);
+      contents.push({uri: shellName});
+    }
+    tiles.push({names: contents.map(content => content.uri), transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x * 256, y * 256, 0, 1], geometricError: 0,
+      boundingVolume: {box: [128, 128, half, 128, 0, 0, 0, 128, 0, 0, 0, half]}, ...(contents.length > 1 ? {contents} : {content: contents[0]})});
   }
   const west = Math.min(...regions.map(r => r.x)) * 256, east = (Math.max(...regions.map(r => r.x)) + 1) * 256;
   const south = Math.min(...regions.map(r => r.y)) * 256, north = (Math.max(...regions.map(r => r.y)) + 1) * 256;
   const index = {asset: {version: '1.1'}, geometricError: 1024, root: {
     transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], geometricError: 512, refine: 'REPLACE',
     boundingVolume: {box: [(west + east) / 2, (south + north) / 2, 30, (east - west) / 2, 0, 0, 0, (north - south) / 2, 0, 0, 0, 30]},
-    children: tiles.map(({name, ...tile}) => tile)}};
+    children: tiles.map(({names, ...tile}) => tile)}};
   // Atomically, as the renderer does: a viewer sees the old index or the new one.
   await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(index));
   await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
-  return tiles.map(tile => tile.name);
+  return tiles.map(tile => tile.names);
 }
 
 async function check3d() {
@@ -161,9 +202,11 @@ with listen(MapSource(root), 0, None) as server:
     server.serve_forever()
 `, root]);
   const base = await ready(server, 'Map demo: ');
-  const green = [0.2, 0.8, 0.3], orange = [0.95, 0.45, 0.05], blue = [0.1, 0.25, 0.95];
+  const green = [0.2, 0.8, 0.3], orange = [0.95, 0.45, 0.05], blue = [0.1, 0.25, 0.95], magenta = [0.9, 0.1, 0.9], yellow = [0.95, 0.9, 0.1];
   const folder = join(root, '3d');
-  const names = await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: orange, height: 40}]);
+  // Region (1001, 1000) has two contents: its terrain and a structure block (ADR 0060).
+  const names = await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20},
+    {x: 1001, y: 1000, color: orange, height: 40, structure: magenta}]);
   // A separate Chrome with software WebGL: the 2D checks run with the GPU off.
   const profile = join(workspace, 'chrome3d');
   const gl = child(process.env.ANAX_DEMO_CHROME || 'google-chrome', ['--headless', '--no-first-run', '--disable-background-networking',
@@ -200,14 +243,16 @@ with listen(MapSource(root), 0, None) as server:
         const context = canvas.getContext('2d');
         context.drawImage(bitmap, 0, 0);
         const {data} = context.getImageData(0, 0, bitmap.width, bitmap.height);
-        let green = 0, orange = 0, blue = 0;
+        let green = 0, orange = 0, blue = 0, magenta = 0, yellow = 0;
         for (let i = 0; i < data.length; i += 4) {
           const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
           if (g > r + 60 && g > b + 60) green++;
           if (r > g + 60 && g > b + 25) orange++;
           if (b > r + 80 && b > g + 50) blue++;
+          if (r > g + 100 && b > g + 100) magenta++;
+          if (r > 180 && g > 180 && b < r - 80) yellow++;
         }
-        return {green, orange, blue};
+        return {green, orange, blue, magenta, yellow};
       })()`);
     };
 
@@ -228,7 +273,8 @@ with listen(MapSource(root), 0, None) as server:
 
     // The tileset loads and its tiles render: both regions' colours are on screen and nothing failed.
     await until(async () => Number(await field('tilesLoaded')) >= 2, 'both region tiles', 90000);
-    await until(async () => { const seen = await pixels(); return seen.green > 500 && seen.orange > 500 && seen; }, 'both regions drawn', 60000);
+    await until(async () => { const seen = await pixels(); return seen.green > 500 && seen.orange > 500 && seen.magenta > 500 && seen; },
+      'both regions and the structure content drawn', 60000);
     assert.equal(await field('tilesFailed'), '0');
     const index = responses().find(response => response.url.endsWith('/3d/tileset.json'));
     assert.equal(index.status, 200);
@@ -268,14 +314,21 @@ with listen(MapSource(root), 0, None) as server:
     // A long-lived page reloads the index and rebuilds the tileset, so it never meets a file that retention removed.
     const rebuilt = base + '/3d?reload=1#x=256256&y=256128&zoom=-0.25';
     await goto(rebuilt, "document.body?.dataset.ready === 'true'");
-    await until(async () => (await pixels()).orange > 500, 'the orange region before the change', 60000);
+    await until(async () => { const seen = await pixels(); return seen.orange > 500 && seen.magenta > 500; }, 'the orange region and its structure before the change', 60000);
     assert.equal(await field('tilesetReloads'), '0');
-    const [, orangeName] = names;
-    const next = await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: blue, height: 40}]);
-    await unlink(join(folder, orangeName));      // retention has ended for the superseded tile
-    assert.ok(!next.includes(orangeName));
+    const [, [orangeName, magentaName]] = names;
+    assert.match(magentaName, /^1-1001-1000-structure-[0-9a-f]{16}\.glb$/);
+    // Both contents of the node change: a new terrain and a new structure, and the superseded files go.
+    const next = await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: blue, height: 40, structure: yellow}]);
+    await unlink(join(folder, orangeName));      // retention has ended for the superseded tiles
+    await unlink(join(folder, magentaName));
+    assert.ok(!next.flat().includes(orangeName) && !next.flat().includes(magentaName));
     await until(async () => Number(await field('tilesetReloads')) >= 1, 'the page to reload the index', 30000);
-    await until(async () => { const seen = await pixels(); return seen.blue > 500 && seen.orange * 20 < seen.blue && seen; }, 'the new tile drawn and the old one gone', 60000);
+    let last;
+    await until(async () => {
+      const seen = last = await pixels();
+      return seen.blue > 500 && seen.yellow > 500 && seen.orange * 20 < seen.blue && seen.magenta * 20 < seen.yellow && seen;
+    }, 'the new contents drawn and the old ones gone', 60000).catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
     assert.equal(await field('tilesFailed'), '0');
     const failures = responses().filter(response => response.status >= 400).map(response => response.status + ' ' + response.url);
     assert.deepEqual(failures, []);
@@ -285,8 +338,9 @@ with listen(MapSource(root), 0, None) as server:
     assert.equal(page.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
     const logged = page.events.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level));
     assert.deepEqual(logged.map(event => event.params.entry.text), []);
-    console.log('The 3D page loaded a tileset, drew its region tiles in software WebGL, orbited, panned and zoomed, linked positions both ways ' +
-      'with the 2D viewers, and rebuilt its tileset after the index changed and a superseded tile was removed, with no failed request.');
+    console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, orbited, ' +
+      'panned and zoomed, linked positions both ways with the 2D viewers, and rebuilt its tileset after the index changed and both superseded ' +
+      'contents were removed, with no failed request.');
   } finally {
     page?.close();
     await stop(gl);

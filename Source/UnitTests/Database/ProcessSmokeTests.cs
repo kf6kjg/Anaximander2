@@ -123,13 +123,15 @@ namespace UnitTests.Database {
 		}
 
 
-		// The content URIs of the 3D tileset index (ADR 0058), each checked to exist next to it.
+		// The content URIs of the 3D tileset index (ADR 0058, 0060), each checked to exist next to it.
 		private static string[] TilesetUris(string maps) {
 			string folder = Path.Combine(maps, "3d");
 			using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(folder, "tileset.json")));
 			var uris = new System.Collections.Generic.List<string>();
 			void Visit(JsonElement tile) {
 				if (tile.TryGetProperty("content", out var content)) uris.Add(content.GetProperty("uri").GetString());
+				// ADR 0060: a node with structures lists terrain and structure contents.
+				if (tile.TryGetProperty("contents", out var contents)) foreach (var item in contents.EnumerateArray()) uris.Add(item.GetProperty("uri").GetString());
 				if (tile.TryGetProperty("children", out var children)) foreach (var child in children.EnumerateArray()) Visit(child);
 			}
 			Visit(document.RootElement.GetProperty("root"));

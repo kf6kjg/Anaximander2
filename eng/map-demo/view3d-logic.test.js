@@ -68,11 +68,14 @@ test('framing centres on the root box and sees all of it', () => {
 test('the first view frames the region tiles, not the mostly empty ancestors', () => {
   const index = {root: {children: [{content: {uri: '8-896-896-0123456789abcdef.glb'}, children: [
     {content: {uri: '1-1000-1000-0123456789abcdef.glb'}}, {content: {uri: '1-1001-1000-0123456789abcdef.glb'}},
-    {content: {uri: '1-1000-1000-nothex.glb'}}, {}]}]}};
-  assert.deepEqual(occupiedRegions(index), [{x: 1000, y: 1000}, {x: 1001, y: 1000}]);
+    {content: {uri: '1-1000-1000-nothex.glb'}}, {},
+    // A node with structures (ADR 0060): terrain first, the structure content second, which is not a region tile name.
+    {contents: [{uri: '1-1001-1001-0123456789abcdef.glb'}, {uri: '1-1001-1001-structure-0123456789abcdef.glb'}]},
+    {contents: [{uri: '1-1002-1001-structure-0123456789abcdef.glb'}]}]}]}};
+  assert.deepEqual(occupiedRegions(index), [{x: 1000, y: 1000}, {x: 1001, y: 1000}, {x: 1001, y: 1001}]);
   assert.deepEqual(occupiedRegions({}), []);
   const view = framingRegions(occupiedRegions(index), camera);
-  assert.deepEqual([view.x, view.y], [1001 * 256, 1000 * 256 + 128]);
+  assert.deepEqual([view.x, view.y], [1001 * 256, 1001 * 256]);
   assert.ok(view.range * 2 * Math.tan(camera.fovy / 2) >= 512);
 });
 

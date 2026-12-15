@@ -313,7 +313,7 @@ class DemoTests(unittest.TestCase):
 
     def test_3d_tiles_are_served_read_only_with_the_viewer_contract_headers(self):
         tile = "1-1000-1001-0123456789abcdef.glb"
-        folder = self.write_tileset(tile, "7-960-960-fedcba9876543210.glb")
+        folder = self.write_tileset(tile, "7-960-960-fedcba9876543210.glb", "1-1000-1001-structure-fedcba9876543210.glb")
         status, headers, data = self.request("/3d/tileset.json")
         self.assertEqual((status, data), (200, b'{"asset":{"version":"1.1"}}'))
         self.assertEqual(headers["Content-Type"], "application/json")
@@ -324,6 +324,9 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "public, max-age=31536000, immutable")  # content-addressed name
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertEqual(self.request("/3d/7-960-960-fedcba9876543210.glb")[0], 200)
+        # A structure content (ADR 0060) is served like a terrain one.
+        status, headers, _ = self.request("/3d/1-1000-1001-structure-fedcba9876543210.glb")
+        self.assertEqual((status, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"))
         status, headers, data = self.request("/3d/" + tile, "HEAD")
         self.assertEqual((status, data), (200, b""))
         self.assertEqual(int(headers["Content-Length"]), len(b"glTF" + tile.encode()))
@@ -349,6 +352,8 @@ class DemoTests(unittest.TestCase):
         (folder / "operator.glb").write_bytes(b"not a content name")
         (folder / "1-1-1-0123456789abcde.glb").write_bytes(b"short hash")
         (folder / "1-1-1-0123456789ABCDEF.glb").write_bytes(b"upper hash")
+        (folder / "1-1-1-structures-0123456789abcdef.glb").write_bytes(b"not the structure name")
+        (folder / "1-1-1-0123456789abcdef-structure.glb").write_bytes(b"not the structure name")
         (folder / "tileset.json.bak").write_bytes(b"backup")
         (folder / ".hidden.glb").write_bytes(b"hidden")
         (folder / "9-1-1-0123456789abcdef.glb.tmp").write_bytes(b"temporary")
@@ -356,6 +361,7 @@ class DemoTests(unittest.TestCase):
         os.mkfifo(folder / "1-4-5-0123456789abcdef.glb")
         (folder / "1-6-7-0123456789abcdef.glb").symlink_to(self.private)
         hostile = ["/3d/", "/3d/operator.glb", "/3d/1-1-1-0123456789abcde.glb", "/3d/1-1-1-0123456789ABCDEF.glb",
+                   "/3d/1-1-1-structures-0123456789abcdef.glb", "/3d/1-1-1-0123456789abcdef-structure.glb",
                    "/3d/tileset.json.bak", "/3d/.hidden.glb", "/3d/9-1-1-0123456789abcdef.glb.tmp",
                    "/3d/1-2-3-0123456789abcdef.glb", "/3d/1-4-5-0123456789abcdef.glb", "/3d/1-6-7-0123456789abcdef.glb",
                    "/3d/../private.toml", "/3d/%2e%2e/private.toml", "/3d/..%2fprivate.toml", "/3d/..%5cprivate.toml",

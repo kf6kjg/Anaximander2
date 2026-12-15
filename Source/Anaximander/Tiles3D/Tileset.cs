@@ -24,8 +24,25 @@ namespace Anaximander.Tiles3D {
 		public int CompareTo(NodeKey other) => Zoom != other.Zoom ? Zoom.CompareTo(other.Zoom) : Y != other.Y ? Y.CompareTo(other.Y) : X.CompareTo(other.X);
 	}
 
-	/// <summary>A published tile: its content file name and the height range of its content in its own frame.</summary>
-	internal sealed record TileEntry(string Name, double MinUp, double MaxUp);
+	/// <summary>
+	/// A published tile: its terrain content file name, its structure content file name (ADR 0060) or null when it has none, and the height range
+	/// of all its content in its own frame.
+	/// </summary>
+	/// <param name="StaleStructure">
+	/// The structure was kept from before because its rebuild failed (ADR 0060): it is not a function of the current children, so it
+	/// is never kept as unchanged and is rebuilt when the node is next composed. Written to the index as tile <c>extras</c>.
+	/// </param>
+	/// <param name="StructureFailures">
+	/// How many times in a row the node's structure bake has failed: after one the last structure is kept, stale; after a second
+	/// the node has terrain only. A success clears it. Written to the index as tile <c>extras</c> beside the stale flag.
+	/// </param>
+	/// <param name="StructureError">
+	/// The geometric error of the node's structure content when it was baked coarser than its zoom's own voxel or cell, metres;
+	/// 0 otherwise. The node's published error is the largest of its zoom's, this and its children's. Written to the index as tile
+	/// <c>extras</c> when there is one.
+	/// </param>
+	internal sealed record TileEntry(string Name, double MinUp, double MaxUp, string Structure = null, bool StaleStructure = false, int StructureFailures = 0,
+		double StructureError = 0);
 
 	/// <summary>
 	/// The names, tree and <c>tileset.json</c> of the 3D output (ADR 0058). The tileset frame is the grid frame (x east, y north, z up, metres,
@@ -41,18 +58,35 @@ namespace Anaximander.Tiles3D {
 
 		private static readonly Regex ContentName = new(@"^(?<z>[1-9]|1[0-9]|2[0-4])-(?<x>0|[1-9][0-9]{0,9})-(?<y>0|[1-9][0-9]{0,9})-(?<h>[0-9a-f]{16})\.glb\z",
 			RegexOptions.CultureInvariant);
+		private static readonly Regex StructureContentName = new(@"^(?<z>[1-9]|1[0-9]|2[0-4])-(?<x>0|[1-9][0-9]{0,9})-(?<y>0|[1-9][0-9]{0,9})-structure-(?<h>[0-9a-f]{16})\.glb\z",
+			RegexOptions.CultureInvariant);
 
 		/// <summary>The content file name of a node with these bytes: <c>&lt;z&gt;-&lt;x&gt;-&lt;y&gt;-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
 		internal static string NameFor(NodeKey key, ReadOnlySpan<byte> content) =>
 			string.Create(CultureInfo.InvariantCulture, $"{key.Zoom}-{key.X}-{key.Y}-{Hash(content)}.glb");
 
+		/// <summary>
+		/// The structure content file name of a node with these bytes (ADR 0060):
+		/// <c>&lt;z&gt;-&lt;x&gt;-&lt;y&gt;-structure-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.
+		/// </summary>
+		internal static string StructureNameFor(NodeKey key, ReadOnlySpan<byte> content) =>
+			string.Create(CultureInfo.InvariantCulture, $"{key.Zoom}-{key.X}-{key.Y}-structure-{Hash(content)}.glb");
+
 		internal static string Hash(ReadOnlySpan<byte> content) =>
 			Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content), 0, 8);
 
 		/// <summary>The node a content name belongs to, or null when it is not one of ours (wrong shape, out of range, or not aligned).</summary>
-		internal static NodeKey? ParseName(string name) {
+		internal static NodeKey? ParseName(string name) => Parse(ContentName, name);
+
+		/// <summary>The node a structure content name belongs to, or null when it is not one of our structure names.</summary>
+		internal static NodeKey? ParseStructureName(string name) => Parse(StructureContentName, name);
+
+		/// <summary>The node of any content name of ours, terrain or structure: the names cleanup may ever remove (ADR 0058, 0060).</summary>
+		internal static NodeKey? ParseOwnedName(string name) => ParseName(name) ?? ParseStructureName(name);
+
+		private static NodeKey? Parse(Regex pattern, string name) {
 			if (name == null) return null;
-			var match = ContentName.Match(name);
+			var match = pattern.Match(name);
 			if (!match.Success) return null;
 			int z = int.Parse(match.Groups["z"].Value, CultureInfo.InvariantCulture);
 			if (!int.TryParse(match.Groups["x"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int x)
@@ -61,11 +95,30 @@ namespace Anaximander.Tiles3D {
 			return key.X == x && key.Y == y ? key : null;
 		}
 
-		/// <summary>The hash part of a content name.</summary>
-		internal static string HashOf(string name) => ContentName.Match(name).Groups["h"].Value;
+		/// <summary>The hash part of a content name, terrain or structure.</summary>
+		internal static string HashOf(string name) {
+			var match = ContentName.Match(name);
+			return (match.Success ? match : StructureContentName.Match(name)).Groups["h"].Value;
+		}
 
 		/// <summary>A refinement hint: 0 for a region tile, 8 * 2^(zoom-1) metres above it.</summary>
 		internal static double GeometricError(int zoom) => zoom <= 1 ? 0 : 8d * (1L << (zoom - 1));
+
+		/// <summary>
+		/// The published geometric error of each node: the largest of its zoom's <see cref="GeometricError(int)"/>, its structure's
+		/// coarsening error and its children's published errors, so a node is never below its zoom's error and never below a child's.
+		/// </summary>
+		internal static Dictionary<NodeKey, double> GeometricErrors(IReadOnlyDictionary<NodeKey, TileEntry> nodes) {
+			var errors = new Dictionary<NodeKey, double>();
+			foreach (var key in nodes.Keys.OrderBy(k => k)) {
+				var entry = nodes[key];
+				double error = Math.Max(GeometricError(key.Zoom), entry.Structure != null ? entry.StructureError : 0);
+				foreach (var child in key.Children())
+					if (errors.TryGetValue(child, out double e)) error = Math.Max(error, e);
+				errors[key] = error;
+			}
+			return errors;
+		}
 
 		/// <summary>
 		/// The <c>tileset.json</c> bytes for <paramref name="nodes"/> (every zoom from 1 to <paramref name="maxZoom"/>), nested as the quadtree.
@@ -81,11 +134,13 @@ namespace Anaximander.Tiles3D {
 				ranges[key] = (min, max);
 			}
 			var tops = nodes.Keys.Where(k => k.Zoom == maxZoom).OrderBy(k => k).ToList();
-			double rootError = 2 * Math.Max(GeometricError(maxZoom), 8);
+			var errors = GeometricErrors(nodes);
+			double rootError = 2 * Math.Max(Math.Max(GeometricError(maxZoom), 8), tops.Count == 0 ? 0 : tops.Max(k => errors[k]));
 			using var stream = new MemoryStream();
 			using (var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true })) {
 				w.WriteStartObject();
-				w.WriteStartObject("asset"); w.WriteString("version", "1.1"); w.WriteString("generator", "Anaximander2"); w.WriteEndObject();
+				w.WriteStartObject("asset"); w.WriteString("version", "1.1"); w.WriteString("tilesetVersion", Version); w.WriteString("generator", "Anaximander2");
+				w.WriteEndObject();
 				w.WriteNumber("geometricError", rootError);
 				w.WriteStartObject("root");
 				w.WriteStartArray("transform"); foreach (double v in Translation(0, 0)) w.WriteNumberValue(v); w.WriteEndArray();
@@ -110,9 +165,25 @@ namespace Anaximander.Tiles3D {
 					writer.WriteStartObject();
 					writer.WriteStartArray("transform"); foreach (double v in Translation(x - parentX, y - parentY)) writer.WriteNumberValue(v); writer.WriteEndArray();
 					Box(writer, 0, 0, range.Min, key.Size, key.Size, range.Max);
-					writer.WriteNumber("geometricError", GeometricError(key.Zoom));
+					writer.WriteNumber("geometricError", errors[key]);
 					writer.WriteString("refine", "REPLACE");
-					writer.WriteStartObject("content"); writer.WriteString("uri", nodes[key].Name); writer.WriteEndObject();
+					// A node with structures holds two contents (3D Tiles 1.1, ADR 0060): the terrain first, then the structure mesh.
+					if (nodes[key].Structure is string structure) {
+						writer.WriteStartArray("contents");
+						writer.WriteStartObject(); writer.WriteString("uri", nodes[key].Name); writer.WriteEndObject();
+						writer.WriteStartObject(); writer.WriteString("uri", structure); writer.WriteEndObject();
+						writer.WriteEndArray();
+					}
+					else { writer.WriteStartObject("content"); writer.WriteString("uri", nodes[key].Name); writer.WriteEndObject(); }
+					bool stale = nodes[key].StaleStructure && nodes[key].Structure != null;
+					bool coarse = nodes[key].StructureError > 0 && nodes[key].Structure != null;
+					if (stale || nodes[key].StructureFailures > 0 || coarse) {
+						writer.WriteStartObject("extras"); writer.WriteStartObject("anaximander");
+						if (stale) writer.WriteBoolean("staleStructure", true);
+						if (nodes[key].StructureFailures > 0) writer.WriteNumber("structureFailures", nodes[key].StructureFailures);
+						if (coarse) writer.WriteNumber("structureError", nodes[key].StructureError);
+						writer.WriteEndObject(); writer.WriteEndObject();
+					}
 					var children = key.Children().Where(nodes.ContainsKey).ToList();
 					if (children.Count > 0) {
 						writer.WriteStartArray("children");
@@ -139,8 +210,26 @@ namespace Anaximander.Tiles3D {
 		}
 
 		/// <summary>
-		/// The nodes of an index written by <see cref="Write"/>: every content whose URI is one of our names for its own node, with the box's height
-		/// range (which covers its descendants too, so it is a safe stand-in for the content's). Throws <see cref="InvalidDataException"/> when the
+		/// The index's <c>asset.tilesetVersion</c> (ADR 0060): the structure bake version its parents' structures were made with, so
+		/// a later process keeps a parent's structure only when it would bake the same one. CesiumJS 1.148.1 appends it as <c>?v=</c> to the
+		/// index's base path, so every content request carries it: harmless, as content names are content-addressed.
+		/// </summary>
+		internal static string Version => $"anaximander-structures-{Structures.StructureBake.BakeVersion}";
+
+		/// <summary>The <c>asset.tilesetVersion</c> of an index, or null when it has none or cannot be read.</summary>
+		internal static string ReadVersion(ReadOnlySpan<byte> json) {
+			try {
+				using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
+				return document.RootElement.TryGetProperty("asset", out var asset) && asset.ValueKind == JsonValueKind.Object
+					&& asset.TryGetProperty("tilesetVersion", out var version) && version.ValueKind == JsonValueKind.String ? version.GetString() : null;
+			}
+			catch (JsonException) { return null; }
+		}
+
+		/// <summary>
+		/// The nodes of an index written by <see cref="Write"/>: every terrain content whose URI is one of our names for its own node (a single
+		/// <c>content</c>, or the first of <c>contents</c> with an optional structure content of the same node second), with the box's height range
+		/// (which covers its descendants too, so it is a safe stand-in for the content's). Throws <see cref="InvalidDataException"/> when the
 		/// document is not such an index.
 		/// </summary>
 		internal static Dictionary<NodeKey, TileEntry> Read(ReadOnlySpan<byte> json) {
@@ -148,14 +237,33 @@ namespace Anaximander.Tiles3D {
 			try {
 				using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
 				var root = document.RootElement.GetProperty("root");
+				static string Uri(JsonElement content) =>
+					content.ValueKind == JsonValueKind.Object && content.TryGetProperty("uri", out var uri) && uri.ValueKind == JsonValueKind.String ? uri.GetString() : null;
 				void Visit(JsonElement tile) {
-					if (tile.TryGetProperty("content", out var content) && content.TryGetProperty("uri", out var uri) && uri.ValueKind == JsonValueKind.String) {
-						string name = uri.GetString();
-						if (ParseName(name) is NodeKey key && tile.TryGetProperty("boundingVolume", out var volume) && volume.TryGetProperty("box", out var box)
-							&& box.GetArrayLength() == 12) {
-							double center = box[2].GetDouble(), half = Math.Abs(box[11].GetDouble());
-							if (double.IsFinite(center) && double.IsFinite(half)) nodes[key] = new TileEntry(name, center - half, center + half);
+					string name = null, structure = null;
+					if (tile.TryGetProperty("content", out var content)) name = Uri(content);
+					else if (tile.TryGetProperty("contents", out var contents) && contents.ValueKind == JsonValueKind.Array && contents.GetArrayLength() is 1 or 2) {
+						name = Uri(contents[0]);
+						if (contents.GetArrayLength() == 2) structure = Uri(contents[1]);
+					}
+					if (ParseName(name) is NodeKey key && tile.TryGetProperty("boundingVolume", out var volume) && volume.TryGetProperty("box", out var box)
+						&& box.GetArrayLength() == 12) {
+						double center = box[2].GetDouble(), half = Math.Abs(box[11].GetDouble());
+						if (ParseStructureName(structure) != key) structure = null;
+						bool stale = false;
+						int failures = 0;
+						double structureError = 0;
+						if (tile.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object
+							&& extras.TryGetProperty("anaximander", out var ours) && ours.ValueKind == JsonValueKind.Object) {
+							stale = structure != null && ours.TryGetProperty("staleStructure", out var flag) && flag.ValueKind == JsonValueKind.True;
+							if (ours.TryGetProperty("structureFailures", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out int n) && n > 0)
+								failures = n;
+							if (structure != null && ours.TryGetProperty("structureError", out var coarse) && coarse.ValueKind == JsonValueKind.Number
+								&& coarse.TryGetDouble(out double e) && double.IsFinite(e) && e > 0)
+								structureError = e;
 						}
+						if (double.IsFinite(center) && double.IsFinite(half))
+							nodes[key] = new TileEntry(name, center - half, center + half, structure, stale, failures, structureError);
 					}
 					if (tile.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array)
 						foreach (var child in children.EnumerateArray()) Visit(child);

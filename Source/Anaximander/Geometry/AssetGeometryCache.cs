@@ -99,7 +99,7 @@ internal sealed class AssetGeometryCache {
     /// </summary>
     internal async Task<GeometryMesh> GetMeshAsync(Guid asset, int detail, CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
-        if ((uint)detail >= (uint)MeshSimplifier.DetailTriangles.Length) throw new ArgumentOutOfRangeException(nameof(detail));
+        if ((uint)detail > (uint)MeshSimplifier.BakeDetail) throw new ArgumentOutOfRangeException(nameof(detail));
         if (asset == Guid.Empty || _loadMesh == null) return null;
         return await GetAsync(new Key(new SculptReference(asset, MeshType, false, false), detail), cancellationToken).ConfigureAwait(false);
     }
@@ -107,24 +107,25 @@ internal sealed class AssetGeometryCache {
     internal const byte MeshType = 5;
 
     private async Task<GeometryMesh> GetAsync(Key key, CancellationToken cancellationToken) {
-        // Read on the caller's context: shared flights below run without any ambient render scope.
-        var scope = _scope?.Invoke();
+        // Read on the caller's context: shared flights below run without any ambient render scope. The 3D bake's mesh tier is never stored
+        // with the region (ADR 0060): it may exceed the stored payload's bounds, and 2D never reads it.
+        var scope = key.Reference.Type == MeshType && key.Sides == MeshSimplifier.BakeDetail ? null : _scope?.Invoke();
         if (scope != null && scope.TryGet(key, out var stored)) {
             lock (_gate) Remember(key, stored);
             return stored;
         }
         Flight flight;
+        bool bake = AssetMisses.InBake; // Read on the caller's flow: the flight below runs without it.
         lock (_gate) {
-            if (_meshes.TryGetValue(key, out var cached)) {
-                _lru.Remove(cached.Node); _lru.AddFirst(cached.Node);
-                scope?.Use(key, cached.Mesh);
-                return cached.Mesh;
+            if (Touch(key, out var cachedMesh)) {
+                scope?.Use(key, cachedMesh);
+                return cachedMesh;
             }
             if (!_flights.TryGetValue(key, out flight)) {
                 flight = new Flight();
                 var started = flight;
                 // Start outside the caller's execution context so no ambient scope leaks into shared work.
-                using (ExecutionContext.SuppressFlow()) started.Task = Task.Run(() => LoadAsync(key, started));
+                using (ExecutionContext.SuppressFlow()) started.Task = Task.Run(() => LoadAsync(key, started, bake));
                 _flights[key] = started;
                 _ = started.Task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
                     TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -141,6 +142,10 @@ internal sealed class AssetGeometryCache {
             cancellationToken.ThrowIfCancellationRequested();
             // Only a caller still waiting registers the value as used by its render; a late read never does.
             if (mesh != null) scope?.Use(key, mesh);
+            // Missing or unusable: the 3D bake's reuse record lists the read, to repeat it before a reuse (ADR 0060).
+            else if (key.Reference.Type == MeshType) AssetMisses.Note(AssetMissKind.Mesh, key.Reference.Asset, key.Sides);
+            else AssetMisses.Note(AssetMissKind.Sculpt, key.Reference.Asset,
+                AssetMiss.SculptArg(key.Reference.Type, key.Reference.Mirror, key.Reference.Invert, key.Sides));
             return mesh;
         }
         finally { Leave(waiter, cancelIfLast: !flight.Task.IsCompleted); }
@@ -167,7 +172,8 @@ internal sealed class AssetGeometryCache {
         waiter.Flight.Cancellation.Cancel();
     }
 
-    private async Task<GeometryMesh> LoadAsync(Key key, Flight flight) {
+    private async Task<GeometryMesh> LoadAsync(Key key, Flight flight, bool bake) {
+        if (bake) AssetMisses.MarkBakeRead();
         try {
             GeometryMesh mesh;
             if (key.Reference.Type == MeshType) mesh = await _loadMesh(key.Reference.Asset, key.Sides, flight.Cancellation.Token).ConfigureAwait(false);
@@ -186,8 +192,43 @@ internal sealed class AssetGeometryCache {
         }
     }
 
+    /// <summary>
+    /// The 3D bake's mesh tier (ADR 0060) is kept apart from the 2D entries, bounded by its total triangles rather than a count:
+    /// a bake-tier mesh can be up to the parser's 131,072 triangles, so it never evicts 2D entries and its retention stays bounded.
+    /// </summary>
+    internal const int BakeTierTriangles = 1_048_576;
+    private readonly Dictionary<Key, (GeometryMesh Mesh, LinkedListNode<Key> Node)> _bakeMeshes = new();
+    private readonly LinkedList<Key> _bakeLru = new();
+    private long _bakeTriangles;
+
+    private static bool IsBakeTier(Key key) => key.Reference.Type == MeshType && key.Sides == MeshSimplifier.BakeDetail;
+
+    /// <summary>Tests only: the bake-tier entries and their triangles.</summary>
+    internal (int Count, long Triangles) BakeTierCached { get { lock (_gate) return (_bakeMeshes.Count, _bakeTriangles); } }
+
+    // Called under _gate: a cached mesh, moved to the front of its LRU.
+    private bool Touch(Key key, out GeometryMesh mesh) {
+        var (meshes, lru) = IsBakeTier(key) ? (_bakeMeshes, _bakeLru) : (_meshes, _lru);
+        if (!meshes.TryGetValue(key, out var cached)) { mesh = null; return false; }
+        lru.Remove(cached.Node); lru.AddFirst(cached.Node);
+        mesh = cached.Mesh;
+        return true;
+    }
+
     // Called under _gate.
     private void Remember(Key key, GeometryMesh mesh) {
+        if (IsBakeTier(key)) {
+            if (_bakeMeshes.Remove(key, out var old)) { _bakeLru.Remove(old.Node); _bakeTriangles -= old.Mesh.Triangles.Length; }
+            if (mesh.Triangles.Length > BakeTierTriangles) return;
+            _bakeMeshes.Add(key, (mesh, _bakeLru.AddFirst(key)));
+            _bakeTriangles += mesh.Triangles.Length;
+            while (_bakeTriangles > BakeTierTriangles) {
+                var last = _bakeLru.Last.Value;
+                _bakeTriangles -= _bakeMeshes[last].Mesh.Triangles.Length;
+                _bakeMeshes.Remove(last); _bakeLru.RemoveLast();
+            }
+            return;
+        }
         if (_meshes.Remove(key, out var existing)) _lru.Remove(existing.Node);
         _meshes.Add(key, (mesh, _lru.AddFirst(key)));
         if (_meshes.Count > _capacity) { _meshes.Remove(_lru.Last.Value); _lru.RemoveLast(); }

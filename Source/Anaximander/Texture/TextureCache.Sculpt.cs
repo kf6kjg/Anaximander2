@@ -43,12 +43,13 @@ public sealed partial class TextureCache {
         cancellationToken.ThrowIfCancellationRequested();
         Task<DecodedTexture> operation;
         List<CancellationToken> waiters;
+        bool bake = AssetMisses.InBake; // Read on the caller's flow: the flight below runs without it.
         lock (_gate) {
             ObjectDisposedException.ThrowIf(_disposal != null, this);
             if (id == Guid.Empty) return null;
             if (!_sculptFlights.TryGetValue(id, out var flight)) {
                 waiters = new List<CancellationToken>();
-                using (ExecutionContext.SuppressFlow()) operation = Task.Run(() => LoadSculptAsync(id, waiters));
+                using (ExecutionContext.SuppressFlow()) operation = Task.Run(() => LoadSculptAsync(id, waiters, bake));
                 _sculptFlights.Add(id, (operation, waiters));
                 _ = operation.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
                     TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
@@ -65,7 +66,7 @@ public sealed partial class TextureCache {
         finally { lock (_gate) waiters.Remove(cancellationToken); }
     }
 
-    private async Task<DecodedTexture> LoadSculptAsync(Guid id, List<CancellationToken> waiters) {
+    private async Task<DecodedTexture> LoadSculptAsync(Guid id, List<CancellationToken> waiters, bool bake) {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
         deadline.CancelAfter(_readTimeout);
         var ct = deadline.Token;
@@ -77,7 +78,7 @@ public sealed partial class TextureCache {
             var asset = await read.WaitAsync(ct).ConfigureAwait(false);
             if (asset == null) return null; // Never memoize misses.
             if (!HasSculptMapShape(asset)) return null;
-            await _decoders.WaitAsync(ct).ConfigureAwait(false);
+            await AcquireDecoderAsync(bake, ct).ConfigureAwait(false);
             try {
                 ct.ThrowIfCancellationRequested();
                 DecodedTexture map;
@@ -95,7 +96,7 @@ public sealed partial class TextureCache {
                 }
                 return map;
             }
-            finally { _decoders.Release(); }
+            finally { ReleaseDecoder(bake); }
         }
         catch (OperationCanceledException error) when (!_stop.IsCancellationRequested) {
             throw new TimeoutException($"Sculpt map {id} exceeded its {_readTimeout} read/decode deadline.", error);
