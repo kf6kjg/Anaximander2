@@ -339,9 +339,14 @@ Halcyon's default (row absent, NULL cycle, or the same values) is drawn by the d
 Nothing is calibrated to the default: its land is lit by its own sun and ambient (flat ground does not keep its texture colour), it
 is hazed by its own sky, and its water is fogged by the default water settings with no ocean or beach palette. When environments are
 enabled, EEP wins over the classic look with no exceptions; only `Enabled = false` (or `"auto"` resolved to false) renders the classic
-picture from the `[MapTileInfo]` water keys, which tests pin against pixel hashes of the starting renderer. Halcyon has no grid-level
-default environment to read: its default is the built-in default day, which the map embeds (provisional, transcribed from Halcyon
-`d881bc44` and unchanged in the values the map uses at `b8677802`, not verified against a live Halcyon).
+picture from the `[MapTileInfo]` water keys, which tests pin against pixel hashes of the starting renderer. The default is the **grid's**
+([ADR 0066](adr/0066-default-environment-from-the-grid.md)): Halcyon publishes its default day cycle (with its sky, water and water normal map)
+as a library asset of a fixed id, `9d9d1bce-5423-5afe-b01a-ef4cef2cca61`, and the map reads it through the asset reader like a texture, once per
+process, so a region with no row (or a stored cycle that cannot be read) follows what the grid says, including a renamed normal map. The built-in
+transcription of Halcyon's default (`HalcyonDefaultEnvironment`, current at Halcyon `d1dbe379d`) answers only when that asset cannot be read
+(no asset source, missing, unreadable, unusable), with one warning naming why; a failure is retried after 60 seconds. When the water of a region
+(or the void ocean) is drawn with the viewer's grey image because a normal map is missing, each such render warns naming the region, and the end
+of a batch of renders logs one summary naming them all.
 
 E1 water: in every frame, the default's included, submerged terrain is drawn as its own terrain
 colour (the viewer-composed colour of ADR 0065), lit, seen through the frame's water fog (Firestorm 26.5.0 straight-down form: linear
@@ -353,7 +358,7 @@ environments enabled they are ignored, and startup logs one info line naming tho
 (outside every region) is bottomless water under the grid's default environment, drawn by the same functions as a region's pixels. Its
 reference colour ([ADR 0050](adr/0050-water-surface-wavelets.md) amendment) is the mean displayed pixel of the default water's bottomless fog
 under its wavelets at the configured pixel scale (65,536 virtual pixels over a 1257 m square, each computed as the surface pass computes a pixel;
-the default normal map read through the texture cache, the viewer's grey when missing; cached per water, map and scale), averaged as bytes, as a
+the default normal map the grid's default names, read through the texture cache, the viewer's grey when missing; cached per water, map and scale), averaged as bytes, as a
 tile's pixels are averaged into its zoom ancestors, so it equals what bottomless default water inside a region averages to at that scale (tested
 within a level at 512 and 1024 px). Since [ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md) the void ocean is drawn,
 not flat: the **ocean tile** (`OceanTileName`, also the placeholder of an offline region with no earlier tile) is the *far tile*, the same water

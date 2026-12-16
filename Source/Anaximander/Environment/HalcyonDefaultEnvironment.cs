@@ -3,20 +3,25 @@ using System.Collections.Immutable;
 namespace Anaximander.Eep;
 
 /// <summary>
-/// PROVISIONAL, not verified against a live Halcyon. The parameter values Anaximander2 needs from Halcyon's shipped default
-/// day cycle, which a NULL <c>region_environment.day_cycle</c> stands for and which the database never contains.
+/// The built-in FALLBACK for the grid's default day cycle (ADR 0066). The grid is the source: Halcyon serves its default day cycle as a library
+/// asset under a fixed id (<see cref="AssetId"/>), which <see cref="GridDefaultEnvironment"/> reads through the asset server, so a region with
+/// no environment row resolves to what the grid says. These values are used only when that asset cannot be read (no asset source, missing,
+/// unreadable or unusable), and every such use logs a warning naming why.
 /// <para>
-/// Source: Halcyon <c>DefaultEnvironments.DefaultDayCycle()</c> as shipped in <c>bin/assets/EnvironmentPresetsAssetSet/halcyon-day.llsd</c>
-/// (asset <c>daycycle:halcyon-day:2</c>, id <see cref="AssetId"/>) at Halcyon <c>d881bc44cd9d010b3a6a43bf8859d4a487c60a95</c>,
-/// read 2026-11-28 (docs/evidence/environment-settings.md section 1). Only the numbers of the keys a map uses are
-/// transcribed, as values; no Halcyon code or file is copied. Halcyon is BSD-3-Clause (Copyright (c) 2015, InWorldz Inc.).
+/// Transcribed from Halcyon <c>DefaultEnvironments.DefaultDayCycle()</c> as shipped in <c>bin/assets/EnvironmentPresetsAssetSet/halcyon-day.llsd</c>
+/// (asset <c>daycycle:halcyon-day</c>, id <see cref="AssetId"/>) at Halcyon <c>d1dbe379d</c>, read 2026-12-15 (every sky and water value
+/// unchanged since the first transcription of 2026-11-28, docs/evidence/environment-settings.md section 1; only the ids changed, in Halcyon
+/// <c>a908d62ee</c>, 2026-11-30, which dropped the revision from every asset name: the day cycle <c>44928d3b-...</c> is now
+/// <see cref="AssetId"/> and the water normal map <c>60c1bc21-...</c> is <see cref="WaterWaves.HalcyonNormalMap"/>). Only the numbers of the keys a
+/// map uses are transcribed, as values; no Halcyon code or file is copied. Halcyon is BSD-3-Clause (Copyright (c) 2015, InWorldz Inc.).
 /// </para>
-/// Halcyon's rule is that a changed default gets a new asset id; a NULL row cannot reveal that, so a newer Halcyon default is
-/// not followed until these values and <see cref="AssetId"/> are updated together (and <see cref="EnvironmentFrame.SchemaVersion"/>
-/// raised).
+/// A fallback cannot follow a changed Halcyon default: when these values or <see cref="AssetId"/> change, update them together and raise
+/// <see cref="EnvironmentFrame.SchemaVersion"/>.
 /// </summary>
 internal static class HalcyonDefaultEnvironment {
-    internal const string AssetId = "44928d3b-c6de-5c5f-8d76-7c349e8cf782";
+    /// <summary>Halcyon's default day cycle asset (<c>DefaultEnvironments.DayCycleAssetId</c>, a version 5 UUID of a fixed name inside Halcyon's namespace,
+    /// so it is the same on every grid and every build). It is also the <c>day_asset</c> Halcyon reports for a region with no day cycle of its own.</summary>
+    internal const string AssetId = "9d9d1bce-5423-5afe-b01a-ef4cef2cca61";
 
     private static SkySettings Sky(Quat sun, Quat moon, double moonBrightness, Vec3 sunlight, Vec3 ambient, Vec3 blueDensity,
             Vec3 blueHorizon, double hazeDensity, double hazeHorizon) =>
@@ -37,9 +42,9 @@ internal static class HalcyonDefaultEnvironment {
     internal static readonly SkySettings Night = Sky(new(0, 0.707107, 0, 0.707107), new(0, -0.707107, 0, 0.707107), 0.5,
         new(0.1, 0.12, 0.22), new(0.08, 0.1, 0.2), new(0.03, 0.05, 0.12), new(0.05, 0.07, 0.16), 0.4, 0.1);
     /// <summary>
-    /// Halcyon Calm Water: fog colour and density as above, and the surface keys of <c>bin/assets/EnvironmentAssetSet/calm-water.llsd</c>
-    /// and <c>DefaultEnvironments.CalmWater()</c> at Halcyon <c>b8677802</c> (unchanged at <c>df93e6fd</c>), in <see cref="WaterWaves.HalcyonCalm"/>:
-    /// blur_multiplier 0.04, fresnel_offset 0.5, fresnel_scale 0.4, normal_map <c>60c1bc21-3363-5e73-a52b-06e527c48a78</c>, normal_scale
+    /// Halcyon Calm Water: fog colour and density as above, and the surface keys of <c>bin/assets/EnvironmentPresetsAssetSet/calm-water.llsd</c>
+    /// and <c>DefaultEnvironments.CalmWater()</c> at Halcyon <c>d1dbe379d</c> (the same values at <c>b8677802</c>), in <see cref="WaterWaves.HalcyonCalm"/>:
+    /// blur_multiplier 0.04, fresnel_offset 0.5, fresnel_scale 0.4, normal_map <see cref="WaterWaves.HalcyonNormalMap"/>, normal_scale
     /// (2, 2, 2), scale_above 0.03, wave1_direction (1.05, -0.42), wave2_direction (1.1, -1.16). <c>underwater_fog_mod</c>, <c>scale_below</c>
     /// and <c>transparent_texture</c> only matter under water or for opaque water and are not used by a map (ADR 0050).
     /// </summary>

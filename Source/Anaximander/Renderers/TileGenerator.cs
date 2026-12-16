@@ -78,7 +78,7 @@ namespace Anaximander {
 
 		/// <summary>
 		/// The void ocean tile, outside every region (also the placeholder of an offline region with no earlier tile). With environments enabled it
-		/// is bottomless water under the grid's default environment, Halcyon's built-in default day (<see cref="Eep.EnvironmentFrame.Default"/>), with its
+		/// is bottomless water under the grid's default environment, read from the grid (<see cref="OBBRenderer.DefaultFrameAsync"/>, ADR 0066), with its
 		/// wavelets on the periodic lattice, so that it repeats seamlessly (the far ocean tile, ADR 0051; its mean is the void ocean colour of the ADR 0050
 		/// amendment within a level). The OceanColor keys and OceanOverlay apply only with environments disabled, where the tile is exactly the
 		/// configured colour and overlay.
@@ -87,7 +87,7 @@ namespace Anaximander {
 
 		/// <summary>The void ocean tile for a given resolved value of [Environment] Enabled (as <see cref="GenerateOceanTileAsync(CancellationToken)"/>).</summary>
 		public async Task<DirectBitmap> GenerateOceanTileAsync(bool environmentEnabled, CancellationToken cancellationToken = default) {
-			var far = environmentEnabled ? await _regionRenderer.FarOceanAsync(Eep.EnvironmentFrame.Default, _pixelSize, cancellationToken).ConfigureAwait(false) : null;
+			var far = environmentEnabled ? await _regionRenderer.FarOceanAsync(await _regionRenderer.DefaultFrameAsync(cancellationToken).ConfigureAwait(false), _pixelSize, cancellationToken).ConfigureAwait(false) : null;
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
 			try {
 				if (far != null) Eep.OceanTiles.CopyTo(far, bitmap.Bitmap);
@@ -101,11 +101,11 @@ namespace Anaximander {
 		/// The ocean ring tile at grid <paramref name="tile"/> next to <paramref name="regions"/> (its neighbouring region positions; ADR 0051): bottomless
 		/// default water at its global grid coordinates crossfaded into the far ocean tile by distance from the nearest region. Environments enabled only.
 		/// </summary>
-		internal Task<string> RingKeyAsync(CancellationToken cancellationToken = default) =>
-			_regionRenderer.RingKeyAsync(Eep.EnvironmentFrame.Default, _pixelSize, _imageFormat, cancellationToken);
+		internal async Task<string> RingKeyAsync(CancellationToken cancellationToken = default) =>
+			await _regionRenderer.RingKeyAsync(await _regionRenderer.DefaultFrameAsync(cancellationToken).ConfigureAwait(false), _pixelSize, _imageFormat, cancellationToken).ConfigureAwait(false);
 
 		internal async Task<DirectBitmap> RenderRingTileAsync((int X, int Y) tile, IReadOnlyCollection<(int X, int Y)> regions, CancellationToken cancellationToken = default) {
-			var pixels = await _regionRenderer.RingOceanAsync(Eep.EnvironmentFrame.Default, _pixelSize, tile, regions, cancellationToken).ConfigureAwait(false);
+			var pixels = await _regionRenderer.RingOceanAsync(await _regionRenderer.DefaultFrameAsync(cancellationToken).ConfigureAwait(false), _pixelSize, tile, regions, cancellationToken).ConfigureAwait(false);
 			var bitmap = new DirectBitmap(_pixelSize, _pixelSize);
 			try { Eep.OceanTiles.CopyTo(pixels, bitmap.Bitmap); return bitmap; }
 			catch { bitmap.Dispose(); throw; }
@@ -114,8 +114,8 @@ namespace Anaximander {
 		/// <summary>The void ocean colour of the grid's default environment at the configured pixel scale: the mean displayed pixel of its
 		/// bottomless water with its wavelets, its normal map read through the texture cache (a missing one is the viewer's grey), cached per
 		/// water, map and scale (ADR 0050 amendment).</summary>
-		public Task<SKColor> VoidOceanColorAsync(CancellationToken cancellationToken = default) =>
-			_regionRenderer.VoidOceanColorAsync(Eep.EnvironmentFrame.Default, _pixelSize, cancellationToken);
+		public async Task<SKColor> VoidOceanColorAsync(CancellationToken cancellationToken = default) =>
+			await _regionRenderer.VoidOceanColorAsync(await _regionRenderer.DefaultFrameAsync(cancellationToken).ConfigureAwait(false), _pixelSize, cancellationToken).ConfigureAwait(false);
 
 		/// <summary>
 		/// The MapTileInfo water keys set to something other than their defaults (OceanColor*, BeachColor*, OceanOverlay, WaterOverlay). They

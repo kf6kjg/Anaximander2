@@ -91,12 +91,14 @@ internal sealed record WaterSettings(Vec3 FogColor, double FogDensity, WaterWave
 /// </summary>
 internal sealed record WaterWaves(Guid NormalMap, Guid NextNormalMap, double NormalBlend, Vec3 Wave1, Vec3 Wave2, Vec3 NormalScale,
         double FresnelScale, double FresnelOffset, double ScaleAbove, double BlurMultiplier) {
-    /// <summary>Halcyon's own default water normal map, <c>DefaultEnvironments.WaterNormalMap</c> (<c>texture:water-normal:1</c>).</summary>
-    internal static readonly Guid HalcyonNormalMap = Guid.Parse("60c1bc21-3363-5e73-a52b-06e527c48a78");
+    /// <summary>Halcyon's own default water normal map, <c>DefaultEnvironments.WaterNormalMap</c> (<c>texture:water-normal</c>, named
+    /// <c>texture:water-normal:1</c> with the id <c>60c1bc21-...</c> before Halcyon <c>a908d62ee</c> dropped the revision, ADR 0066). The grid's
+    /// default day cycle names it; this is the id of the built-in fallback.</summary>
+    internal static readonly Guid HalcyonNormalMap = Guid.Parse("44452053-e1d5-5a13-baab-68776261dd79");
 
     /// <summary>
-    /// The surface keys of Halcyon's default water, <c>bin/assets/EnvironmentAssetSet/calm-water.llsd</c> and
-    /// <c>DefaultEnvironments.CalmWater()</c> (Halcyon <c>b8677802</c>, unchanged at <c>df93e6fd</c>): blur 0.04, fresnel offset 0.5 and
+    /// The surface keys of Halcyon's default water, <c>bin/assets/EnvironmentPresetsAssetSet/calm-water.llsd</c> and
+    /// <c>DefaultEnvironments.CalmWater()</c> (Halcyon <c>d1dbe379d</c>, the same values at <c>b8677802</c>): blur 0.04, fresnel offset 0.5 and
     /// scale 0.4, normal scale (2, 2, 2), scale above 0.03, waves (1.05, -0.42) and (1.1, -1.16), Halcyon's own normal map. Values only.
     /// </summary>
     internal static readonly WaterWaves HalcyonCalm = Create(HalcyonNormalMap, new Vec3(1.05, -0.42, 0), new Vec3(1.1, -1.16, 0),

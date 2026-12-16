@@ -5,23 +5,28 @@ namespace Anaximander.Eep;
 
 /// <summary>
 /// Resolves a region's environment row to one frame (ADR 0033). Untrusted text never fails a tile: an unusable day cycle is
-/// replaced by Halcyon's shipped default (as Halcyon itself reads a stored cycle that fails its check as NULL), an unusable
+/// replaced by the grid's default (as Halcyon itself reads a stored cycle that fails its check as NULL; ADR 0066: the default is the grid's,
+/// <see cref="DefaultEnvironment"/>, the built-in transcription when the grid's cannot be read), an unusable
 /// override layer is ignored, each with a warning. Only cancellation propagates.
 /// </summary>
 internal static class EnvironmentResolver {
-    internal static EnvironmentFrame Resolve(EnvironmentInputs inputs, Action<string> warn, CancellationToken cancellationToken = default) {
+    /// <param name="defaults">The grid's default environment: what no row stands for and what an unusable stored cycle is replaced by; the built-in
+    /// transcription when null.</param>
+    internal static EnvironmentFrame Resolve(EnvironmentInputs inputs, Action<string> warn, CancellationToken cancellationToken = default,
+            DefaultEnvironment defaults = null) {
         cancellationToken.ThrowIfCancellationRequested();
         inputs ??= EnvironmentInputs.None;
-        if (inputs.IsEmpty) return EnvironmentFrame.Default;
+        defaults ??= DefaultEnvironment.BuiltIn;
+        if (inputs.IsEmpty) return defaults.Frame;
         byte[] hash = inputs.Hash();
 
-        var cycle = HalcyonDefaultEnvironment.DayCycle;
+        var cycle = defaults.Cycle;
         if (inputs.DayCycleOversizeBytes is long cycleBytes)
             warn($"The stored day cycle is {cycleBytes} bytes, over the {LlsdLimits.Settings.MaxBytes}-byte limit; using the default day cycle.");
         else if (inputs.DayCycle != null) cycle = TryRead(inputs.DayCycle, "day cycle", "the default day cycle", warn, cancellationToken,
             root => DayCycle.FromLlsd(root, cancellationToken)) ?? cycle;
 
-        return Finish(inputs, hash, cycle, warn, cancellationToken);
+        return Finish(inputs, hash, cycle, defaults, warn, cancellationToken);
     }
 
     /// <summary>
@@ -30,7 +35,8 @@ internal static class EnvironmentResolver {
     /// <paramref name="region"/>'s, which is returned (with a warning for the unusable cases). Script overrides layer on the parcel's own cycle
     /// and, being unusable, are ignored with a warning, as for the region. Only cancellation propagates.
     /// </summary>
-    internal static EnvironmentFrame ResolveParcel(EnvironmentInputs inputs, EnvironmentFrame region, Action<string> warn, CancellationToken cancellationToken = default) {
+    internal static EnvironmentFrame ResolveParcel(EnvironmentInputs inputs, EnvironmentFrame region, Action<string> warn, CancellationToken cancellationToken = default,
+            DefaultEnvironment defaults = null) {
         cancellationToken.ThrowIfCancellationRequested();
         if (inputs.DayCycleOversizeBytes is long cycleBytes) {
             warn($"The stored day cycle is {cycleBytes} bytes, over the {LlsdLimits.Settings.MaxBytes}-byte limit; using the region's environment.");
@@ -39,11 +45,11 @@ internal static class EnvironmentResolver {
         if (inputs.DayCycle == null) return region;
         var cycle = TryRead(inputs.DayCycle, "day cycle", "the region's environment", warn, cancellationToken, root => DayCycle.FromLlsd(root, cancellationToken));
         if (cycle == null) return region;
-        return Finish(inputs, inputs.Hash(), cycle, warn, cancellationToken);
+        return Finish(inputs, inputs.Hash(), cycle, defaults ?? DefaultEnvironment.BuiltIn, warn, cancellationToken);
     }
 
     // Overrides, the midday frame and the default flag: shared by the region and parcel resolutions.
-    private static EnvironmentFrame Finish(EnvironmentInputs inputs, byte[] hash, DayCycle cycle, Action<string> warn,
+    private static EnvironmentFrame Finish(EnvironmentInputs inputs, byte[] hash, DayCycle cycle, DefaultEnvironment defaults, Action<string> warn,
             CancellationToken cancellationToken) {
         var overrides = ScriptOverrides.None;
         if (inputs.ScriptOverridesOversizeBytes is long overrideBytes)
@@ -62,7 +68,7 @@ internal static class EnvironmentResolver {
             frame = EnvironmentFrame.FromCycle(cycle, hash, overridesApplied: false);
         }
         cancellationToken.ThrowIfCancellationRequested();
-        return frame.With(isDefault: frame.HasSameValues(EnvironmentFrame.Default));
+        return frame.With(isDefault: frame.HasSameValues(defaults.Frame));
     }
 
     private static T TryRead<T>(string text, string what, string fallback, Action<string> warn, CancellationToken cancellationToken, Func<LlsdValue, T> read)

@@ -16,7 +16,8 @@ internal sealed class EnvironmentFrame {
     /// <summary>Version of this contract: the fields, their meaning and the resolution rules (midday, overrides, defaults).</summary>
     /// <para>2: the water surface keys (E7, ADR 0050) joined the frame.</para>
     /// <para>3: the sky's <c>reflection_probe_ambiance</c> (value and presence) and <c>glow</c> joined the frame (ADR 0049 amendment).</para>
-    internal const int SchemaVersion = 3;
+    /// <para>4: the default frame is the grid's own default day cycle, read from the asset server, with the built-in transcription as its fallback; the fallback now names Halcyon's current ids (ADR 0066).</para>
+    internal const int SchemaVersion = 4;
     /// <summary>Two frames whose every value differs by no more than this render the same.</summary>
     internal const double ValueTolerance = 1e-6;
 

@@ -206,7 +206,11 @@ namespace Anaximander {
                 if (configSource.Tiles3D.Enabled) {
                     // ADR 0060: parent structure bakes run under the same render deadline as region bakes.
                     _tileset = new RegionTilesetOutput(configSource.Folders.MapTilePath, configSource.TileZooming.HighestZoomLevel, configSource.MapTileInfo.PixelScale,
-                        TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) { StructureDeadline = TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds) };
+                        TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) {
+                        StructureDeadline = TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds),
+                        // The look file's void look is the grid's default (ADR 0066), as most recently resolved by a render.
+                        GridDefault = () => _tileGenerator.RegionRenderer.CurrentDefaultFrame,
+                    };
                     // ADR 0060: the region's structures, baked from the tile renderer's own per-prim path under the render deadline.
                     _structures = new Tiles3D.Structures.RegionStructureBaker(_tileGenerator.RegionRenderer, _processedStore,
                         TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds));
@@ -241,6 +245,7 @@ namespace Anaximander {
                 watch.Restart();
                 SkiaSharp.SKColor? zoomOcean = zoomEnabled ? await _tileGenerator.VoidOceanColorAsync(_renderStop.Token).ConfigureAwait(false) : null;
                 using var farOcean = zoomEnabled ? await _tileGenerator.GenerateOceanTileAsync(true, _renderStop.Token).ConfigureAwait(false) : null;
+                _tileGenerator.RegionRenderer.SummarizeWaterFallbacks(); // The startup batch: which regions, if any, lost their wavelets.
                 using var superGen = new SuperTileGenerator(configSource, _rdbMap, zoomEnabled, zoomOcean, farOcean?.Bitmap, ring.Live);
 
                 superGen.PreloadTileTrees(_rdbMap.GetRegionUUIDs(), rebuildAll: true);
@@ -269,7 +274,8 @@ namespace Anaximander {
                         if (TileGenerator.ClassicWaterKeysIgnoredMessage(configSource.MapTileInfo, enabled) is string ignored) LOG.Info(ignored);
                         using var ocean = await _tileGenerator.GenerateOceanTileAsync(enabled, ct).ConfigureAwait(false);
                         _tileWriter.WriteOceanTile(ocean.Bitmap, ct, fastPng: enabled);
-                    }, ct => _tileGenerator.VoidOceanColorAsync(ct), _oceanRing, ct => _tileGenerator.GenerateOceanTileAsync(true, ct), _tileset);
+                    }, ct => _tileGenerator.VoidOceanColorAsync(ct), _oceanRing, ct => _tileGenerator.GenerateOceanTileAsync(true, ct), _tileset,
+                    rendersDone: () => _tileGenerator.RegionRenderer.SummarizeWaterFallbacks());
                 _environmentRenders = new EnvironmentRenderScheduler(
                     TimeSpan.FromSeconds(configSource.Server.EnvironmentRenderDelaySeconds), () => _environment.Enabled,
                     _updates.IsKnown, _updates.UpdateAsync, _renderStop.Token);

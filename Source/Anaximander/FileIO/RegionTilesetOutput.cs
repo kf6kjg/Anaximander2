@@ -94,6 +94,8 @@ namespace Anaximander {
 		}
 
 		internal string Folder => _folder;
+		/// <summary>The grid's default frame, the look file's void look (ADR 0066): the one most recently resolved; the built-in default when unset.</summary>
+		internal Func<Eep.EnvironmentFrame> GridDefault { get; init; }
 		/// <summary>Tests only: called with the new index's nodes just before the index file is replaced.</summary>
 		internal Action<IReadOnlyDictionary<NodeKey, TileEntry>> BeforeIndexReplaced { get; set; }
 		/// <summary>Tests only: called in a parent's structure bake, with its deadline token, just before the bake.</summary>
@@ -539,7 +541,7 @@ namespace Anaximander {
 		private string WriteLooks(IReadOnlyDictionary<NodeKey, TileEntry> nodes, CancellationToken cancellationToken) {
 			var regions = nodes.Where(p => p.Key.Zoom == 1 && p.Value.Aerial != null).Select(p => p.Value.Aerial).ToList();
 			if (regions.Count == 0) return null;
-			byte[] bytes = Eep.AerialLookFile.Write(regions, Eep.EnvironmentFrame.Default);
+			byte[] bytes = Eep.AerialLookFile.Write(regions, GridDefault?.Invoke() ?? Eep.EnvironmentFrame.Default);
 			string name = Tileset.EnvironmentNameFor(bytes);
 			string path = Path.Combine(_folder, name);
 			switch (Inspect(path)) {

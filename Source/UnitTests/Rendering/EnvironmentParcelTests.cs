@@ -286,6 +286,7 @@ namespace UnitTests.Rendering {
 				var config = Fixtures.Config("."); config.Environment.Enabled = enabled;
 				Cache = EmptyCache();
 				Renderer = new OBBRenderer(config, Cache) {
+					GridDefault = GridDefaultEnvironment.Fixed(DefaultEnvironment.BuiltIn), // The grid's default has its own tests (ADR 0066).
 					EnvironmentWarning = Warnings.Add,
 					EnvironmentSource = (_, _) => { ++RowReads; return Task.FromResult(Row); },
 					ParcelSource = (_, _) => { ++ParcelReads; return Task.FromResult(Parcels); },

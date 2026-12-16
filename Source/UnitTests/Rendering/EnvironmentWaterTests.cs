@@ -392,7 +392,10 @@ namespace UnitTests.Rendering {
 			await using var cache = EmptyCache();
 			var warnings = new List<string>();
 			EnvironmentRow row = EnvironmentRow.NoTable;
-			var renderer = new OBBRenderer(config, cache) { EnvironmentWarning = warnings.Add, EnvironmentSource = (_, _) => Task.FromResult(row) };
+			var renderer = new OBBRenderer(config, cache) {
+				GridDefault = GridDefaultEnvironment.Fixed(DefaultEnvironment.BuiltIn), // The grid's default has its own tests (ADR 0066).
+				EnvironmentWarning = warnings.Add, EnvironmentSource = (_, _) => Task.FromResult(row),
+			};
 			var first = new Region(null) { Id = Guid.NewGuid() };
 			var second = new Region(null) { Id = Guid.NewGuid() };
 			async Task Render(Region region, int times) { for (int i = 0; i < times; ++i) await renderer.ResolveEnvironmentAsync(region, CancellationToken.None); }

@@ -36,7 +36,8 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
     Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null, Func<CancellationToken, Task> membershipRefreshed = null,
     EnvironmentSwitch environment = null, Func<bool, CancellationToken, Task> environmentChanged = null,
     Func<CancellationToken, Task<SkiaSharp.SKColor>> voidOcean = null, OceanRingOutput ring = null,
-    Func<CancellationToken, Task<DirectBitmap>> farOcean = null, RegionTilesetOutput tileset = null, Action<string> warn = null) {
+    Func<CancellationToken, Task<DirectBitmap>> farOcean = null, RegionTilesetOutput tileset = null, Action<string> warn = null,
+    Action rendersDone = null) {
     private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(MapUpdateCoordinator));
     private readonly Action<string> _warn = warn ?? LOG.Warn;
     // Replaced wholesale and never mutated in place, so IsKnown may be read from any thread.
@@ -126,6 +127,7 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
             .Concat(ocean?.Changed.Select(p => new Vector2(p.X, p.Y)) ?? Array.Empty<Vector2>()).Distinct().ToArray();
         SkiaSharp.SKColor? fill = enabled == true && voidOcean != null ? await voidOcean(ct).ConfigureAwait(false) : null;
         using var far = enabled == true && farOcean != null ? await farOcean(ct).ConfigureAwait(false) : null;
+        rendersDone?.Invoke(); // The renderer's one summary of what this batch of renders could not draw as intended.
         using var zoom = new SuperTileGenerator(config, map, enabled, fill, far?.Bitmap, ocean?.Live);
         zoom.RegenerateAncestors(coordinates, ct);
         ct.ThrowIfCancellationRequested();

@@ -100,7 +100,7 @@ public class LightingPathTests {
             Assert.That(decoded.Path, Is.EqualTo(frame.Path));
             Assert.That(decoded.Glow, Is.EqualTo(frame.Glow));
         }
-        Assert.That(EnvironmentFrame.SchemaVersion, Is.EqualTo(3));
+        Assert.That(EnvironmentFrame.SchemaVersion, Is.EqualTo(4));
         Assert.That(Classic().HasSameValues(TestFrames.Fixed(s => s)), Is.False);
     }
 

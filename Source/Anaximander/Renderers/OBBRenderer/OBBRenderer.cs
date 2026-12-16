@@ -126,6 +126,17 @@ namespace Anaximander {
 		internal (long Triangles, int Omitted) LastAssetShare { get; private set; }
 
 		private readonly TextureCache _textures;
+		/// <summary>
+		/// The grid's default environment (ADR 0066): what a region with no environment row of its own, and an unusable stored cycle, resolve to,
+		/// read from the grid's asset server through the texture cache's reader, the built-in transcription (with a warning) when it cannot be
+		/// read. Test seam: <see cref="GridDefaultEnvironment.Fixed"/> pins it without a read.
+		/// </summary>
+		internal GridDefaultEnvironment GridDefault { get; set; }
+		/// <summary>The grid's default frame, as the void ocean, the ring and a region with no row draw it (<see cref="GridDefault"/>).</summary>
+		internal async Task<EnvironmentFrame> DefaultFrameAsync(CancellationToken cancellationToken) =>
+			(await GridDefault.GetAsync(cancellationToken).ConfigureAwait(false)).Frame;
+		/// <summary>The default frame most recently resolved, for a caller that cannot wait (the built-in one before any resolution).</summary>
+		internal EnvironmentFrame CurrentDefaultFrame => GridDefault.Current.Frame;
 		/// <summary>Test seam: where the environments-enabled terrain pass takes its four detail chains (ADR 0065). Production asks the texture
 		/// cache (<see cref="TextureCache.GetTerrainDetailAsync"/>).</summary>
 		internal Func<Guid, Color, CancellationToken, Task<Texture>> TerrainDetailSource { get; set; }
@@ -135,6 +146,7 @@ namespace Anaximander {
 		/// <param name="environment">The resolved [Environment] Enabled. Null takes the configured value, where <c>auto</c> stays off because nothing resolved it.</param>
 		public OBBRenderer(AppConfiguration config, TextureCache textures, EnvironmentSwitch environment = null) {
 			_textures = textures;
+			GridDefault = new GridDefaultEnvironment(_textures == null ? null : (id, ct) => _textures.GetAssetBytesIfPresentAsync(id, ct), WarnEnvironment, info: message => LOG.Info(message));
 			TerrainDetailSource = (id, fallback, ct) => _textures.GetTerrainDetailAsync(id, fallback, ct);
 			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct),
 				(id, detail, ct) => _textures.GetMeshAsync(id, detail, ct), scope: () => _textures.CurrentScope);
@@ -251,6 +263,8 @@ namespace Anaximander {
 			if (!_environment.Enabled) return null;
 			var row = await EnvironmentSource(region, cancellationToken).ConfigureAwait(false) ?? EnvironmentRow.NoRow;
 			cancellationToken.ThrowIfCancellationRequested();
+			// The grid's default (ADR 0066): what no row, an unreadable table and an unusable stored cycle all resolve to.
+			var defaults = await GridDefault.GetAsync(cancellationToken).ConfigureAwait(false);
 			if (row.Status is EnvironmentRowStatus.NoTable or EnvironmentRowStatus.NoOverridesColumn) {
 				// Halcyon d881bc44 reads these tables and columns unconditionally, so on such a database it answers with its default
 				// day too: nothing a visitor sees is described by a partial row here.
@@ -260,12 +274,12 @@ namespace Anaximander {
 						? $"Region {region.Id}: its database has no region_environment table (Halcyon region database upgrade 2 not run); rendering the default environment."
 						: $"Region {region.Id}: its region_environment table has no script_overrides column (Halcyon region database upgrade 3 not run); rendering the default environment.");
 				}
-				return new RegionEnvironment(EnvironmentFrame.Default, false);
+				return new RegionEnvironment(defaults.Frame, false);
 			}
-			if (row.Status != EnvironmentRowStatus.Present) return new RegionEnvironment(EnvironmentFrame.Default, true);
+			if (row.Status != EnvironmentRowStatus.Present) return new RegionEnvironment(defaults.Frame, true);
 			var inputs = new EnvironmentInputs(row.DayCycle, row.ScriptOverrides, row.DayCycleOversizeBytes, row.ScriptOverridesOversizeBytes);
 			var warnings = new List<string>();
-			var frame = EnvironmentResolver.Resolve(inputs, warnings.Add, cancellationToken);
+			var frame = EnvironmentResolver.Resolve(inputs, warnings.Add, cancellationToken, defaults);
 			if (warnings.Count > 0) {
 				// The frame carries the hash of exactly the text that produced these warnings.
 				string source = Convert.ToHexString(frame.SourceHash.AsSpan());
@@ -304,6 +318,7 @@ namespace Anaximander {
 			if (set.Truncated) warnings.Add($"More than {ParcelEnvironmentSet.MaxParcels} parcels have an environment of their own; the rest, in parcel id order, show the region's.");
 			if (set.SkippedForBudget > 0) warnings.Add($"{set.SkippedForBudget} parcel environment(s) were left out because the parcels' day cycles exceed {ParcelEnvironmentSet.MaxTotalTextBytes} bytes together; they show the region's.");
 			if (set.InvalidIds > 0) warnings.Add($"{set.InvalidIds} parcel environment row(s) have no valid parcel id and are ignored.");
+			var defaults = await GridDefault.GetAsync(cancellationToken).ConfigureAwait(false);
 			var claims = new List<ParcelClaim>(set.Parcels.Count);
 			foreach (var parcel in set.Parcels) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -313,7 +328,7 @@ namespace Anaximander {
 				var current = parcel;
 				claims.Add(new ParcelClaim(parcel.ParcelId, parcel.WholeRegion ? null : parcel.Bitmap, () => {
 					var inputs = new EnvironmentInputs(current.DayCycle, current.ScriptOverrides, current.DayCycleOversizeBytes, current.ScriptOverridesOversizeBytes);
-					return EnvironmentResolver.ResolveParcel(inputs, resolved.Frame, message => warnings.Add($"Parcel {current.ParcelId}: {message}"), cancellationToken);
+					return EnvironmentResolver.ResolveParcel(inputs, resolved.Frame, message => warnings.Add($"Parcel {current.ParcelId}: {message}"), cancellationToken, defaults);
 				}));
 			}
 			var field = EnvironmentField.Build(resolved.Frame, claims, warnings.Add);
@@ -685,7 +700,7 @@ namespace Anaximander {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (surface != null && surface.Any) {
 				// The terrain colours are no longer needed: they become the pass's copy of the picture under the water.
-				await BindWaterSurfacesAsync(environment, cancellationToken).ConfigureAwait(false);
+				await BindWaterSurfacesAsync(environment, location, cancellationToken).ConfigureAwait(false);
 				var clock = System.Diagnostics.Stopwatch.StartNew();
 				WaterSurfacePass.Apply(mapbmp.Bitmap, surface, environment, location.X, location.Y, terrain.WaterHeight, terrainColors, cancellationToken);
 				Volatile.Write(ref _lastWaterSurfaceMilliseconds, clock.ElapsedMilliseconds);
@@ -819,7 +834,8 @@ namespace Anaximander {
 		/// an asset that is not a texture bind the viewer's default grey image, as the viewer does for a texture without data; each such id warns once.
 		/// Other read failures (the cache's deadline) fail the tile, as for any texture.
 		/// </summary>
-		private async Task BindWaterSurfacesAsync(PixelEnvironment environment, CancellationToken cancellationToken) {
+		private async Task BindWaterSurfacesAsync(PixelEnvironment environment, Vector2 location, CancellationToken cancellationToken) {
+			bool grey = false;
 			var maps = new Dictionary<Guid, WaterNormalMap>();
 			async Task<WaterNormalMap> Map(Guid id) {
 				if (maps.TryGetValue(id, out var known)) return known;
@@ -833,10 +849,38 @@ namespace Anaximander {
 				var (first, second) = WaterNormalMapIds(frame.WaterWaves);
 				var map = await Map(first).ConfigureAwait(false);
 				var next = second == first ? map : await Map(second).ConfigureAwait(false);
+				grey |= map.IsGrey || next.IsGrey;
 				surfaces[frame] = new WaterSurface(frame, map, next);
 			}
 			cancellationToken.ThrowIfCancellationRequested();
 			environment.BuildWaterSurfaces(frame => surfaces[frame]);
+			// Every render that falls back is named, not only the first use of a missing id (that warning is once per map and renderer, and a
+			// log read long after it was written never shows which regions lost their wavelets).
+			if (grey) NoteWaterFallback($"{(int)location.X},{(int)location.Y}", region: true);
+		}
+
+		// Water that fell back to the viewer's grey image since the last summary: region positions, and the void ocean and ring under the default water.
+		private readonly ConcurrentDictionary<string, bool> _waterFallbacks = new();
+
+		private void NoteWaterFallback(string where, bool region) {
+			_waterFallbacks[where] = true;
+			if (region) WarnEnvironment($"Region {where}: its water is drawn with the viewer's default grey image (no wavelets, mostly sky reflection) because a water normal map is missing or cannot be decoded; the warning for that map names it.");
+		}
+
+		/// <summary>
+		/// Warns once, naming every region (and the ocean) whose water fell back to the viewer's grey image since the last call, and forgets them.
+		/// Called when a batch of renders ends (the startup batch, an update's renders), so a missing normal map shows up in the log as the list of
+		/// what it cost, not only in the picture. Returns the names, for tests.
+		/// </summary>
+		internal IReadOnlyList<string> SummarizeWaterFallbacks() {
+			var names = new List<string>();
+			foreach (var name in _waterFallbacks.Keys) if (_waterFallbacks.TryRemove(name, out _)) names.Add(name);
+			if (names.Count == 0) return names;
+			names.Sort(StringComparer.Ordinal);
+			const int Shown = 50;
+			string list = string.Join("; ", names.Take(Shown)) + (names.Count > Shown ? $"; and {names.Count - Shown} more" : "");
+			WarnEnvironment($"The water of {names.Count} place(s) was drawn with the viewer's default grey image (no wavelets) in this render because a water normal map is missing or cannot be decoded: {list}.");
+			return names;
 		}
 
 		/// <summary>
@@ -874,6 +918,8 @@ namespace Anaximander {
 			var map = await ReadWaterNormalMapAsync(first, cancellationToken).ConfigureAwait(false);
 			var next = second == first ? map : await ReadWaterNormalMapAsync(second, cancellationToken).ConfigureAwait(false);
 			cancellationToken.ThrowIfCancellationRequested();
+			// The void ocean, the far ocean tile and the ring draw the default water: named in the summary, not warned per call.
+			if (map.IsGrey || next.IsGrey) NoteWaterFallback("the void ocean and ocean ring", region: false);
 			return (map, next);
 		}
 

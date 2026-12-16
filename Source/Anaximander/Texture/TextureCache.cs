@@ -108,6 +108,29 @@ namespace Anaximander {
 			finally { lock (_gate) waiters.Remove(cancellationToken); }
 		}
 
+		/// <summary>
+		/// The raw bytes and asset type of an asset that is not a texture (the grid's default day cycle, ADR 0066), or null when the asset store has
+		/// no such asset (a miss is never memoized, and nothing is kept: the caller keeps what it needs). Bounded by the cache's read deadline
+		/// (<see cref="TimeoutException"/>) and the caller's cancellation. Nothing is persisted to local storage.
+		/// </summary>
+		internal async Task<(byte[] Bytes, int Type)?> GetAssetBytesIfPresentAsync(Guid id, CancellationToken cancellationToken = default) {
+			cancellationToken.ThrowIfCancellationRequested();
+			lock (_gate) ObjectDisposedException.ThrowIf(_disposal != null, this);
+			using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, cancellationToken);
+			deadline.CancelAfter(_readTimeout);
+			var ct = deadline.Token;
+			try {
+				Task<StratusAsset> read = Task.Run(() => _read(id, ct));
+				_ = read.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+					TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+				var asset = await read.WaitAsync(ct).ConfigureAwait(false);
+				return asset == null ? null : (asset.Data, (int)asset.Type);
+			}
+			catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested && !_stop.IsCancellationRequested) {
+				throw new TimeoutException($"Asset {id} exceeded its {_readTimeout} read deadline.", error);
+			}
+		}
+
 		/// <summary>Takes a decoder slot: for a read a 3D bake started (<paramref name="bake"/>), its share first.</summary>
 		private async Task AcquireDecoderAsync(bool bake, CancellationToken ct) {
 			if (bake) await _bakeDecoders.WaitAsync(ct).ConfigureAwait(false);

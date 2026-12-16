@@ -53,7 +53,10 @@ namespace UnitTests.Database {
                 Assert.That(row.Status, Is.EqualTo(EnvironmentRowStatus.NoOverridesColumn));
                 Assert.That(row.DayCycle, Is.Null);
                 var warnings = new System.Collections.Generic.List<string>();
-                var noColumn = new OBBRenderer(config, cache) { EnvironmentWarning = warnings.Add };
+                var noColumn = new OBBRenderer(config, cache) {
+                    GridDefault = GridDefaultEnvironment.Fixed(DefaultEnvironment.BuiltIn), // The grid's default has its own tests (ADR 0066).
+                    EnvironmentWarning = warnings.Add,
+                };
                 for (int i = 0; i < 3; ++i) Assert.That(await noColumn.ResolveEnvironmentAsync(region, CancellationToken.None), Is.SameAs(EnvironmentFrame.Default));
                 Assert.That(warnings, Has.Count.EqualTo(1));
                 Assert.That(warnings[0], Does.Contain("script_overrides"));

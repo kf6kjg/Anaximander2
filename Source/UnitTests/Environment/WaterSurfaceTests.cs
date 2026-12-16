@@ -286,7 +286,7 @@ public class WaterSurfaceTests {
     public void AFrameWithoutSurfaceKeysTakesHalcyonsDefaultWaterForThem() {
         var frame = Resolve(Cycle(WaterFrameText("")));
         Assert.That(frame.WaterWaves, Is.EqualTo(WaterWaves.HalcyonCalm));
-        Assert.That(WaterWaves.HalcyonCalm.NormalMap, Is.EqualTo(Guid.Parse("60c1bc21-3363-5e73-a52b-06e527c48a78")));
+        Assert.That(WaterWaves.HalcyonCalm.NormalMap, Is.EqualTo(Guid.Parse("44452053-e1d5-5a13-baab-68776261dd79")));
         Assert.That(HalcyonDefaultEnvironment.CalmWater.Waves, Is.EqualTo(WaterWaves.HalcyonCalm));
         Assert.That(EnvironmentFrame.Default.WaterWaves, Is.EqualTo(WaterWaves.HalcyonCalm));
         var h = WaterWaves.HalcyonCalm;
@@ -381,7 +381,7 @@ public class WaterSurfaceTests {
         int fresnel = 13 + 34 * 8 + 32 + 8 * 8;
         BitConverter.TryWriteBytes(bytes.AsSpan(fresnel), 5.0);
         Assert.Throws<System.IO.InvalidDataException>(() => EnvironmentFrameCodec.Decode(bytes));
-        Assert.That(EnvironmentFrame.SchemaVersion, Is.EqualTo(3));
+        Assert.That(EnvironmentFrame.SchemaVersion, Is.EqualTo(4));
     }
 
     [Test]
