@@ -31,7 +31,8 @@ namespace Anaximander {
 	/// </para>
 	/// <para>
 	/// <b>Ownership.</b> Ours: <c>tileset.json</c> (replaced, never deleted) and non-empty regular files whose names match
-	/// <see cref="Tileset.ParseName"/> or, for structure contents (ADR 0060), <see cref="Tileset.ParseStructureName"/>. Never touched: symbolic links, directories, empty or special files, any other name and anything outside the
+	/// <see cref="Tileset.ParseName"/> or, for structure contents (ADR 0060), <see cref="Tileset.ParseStructureName"/>, and the look file of ADR 0064
+	/// (<see cref="Tileset.IsEnvironmentName"/>), written before the index that names it and retained and removed as the content files are. Never touched: symbolic links, directories, empty or special files, any other name and anything outside the
 	/// folder's top level. A <c>3d</c> that is a link or not a directory, or an index that is a link or not a non-empty regular file, belongs to the
 	/// operator: 3D output is skipped with one warning and nothing in the folder is written or removed.
 	/// </para>
@@ -61,6 +62,8 @@ namespace Anaximander {
 		/// <summary>How long a deferred 3D commit waits before it is retried with nothing new staged.</summary>
 		internal static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(5);
 		private Dictionary<NodeKey, TileEntry> _current;
+		// The look file the published index names, or null.
+		private string _environment;
 		private int _warned;
 
 		/// <summary>The default of <c>[Tiles3D] RetainHours</c>.</summary>
@@ -133,20 +136,21 @@ namespace Anaximander {
 		private void SeedUnreferenced() {
 			if (!Usable() || !Directory.Exists(_folder)) return;
 			long now = _clock.GetTimestamp();
-			var named = Named(_current);
+			var named = Named(_current, _environment);
 			try {
 				foreach (string path in Directory.EnumerateFiles(_folder)) {
 					string name = Path.GetFileName(path);
-					if (Tileset.ParseOwnedName(name) != null && !named.Contains(name)) _unreferencedSince.TryAdd(name, now);
+					if (Tileset.IsOwnedName(name) && !named.Contains(name)) _unreferencedSince.TryAdd(name, now);
 				}
 			}
 			// A later cleanup pass starts the clock for anything missed here, which only keeps files longer.
 			catch (Exception e) when (e is IOException or UnauthorizedAccessException) { LOG.Warn($"3D tile folder cannot be listed: {e.Message}"); }
 		}
 
-		/// <summary>Every content name an index names: terrain and structure.</summary>
-		private static HashSet<string> Named(IReadOnlyDictionary<NodeKey, TileEntry> nodes) {
+		/// <summary>Every name an index names: terrain and structure contents, and its look file.</summary>
+		private static HashSet<string> Named(IReadOnlyDictionary<NodeKey, TileEntry> nodes, string environment) {
 			var named = new HashSet<string>(StringComparer.Ordinal);
+			if (environment != null) named.Add(environment);
 			foreach (var entry in nodes.Values) {
 				named.Add(entry.Name);
 				if (entry.Structure != null) named.Add(entry.Structure);
@@ -164,9 +168,32 @@ namespace Anaximander {
 				byte[] bytes = File.ReadAllBytes(_index);
 				var nodes = Tileset.Read(bytes);
 				_parentStructuresCurrent = Tileset.ReadVersion(bytes) == Tileset.Version;
+				_environment = Tileset.ReadEnvironmentName(bytes);
+				ReadLooks(nodes);
 				return nodes;
 			}
 			catch (InvalidDataException e) { LOG.Warn($"The 3D tileset index cannot be read and is ignored: {e.Message}"); return empty; }
+		}
+
+		/// <summary>
+		/// Gives the published region tiles their entries in the published look file, so a region carried over without a render keeps
+		/// its looks in the next file. A missing or unreadable file is a warning: those regions are then listed in no look file until drawn again.
+		/// </summary>
+		private void ReadLooks(Dictionary<NodeKey, TileEntry> nodes) {
+			if (_environment == null) return;
+			string path = Path.Combine(_folder, _environment);
+			try {
+				if (Inspect(path) != Kind.Regular || new FileInfo(path).Length > Eep.AerialLookFile.MaxBytes) throw new InvalidDataException("missing or not a regular file of ours");
+				byte[] bytes = File.ReadAllBytes(path);
+				if (Tileset.Hash(bytes) != Tileset.HashOf(_environment)) throw new InvalidDataException("content does not match its name");
+				foreach (var region in Eep.AerialLookFile.Read(bytes)) {
+					var key = new NodeKey(1, region.X, region.Y);
+					if (nodes.TryGetValue(key, out var entry)) nodes[key] = entry with { Aerial = region };
+				}
+			}
+			catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) {
+				LOG.Warn($"The 3D look file {_environment} cannot be read ({e.Message}); regions not drawn again are left out of the next one.");
+			}
 		}
 
 		/// <summary>Forgets the regions staged by an earlier update that did not commit; every coordinator update starts with this.</summary>
@@ -186,7 +213,10 @@ namespace Anaximander {
 		/// </summary>
 		/// <remarks>A reused production bake (ADR 0063) has no drape: its terrain content is the published one named by
 		/// <see cref="RegionStructure.ReusedTerrain"/>, verified here, with the height range of the same terrain at the drape's size.</remarks>
-		internal void StageRegion(int x, int y, DataReader.Terrain terrain, SKBitmap drape, RegionStructure structure, CancellationToken cancellationToken) {
+		/// <param name="environment">The region's resolved environment field the drape was drawn with (ADR 0064: its look file entry); null with
+		/// environments disabled.</param>
+		internal void StageRegion(int x, int y, DataReader.Terrain terrain, SKBitmap drape, RegionStructure structure, CancellationToken cancellationToken,
+				Eep.EnvironmentField environment = null) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (!Usable()) return;
 			var key = new NodeKey(1, x, y);
@@ -218,6 +248,7 @@ namespace Anaximander {
 				structureError = structure.ReusedError;
 			}
 			if (bounds is { } b) entry = WithStructure(entry, key, structureName, b, structureError);
+			entry = entry with { Aerial = Eep.AerialRegion.From(x, y, environment, terrain.TerrainHeightMin, terrain.WaterHeight) };
 			cancellationToken.ThrowIfCancellationRequested();
 			_staged[(x, y)] = entry;
 			// The tile is staged now: a record that cannot be written costs only a bake at the next run.
@@ -271,18 +302,28 @@ namespace Anaximander {
 				Func<CancellationToken, System.Threading.Tasks.Task<(DirectBitmap Drape, DataReader.Terrain Terrain)>> render, CancellationToken cancellationToken) =>
 			StageRegionAsync(x, y, region, async ct => {
 				var (drape, terrain) = await render(ct).ConfigureAwait(false);
-				return (drape, terrain, (RegionStructure)null);
+				return (drape, terrain, (RegionStructure)null, (Eep.EnvironmentField)null);
 			}, cancellationToken);
 
-		/// <summary>As the drape-only overload, with the region's structures from the same render (ADR 0060); the same isolation applies to both.</summary>
-		internal async System.Threading.Tasks.Task<bool> StageRegionAsync(int x, int y, string region,
+		/// <summary>As the drape-only overload, with the region's structures from the same render (ADR 0060).</summary>
+		internal System.Threading.Tasks.Task<bool> StageRegionAsync(int x, int y, string region,
 				Func<CancellationToken, System.Threading.Tasks.Task<(DirectBitmap Drape, DataReader.Terrain Terrain, RegionStructure Structure)>> render,
+				CancellationToken cancellationToken) =>
+			StageRegionAsync(x, y, region, async ct => {
+				var (drape, terrain, structure) = await render(ct).ConfigureAwait(false);
+				return (drape, terrain, structure, (Eep.EnvironmentField)null);
+			}, cancellationToken);
+
+		/// <summary>As the drape-only overload, with the region's structures from the same render (ADR 0060) and the environment field it was
+		/// drawn with; the same isolation applies to all.</summary>
+		internal async System.Threading.Tasks.Task<bool> StageRegionAsync(int x, int y, string region,
+				Func<CancellationToken, System.Threading.Tasks.Task<(DirectBitmap Drape, DataReader.Terrain Terrain, RegionStructure Structure, Eep.EnvironmentField Environment)>> render,
 				CancellationToken cancellationToken) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (!CanWrite) return false;
 			try {
-				var (drape, terrain, structure) = await render(cancellationToken).ConfigureAwait(false);
-				using (drape) StageRegion(x, y, terrain, drape?.Bitmap, structure, cancellationToken);
+				var (drape, terrain, structure, environment) = await render(cancellationToken).ConfigureAwait(false);
+				using (drape) StageRegion(x, y, terrain, drape?.Bitmap, structure, cancellationToken, environment);
 				return true;
 			}
 			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
@@ -388,21 +429,25 @@ namespace Anaximander {
 				foreach (var key in old.Keys.Where(k => k.Zoom == zoom && !next.ContainsKey(k))) dirty.Add(key);
 			}
 			cancellationToken.ThrowIfCancellationRequested();
-			byte[] index = Tileset.Write(next, _maxZoom);
+			// The look file from the published region leaves, before the index that names it.
+			string environment = WriteLooks(next, cancellationToken);
+			byte[] index = Tileset.Write(next, _maxZoom, environment);
 			Directory.CreateDirectory(_folder);
 			BeforeIndexReplaced?.Invoke(next);
 			// Parent last: every file it names is complete on disk.
 			AtomicFile.Write(_index, stream => stream.Write(index), cancellationToken);
+			string oldEnvironment = _environment;
 			_current = next;
+			_environment = environment;
 			_parentStructuresCurrent = true;
 			_staged.Clear();
 			_unpublished.Clear();
 			_rebuildPending = false;
 			// Retention clock: what the new index names is protected; what it superseded starts its clock now.
 			long now = _clock.GetTimestamp();
-			var named = Named(next);
+			var named = Named(next, environment);
 			foreach (string name in named) _unreferencedSince.Remove(name);
-			foreach (string name in Named(old))
+			foreach (string name in Named(old, oldEnvironment))
 				if (!named.Contains(name)) _unreferencedSince.TryAdd(name, now);
 			int removed = 0, retained = 0;
 			// The index is published: cleanup is deferrable and never fails the commit. Cancellation stops it quietly; a file that
@@ -416,7 +461,7 @@ namespace Anaximander {
 					foreach (string path in Directory.EnumerateFiles(_folder)) {
 						if (cancellationToken.IsCancellationRequested) { complete = false; break; }
 						string name = Path.GetFileName(path);
-						if (Tileset.ParseOwnedName(name) == null || named.Contains(name)) continue;
+						if (!Tileset.IsOwnedName(name) || named.Contains(name)) continue;
 						seen.Add(name);
 						// The age is an extra condition on top of ownership, never a replacement for it.
 						if (_unreferencedSince.TryAdd(name, now) || _clock.GetElapsedTime(_unreferencedSince[name], now) <= _retain) { retained++; continue; }
@@ -480,6 +525,28 @@ namespace Anaximander {
 				LOG.Warn($"3D tileset not updated; the published one is kept and the next update or run retries the 3D commit: {e.Message}", e);
 				return new Result(false, _current.Count, 0, 0, 0, Failed: true);
 			}
+		}
+
+		/// <summary>
+		/// Writes the look file of the region leaves of <paramref name="nodes"/> that have an entry under its content name, unless a regular
+		/// file with that name and hash is already there, and returns the name; null, and nothing written, when no leaf has one (environments
+		/// disabled). A name taken by a link, directory or special file fails the commit, as a content name does.
+		/// </summary>
+		private string WriteLooks(IReadOnlyDictionary<NodeKey, TileEntry> nodes, CancellationToken cancellationToken) {
+			var regions = nodes.Where(p => p.Key.Zoom == 1 && p.Value.Aerial != null).Select(p => p.Value.Aerial).ToList();
+			if (regions.Count == 0) return null;
+			byte[] bytes = Eep.AerialLookFile.Write(regions, Eep.EnvironmentFrame.Default);
+			string name = Tileset.EnvironmentNameFor(bytes);
+			string path = Path.Combine(_folder, name);
+			switch (Inspect(path)) {
+				case Kind.Other: throw new IOException($"The 3D look file name '{path}' is taken by a link, directory or special file; remove it to let 3D output continue.");
+				case Kind.Regular:
+					if (Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(name)) return name;
+					break; // Ours by name, but damaged: replaced below.
+			}
+			Directory.CreateDirectory(_folder);
+			AtomicFile.Write(path, stream => stream.Write(bytes), cancellationToken);
+			return name;
 		}
 
 		/// <summary>Whether a published tile's files (terrain, and structure when it has one) are regular files whose content matches their names.</summary>

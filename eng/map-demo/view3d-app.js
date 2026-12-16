@@ -3,6 +3,7 @@
 // Only this page places it in the viewer's world: the grid's ENU frame at one point of the ellipsoid, shifted by `origin`
 // so numbers stay small. Nothing here is geographic and nothing is written back.
 import {readViewFragment, viewerNavigation} from './destination.js';
+import {createAerial} from './view3d-aerial.js';
 import {IDLE_HIDE_MS, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fromFragmentView, loadSummary, occupiedRegions, orbit,
   region, regionExtent, reloadSeconds, toFragmentView} from './view3d-logic.js';
 import {DOUBLE_CLICK_ZOOM, KEY_SLIDE_RATE, KEY_TILT_RATE, KEY_TURN_RATE, TILT_PER_PIXEL, TOUCH_TILT_DEAD_PIXELS, TOUCH_TWIST_DEAD_RADIANS, anchorAtDepth, cameraPosition, constrainView, depthOf,
@@ -116,7 +117,9 @@ try {
   throw error;
 }
 const {scene, camera} = widget;
-scene.backgroundColor = Cesium.Color.fromCssColorString('#25484e');
+// ADR 0059's flat background; with a look file (ADR 0064) the sky's horizon colour, behind the pass's sky.
+const FLAT_BACKGROUND = Cesium.Color.fromCssColorString('#25484e');
+scene.backgroundColor = FLAT_BACKGROUND;
 scene.screenSpaceCameraController.enableInputs = false; // this page's own controls below (ADR 0059, Controls) own the camera
 widget.canvas.tabIndex = -1; // the stage around it is the one tab stop
 widget.resolutionScale = Math.min(window.devicePixelRatio || 1, 2);
@@ -417,6 +420,35 @@ function bindControls(canvas, stage) {
 // a long-lived page then never asks for a file that retention has removed (ADR 0058, viewer contract).
 let tileset = null, fitted = null, firstIndex = true, reloading = false, lastCheck = 0;
 
+// Aerial perspective, sky and the display step (ADR 0064), from the look file the index names. `?aerial=off` leaves the pass
+// out for comparisons; without a look file (environments disabled, or an older output) the page is as ADR 0059 drew it.
+const LOOK_NAME = /^environment-[0-9a-f]{16}\.json$/;
+const aerial = createAerial(Cesium, scene, {
+  tileset: () => tileset,
+  pivot: () => view,
+  onBackground: rgb => { scene.backgroundColor = rgb ? Cesium.Color.fromBytes(rgb[0], rgb[1], rgb[2], 255) : FLAT_BACKGROUND; },
+});
+aerial.setEnabled(new URLSearchParams(location.search).get('aerial') !== 'off');
+let lookName = null;
+
+async function loadLooks(index) {
+  const name = index.json.root?.extras?.anaximander?.environment;
+  const wanted = typeof name === 'string' && LOOK_NAME.test(name) ? name : null;
+  if (wanted === lookName) return;
+  if (!wanted) { aerial.load(null); lookName = null; return; }
+  try {
+    const response = await fetch(`/3d/${wanted}`);
+    if (!response.ok) throw new Error(`the server answered ${response.status}`);
+    aerial.load(await response.json(), wanted);
+    lookName = wanted;
+  } catch (error) {
+    // The tiles still show, as ADR 0059 drew them; the next index change tries again.
+    console.warn('3D look file not loaded', wanted, error);
+    aerial.load(null);
+    lookName = null;
+  }
+}
+
 async function fetchIndex() {
   const response = await fetch(TILESET_URL, {cache: 'no-cache'});
   if (response.status === 404) return null;
@@ -489,6 +521,7 @@ async function refreshTileset() {
       report(); // the position readout and the 2D links are right from the first moment, not a frame later
     }
     progress.waiting('Loading 3D tiles…');
+    await loadLooks(index);
     const next = await buildTileset(!firstIndex);
     const previous = tileset;
     tileset = next;
@@ -539,6 +572,10 @@ window.anax3d = Object.freeze({
   setView: next => changeView({...view, ...next}),
   get tileset() { return tileset; },
   get stats() { return {...stats}; },
+  // The look file shown and whether the pass is on; `setAerial(false)` for comparisons, and the diagnostics 'sky',
+  // 'mask' and 'haze' for tests.
+  get aerial() { return aerial.state(); },
+  setAerial: on => aerial.setEnabled(on),
 });
 
 bindControls(widget.canvas, $('stage'));

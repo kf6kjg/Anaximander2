@@ -19,6 +19,19 @@ Regions are the development grid's. Coordinates are region-local metres (x east,
 | `land-p10` | 1040,1010 | 128, 9.8, 44.8 | 0 | 10 | 128, 128, 24 | Land texture at a low angle |
 | `land-p30` | 1040,1010 | 128, 24.1, 84 | 0 | 30 | 128, 128, 24 | " |
 | `land-p60` | 1040,1010 | 128, 68, 127.9 | 0 | 60 | 128, 128, 24 | " |
+| `fog-down-1021-1000` | 1021,1000 | 128, 128, 300 | 0 | 90 | 128, 128, 22 | Aerial perspective in a fog region (ADR 0064) |
+| `fog-p30-1021-1000` | 1021,1000 | 128, 24.1, 82 | 0 | 30 | 128, 128, 22 | " |
+| `fog-p10-1021-1000` | 1021,1000 | 128, 9.8, 42.8 | 0 | 10 | 128, 128, 22 | " |
+| `fog-down-1030-1010` | 1030,1010 | 128, 128, 300 | 0 | 90 | 128, 128, 22 | The same in the second fog region |
+| `fog-p30-1030-1010` | 1030,1010 | 128, 24.1, 82 | 0 | 30 | 128, 128, 22 | " |
+| `fog-p10-1030-1010` | 1030,1010 | 128, 9.8, 42.8 | 0 | 10 | 128, 128, 22 | " |
+| `far-p20-1021-1000` | 1021,994 | 128, 66.5, 603.4 | 0 | 20 | 128, 1664, 22 | Overview at about 1.7 km: the void shows only the sky, region edges hold. A far eye is given in the region under it; the name gives the target's region |
+| `far-p30-1022-1004` | 1022,987 | 128, 149.9, 2522 | 0 | 30 | 128, 4480, 22 | The same at about 5 km |
+| `far-down-1022-1004` | 1022,1004 | 128, 128, 5022 | 0 | 90 | 128, 128, 22 | The same straight down from 5 km |
+| `approach-1000-1021-1000` | 1021,996 | 128, 212.3, 364 | 0 | 20 | 128, 1152, 22 | The fog region of 1021,1000 from 1000 m, looking north: a white box from afar, shapes appearing as the camera closes in |
+| `approach-500-1021-1000` | 1021,998 | 128, 170.2, 193 | 0 | 20 | 128, 640, 22 | " (500 m) |
+| `approach-250-1021-1000` | 1021,999 | 128, 149.1, 107.5 | 0 | 20 | 128, 384, 22 | " (250 m) |
+| `approach-100-1021-1000` | 1021,1000 | 128, 34, 56.2 | 0 | 20 | 128, 128, 22 | " (100 m) |
 
 A coastal region of the owner's choosing replaces the water ones later: add presets to `view3d-presets.js` (`node eng/fidelity/export-presets.mjs >
 eng/fidelity/presets.json`, then `mise run test:demo`) and list them here.

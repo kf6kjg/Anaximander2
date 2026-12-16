@@ -11,7 +11,7 @@ The sections below give the detail and the evidence; the linked ADRs are the aut
 - **Lights, shadows, projectors.** Sun (else moon) shadows come from a per-render height field of the picture's own top surface, swept along the light direction ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)); they remove the direct term only. Prim lights (PCode 9 only, at most 128 per render, not plants) have their own query. A light with a non-null light image is a **projector**: a textured frustum light with its own 256 x 256 depth-map shadow over the visible opaque triangles, never the height field ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)).
 - **Plants.** Trees (PCode 255, 111) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)).
 - **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
-- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit and without haze ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md); see [3D tiles](#3d-tiles-terrain-and-water)). 2D output is unchanged.
+- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file. 2D output is unchanged.
 - **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts.
 
 ## Overview
@@ -191,7 +191,8 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   (`KHR_materials_unlit`) material whose texture is the drape, so the water shows the 2D map's water look and hides the terrain under it.
 - **Drape.** The same renderer and passes as the region tile, called with no prims, at `PixelScale`: terrain colour, water fog, light grade
   (sun or moon, hillshade, night, prim lights), shadows of the terrain on itself, wavelets on water. The overhead haze is left out because a 3D
-  view is not overhead (the display step goes with it, as for structure texels). No prim is drawn, but the structures cast their shadows on it:
+  view is not overhead; the display step is applied last, per pixel with its cell's frame, as for structure texels (ADR 0064: the identity for
+  gamma-1 legacy and classic skies, so those tiles are unchanged). No prim is drawn, but the structures cast their shadows on it:
   the sun's (or moon's) and projectors' shadows are traced through the region bake's voxel grid and the terrain (ADR 0063), so the drape is
   drawn with its region's structures; each ray meets the terrain from the drape point's own height and, for the sun, for 256 m across, as
   the 2D height shadow does, so a terrain shadow is as long as in 2D at any bake voxel, in the order base colour, light grade with shadows and local lights, water fog, water surface. The
@@ -212,7 +213,7 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
 - **Structures.** A node with structures lists two contents, terrain first, and the second is `3d/<z>-<x>-<y>-structure-<hash>.glb`: one
   unlit mesh with a texture atlas (PNG pages up to 2048 texels, 0.25 m texels at a region tile, the parent's cell at a parent) whose colour
   is the source surface's own, graded by the 2D map's light code at each texel's 3D point and normal (sun or moon, night, prim lights,
-  projectors; fullbright unshaded; no haze, display step or ambient occlusion), with hard sun shadows traced through the voxel grid and the
+  projectors; fullbright unshaded; the display step after the grade, emissive texels included; no haze or ambient occlusion), with hard sun shadows traced through the voxel grid and the
   terrain and projector shadows cast by the source triangles under ADR 0047's rules (ADR 0063). Charts have 4-texel gutters on 4-texel
   blocks, so mip levels 0 to 2 never mix charts. It is not the prims: the region's visible
   static surface (the same prim loop, face sampler and omission rules as 2D, every facing, an 8 m margin, plants skipped, and of the
@@ -235,6 +236,15 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   terrains before it can reuse, an accepted cost). A file an operator puts in `3d/` that
   matches the structure name is treated as owned, and a downgrade to a build without structures leaves structure files in place.
   Measured on the geometry fixtures, drape included: Region A 5.0 s and about 0.29 GB, 202 KB; `lab-04` 12.5 s and 0.75 GB, 0.86 MB.
+- **Look file** (ADR 0064). `3d/environment-<hash16>.json`, named by the index's root `extras.anaximander.environment` and written before it:
+  derived, integer-coded aerial values per distinct environment (extinction, scatter at nine glow knots, reach, light direction, a tone
+  table of the display step, HDR scale), quantized and roughed up by a repeatable content-keyed jitter so the source settings cannot be read
+  back; a sky table from the grid's default environment; and per region its lowest terrain, its water height and 64 x 64 map of cell
+  environments (parcels and regions alike); schema 2. No raw environment field, texture or UUID. Owned, retained and cleaned up like the
+  tiles; none with environments disabled. On the 3D page every region and parcel cell area is a fog box from its lowest terrain to its water
+  plus the environment's reach (at most 256 m); the void has none. The page undoes the display step, applies each box the sightline crosses
+  by Beer-Lambert over the exact length inside it, nearest first and with no cap (the 2D E3 terms per box), draws the grid-wide sky and
+  redisplays: a dense-fog region is a white box from afar. The bake's lighting version is 2.
 - **Size.** On the development grid at `PixelScale = 512`: region tiles 0.19 to 0.43 MB, 44 nodes for 12 regions, 5.3 MB in all; the
   startup 3D commit took about 1 s. The drape is PNG, so tiles grow with `PixelScale` squared.
 

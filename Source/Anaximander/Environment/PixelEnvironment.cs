@@ -95,6 +95,28 @@ internal sealed class PixelEnvironment {
             if (Field.ShadowGroupOf(i) == group && _looks[i]?.Light.CastsShadows == true) _shadows[i] = shadow;
     }
 
+    /// <summary>
+    /// The display step alone for every pixel, each with its own frame's: the 3D drape, which skips the overhead haze. Frames
+    /// whose step is the identity (gamma-1 legacy and classic skies) leave their pixels untouched, so such a drape is byte for byte what it was.
+    /// </summary>
+    internal void ApplyDisplay(SKBitmap bitmap, CancellationToken cancellationToken) {
+        var steps = new DisplayStep[_looks.Length];
+        bool any = false;
+        for (int i = 0; i < steps.Length; ++i) {
+            steps[i] = _looks[i]?.Display;
+            any |= steps[i] is { IsIdentity: false };
+        }
+        if (!any) return;
+        for (int y = 0; y < bitmap.Height; ++y) {
+            cancellationToken.ThrowIfCancellationRequested();
+            for (int x = 0; x < bitmap.Width; ++x) {
+                var step = steps[IndexAt(x, y)];
+                if (step == null || step.IsIdentity) continue;
+                bitmap.SetPixel(x, y, step.Apply(bitmap.GetPixel(x, y)));
+            }
+        }
+    }
+
     /// <summary>E3 and the display step for every pixel, each with its own frame's. A single-frame environment runs one whole-tile pass.</summary>
     internal void ApplyHaze(SKBitmap bitmap, CancellationToken cancellationToken) {
         if (_cellFrame == null) { _looks[0]?.Haze.Apply(bitmap, cancellationToken); return; }

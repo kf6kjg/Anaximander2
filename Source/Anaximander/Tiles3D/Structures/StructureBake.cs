@@ -145,9 +145,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
-		/// change a lit texel or the drape.
+		/// change a lit texel or the drape. 2: the display step baked into the drape and the texels.
 		/// </summary>
-		internal const int LightingVersion = 1;
+		internal const int LightingVersion = 2;
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(StructureBake));
 		/// <summary>
 		/// The version of the shared per-prim path the bake reads, part of the reuse key: raise it whenever a change to placement,

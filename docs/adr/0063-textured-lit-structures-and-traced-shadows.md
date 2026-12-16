@@ -26,7 +26,9 @@
   its neighbour's at the region edge only within the voxel") and its parents' seam limit ("two parents meet on their shared edge only
   within a cell along it"): the square is still the cut along an edge or corner with a neighbour region, now exact, and not
   along the void, and parents keep their shared edge bit for bit. Everything else in both stands.
-- Superseded by: None
+- Superseded by: [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md), in part: "No haze, no display step and no water fog, as for
+  the drape": the drape and the texels now take the display step (identity for gamma-1 legacy and classic skies), and haze is applied on the
+  page from derived values; water fog stays out. Everything else stands
 
 ## Context
 

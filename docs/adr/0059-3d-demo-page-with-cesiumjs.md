@@ -13,7 +13,9 @@
 - Extends: [0052](0052-linked-2d-map-demos.md) and [0041](0041-independent-leaflet-demo.md) (a third viewer in the same read-only demo),
   [0058](0058-terrain-and-water-3d-tiles.md) (the consumer of its viewer contract)
 - Supersedes: None
-- Superseded by: None
+- Superseded by: [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md), in part: the flat background "(`#25484e`, the demo's ocean)" and
+  "no sky" while a look file is published (the page then draws the grid-wide sky, its background the sky's horizon colour, and hazes the
+  view); without one the page stays as written here. Everything else stands
 
 ## Context
 

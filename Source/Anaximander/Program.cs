@@ -381,7 +381,7 @@ namespace Anaximander {
                     await _tileset.StageRegionAsync(rx, ry, regionId.ToString(), async token => {
                         var bake = await _structures.BakeRegionAsync(region, rx, ry, neighbours, _tileset.IsPublishedStructure, _tileset.IsPublishedTerrain, token)
                             .ConfigureAwait(false);
-                        return (bake.Drape, bake.Terrain, bake.Structure);
+                        return (bake.Drape, bake.Terrain, bake.Structure, bake.Environment);
                     }, ct).ConfigureAwait(false);
                 }
                 return;

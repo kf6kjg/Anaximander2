@@ -666,9 +666,109 @@ with listen(MapSource(root), 0, None) as server:
     await page.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 800, deviceScaleFactor: 1, mobile: false});
     await goto(base + '/3d?preset=nowhere', "document.body?.dataset.preset === 'invalid'");
     console.log('The 3D page placed its camera from a named preset and from a custom camera, at the recorded eye and the 60 degree vertical field of view, and refused an unknown preset.');
+
+    // Aerial perspective (ADR 0064): an index that names a look file gets the pass. Region 1000 is in dense fog (the golden vectors'
+    // "fog" look), so its green goes grey with the pass on and comes back with it off; nothing is logged. Each region is a fog box from its
+    // lowest ground (floor, 1/256 m) to its water plus the look's reach.
+    const golden = JSON.parse(await readFile('eng/map-demo/testdata/aerial-golden.json', 'utf8'));
+    const codes = name => { const {name: _, ...look} = golden.looks.find(look => look.name === name); return look; };
+    const looks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 2, void: 0, sky: golden.sky,
+      looks: [codes('default'), codes('fog')],
+      regions: [{x: 1000, y: 1000, floor: 20 * 256, water: 0, cells: [1, 4096]}, {x: 1001, y: 1000, floor: 40 * 256, water: 0, cells: [0, 4096]}]}));
+    const lookName = `environment-${createHash('sha256').update(looks).digest('hex').slice(0, 16)}.json`;
+    await writeFile(join(folder, lookName), looks);
+    await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: blue, height: 40}]);
+    const withLooks = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+    withLooks.root.extras = {anaximander: {environment: lookName}};
+    await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(withLooks));
+    await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
+    const eventsBefore = page.events.length;
+    await goto(base + '/3d?reload=600#x=256256&y=256128&zoom=-0.25', "document.body?.dataset.ready === 'true'");
+    await until(async () => { const state = await evaluate('anax3d.aerial'); return state.on && state.file === lookName && state; }, 'the look file loaded and the pass on');
+    await until(async () => { const seen = last = await pixels(); return seen.blue > 500 && seen.green < 50 && seen; }, 'the fog region greyed by the pass', 60000)
+      .catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
+    await evaluate('anax3d.setAerial(false)');
+    await until(async () => { const seen = last = await pixels(); return seen.green > 500 && seen; }, 'the fog region green again with the pass off', 60000)
+      .catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
+    const lookResponse = responses().find(response => response.url.endsWith('/3d/' + lookName));
+    assert.equal(lookResponse.status, 200);
+    assert.equal(lookResponse.mimeType, 'application/json');
+    assert.equal(lookResponse.headers['Cache-Control'] ?? lookResponse.headers['cache-control'], 'public, max-age=31536000, immutable');
+    const later = page.events.slice(eventsBefore);
+    assert.equal(later.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+    assert.deepEqual(later.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level))
+      .map(event => event.params.entry.text), []);
+    console.log('The 3D page loaded the look file the index names, hazed a fog region with the aerial pass and showed it unhazed with the pass off.');
+
+    // From far away (ADR 0064), every pixel where nothing is drawn and whose ray crosses no fog box is exactly the sky the pass
+    // draws there (the void has no box and no water), sky seen through a region's box is hazed by it, and moving the camera 3 m changes the
+    // haze only near silhouettes and box edges (no blocks jumping as rays cross regions).
+    const CHECK = `(${(() => {
+      const scene = anax3d.scene, gl = scene.context._gl, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const grab = mode => { anax3d.setAerial(mode); scene.requestRender(); scene.render(); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      const diff = (a, b, i) => Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+      // The mask diagnostic: red 255 where something was drawn, with log2 of its distance (/32, 16 bits) in green and blue; red 128 for sky
+      // seen through a fog box, 0 for clear sky.
+      const logd = (m, p) => (m[p * 4 + 1] * 256 + m[p * 4 + 2]) / 65535 * 32;
+      const kind = (m, p) => m[p * 4] > 192 ? 2 : m[p * 4] > 64 ? 1 : 0;
+      const mask = grab('mask'), sky = grab('sky'), on = grab(true);
+      let clear = 0, bad = 0, worst = 0, boxed = 0, hazed = 0;
+      for (let i = 0; i < w * h * 4; i += 4) {
+        const k = kind(mask, i / 4);
+        if (k === 0) { clear++; const d = diff(on, sky, i); if (d > 1) bad++; worst = Math.max(worst, d); }
+        if (k === 1) { boxed++; if (diff(on, sky, i) > 1) hazed++; }
+      }
+      // Stability: the haze terms at the camera, 1.5 m and 3 m east of it, away from silhouettes and depth edges (a 3-pixel band around any
+      // neighbour step of more than 2 % in distance in any render) and from pixels whose own distance changed by more than 1 %. The haze
+      // may change (a box face seen nearly edge-on changes the length inside it quickly), but continuously: the middle render must lie
+      // halfway between the other two. A block that jumps as a sample crosses a boundary breaks that; a smooth change does not.
+      const haze1 = grab('haze');
+      const view = anax3d.getView(); anax3d.setView({x: view.x + 1.5});
+      const maskM = grab('mask'), hazeM = grab('haze');
+      anax3d.setView({x: view.x + 3});
+      const mask2 = grab('mask'), haze2 = grab('haze');
+      anax3d.setView({x: view.x});
+      // Box edges are silhouettes too: where sky is seen through boxes, a sharp step in the haze between neighbours is one.
+      const step = (m, hz, p, q) => kind(m, p) !== kind(m, q) || (kind(m, p) === 2 && Math.abs(logd(m, p) - logd(m, q)) > 0.03) ||
+        (kind(m, p) === 1 && Math.max(Math.abs(hz[p * 4] - hz[q * 4]), Math.abs(hz[p * 4 + 1] - hz[q * 4 + 1]), Math.abs(hz[p * 4 + 2] - hz[q * 4 + 2])) > 12);
+      const edge = new Uint8Array(w * h), r = 3;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        const near = q => step(mask, haze1, p, q) || step(maskM, hazeM, p, q) || step(mask2, haze2, p, q);
+        if ((x + 1 < w && near(p + 1)) || (y + 1 < h && near(p + w)))
+          for (let dy = -r; dy <= r + 1; dy++) for (let dx = -r; dx <= r + 1; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < w && yy < h) edge[yy * w + xx] = 1; }
+      }
+      let compared = 0, unstable = 0, worstMove = 0, worstJump = 0;
+      for (let p = 0; p < w * h; p++) {
+        const k = kind(mask, p), i = p * 4;
+        if (edge[p] || k === 0 || k !== kind(maskM, p) || k !== kind(mask2, p) || (k === 2 && Math.abs(logd(mask, p) - logd(mask2, p)) > 0.015)) continue;
+        compared++;
+        worstMove = Math.max(worstMove, diff(haze1, haze2, i));
+        const jump = Math.max(...[0, 1, 2].map(c => Math.abs(hazeM[i + c] - (haze1[i + c] + haze2[i + c]) / 2)));
+        if (jump > 4) unstable++;
+        worstJump = Math.max(worstJump, jump);
+      }
+      anax3d.setAerial(true);
+      return JSON.stringify({w, h, clear, bad, worst, boxed, hazed, compared, unstable, worstMove, worstJump});
+    }).toString()})()`;
+    for (const camera of ['1000,1000,128,-1469.5,603.4,0,20', '1000,1000,256,-4202.1,2522,0,30', '1000,1000,256,128,5000,0,90']) {
+      await goto(base + '/3d?reload=600&camera=' + camera, "document.body?.dataset.preset === 'custom'");
+      await until(async () => (await evaluate('anax3d.aerial')).on && await field('allTilesLoaded') === 'true', 'the far view loaded');
+      const check = JSON.parse(await evaluate(CHECK));
+      assert.ok(check.clear > 1000, 'the far view shows the void: ' + JSON.stringify(check));
+      assert.equal(check.bad, 0, 'no clear-sky pixel differs from the sky: ' + JSON.stringify(check));
+      // Sky seen through a box is hazed by it (a ray that only grazes a box edge may change by a level or less).
+      assert.ok(check.boxed > 0 && check.hazed > check.boxed / 2, 'sky through the fog boxes is hazed: ' + JSON.stringify(check));
+      // At most 0.5 %: on the development grid the residue (0.1 to 0.23 %) is sub-pixel structures inside dense fog seen from kilometres away,
+      // silhouettes whose depth step is under the 2 % edge test but whose length in fog changes the haze.
+      assert.ok(check.unstable <= check.compared * 0.005, 'the haze changes continuously under a 3 m move: ' + JSON.stringify(check));
+    }
+    console.log('From 1.7 km and 5 km every clear-sky pixel was the sky the pass draws, sky through the fog boxes was hazed, and the haze ' +
+      'changed continuously under a 3 m camera move.');
     console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, took the Google Maps gestures ' +
       '(grab-pan, right-drag and Ctrl-drag rotate and tilt, the pitch clamp, wheel and pinch zoom toward the cursor, double-click, keys, touch, the compass and tilt buttons, the distance and ground limits), linked positions both ways with the 2D viewers (straight down, the same centre and ground scale, the same zoom on the way back), rebuilt its tileset after the index changed and both superseded ' +
-      'contents were removed, and drew a coarse parent before its held-back leaves, with a load indicator that showed and then cleared, ' +
+      'contents were removed, drew a coarse parent before its held-back leaves, with a load indicator that showed and then cleared, ' +
+      'and hazed a fog region from a look file, ' +
       'with no failed request.');
   } finally {
     page?.close();

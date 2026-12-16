@@ -41,6 +41,7 @@ STATIC.update({"leaflet-view.js", "classic-view.js", "classic.css", "destination
 STATIC.update({"view3d.html", "view3d-app.js", "view3d-logic.js", "view3d.css"})
 STATIC.update({"view3d-presets.js", "view3d-presets-page.js"})  # camera presets
 STATIC.add("view3d-controls.js")  # the 3D page's gesture arithmetic (ADR 0059, Controls)
+STATIC.add("view3d-aerial.js")  # aerial perspective, sky and display step (ADR 0064)
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
     "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
@@ -55,7 +56,8 @@ except (OSError, ValueError, KeyError, TypeError):
 STATIC.update("vendor/cesium/" + name for name in CESIUM_FILES + ["LICENSE.md"])
 # The 3D Tiles tileset the renderer writes under the map folder (ADR 0058): its index and content-addressed terrain and structure
 # (ADR 0060) tiles, nothing else.
-TILES3D = re.compile(r"(?P<index>tileset\.json)|[0-9]{1,2}-[0-9]{1,10}-[0-9]{1,10}-(?:structure-)?[0-9a-f]{16}\.glb")
+TILES3D = re.compile(r"(?P<index>tileset\.json)|(?P<looks>environment-[0-9a-f]{16}\.json)"
+                     r"|[0-9]{1,2}-[0-9]{1,10}-[0-9]{1,10}-(?:structure-)?[0-9a-f]{16}\.glb")
 # A tileset.json is replaced in place, so it is always revalidated. A tile's name changes with its bytes, so it never is.
 CACHE_REVALIDATE = "no-cache"
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
@@ -295,7 +297,8 @@ class MapSource:
                     metadataWarning=warning, ringWarning=ring_warning)
 
     def tiles3d(self, name):
-        """Open a 3D Tiles file of the renderer's `3d/` folder read-only: its index or a content-addressed tile."""
+        """Open a 3D Tiles file of the renderer's `3d/` folder read-only: its index, a content-addressed tile or the content-addressed look
+        file of ADR 0064 (derived aerial-perspective values the index names)."""
         if self.root is None or not TILES3D.fullmatch(name):
             raise FileNotFoundError()
         return open_public(self.root, "3d/" + name)
@@ -396,9 +399,9 @@ class DemoHandler(BaseHTTPRequestHandler):
             elif path.startswith("/3d/"):
                 name = path[len("/3d/"):]
                 with self.server.source.tiles3d(name) as stream:
-                    index = TILES3D.fullmatch(name)["index"]
-                    self.respond_file(stream, "application/json" if index else "model/gltf-binary",
-                                      CACHE_REVALIDATE if index else CACHE_IMMUTABLE)
+                    match = TILES3D.fullmatch(name)
+                    self.respond_file(stream, "application/json" if match["index"] or match["looks"] else "model/gltf-binary",
+                                      CACHE_REVALIDATE if match["index"] else CACHE_IMMUTABLE)
             elif path.startswith("/tiles/"):
                 filename = path[len("/tiles/"):]
                 result = self.server.source.image(filename)

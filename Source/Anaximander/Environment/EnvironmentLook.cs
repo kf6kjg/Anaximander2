@@ -21,6 +21,9 @@ internal sealed class EnvironmentLook {
     internal EnvironmentFrame Frame { get; }
     internal LightGrade Light { get; }
     internal Haze Haze { get; }
+    /// <summary>The display step alone, for the 3D drape; the 2D tile takes it inside <see cref="Haze"/>.</summary>
+    internal DisplayStep Display => _display ??= new DisplayStep(Frame);
+    private DisplayStep _display;
 
     /// <param name="yawAveraged">Light for a surface that turns about the vertical (a live sprite, ADR 0057).</param>
     internal EnvironmentLook(EnvironmentFrame frame, SceneLights lights, bool yawAveraged = false) {

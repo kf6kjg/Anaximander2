@@ -328,6 +328,11 @@ class DemoTests(unittest.TestCase):
         # A structure content (ADR 0060) is served like a terrain one.
         status, headers, _ = self.request("/3d/1-1000-1001-structure-fedcba9876543210.glb")
         self.assertEqual((status, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"))
+        # The look file of ADR 0064: JSON, content-addressed.
+        (folder / "environment-00112233445566aa.json").write_bytes(b'{"format":"anaximander-aerial"}')
+        status, headers, data = self.request("/3d/environment-00112233445566aa.json")
+        self.assertEqual((status, data), (200, b'{"format":"anaximander-aerial"}'))
+        self.assertEqual((headers["Content-Type"], headers["Cache-Control"]), ("application/json", "public, max-age=31536000, immutable"))
         status, headers, data = self.request("/3d/" + tile, "HEAD")
         self.assertEqual((status, data), (200, b""))
         self.assertEqual(int(headers["Content-Length"]), len(b"glTF" + tile.encode()))
@@ -409,6 +414,10 @@ class DemoTests(unittest.TestCase):
         (folder / "1-1-1-structures-0123456789abcdef.glb").write_bytes(b"not the structure name")
         (folder / "1-1-1-0123456789abcdef-structure.glb").write_bytes(b"not the structure name")
         (folder / "tileset.json.bak").write_bytes(b"backup")
+        (folder / "environment-0123456789abcde.json").write_bytes(b"short hash")
+        (folder / "environment-0123456789abcdef.json.tmp").write_bytes(b"temporary")
+        (folder / "environment-0123456789abcdef.glb").write_bytes(b"wrong kind")
+        (folder / "environment-fedcba9876543210.json").symlink_to(self.private)
         (folder / ".hidden.glb").write_bytes(b"hidden")
         (folder / "9-1-1-0123456789abcdef.glb.tmp").write_bytes(b"temporary")
         (folder / "1-2-3-0123456789abcdef.glb").mkdir()
@@ -416,7 +425,8 @@ class DemoTests(unittest.TestCase):
         (folder / "1-6-7-0123456789abcdef.glb").symlink_to(self.private)
         hostile = ["/3d/", "/3d/operator.glb", "/3d/1-1-1-0123456789abcde.glb", "/3d/1-1-1-0123456789ABCDEF.glb",
                    "/3d/1-1-1-structures-0123456789abcdef.glb", "/3d/1-1-1-0123456789abcdef-structure.glb",
-                   "/3d/tileset.json.bak", "/3d/.hidden.glb", "/3d/9-1-1-0123456789abcdef.glb.tmp",
+                   "/3d/tileset.json.bak", "/3d/environment-0123456789abcde.json", "/3d/environment-0123456789abcdef.json.tmp",
+                   "/3d/environment-0123456789abcdef.glb", "/3d/environment-fedcba9876543210.json", "/3d/.hidden.glb", "/3d/9-1-1-0123456789abcdef.glb.tmp",
                    "/3d/1-2-3-0123456789abcdef.glb", "/3d/1-4-5-0123456789abcdef.glb", "/3d/1-6-7-0123456789abcdef.glb",
                    "/3d/../private.toml", "/3d/%2e%2e/private.toml", "/3d/..%2fprivate.toml", "/3d/..%5cprivate.toml",
                    "/3d/%2Fetc%2Fpasswd", "/3d/tileset.json%00", "/3d/tileset.json/", "/3d//tileset.json",
@@ -474,7 +484,7 @@ class DemoTests(unittest.TestCase):
             self.assertIn("script-src 'self';", strict, path)
             self.assertNotIn("eval", strict, path)
             self.assertNotIn("blob:", strict, path)
-        for path in ("/view3d-app.js", "/view3d-logic.js", "/view3d-controls.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
+        for path in ("/view3d-app.js", "/view3d-logic.js", "/view3d-controls.js", "/view3d-aerial.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
             self.assertEqual(self.request(path)[0], 200, path)
 
     def require_cesium(self):

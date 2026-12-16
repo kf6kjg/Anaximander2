@@ -22,9 +22,13 @@ function lookAt(target, distance, heading, pitchDown) {
     round(target[2] + Math.sin(pitchDown * RAD) * distance)];
 }
 
+// The eye is always in its own region's local metres: a far eye moves to the region under it, and the target goes with it.
 function preset(name, description, region, target, distance, heading, pitchDown, extra = {}) {
-  return Object.freeze({name, description, region, eye: lookAt(target, distance, heading, pitchDown), heading, pitchDown,
-    fov: DEFAULT_FOV, target, ...extra});
+  const eye = lookAt(target, distance, heading, pitchDown);
+  const shift = [Math.floor(eye[0] / REGION_SIZE), Math.floor(eye[1] / REGION_SIZE)];
+  const move = (point, axis) => round(point[axis] - shift[axis] * REGION_SIZE);
+  return Object.freeze({name, description, region: [region[0] + shift[0], region[1] + shift[1]], eye: [move(eye, 0), move(eye, 1), eye[2]],
+    heading, pitchDown, fov: DEFAULT_FOV, target: [move(target, 0), move(target, 1), target[2]], ...extra});
 }
 
 // Region 1010,1000 is a flat test region: water at 40 m over a bed at 32 m (8 m deep) for y 144 to 176 and at 36 m (4 m deep) for y 128 to
@@ -44,6 +48,22 @@ export const PRESETS = Object.freeze([
   // Oblique over land, 120 m from the region centre, looking north.
   ...[10, 30, 60].map(pitchDown => preset(`land-p${pitchDown}`, `Plain land, region 1040,1010, looking north, pitch ${pitchDown}`,
     [1040, 1010], [128, 128, 24], 120, 0, pitchDown)),
+  // ADR 0064: the development grid's two fog regions, straight down and looking north at pitch 30 and 10, for the page's aerial
+  // perspective with the pass on and off (`?aerial=off`).
+  ...[[1021, 1000], [1030, 1010]].flatMap(([rx, ry]) => [
+    preset(`fog-down-${rx}-${ry}`, `Fog region ${rx},${ry}, straight down at 300 m`, [rx, ry], [128, 128, 22], 278, 0, 90),
+    ...[30, 10].map(pitchDown => preset(`fog-p${pitchDown}-${rx}-${ry}`, `Fog region ${rx},${ry}, looking north, pitch ${pitchDown}`,
+      [rx, ry], [128, 128, 22], 120, 0, pitchDown)),
+  ]),
+  // Overviews like the owner's, where the void beside the regions must show only the sky and region edges must hold.
+  preset('far-p20-1021-1000', 'Overview of the fog regions from about 1.7 km, looking north, pitch 20', [1021, 1000], [128, 128, 22], 1700, 0, 20),
+  preset('far-p30-1022-1004', 'Overview of the grid from about 5 km, looking north, pitch 30', [1022, 1004], [128, 128, 22], 5000, 0, 30),
+  preset('far-down-1022-1004', 'The grid straight down from 5 km', [1022, 1004], [128, 128, 22], 5000, 0, 90),
+  // The fog-box approach (owner 2026-12-15): the fog region reads as a white cuboid from afar and its shapes appear as the camera closes in.
+  preset('approach-1000-1021-1000', 'The fog region from 1000 m, looking north, pitch 20', [1021, 1000], [128, 128, 22], 1000, 0, 20),
+  preset('approach-500-1021-1000', 'The fog region from 500 m, looking north, pitch 20', [1021, 1000], [128, 128, 22], 500, 0, 20),
+  preset('approach-250-1021-1000', 'The fog region from 250 m, looking north, pitch 20', [1021, 1000], [128, 128, 22], 250, 0, 20),
+  preset('approach-100-1021-1000', 'The fog region from 100 m, looking north, pitch 20', [1021, 1000], [128, 128, 22], 100, 0, 20),
 ]);
 
 export const presetNames = () => PRESETS.map(entry => entry.name);

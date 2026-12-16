@@ -609,8 +609,10 @@ namespace Anaximander {
 			}
 			cancellationToken.ThrowIfCancellationRequested();
 			// E3 models the overhead map camera; the 3D drape (ADR 0058) is seen from any angle and skips it. E3 also carries the display step
-			// (DisplayTransform, via Haze), so the drape leaves here graded but not display-transformed, as the structure texels do (StructureLighting).
+			// (DisplayTransform, via Haze); the drape takes the display step alone, as the structure texels do (StructureLighting),
+			// and the 3D page undoes it before its own haze.
 			if (overheadHaze) environment?.ApplyHaze(mapbmp.Bitmap, cancellationToken);
+			else environment?.ApplyDisplay(mapbmp.Bitmap, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
 		}
 

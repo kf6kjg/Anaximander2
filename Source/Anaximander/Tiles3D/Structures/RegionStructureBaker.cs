@@ -19,7 +19,9 @@ namespace Anaximander.Tiles3D.Structures {
 	}
 
 	/// <summary>A region's production 3D bake (ADR 0063): its drape (null when reused; the caller owns it), the terrain read and the structures.</summary>
-	internal sealed record RegionBake(DirectBitmap Drape, Terrain Terrain, RegionStructure Structure);
+	/// <param name="Environment">The environment field the region was baked with, reused or not (ADR 0064: its look file entry); null when
+	/// environments are disabled.</param>
+	internal sealed record RegionBake(DirectBitmap Drape, Terrain Terrain, RegionStructure Structure, Eep.EnvironmentField Environment = null);
 
 	/// <summary>
 	/// Bakes or reuses a region's structures (ADR 0060) and, in production, its drape with them (ADR 0063: the drape takes the structures'
@@ -183,7 +185,7 @@ namespace Anaximander.Tiles3D.Structures {
 				&& await StillMissingAsync(stored.Misses, cancellationToken).ConfigureAwait(false))
 				return new RegionBake(null, terrain, new RegionStructure(null, true, stored.Name, null) {
 					ReusedTerrain = drape == null ? null : stored.Terrain, ReusedBounds = stored.Bounds, ReusedError = stored.Error,
-				});
+				}, drape?.Environment);
 
 			await Slots.WaitAsync(cancellationToken).ConfigureAwait(false);
 			var misses = new AssetMisses();
@@ -271,7 +273,7 @@ namespace Anaximander.Tiles3D.Structures {
 				? (terrainName, name, ct) => _store.CommitStructureRecord(regionId, key, name, missed, ct, drape == null ? null : terrainName,
 					name == null ? null : bounds, name == null ? 0 : error)
 				: null;
-			return new RegionBake(bitmap, terrain, new RegionStructure(mesh, false, null, record));
+			return new RegionBake(bitmap, terrain, new RegionStructure(mesh, false, null, record), drape?.Environment);
 		}
 
 		/// <summary>

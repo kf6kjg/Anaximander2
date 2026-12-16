@@ -3,7 +3,9 @@
 // the 3D canvas fill the window, applies each preset through window.anax3dPresets, waits until the tile loading settles and saves
 // OUT/<preset>.png at the window size (default 1600x900, the size the Firestorm shots use). It stops only the two processes it started.
 //
-//   node --experimental-websocket eng/fidelity/capture-presets.mjs --maps DIR --out DIR [--size 1600x900] [--only name,name]
+//   node --experimental-websocket eng/fidelity/capture-presets.mjs --maps DIR --out DIR [--size 1600x900] [--only name,name] [--query aerial=off]
+//
+// `--query` is appended to the page's address (`aerial=off` leaves the aerial pass out, ADR 0064).
 import {spawn} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -15,6 +17,7 @@ const maps = args.get('maps'), out = args.get('out');
 if (!maps || !out) throw new Error('usage: capture-presets.mjs --maps DIR --out DIR [--size 1600x900] [--only name,name]');
 const [width, height] = (args.get('size') ?? '1600x900').split('x').map(Number);
 const only = args.has('only') ? new Set(args.get('only').split(',')) : null;
+const query = args.has('query') ? '?' + new URLSearchParams(args.get('query')) : '';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 await mkdir(out, {recursive: true});
 
@@ -56,7 +59,7 @@ try {
   };
   await call('Page.enable'); await call('Runtime.enable'); await call('Network.enable');
   await call('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
-  await call('Page.navigate', {url: base + '/3d'});
+  await call('Page.navigate', {url: base + '/3d' + query});
   for (let i = 0; i < 360 && await evaluate("document.body?.dataset.ready") !== 'true'; i++) await sleep(500);
   if (await evaluate("document.body?.dataset.ready") !== 'true') throw new Error('the 3D page did not show a tileset');
   // The canvas fills the window and sits above the page's own panels, so the screenshot is the 3D view only.
@@ -83,9 +86,11 @@ try {
     const image = await call('Page.captureScreenshot', {format: 'png'});
     await writeFile(join(out, `${name}.png`), Buffer.from(image.result.data, 'base64'));
     const state = JSON.parse(await evaluate(`JSON.stringify({fovy: anax3d.widget.camera.frustum.fovy * 180 / Math.PI,
-      width: anax3d.widget.canvas.width, height: anax3d.widget.canvas.height, loaded: anax3d.stats.loaded, failed: anax3d.stats.failed})`));
+      width: anax3d.widget.canvas.width, height: anax3d.widget.canvas.height, loaded: anax3d.stats.loaded, failed: anax3d.stats.failed,
+      aerial: anax3d.aerial})`));
     shots.push({name, ...state});
-    console.log(`${name}.png ${state.width}x${state.height} fovy=${state.fovy.toFixed(3)} tiles=${state.loaded} failed=${state.failed}`);
+    console.log(`${name}.png ${state.width}x${state.height} fovy=${state.fovy.toFixed(3)} tiles=${state.loaded} failed=${state.failed} ` +
+      `aerial=${state.aerial?.on ? state.aerial.file : 'off'}`);
   }
   await writeFile(join(out, 'capture.json'), JSON.stringify({size: [width, height], problems, shots}, null, 1) + '\n');
   console.log('page problems:', problems.length ? problems.join(' | ') : 'none');

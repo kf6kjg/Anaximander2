@@ -45,8 +45,12 @@ namespace Anaximander.Tiles3D {
 	/// How far the node's contents reach east and north in its own frame (ADR 0063): null for its square, which the terrain fills; a
 	/// structure over a void edge can reach past it. Read back from an index, it is the box's, which covers the descendants too.
 	/// </param>
+	/// <param name="Aerial">
+	/// A region tile's entry in the look file: its water height and cell looks, from the field it was staged with or read back from the
+	/// published look file; null for a parent, with environments disabled, or when nothing is known. Not written to the index.
+	/// </param>
 	internal sealed record TileEntry(string Name, double MinUp, double MaxUp, string Structure = null, bool StaleStructure = false, int StructureFailures = 0,
-		double StructureError = 0, Extent? Reach = null);
+		double StructureError = 0, Extent? Reach = null, Eep.AerialRegion Aerial = null);
 
 	/// <summary>A horizontal extent in a node's frame, metres east and north.</summary>
 	internal readonly record struct Extent(double MinX, double MinY, double MaxX, double MaxY) {
@@ -72,6 +76,17 @@ namespace Anaximander.Tiles3D {
 			RegexOptions.CultureInvariant);
 		private static readonly Regex StructureContentName = new(@"^(?<z>[1-9]|1[0-9]|2[0-4])-(?<x>0|[1-9][0-9]{0,9})-(?<y>0|[1-9][0-9]{0,9})-structure-(?<h>[0-9a-f]{16})\.glb\z",
 			RegexOptions.CultureInvariant);
+
+		private static readonly Regex EnvironmentFileName = new(@"^environment-(?<h>[0-9a-f]{16})\.json\z", RegexOptions.CultureInvariant);
+
+		/// <summary>The look file's name for these bytes: <c>environment-&lt;first 16 hex digits of SHA-256&gt;.json</c>.</summary>
+		internal static string EnvironmentNameFor(ReadOnlySpan<byte> content) => $"environment-{Hash(content)}.json";
+
+		/// <summary>Whether a name is one of our look file names.</summary>
+		internal static bool IsEnvironmentName(string name) => name != null && EnvironmentFileName.IsMatch(name);
+
+		/// <summary>Every name cleanup may ever remove: a content name of ours (terrain or structure) or a look file name.</summary>
+		internal static bool IsOwnedName(string name) => ParseOwnedName(name) != null || IsEnvironmentName(name);
 
 		/// <summary>The content file name of a node with these bytes: <c>&lt;z&gt;-&lt;x&gt;-&lt;y&gt;-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
 		internal static string NameFor(NodeKey key, ReadOnlySpan<byte> content) =>
@@ -110,7 +125,8 @@ namespace Anaximander.Tiles3D {
 		/// <summary>The hash part of a content name, terrain or structure.</summary>
 		internal static string HashOf(string name) {
 			var match = ContentName.Match(name);
-			return (match.Success ? match : StructureContentName.Match(name)).Groups["h"].Value;
+			if (!match.Success) match = StructureContentName.Match(name);
+			return (match.Success ? match : EnvironmentFileName.Match(name)).Groups["h"].Value;
 		}
 
 		/// <summary>A refinement hint: 0 for a region tile, 8 * 2^(zoom-1) metres above it.</summary>
@@ -135,7 +151,8 @@ namespace Anaximander.Tiles3D {
 		/// <summary>
 		/// The <c>tileset.json</c> bytes for <paramref name="nodes"/> (every zoom from 1 to <paramref name="maxZoom"/>), nested as the quadtree.
 		/// </summary>
-		internal static byte[] Write(IReadOnlyDictionary<NodeKey, TileEntry> nodes, int maxZoom) {
+		/// <param name="environment">The look file's name, written as the root's <c>extras.anaximander.environment</c>; null for none.</param>
+		internal static byte[] Write(IReadOnlyDictionary<NodeKey, TileEntry> nodes, int maxZoom, string environment = null) {
 			// Each node's box covers its contents as they are and its descendants' boxes: nothing is assumed to reach past the square.
 			var ranges = new Dictionary<NodeKey, (double Min, double Max)>();
 			var extents = new Dictionary<NodeKey, Extent>();
@@ -170,6 +187,9 @@ namespace Anaximander.Tiles3D {
 				}
 				w.WriteNumber("geometricError", rootError);
 				w.WriteString("refine", "REPLACE");
+				if (environment != null) {
+					w.WriteStartObject("extras"); w.WriteStartObject("anaximander"); w.WriteString("environment", environment); w.WriteEndObject(); w.WriteEndObject();
+				}
 				w.WriteStartArray("children");
 				foreach (var top in tops) Node(w, top, 0, 0);
 				w.WriteEndArray();
@@ -233,6 +253,19 @@ namespace Anaximander.Tiles3D {
 		/// index's base path, so every content request carries it: harmless, as content names are content-addressed.
 		/// </summary>
 		internal static string Version => $"anaximander-structures-{Structures.StructureBake.BakeVersion}";
+
+		/// <summary>The look file an index names (the root's <c>extras.anaximander.environment</c>), or null when none, not ours or unreadable.</summary>
+		internal static string ReadEnvironmentName(ReadOnlySpan<byte> json) {
+			try {
+				using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
+				return document.RootElement.TryGetProperty("root", out var root) && root.ValueKind == JsonValueKind.Object
+					&& root.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object
+					&& extras.TryGetProperty("anaximander", out var ours) && ours.ValueKind == JsonValueKind.Object
+					&& ours.TryGetProperty("environment", out var name) && name.ValueKind == JsonValueKind.String && IsEnvironmentName(name.GetString())
+					? name.GetString() : null;
+			}
+			catch (JsonException) { return null; }
+		}
 
 		/// <summary>The <c>asset.tilesetVersion</c> of an index, or null when it has none or cannot be read.</summary>
 		internal static string ReadVersion(ReadOnlySpan<byte> json) {

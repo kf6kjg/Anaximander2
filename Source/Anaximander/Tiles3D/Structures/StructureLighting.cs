@@ -11,7 +11,8 @@ namespace Anaximander.Tiles3D.Structures {
 	/// frame of the 4 m cell holding the texel (the region's resolved environment field, as its 2D tile and drape), with the region's prim
 	/// lights and projectors (ADR 0034, 0047) at the texel's 3D point and normal. The sun's (or moon's) share is traced from the texel through
 	/// the bake's voxel grid and the terrain along its frame's shadow direction (ADR 0043's groups), for frames that cast; projectors' shadows
-	/// are traced the same way. An emissive face is its albedo. No haze, display step or fog: the viewer applies its own over the content.
+	/// are traced the same way. An emissive face is its albedo. Every texel then takes its frame's display step, so a generic
+	/// client sees 2D's tone; no haze or fog: the 3D page hazes per pixel and undoes the display step first.
 	/// </summary>
 	internal sealed class StructureLighting {
 		private readonly EnvironmentField _field;
@@ -31,20 +32,23 @@ namespace Anaximander.Tiles3D.Structures {
 			var lights = _castProjectorShadows ? _lights.WithProjectorShadows(index => structures.ProjectorShadowOf(_lights.Lights[index].Projector)) : _lights;
 			int count = _field.Frames.Count;
 			var grades = new LightGrade[count];
+			var displays = new DisplayStep[count];
 			var toLight = new Vec3?[count];
 			for (int i = 0; i < count; ++i) {
 				grades[i] = new LightGrade(_field.Frames[i], lights);
+				displays[i] = new DisplayStep(_field.Frames[i]);
 				// A frame beyond the field's shadow groups (group -1) is lit without cast shadows, as in 2D (PixelEnvironment).
 				if (_castShadows && grades[i].CastsShadows && _field.ShadowGroupOf(i) is int group and >= 0) toLight[i] = _field.ShadowDirections[group];
 			}
 			return (rgb, emissive, point, normal) => {
-				if (emissive) return rgb;
 				int cx = Math.Clamp((int)Math.Floor(point.X / 4), 0, ParcelBitmap.CellsPerSide - 1), cy = Math.Clamp((int)Math.Floor(point.Y / 4), 0, ParcelBitmap.CellsPerSide - 1);
 				int frame = _field.FrameOfCell(cx, cy);
+				// An emissive texel is unlit, but displayed, as 2D displays every pixel.
+				if (emissive) return displays[frame].Apply(rgb);
 				double shadow = toLight[frame] is Vec3 l ? 1 - structures.SunVisibility(point, normal, l) : 0;
 				var lit = grades[frame].Shade(new SKColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb), new SurfacePoint(point.X, point.Y, point.Z, normal, false, shadow));
-				// Graded only: no haze and no display step (DisplayTransform, applied with the haze in 2D), as for the drape (OBBRenderer.DrawObjectsAsync).
-				return lit.Red << 16 | lit.Green << 8 | lit.Blue;
+				// Graded and displayed, no haze, as the drape (OBBRenderer.DrawObjectsAsync): the 3D page hazes per pixel.
+				return displays[frame].Apply(lit.Red << 16 | lit.Green << 8 | lit.Blue);
 			};
 		}
 	}

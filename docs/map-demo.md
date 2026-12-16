@@ -177,6 +177,16 @@ with the map's lighting, unlit) with CesiumJS ([ADR 0059](adr/0059-3d-demo-page-
 (`[Tiles3D] Enabled`, on by default) and a browser with WebGL; the built-in sample has no tileset and says so. It reads the same folder as the 2D
 tiles, read-only, and draws only the terrain and water: no prims, labels, hatching or live activity.
 
+- **Aerial perspective and sky** ([ADR 0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md)). When the index names a look file
+  (`3d/environment-<hash>.json`, written when environments are enabled), each region and parcel cell area is a fog box with its own
+  environment, from its lowest ground to its water plus the haze reach (at most 256 m), and the void has none. The page hazes every pixel by
+  the boxes its sightline crosses, by the length inside each, with the 2D map's haze terms, and draws the sky of the grid's default
+  environment where nothing is drawn (hazed by any box in front of it), using the sky's horizon colour as the background. A dense-fog
+  region is a white box from afar and its shapes appear as the camera nears it; straight down it matches the 2D tile. `/3d?aerial=off` leaves the pass out for comparisons; without a look file
+  the page has the flat ocean-coloured background and no haze. `window.anax3d.aerial` says which file is shown and whether the pass is on.
+  The pass walks at most 64 region columns per pixel: on software WebGL it slows each frame noticeably (see the ADR); a hardware GPU has
+  not been timed. `anax3d.setAerial('sky' | 'mask' | 'haze')` shows the pass's diagnostics (no haze; what was drawn and how far; the haze terms).
+
 - **Controls** follow Google Maps ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md), Controls):
 
   | Input | Does |
@@ -214,8 +224,8 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
   asks for a tile that [`[Tiles3D] RetainHours`](configuration-reference.md) has removed. Unchanged indexes cost one conditional request. A rebuild
   keeps the old tileset on screen until the new one has the tiles the current view needs (at most 30 seconds); the first load never waits like that.
   The footer counts loaded and failed tiles.
-- `/3d/` serves only `tileset.json` (`Cache-Control: no-cache`, always revalidated) and content-addressed `<zoom>-<x>-<y>-<hash>.glb` tiles
-  (`public, max-age=31536000, immutable`), read-only, opened without following links; anything else in `3d/`, other directories and methods are
+- `/3d/` serves only `tileset.json` (`Cache-Control: no-cache`, always revalidated), content-addressed `<zoom>-<x>-<y>-<hash>.glb` tiles and the
+  content-addressed look file `environment-<hash>.json` (both `public, max-age=31536000, immutable`), read-only, opened without following links; anything else in `3d/`, other directories and methods are
   refused. The 3D page's Content-Security-Policy additionally allows `unsafe-eval` and `blob:` for CesiumJS (the 2D pages do not get it).
 - The server **gzips** the pages, scripts, the tileset index and the `.glb` tiles for a client that sends `Accept-Encoding: gzip` (`Vary:
   Accept-Encoding`, a validator of its own per representation; images are left alone). The index shrinks about twenty-fold, `Cesium.js` to 29%, and tiles to
@@ -227,7 +237,7 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
   [view3d-presets.js](../eng/map-demo/view3d-presets.js), hooked in by `view3d-presets-page.js` through the extension point below;
   [fidelity-capture.md](fidelity-capture.md) lists the presets and how to take the Firestorm shots, and `eng/fidelity/` measures them.
 - **Extension point:** `window.anax3d` (the `Cesium` namespace, widget and scene, `gridToWorld(x, y, z)`, `getView()`/`setView()`, the current
-  `tileset`, counters), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
+  `tileset`, counters, `aerial` and `setAerial(on)`), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
   says). The page that pushes
   the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.
 
