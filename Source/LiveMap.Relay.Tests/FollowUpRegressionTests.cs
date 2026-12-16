@@ -15,7 +15,7 @@ namespace Anaximander.LiveMap.Relay.Tests
     /// Each failed before its fix; dispositions in docs/live-map/review-dispositions.md.
     /// </summary>
     [TestFixture]
-    [NonParallelizable]
+    [NonParallelizable] // asserts 500 ms and 1 s latency bounds on a real clock
     public class FollowUpRegressionTests
     {
         private static ulong _seq;

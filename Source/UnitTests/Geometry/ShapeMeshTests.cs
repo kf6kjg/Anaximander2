@@ -8,7 +8,7 @@ using LibreMetaverse;
 using NUnit.Framework;
 
 namespace UnitTests.Geometry {
-    [TestFixture]
+    [TestFixture, NonParallelizable] // asserts on the process-wide shape cache and on GC.GetTotalMemory
     public class ShapeMeshTests {
         private readonly ParametricMesher _mesher = new();
         public static PrimShape Cylinder => PrimShape.Box with { ProfileCurve = 0 };
@@ -237,7 +237,7 @@ namespace UnitTests.Geometry {
             }
         }
 
-        [Test, NonParallelizable]
+        [Test]
         public void ThousandsOfDistinctProfileCutsDoNotRetainAnUnboundedAngleCache() {
             for(ushort i=500;i<5500;i++) _mesher.GetMesh(Cylinder with {ProfileBegin=i},default);
             long before=GC.GetTotalMemory(true);

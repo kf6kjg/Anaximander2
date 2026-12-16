@@ -87,6 +87,27 @@ executable started from its build output; no Docker). `test-database` aliases th
 including its fresh publish. The [rendering guide](rendering.md) also describes
 the standalone native-rendering smoke and visual review commands.
 
+### Writing tests: parallel by default
+
+Each test assembly (IntegrationTests, LiveMap.Tests, LiveMap.Relay.Tests) runs its fixtures in parallel
+(`Parallelism.cs`: `ParallelScope.Fixtures`, with a `LevelOfParallelism`); the tests inside one fixture run one after
+another, so instance fields and `[SetUp]` need no care. A fixture is safe only when it shares nothing with the others
+in the process. Use these rules, and mark a fixture `[NonParallelizable]` (it then runs alone, after the parallel fixtures
+finish, so a long one adds its whole duration to the run) when it:
+
+- captures or reconfigures log4net (the repository is process-wide; a `MemoryAppender` on the root logger sees every test);
+- measures process-wide memory (`GC.GetTotalMemory`, working set) or asserts on a static cache's contents
+  (the `ParametricMesher` shape cache, the J2K deployment probe);
+- asserts a wall-clock bound that other CPU-bound tests could break (latency limits, per-frame cost with busy builder threads);
+- redirects the console, changes the current directory, culture or an environment variable, or uses a fixed port or path;
+- launches a process (the relay executable, the application).
+
+`[NonParallelizable]` on a single test method does not make it exclusive: it takes effect on the fixture, so put such a test
+in a fixture of its own. Use `Directory.CreateTempSubdirectory` for files and port 0 for listeners. Prefer test seams on the object under
+test over statics. Rendering tests are memory-bandwidth
+bound: more workers than the configured level do not finish the suite sooner, they only make each test slower.
+`ANAX_RENDER_REVIEW_DIR` writes review images by fixed names; run with `-- NUnit.NumberOfTestWorkers=1` when collecting them.
+
 ## Load test the live map relay
 
 `mise run load:live-map` publishes the relay (Release, linux-x64) into `artifacts/live-map-load/relay`, builds the

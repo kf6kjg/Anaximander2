@@ -15,7 +15,7 @@ using UnitTests.Geometry;
 
 namespace UnitTests.Rendering;
 
-/// <summary>Contained encode failures, linear limit fitting, retained-byte cap, geometry shared-flight authority.</summary>
+[TestFixture, Category("Rendering"), NonParallelizable] // captures log4net output on the shared repository
 [TestFixture, Category("Rendering")]
 public class ProcessedStoreLimitTests {
     private sealed class TempStore : IDisposable {

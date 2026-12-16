@@ -64,6 +64,12 @@ namespace Anaximander.LiveMap.Relay.Tests
 
         private const string Key = "process-test-key-6b2f9d";
 
+        private static string Describe(TestSubscriber s, uint x, uint y)
+        {
+            var r = s.Region(x, y);
+            return $"\n[sub ({x},{y}) live={r?.Stream.Live.Count} level={r?.Level} messages={s.Count} ended={s.Ended} close={s.CloseStatus} problems={s.Problems}]";
+        }
+
         private static string Config(string extra = "") => $@"
 [Listener]
 ListenAddress = ""127.0.0.1""
@@ -90,7 +96,7 @@ MaxConnectionsPerAddress = 500
 
             await using var sub = await TestSubscriber.ConnectAsync(base_);
             await sub.SubscribeAsync(2, 2000, 2000, 2000, 2000); // the zoom-2 tile with both regions
-            Assert.That(await Wait.For(() => sub.Region(2000, 2000)?.Stream.Live.Count == 11 && sub.Region(2001, 2000)?.Stream.Live.Count == 4, 10000), Is.True, relay.Output);
+            Assert.That(await Wait.For(() => sub.Region(2000, 2000)?.Stream.Live.Count == 11 && sub.Region(2001, 2000)?.Stream.Live.Count == 4, 10000), Is.True, relay.Output + Describe(sub, 2000, 2000) + Describe(sub, 2001, 2000));
             Assert.That(await Wait.For(() => sub.Updates(2000, 2000).SelectMany(u => u.Frames).Count(f => f.Kind == FrameKind.Delta) >= 5, 5000), Is.True, "deltas");
             Assert.That(sub.Region(2000, 2000).Stream.Live.Keys.ToHashSet().SetEquals(a.Core.Engine.LiveIndices) || a.Core.Engine.LiveIndices.Count() != 11, Is.True);
 
@@ -140,10 +146,10 @@ UpClearSeconds = 3
 UpIntervalSeconds = 3"));
             Uri base_ = await relay.WaitForListenAsync();
             await using var producers = new Producers();
-            var flood = producers.Start(base_, Guid.NewGuid(), 4001, 4000, Producers.World(64, 0, 1500, 0, 0), o => o.ApiKey = Key, key: Key);
+            // The well-watched region comes first and is seen at level 0 by all its watchers before the flood starts: the policy steps the
+            // regions with the fewest subscribers first, so a flood that begins while the calm region has no watchers yet would be
+            // allowed to step the calm region down (by design), and which came first would decide the test.
             var calm = producers.Start(base_, Guid.NewGuid(), 4000, 4000, Producers.World(65, 2, 2, 0, 0), o => o.ApiKey = Key, key: Key);
-            await using var floodWatcher = await TestSubscriber.ConnectAsync(base_);
-            await floodWatcher.SubscribeAsync(1, 4001, 4000, 4001, 4000);
             var calmWatchers = new List<TestSubscriber>();
             for (int i = 0; i < 3; i++)
             {
@@ -152,7 +158,12 @@ UpIntervalSeconds = 3"));
                 calmWatchers.Add(w);
             }
 
-            Assert.That(await Wait.For(() => floodWatcher.Region(4001, 4000)?.Level >= 2, 20000), Is.True, relay.Output);
+            Assert.That(await Wait.For(() => calmWatchers.All(w => w.Region(4000, 4000)?.Level == 0), 20000), Is.True, relay.Output + string.Join("", calmWatchers.Select(w => Describe(w, 4000, 4000))));
+            var flood = producers.Start(base_, Guid.NewGuid(), 4001, 4000, Producers.World(64, 0, 1500, 0, 0), o => o.ApiKey = Key, key: Key);
+            await using var floodWatcher = await TestSubscriber.ConnectAsync(base_);
+            await floodWatcher.SubscribeAsync(1, 4001, 4000, 4001, 4000);
+
+            Assert.That(await Wait.For(() => floodWatcher.Region(4001, 4000)?.Level >= 2, 20000), Is.True, relay.Output + Describe(floodWatcher, 4001, 4000));
             Assert.That(flood.Core.Control.ControlSeq, Is.GreaterThan(1u), "a control after the hello");
             Assert.That(calm.Core.Control.Params.FrameIntervalMs, Is.EqualTo(200u), "the well-watched region keeps level 0");
             Assert.That(calmWatchers.All(w => w.Region(4000, 4000)?.Level == 0), Is.True);
@@ -224,7 +235,10 @@ UpIntervalSeconds = 3"));
         public async Task MemoryStaysBoundedUnderManyNonReadingSubscribers()
         {
             if (!OperatingSystem.IsLinux()) { Assert.Ignore("reads /proc"); }
-            var relay = Start(Config("[Feed]\nTileDotCap = 1000000\n\n[Control]\nMaxEntities = 4096"));
+            // The flood's frames are about 170 KB/s to the reader, close to 75% of the default 256 KiB/s output budget: with that budget the relay
+            // makes the reader coarser (by design, ADR 0046) whenever a 2 s window runs a little heavy, and "the reader keeps pace" would
+            // then depend on timing. The budget here is far above the load, so the relay's per-subscriber pressure stays out of this test.
+            var relay = Start(Config("OutputBytesPerSecond = 4194304\n\n[Feed]\nTileDotCap = 1000000\n\n[Control]\nMaxEntities = 4096"));
             Uri base_ = await relay.WaitForListenAsync();
             var http = new Uri(base_.ToString().Replace("ws://", "http://"));
             await using var producers = new Producers();
@@ -282,7 +296,7 @@ UpIntervalSeconds = 3"));
                 int received = reader.Count - before;
                 ulong produced = flood.Core.MessagesTaken - producedBefore;
                 TestContext.Out.WriteLine($"reader {received} updates for {produced} producer messages");
-                Assert.That(received, Is.GreaterThanOrEqualTo((int)(produced * 0.5)), "a reading subscriber is not held up");
+                Assert.That(received, Is.GreaterThanOrEqualTo((int)(produced * 0.5)), "a reading subscriber is not held up" + Describe(reader, 3000, 3000));
                 Assert.That(reader.Clean, Is.True, reader.Problems);
             }
             finally

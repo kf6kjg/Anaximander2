@@ -11,6 +11,7 @@ namespace Anaximander.LiveMap.Relay.Tests
 {
     /// <summary>The load harness (Source/LiveMap.Load, docs/live-map-load.md) and the stand-in hooks it relies on.</summary>
     [TestFixture]
+    [NonParallelizable] // runs the published relay executable and compares measured rates
     public class LoadHarnessTests
     {
         [Test]
@@ -141,7 +142,6 @@ namespace Anaximander.LiveMap.Relay.Tests
 
         [Test]
         [Category("RelayProcess")]
-        [NonParallelizable]
         public async Task ASmallScenarioRunsAgainstThePublishedRelayExecutable()
         {
             if (!OperatingSystem.IsLinux()) { Assert.Ignore("reads /proc"); }
