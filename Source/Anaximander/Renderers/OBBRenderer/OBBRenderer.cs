@@ -687,7 +687,13 @@ namespace Anaximander {
 			Volatile.Write(ref _lastShadowMilliseconds, shadowMilliseconds);
 			// E7 (ADR 0050): which pixels show the water surface on top, from the terrain pass and then the rasterizer's opaque tops.
 			var surface = environment != null && DrawWaterSurface ? new WaterSurfaceMask(mapbmp.Width, mapbmp.Height) : null;
-			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken, drape: traced != null);
+			// ADR 0068: a 3D drape drawn with environments also keeps the lit bed under the water, its depth and the surface's sun share.
+			Tiles3D.DrapeWater water = null;
+			if (environment != null && !overheadHaze) {
+				mapbmp.Water?.Dispose();
+				mapbmp.Water = water = new Tiles3D.DrapeWater(mapbmp.Width, mapbmp.Height);
+			}
+			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken, drape: traced != null, water);
 			// The overlay is indexed as the terrain pass has always indexed it: by the south-up row, the loop's `y`, while the rasterizer speaks
 			// image rows (row 0 north). Both must read the same overlay texel at the same image pixel. With environments there is no overlay
 			// (ADR 0049): the water is the frame's.
@@ -709,6 +715,14 @@ namespace Anaximander {
 			// E3 models the overhead map camera; the 3D drape (ADR 0058) is seen from any angle and skips it. E3 also carries the display step
 			// (DisplayTransform, via Haze); the drape takes the display step alone, as the structure texels do (StructureLighting),
 			// and the 3D page undoes it before its own haze.
+			if (water != null) {
+				// The bed picture: the drape as drawn (land, and anything above the water), with each submerged texel's lit bed instead; then both take
+				// the display step.
+				water.Bed = mapbmp.Bitmap.Copy() ?? throw new InvalidOperationException("Cannot copy the drape.");
+				for (int i = 0; i < water.Submerged.Length; ++i)
+					if (water.Submerged[i]) water.Bed.SetPixel(i % water.Width, i / water.Width, water.LitBed[i]);
+				environment.ApplyDisplay(water.Bed, cancellationToken);
+			}
 			if (overheadHaze) environment?.ApplyHaze(mapbmp.Bitmap, cancellationToken);
 			else environment?.ApplyDisplay(mapbmp.Bitmap, cancellationToken);
 			cancellationToken.ThrowIfCancellationRequested();
@@ -949,7 +963,7 @@ namespace Anaximander {
 		// The 3D drape (ADR 0063) lights each pixel at its own terrain sample, the point of the 3D ground it is draped on, so its
 		// traced projector and local-light shadows start where the mesh is; the 2D picture keeps its pixel centres.
 		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, WaterSurfaceMask surface,
-				CancellationToken cancellationToken, bool drape = false) {
+				CancellationToken cancellationToken, bool drape = false, Tiles3D.DrapeWater water = null) {
 			int width = mapbmp.Width, height = mapbmp.Height;
 			for (int x = 0; x < width; ++x) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -975,7 +989,17 @@ namespace Anaximander {
 					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, look.Light.Shade(bed, point)); continue; }
 					if (surface != null) surface.Water[yr * width + x] = true;
 					// The lit bed reaches the fog in linear light, unclamped, as in the viewer (ADR 0049 amendment, L4).
-					mapbmp.Bitmap.SetPixel(x, yr, WaterFog.Encode(WaterFog.ShadeLinear(look.Light.ShadeLinear(bed, point), terrain.WaterHeight - ground, look.Frame), bed.Alpha));
+					var litBed = look.Light.ShadeLinear(bed, point);
+					mapbmp.Bitmap.SetPixel(x, yr, WaterFog.Encode(WaterFog.ShadeLinear(litBed, terrain.WaterHeight - ground, look.Frame), bed.Alpha));
+					if (water != null) {
+						// The same lit bed before the fog, the depth, and the surface's sun share as the water surface pass reads it.
+						int index = yr * width + x;
+						water.Submerged[index] = true;
+						water.LitBed[index] = WaterFog.Encode(litBed, bed.Alpha);
+						water.Depth[index] = WaterView.DepthCode(terrain.WaterHeight - ground);
+						double lit = shadow == null ? 1 : 1 - shadow.Occlusion(x, yr, terrain.WaterHeight);
+						water.Lit[index] = (byte)Math.Clamp((int)Math.Round(lit * 255, MidpointRounding.AwayFromZero), 0, 255);
+					}
 				}
 			}
 		}

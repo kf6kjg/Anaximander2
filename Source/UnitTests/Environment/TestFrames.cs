@@ -1,7 +1,15 @@
 using System;
+using System.Linq;
 using Anaximander.Eep;
 
 namespace UnitTests.Eep;
+
+/// <summary>The fixed look salt the tests use (the production salt is a private, random, per-installation secret, ADR 0069).</summary>
+internal static class TestSalt {
+    internal static readonly LookSalt Value = new(Enumerable.Range(1, LookSalt.Size).Select(i => (byte)(i * 7)).ToArray());
+    /// <summary>Another salt, to show that the salt matters.</summary>
+    internal static readonly LookSalt Other = new(Enumerable.Range(1, LookSalt.Size).Select(i => (byte)(i * 13 + 5)).ToArray());
+}
 
 /// <summary>Frames for the E2/E3 tests, built from the default model so a frame differs from the default only where a test says so.</summary>
 internal static class TestFrames {

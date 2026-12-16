@@ -16,6 +16,7 @@
 - Superseded by: [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md), in part: the flat background "(`#25484e`, the demo's ocean)" and
   "no sky" while a look file is published (the page then draws the grid-wide sky, its background the sky's horizon colour, and hazes the
   view); without one the page stays as written here. Everything else stands
+- Extended by: [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md): a custom shader on the water primitives only, `?water=off`, `anax3d.water` and `setWater`
 
 ## Context
 

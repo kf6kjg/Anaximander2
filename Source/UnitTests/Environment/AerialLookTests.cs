@@ -71,7 +71,7 @@ public class AerialLookTests {
     [Test]
     public void PageHazeStraightDownAt256MetresMatchesThe2DTileWithinOneLevel() {
         foreach (var (name, frame) in Frames()) {
-            var look = AerialLook.Derive(frame).Decode();
+            var look = AerialLook.Derive(frame, TestSalt.Value).Decode();
             var haze = new Haze(frame);
             // The HDR path's display is not separable per channel; the page's grey tone table is exact for grey only.
             var surfaces = frame.Path == LightingPath.Hdr ? Surfaces().Where(c => c.Red == c.Green && c.Green == c.Blue) : Surfaces();
@@ -111,7 +111,7 @@ public class AerialLookTests {
         var random = new Random(11);
         foreach (var (name, frame) in Frames()) {
             var exact = AerialLook.Exact(frame);
-            var shipped = AerialLook.Derive(frame).Decode();
+            var shipped = AerialLook.Derive(frame, TestSalt.Value).Decode();
             double worst = 0;
             for (int i = 0; i < 2000; ++i) {
                 double pitch = random.NextDouble() * Math.PI / 2, heading = random.NextDouble() * 2 * Math.PI;
@@ -133,16 +133,16 @@ public class AerialLookTests {
     [Test]
     public void DerivationIsRepeatableAndRoughsUpEveryTable() {
         foreach (var (name, frame) in Frames()) {
-            var a = AerialLook.Derive(frame);
-            Assert.That(AerialLook.Derive(frame).Key, Is.EqualTo(a.Key), name);
+            var a = AerialLook.Derive(frame, TestSalt.Value);
+            Assert.That(AerialLook.Derive(frame, TestSalt.Value).Key, Is.EqualTo(a.Key), name);
             // The same frame resolved again (another instance with the same values) gives the same codes.
-            Assert.That(AerialLook.Derive(frame.With(isDefault: !frame.IsDefault)).Key, Is.EqualTo(a.Key), name);
+            Assert.That(AerialLook.Derive(frame.With(isDefault: !frame.IsDefault), TestSalt.Value).Key, Is.EqualTo(a.Key), name);
         }
         // The jitter moves codes off their plain rounding: across the frames some code of every kind moved, none by more than one step.
         int moved = 0, codes = 0;
         foreach (var (_, frame) in Frames()) {
             var exact = AerialLook.Exact(frame);
-            var look = AerialLook.Derive(frame);
+            var look = AerialLook.Derive(frame, TestSalt.Value);
             for (int k = 0; k < AerialLook.GlowKnots.Length; ++k) {
                 double[] e = { exact.Scatter[k].X, exact.Scatter[k].Y, exact.Scatter[k].Z };
                 for (int c = 0; c < 3; ++c) {
@@ -175,7 +175,7 @@ public class AerialLookTests {
     [Test]
     public void ToneTableRoundTripsAndInvertsTheBakedStep() {
         foreach (var (name, frame) in Frames()) {
-            var look = AerialLook.Derive(frame).Decode();
+            var look = AerialLook.Derive(frame, TestSalt.Value).Decode();
             for (int v = 0; v <= 255; ++v) {
                 double d = v / 255d;
                 if (d < look.Tone[0] || d > look.Tone[16]) continue;
@@ -194,9 +194,9 @@ public class AerialLookTests {
     }
 
     internal static List<AerialRegion> SampleRegions() => new() {
-        AerialRegion.From(1000, 1000, EnvironmentField.Uniform(EnvironmentFrame.Default), 18, 20),
-        AerialRegion.From(1001, 1000, Split(EnvironmentFrame.Default, TestFrames.DenseFog()), 12.25, 21.5),
-        AerialRegion.From(1000, 1001, EnvironmentField.Uniform(TestFrames.Fixed(_ => HalcyonDefaultEnvironment.Sunset)), 0, 19.25),
+        AerialRegion.From(1000, 1000, EnvironmentField.Uniform(EnvironmentFrame.Default), 18, 20, TestSalt.Value),
+        AerialRegion.From(1001, 1000, Split(EnvironmentFrame.Default, TestFrames.DenseFog()), 12.25, 21.5, TestSalt.Value),
+        AerialRegion.From(1000, 1001, EnvironmentField.Uniform(TestFrames.Fixed(_ => HalcyonDefaultEnvironment.Sunset)), 0, 19.25, TestSalt.Value),
     };
 
     private static readonly Regex UuidShaped = new("[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}", RegexOptions.CultureInvariant);
@@ -204,11 +204,11 @@ public class AerialLookTests {
     [Test]
     public void LookFileHasExactlyTheSchemaAllIntegersNoUuidAndDeterministicBytes() {
         var regions = SampleRegions();
-        byte[] bytes = AerialLookFile.Write(regions, EnvironmentFrame.Default);
+        byte[] bytes = AerialLookFile.Write(regions, EnvironmentFrame.Default, TestSalt.Value);
         // Deterministic: the same content in another order, and derived again, gives the same bytes.
         var again = SampleRegions();
         again.Reverse();
-        Assert.That(AerialLookFile.Write(again, EnvironmentFrame.Default), Is.EqualTo(bytes));
+        Assert.That(AerialLookFile.Write(again, EnvironmentFrame.Default, TestSalt.Value), Is.EqualTo(bytes));
         string text = Encoding.UTF8.GetString(bytes);
         Assert.That(UuidShaped.IsMatch(text), Is.False, "no UUID-shaped text");
         Assert.That(text, Does.Not.Contain(" ").And.Not.Contain("\n"));
@@ -227,13 +227,21 @@ public class AerialLookTests {
         var looks = root.GetProperty("looks").EnumerateArray().ToList();
         Assert.That(looks.Count, Is.EqualTo(3), "default, fog, sunset: the default once though two regions use it");
         foreach (var look in looks) {
-            Assert.That(look.EnumerateObject().Select(p => p.Name), Is.EqualTo(new[] { "ext", "scatter", "reach", "light", "tone", "hdr" }));
+            Assert.That(look.EnumerateObject().Select(p => p.Name), Is.EqualTo(new[] { "ext", "scatter", "reach", "light", "tone", "hdr", "water" }));
             Integers(look.GetProperty("ext"), 0, 4096, 3);
             Integers(look.GetProperty("scatter"), 0, 65535, 27);
             Assert.That(look.GetProperty("reach").GetInt32(), Is.InRange(10, 256));
             Integers(look.GetProperty("light"), -90, 359, 2);
             Integers(look.GetProperty("tone"), 0, 4096, 17);
             Assert.That(look.GetProperty("hdr").GetInt32(), Is.InRange(0, 4096));
+            var water = look.GetProperty("water");
+            Assert.That(water.EnumerateObject().Select(p => p.Name), Is.EqualTo(new[] { "fog", "thick", "reflect", "lean", "sun", "glint" }));
+            Integers(water.GetProperty("fog"), 0, 1024, 3);
+            Assert.That(water.GetProperty("thick").GetInt32(), Is.InRange(0, 4096));
+            Integers(water.GetProperty("reflect"), 0, 4095, 9);
+            Integers(water.GetProperty("lean"), -65535, 65535, 2);
+            Integers(water.GetProperty("glint"), 0, 768, 7);
+            Integers(water.GetProperty("sun"), -360, 1439, 2);
         }
         var listed = root.GetProperty("regions").EnumerateArray().ToList();
         Assert.That(listed.Select(r => (r.GetProperty("x").GetInt32(), r.GetProperty("y").GetInt32())), Is.EqualTo(new[] { (1000, 1000), (1001, 1000), (1000, 1001) }));
@@ -247,14 +255,14 @@ public class AerialLookTests {
         Assert.That(listed[1].GetProperty("floor").GetInt32(), Is.EqualTo(3136), "the lowest terrain, 12.25 m in 1/256 m");
         Assert.That(listed[1].GetProperty("cells").EnumerateArray().Select(v => v.GetInt32()).Take(4), Is.EqualTo(new[] { 1, 32, 0, 32 }), "the fog parcel's first row");
         // Read back, the regions write the same bytes.
-        Assert.That(AerialLookFile.Write(AerialLookFile.Read(bytes), EnvironmentFrame.Default), Is.EqualTo(bytes));
+        Assert.That(AerialLookFile.Write(AerialLookFile.Read(bytes), EnvironmentFrame.Default, TestSalt.Value), Is.EqualTo(bytes));
     }
 
     [Test]
     public void LookFileReaderRefusesAnythingElse() {
-        byte[] bytes = AerialLookFile.Write(SampleRegions(), EnvironmentFrame.Default);
+        byte[] bytes = AerialLookFile.Write(SampleRegions(), EnvironmentFrame.Default, TestSalt.Value);
         string text = Encoding.UTF8.GetString(bytes);
-        foreach (string bad in new[] { text.Replace("\"version\":2", "\"version\":1"), text.Replace("\"void\":0,", "\"void\":0,\"extra\":1,"),
+        foreach (string bad in new[] { text.Replace("\"version\":4", "\"version\":3"), text.Replace("\"version\":4", "\"version\":2"), text.Replace("\"thick\":", "\"density\":"), text.Replace("\"void\":0,", "\"void\":0,\"extra\":1,"),
                 text.Replace("\"hdr\":0", "\"hdr\":0.5"), text.Replace("\"void\":0,", "\"cap\":256,\"void\":0,"), text.Replace("\"floor\":", "\"ground\":"), "{}", "[]", "not json" })
             Assert.Throws<InvalidDataException>(() => AerialLookFile.Read(Encoding.UTF8.GetBytes(bad)), bad.Length > 40 ? bad[..40] : bad);
     }
@@ -270,7 +278,7 @@ public class AerialLookTests {
     /// <summary>The golden vectors: a look file and page evaluations (single looks and mixed paths) by this reference.</summary>
     internal static byte[] Golden() {
         var frames = Frames().ToList();
-        var looks = frames.Select(f => AerialLook.Derive(f.Frame)).ToList();
+        var looks = frames.Select(f => AerialLook.Derive(f.Frame, TestSalt.Value)).ToList();
         var decoded = looks.Select(l => l.Decode()).ToList();
         var random = new Random(3);
         using var stream = new MemoryStream();
@@ -287,7 +295,7 @@ public class AerialLookTests {
                 w.WriteEndObject();
             }
             w.WriteEndArray();
-            w.WriteStartArray("sky"); foreach (byte b in AerialSky.Table(EnvironmentFrame.Default)) w.WriteNumberValue(b); w.WriteEndArray();
+            w.WriteStartArray("sky"); foreach (byte b in AerialSky.Table(EnvironmentFrame.Default, TestSalt.Value)) w.WriteNumberValue(b); w.WriteEndArray();
             w.WriteStartArray("cases");
             // 0-63: twelve equal pieces (one look for the first 32); 64-95: one to six pieces of random lengths, as the page's column walk gives.
             for (int c = 0; c < 96; ++c) {
@@ -339,15 +347,15 @@ public class AerialLookTests {
 
     [Test]
     public void SkyTableFollowsTheGridDefaultOnly() {
-        var sky = AerialSky.Table(EnvironmentFrame.Default);
+        var sky = AerialSky.Table(EnvironmentFrame.Default, TestSalt.Value);
         Assert.That(sky.Length, Is.EqualTo(17 * 8 * 3));
-        Assert.That(AerialSky.Table(EnvironmentFrame.Default), Is.EqualTo(sky), "repeatable");
+        Assert.That(AerialSky.Table(EnvironmentFrame.Default, TestSalt.Value), Is.EqualTo(sky), "repeatable");
         // Brighter toward the sun near the horizon than away from it, and the zenith bluer than red.
         int Row(int r, int c, int ch) => sky[(r * 8 + c) * 3 + ch];
         Assert.That(Row(9, 0, 0) + Row(9, 0, 1) + Row(9, 0, 2), Is.GreaterThan(Row(9, 7, 0) + Row(9, 7, 1) + Row(9, 7, 2)));
         Assert.That(Row(16, 4, 2), Is.GreaterThan(Row(16, 4, 0)));
         // The file's sky is the grid default's whatever the regions' looks are.
-        using var document = JsonDocument.Parse(AerialLookFile.Write(new[] { AerialRegion.From(5, 5, EnvironmentField.Uniform(TestFrames.DenseFog()), 0, 0) }, EnvironmentFrame.Default));
+        using var document = JsonDocument.Parse(AerialLookFile.Write(new[] { AerialRegion.From(5, 5, EnvironmentField.Uniform(TestFrames.DenseFog()), 0, 0, TestSalt.Value) }, EnvironmentFrame.Default, TestSalt.Value));
         Assert.That(document.RootElement.GetProperty("sky").EnumerateArray().Select(v => (byte)v.GetInt32()), Is.EqualTo(sky));
     }
 

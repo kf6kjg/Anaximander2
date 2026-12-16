@@ -50,7 +50,7 @@ namespace UnitTests.Rendering {
 
 		[Test]
 		public void TheLookFileIsWrittenFirstAndNamedByTheIndex() {
-			var output = new RegionTilesetOutput(_folder.FullName, 2, 16);
+			var output = new RegionTilesetOutput(_folder.FullName, 2, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
 			Stage(output, 1000, 1000, EnvironmentFrame.Default);
 			Stage(output, 1001, 1000, TestFrames.DenseFog());
 			Assert.That(output.Commit(Set((1000, 1000), (1001, 1000)), true, true, null, CancellationToken.None).Failed, Is.False);
@@ -68,7 +68,7 @@ namespace UnitTests.Rendering {
 
 		[Test]
 		public void WithEnvironmentsDisabledThereIsNoLookFileAndNoReference() {
-			var output = new RegionTilesetOutput(_folder.FullName, 1, 16);
+			var output = new RegionTilesetOutput(_folder.FullName, 1, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
 			using (var drape = new SKBitmap(16, 16)) output.StageRegion(5, 5, Flat(), drape, CancellationToken.None);
 			output.Commit(Set((5, 5)), true, true, null, CancellationToken.None);
 			Assert.That(NamedLooks(), Is.Null);
@@ -79,13 +79,13 @@ namespace UnitTests.Rendering {
 
 		[Test]
 		public void CarriedOverRegionsKeepTheirEntriesAcrossARestart() {
-			var output = new RegionTilesetOutput(_folder.FullName, 2, 16);
+			var output = new RegionTilesetOutput(_folder.FullName, 2, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
 			Stage(output, 10, 10, EnvironmentFrame.Default);
 			Stage(output, 11, 10, TestFrames.DenseFog());
 			output.Commit(Set((10, 10), (11, 10)), true, true, null, CancellationToken.None);
 			string first = NamedLooks();
 			// A restart, then only one region drawn again with the same look: the same file, the fog region carried over from it.
-			var restarted = new RegionTilesetOutput(_folder.FullName, 2, 16);
+			var restarted = new RegionTilesetOutput(_folder.FullName, 2, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
 			Stage(restarted, 10, 10, EnvironmentFrame.Default);
 			restarted.Commit(Set((10, 10), (11, 10)), true, true, null, CancellationToken.None);
 			Assert.That(NamedLooks(), Is.EqualTo(first));
@@ -100,7 +100,7 @@ namespace UnitTests.Rendering {
 		[Test]
 		public void ASupersededLookFileGoesOnlyAfterRetention() {
 			var clock = new ManualClock();
-			var output = new RegionTilesetOutput(_folder.FullName, 1, 16, Day, clock);
+			var output = new RegionTilesetOutput(_folder.FullName, 1, 16, Day, clock) { LookSalt = UnitTests.Eep.TestSalt.Value };
 			Stage(output, 3, 3, EnvironmentFrame.Default);
 			output.Commit(Set((3, 3)), true, true, null, CancellationToken.None);
 			string first = NamedLooks();
@@ -122,12 +122,12 @@ namespace UnitTests.Rendering {
 			var probe = Directory.CreateTempSubdirectory("anax-aerial-probe-");
 			string name;
 			try {
-				var other = new RegionTilesetOutput(probe.FullName, 1, 16);
+				var other = new RegionTilesetOutput(probe.FullName, 1, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
 				Stage(other, 7, 7, TestFrames.DenseFog());
 				other.Commit(Set((7, 7)), true, true, null, CancellationToken.None);
 				name = Tileset.ReadEnvironmentName(File.ReadAllBytes(Path.Combine(probe.FullName, Tileset.FolderName, Tileset.IndexName)));
 			} finally { probe.Delete(true); }
-			var output = new RegionTilesetOutput(_folder.FullName, 1, 16);
+			var output = new RegionTilesetOutput(_folder.FullName, 1, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
 			Stage(output, 7, 7, EnvironmentFrame.Default);
 			output.Commit(Set((7, 7)), true, true, null, CancellationToken.None);
 			byte[] index = File.ReadAllBytes(Index);

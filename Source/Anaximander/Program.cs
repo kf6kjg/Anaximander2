@@ -204,16 +204,23 @@ namespace Anaximander {
                     ct => _tileGenerator.RingKeyAsync(ct), configSource.MapTileInfo.PixelScale, startupConfig.MaxParallelism);
                 // ADR 0058: the 3D tileset's folder and published index, read before the renders stage their region tiles.
                 if (configSource.Tiles3D.Enabled) {
+                    // ADR 0069: the secret salt of the look values' jitter: the random one beside the processed store (ADR 0025) when there is a store,
+                    // else derived from the private database connection strings. Only this process holds it; it is never logged or published.
+                    var lookSalt = Eep.LookSalt.Resolve(_processedStore?.PrivateFolder, message => LOG.Warn(message),
+                        configSource.Database.MasterDatabaseConnectionString, configSource.Database.RDBConnectionStringPartial);
                     // ADR 0060: parent structure bakes run under the same render deadline as region bakes.
                     _tileset = new RegionTilesetOutput(configSource.Folders.MapTilePath, configSource.TileZooming.HighestZoomLevel, configSource.MapTileInfo.PixelScale,
                         TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) {
                         StructureDeadline = TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds),
                         // The look file's void look is the grid's default (ADR 0066), as most recently resolved by a render.
                         GridDefault = () => _tileGenerator.RegionRenderer.CurrentDefaultFrame,
+                        LookSalt = lookSalt,
+                        // ADR 0070: the 3D ocean shows the 2D ocean ring and far tile, with environments enabled.
+                        Ocean = () => _environment.Enabled ? _oceanRing.ThreeDInput() : null,
                     };
                     // ADR 0060: the region's structures, baked from the tile renderer's own per-prim path under the render deadline.
                     _structures = new Tiles3D.Structures.RegionStructureBaker(_tileGenerator.RegionRenderer, _processedStore,
-                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds));
+                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds)) { LookSalt = lookSalt };
                 }
 
                 LOG.Debug("Writing ocean tile.");

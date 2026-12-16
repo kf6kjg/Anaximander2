@@ -1,16 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace Anaximander.Eep;
 
 /// <summary>
 /// The derived, lossy values the 3D page needs to haze a view path and draw the sky (ADR 0064; the ADR "Aerial perspective, sky and display
 /// step on the 3D page from derived environment values"). A pure function of one frame. Only integer codes leave this class: every value
-/// is quantized many-to-one, then moved by a deterministic, content-keyed jitter of at most one step, so the same frame
-/// always gives the same codes but the tables cannot be fitted back to the frame's settings. The decoding is fixed arithmetic, mirrored by
+/// is quantized many-to-one, then moved by a deterministic jitter of at most one step keyed on that value's own quantized code under
+/// the installation's secret salt (ADR 0069), so the same frame always gives the same codes, one setting shared by many looks ships as one number,
+/// and the tables cannot be fitted back to the frame's settings. The decoding is fixed arithmetic, mirrored by
 /// the page (<c>eng/map-demo/view3d-aerial.js</c>); <see cref="AerialHaze"/> is the reference of the page's pass.
 /// <para>
 /// Read in Firestorm <c>f73fec741f</c>, not copied: <c>class1/windlight/atmosphericsFuncs.glsl</c> <c>calcAtmosphericVars</c> (the extinction,
@@ -41,13 +40,16 @@ internal sealed class AerialLook : IEquatable<AerialLook> {
     internal int[] Tone { get; }
     /// <summary><c>sky_hdr_scale * 256</c> on the HDR path; 0 on the legacy and classic paths (scale 1 with the clamp).</summary>
     internal int Hdr { get; }
+    /// <summary>The frame's water values (ADR 0068): part of the look's identity, so two frames with one sky and two waters are two looks.
+    /// Null only for a look read from codes without them (tests).</summary>
+    internal WaterLook Water { get; }
 
-    private AerialLook(int[] ext, int[] scatter, int reach, int[] light, int[] tone, int hdr) {
-        Ext = ext; Scatter = scatter; Reach = reach; Light = light; Tone = tone; Hdr = hdr;
+    private AerialLook(int[] ext, int[] scatter, int reach, int[] light, int[] tone, int hdr, WaterLook water) {
+        Ext = ext; Scatter = scatter; Reach = reach; Light = light; Tone = tone; Hdr = hdr; Water = water;
     }
 
     /// <summary>A look from codes read back from a look file; throws <see cref="ArgumentException"/> when a code is out of range.</summary>
-    internal static AerialLook FromCodes(int[] ext, int[] scatter, int reach, int[] light, int[] tone, int hdr) {
+    internal static AerialLook FromCodes(int[] ext, int[] scatter, int reach, int[] light, int[] tone, int hdr, WaterLook water = null) {
         static bool In(int value, int min, int max) => value >= min && value <= max;
         if (ext?.Length != 3 || !ext.All(v => In(v, 0, ExtMax))) throw new ArgumentException("ext");
         if (scatter?.Length != GlowKnots.Length * 3 || !scatter.All(v => In(v, 0, ScatterMax))) throw new ArgumentException("scatter");
@@ -56,11 +58,12 @@ internal sealed class AerialLook : IEquatable<AerialLook> {
         if (tone?.Length != TonePoints || !tone.All(v => In(v, 0, ToneMax))) throw new ArgumentException("tone");
         for (int k = 1; k < TonePoints; ++k) if (tone[k] < tone[k - 1]) throw new ArgumentException("tone");
         if (!In(hdr, 0, HdrMax)) throw new ArgumentException("hdr");
-        return new AerialLook((int[])ext.Clone(), (int[])scatter.Clone(), reach, (int[])light.Clone(), (int[])tone.Clone(), hdr);
+        return new AerialLook((int[])ext.Clone(), (int[])scatter.Clone(), reach, (int[])light.Clone(), (int[])tone.Clone(), hdr, water);
     }
 
-    /// <summary>The frame's look: exact values (<see cref="Exact"/>), quantized, jittered and clamped.</summary>
-    internal static AerialLook Derive(EnvironmentFrame frame) {
+    /// <summary>The frame's look: exact values (<see cref="Exact"/>), quantized, jittered per value under <paramref name="salt"/> and clamped.</summary>
+    internal static AerialLook Derive(EnvironmentFrame frame, LookSalt salt) {
+        ArgumentNullException.ThrowIfNull(salt);
         var exact = Exact(frame);
         var ext = new[] { ExtCode(exact.Ext.X), ExtCode(exact.Ext.Y), ExtCode(exact.Ext.Z) };
         var scatter = new int[GlowKnots.Length * 3];
@@ -73,20 +76,18 @@ internal sealed class AerialLook : IEquatable<AerialLook> {
         var tone = exact.Tone.Select(d => Math.Clamp((int)Math.Round(d * ToneMax, MidpointRounding.AwayFromZero), 0, ToneMax)).ToArray();
         int hdr = exact.Hdr == 0 ? 0 : Math.Clamp((int)Math.Round(exact.Hdr * 256, MidpointRounding.AwayFromZero), 1, HdrMax);
 
-        // One step of jitter per code, keyed by the quantized codes themselves.
-        var codes = new List<int>();
-        codes.AddRange(ext); codes.AddRange(scatter); codes.Add(reach); codes.AddRange(light); codes.AddRange(tone); codes.Add(hdr);
-        var steps = Jitter("anax-aerial-jitter/1", codes, codes.Count);
-        int i = 0;
-        for (int c = 0; c < 3; ++c) ext[c] = Math.Clamp(ext[c] + steps[i++], 0, ExtMax);
-        for (int c = 0; c < scatter.Length; ++c) scatter[c] = Math.Clamp(scatter[c] + steps[i++], 0, ScatterMax);
-        reach = Math.Clamp(reach + 10 * steps[i++], ReachMin, (int)PathCap);
-        light[0] = ((light[0] + steps[i++]) % 360 + 360) % 360;
-        light[1] = Math.Clamp(light[1] + steps[i++], -90, 90);
-        for (int c = 0; c < TonePoints; ++c) tone[c] = Math.Clamp(tone[c] + steps[i++], 0, ToneMax);
+        // V2, keyed per value (ADR 0069): each code moves by the step of its own field, position and quantized code under the installation's salt, so
+        // a setting shared by many looks ships as one number and no other code of the look enters the step.
+        int Step(string field, int index, int code) => salt.Step("anax-aerial/2 " + field, index, code);
+        for (int c = 0; c < 3; ++c) ext[c] = Math.Clamp(ext[c] + Step("ext", c, ext[c]), 0, ExtMax);
+        for (int c = 0; c < scatter.Length; ++c) scatter[c] = Math.Clamp(scatter[c] + Step("scatter", c, scatter[c]), 0, ScatterMax);
+        reach = Math.Clamp(reach + 10 * Step("reach", 0, reach), ReachMin, (int)PathCap);
+        light[0] = ((light[0] + Step("light", 0, light[0])) % 360 + 360) % 360;
+        light[1] = Math.Clamp(light[1] + Step("light", 1, light[1]), -90, 90);
+        for (int c = 0; c < TonePoints; ++c) tone[c] = Math.Clamp(tone[c] + Step("tone", c, tone[c]), 0, ToneMax);
         for (int c = 1; c < TonePoints; ++c) tone[c] = Math.Max(tone[c], tone[c - 1]);
-        hdr = hdr == 0 ? 0 : Math.Clamp(hdr + steps[i++], 1, HdrMax);
-        return new AerialLook(ext, scatter, reach, light, tone, hdr);
+        hdr = hdr == 0 ? 0 : Math.Clamp(hdr + Step("hdr", 0, hdr), 1, HdrMax);
+        return new AerialLook(ext, scatter, reach, light, tone, hdr, WaterLook.Derive(frame, salt));
     }
 
     /// <summary>The look's values with no quantization or jitter, for the error bound and the reference's exact form.</summary>
@@ -152,25 +153,8 @@ internal sealed class AerialLook : IEquatable<AerialLook> {
         return new Vec3(Math.Sin(a) * Math.Cos(e), Math.Cos(a) * Math.Cos(e), Math.Sin(e));
     }
 
-    /// <summary>One step of -1, 0 or +1 per code from a SHA-256 stream keyed by <paramref name="key"/> and the codes.</summary>
-    internal static int[] Jitter(string key, IReadOnlyList<int> codes, int count) {
-        var seed = new List<byte>(Encoding.ASCII.GetBytes(key + "\n"));
-        foreach (int code in codes) seed.AddRange(BitConverter.GetBytes(code)); // little endian on every supported platform
-        var steps = new int[count];
-        byte[] block = Array.Empty<byte>();
-        for (int i = 0; i < count; ++i) {
-            if (i % 32 == 0) {
-                var input = seed.ToList();
-                input.AddRange(BitConverter.GetBytes(i / 32));
-                block = SHA256.HashData(input.ToArray());
-            }
-            steps[i] = block[i % 32] % 3 - 1;
-        }
-        return steps;
-    }
-
     /// <summary>The codes in file order, joined: the look's identity.</summary>
-    internal string Key => string.Join(',', Ext.Concat(Scatter).Append(Reach).Concat(Light).Concat(Tone).Append(Hdr));
+    internal string Key => string.Join(',', Ext.Concat(Scatter).Append(Reach).Concat(Light).Concat(Tone).Append(Hdr)) + (Water == null ? "" : ";" + Water.Key);
 
     public bool Equals(AerialLook other) => other != null && Key == other.Key;
     public override bool Equals(object obj) => Equals(obj as AerialLook);

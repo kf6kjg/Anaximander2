@@ -1,6 +1,7 @@
 """Read a region's terrain tile (ADR 0058) from the 3D tileset: its height field, its water level and its drape image.
 
 The terrain content is one glTF binary with two primitives that share a vertex array: the terrain mesh and a two-triangle water quad.
+With the page's water (ADR 0068) each primitive has its own vertices and image 0 is the bed (submerged ground lit, not fogged).
 glTF axes are x east, y up and z = -north, in region-local metres, so region-local (x, y) is (x, -z) and the height is y.
 Only the standard library, numpy and Pillow are used.
 """
@@ -16,18 +17,19 @@ _WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
 
 class Terrain:
-    def __init__(self, positions, terrain_indices, water_indices, image_bytes):
+    def __init__(self, positions, terrain_indices, water_indices, image_bytes, water_positions=None):
         self.positions = positions            # (n, 3) float32, glTF axes
         self.terrain_indices = terrain_indices
         self.water_indices = water_indices
         self.image_bytes = image_bytes
+        self.water_positions = positions if water_positions is None else water_positions  # own vertices since ADR 0068
 
     @property
     def water_height(self):
         """Height of the water quad, or None when the tile has no water primitive."""
         if self.water_indices is None or len(self.water_indices) == 0:
             return None
-        return float(self.positions[self.water_indices][:, 1].mean())
+        return float(self.water_positions[self.water_indices][:, 1].mean())
 
     def drape(self):
         return Image.open(io.BytesIO(self.image_bytes)).convert("RGB") if self.image_bytes else None
@@ -86,8 +88,10 @@ def read_terrain(path):
     positions = accessor(primitives[0]["attributes"]["POSITION"]).astype(np.float32)
     terrain = accessor(primitives[0]["indices"]).astype(np.int64)
     water = accessor(primitives[1]["indices"]).astype(np.int64) if len(primitives) > 1 else None
+    own = len(primitives) > 1 and primitives[1]["attributes"]["POSITION"] != primitives[0]["attributes"]["POSITION"]
+    water_positions = accessor(primitives[1]["attributes"]["POSITION"]).astype(np.float32) if own else None
     image = None
     if document.get("images"):
         view = views[document["images"][0]["bufferView"]]
         image = bytes(blob[view.get("byteOffset", 0):view.get("byteOffset", 0) + view["byteLength"]])
-    return Terrain(positions, terrain, water, image)
+    return Terrain(positions, terrain, water, image, water_positions)

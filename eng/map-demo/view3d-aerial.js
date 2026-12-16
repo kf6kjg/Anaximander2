@@ -3,9 +3,14 @@
 // ADR 0034 and 0049) per pixel along every view path. The pure functions mirror Source/Anaximander/Environment/AerialLook.cs and
 // AerialHaze.cs line for line and are checked against the C# reference's golden vectors (testdata/aerial-golden.json); the shader
 // below is the same arithmetic in GLSL. Nothing here reads or ships an environment setting: only the file's integer codes.
+// ADR 0070: when the index names an ocean (its root's extras), the void outside every region is one more fog box with the grid default's
+// look, from the ocean's height up to that height plus the look's reach, and the ocean's plane ends a sightline as a region's water does; so the far
+// ocean is hazed to the horizon and meets the sky.
 
 export const FORMAT = 'anaximander-aerial';
-export const VERSION = 2;
+// Schema 3 (ADR 0068) adds each look's water values; schema 4 (ADR 0069) has the same shape with each value's jitter keyed on its own code under a
+// private salt; schema 2 is still read, with no water.
+export const VERSION = 4, VERSIONS = [2, 3, 4];
 // The column walk's bounds: region columns crossed per sightline, and cell samples inside parcel-split columns (at most
 // SPLIT_PIECES in one column, SPLIT_BUDGET over the sightline). Boxes past MAX_COLUMNS columns are left out.
 export const MAX_COLUMNS = 64, SPLIT_PIECES = 8, SPLIT_BUDGET = 32, REGION = 256;
@@ -37,6 +42,22 @@ export function decodeLook(look) {
     light: direction(look.light[0], look.light[1]),
     tone: look.tone.map(t => t / 4096),
     hdr: look.hdr / 256,
+  };
+}
+
+/** The values a look's water codes stand for (WaterLook.Decode). */
+export function decodeWater(w) {
+  const a = w.sun[0] * Math.PI / (180 * 4), e = w.sun[1] * Math.PI / (180 * 4);
+  const glint = c => (c <= 0 ? 0 : Math.pow(2, c / 16 - 24));
+  return {
+    fog: w.fog.map(c => c / 1024),
+    thick: Math.pow(2, w.thick / 128 - 24),
+    reflect: w.reflect.map(r => r / 64),
+    lean: [w.lean[0] / 256, w.lean[1] / 256],
+    light: [Math.sin(a) * Math.cos(e), Math.cos(a) * Math.cos(e), Math.sin(e)],
+    base: w.glint.slice(0, 3).map(glint),
+    sunlit: w.glint.slice(3, 6).map(glint),
+    alpha: glint(w.glint[6]),
   };
 }
 
@@ -114,16 +135,22 @@ const keysAre = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) && 
  * cell map (Uint16Array, row-major from the south row, or null when the region has one look), its uniform or most common look.
  * Throws on anything outside schema 1.
  */
-export function parseLookFile(file) {
+export function parseLookFile(file, {ocean = null} = {}) {
   if (!keysAre(file, ['format', 'version', 'void', 'sky', 'looks', 'regions'])) throw new Error('not a look file');
-  if (file.format !== FORMAT || file.version !== VERSION) throw new Error('unsupported look file');
+  if (file.format !== FORMAT || !VERSIONS.includes(file.version)) throw new Error('unsupported look file');
   if (!ints(file.sky, SKY_ROWS * SKY_COLUMNS * 3, 0, 255)) throw new Error('bad sky table');
   if (!Array.isArray(file.looks) || file.looks.length === 0) throw new Error('no looks');
+  const withWater = file.version >= 3;
   const looks = file.looks.map(l => {
-    if (!keysAre(l, ['ext', 'scatter', 'reach', 'light', 'tone', 'hdr']) || !ints(l.ext, 3, 0, 4096) || !ints(l.scatter, 27, 0, 65535) ||
+    if (!keysAre(l, ['ext', 'scatter', 'reach', 'light', 'tone', 'hdr', ...(withWater ? ['water'] : [])]) || !ints(l.ext, 3, 0, 4096) || !ints(l.scatter, 27, 0, 65535) ||
       !isInt(l.reach) || l.reach < 10 || l.reach > 256 || !ints(l.light, 2, -90, 359) || l.light[0] < 0 || l.light[1] > 90 || !ints(l.tone, 17, 0, 4096) || !isInt(l.hdr) ||
       l.hdr < 0 || l.hdr > 4096) throw new Error('bad look');
-    return decodeLook(l);
+    const w = l.water;
+    if (withWater && (!keysAre(w, ['fog', 'thick', 'reflect', 'lean', 'sun', 'glint']) || !ints(w.fog, 3, 0, 1024) || !isInt(w.thick) || w.thick < 0 ||
+      w.thick > 4096 || !ints(w.reflect, 9, 0, 4095) || !ints(w.lean, 2, -65535, 65535) ||
+      // The sun: azimuth 0..359 3/4 degrees, elevation capped at +-90 (quarter degrees).
+      !ints(w.sun, 2, -360, 1439) || w.sun[0] < 0 || w.sun[1] > 360 || !ints(w.glint, 7, 0, 768))) throw new Error('bad water look');
+    return {...decodeLook(l), water: withWater ? decodeWater(w) : null};
   });
   if (!isInt(file.void) || file.void < 0 || file.void >= looks.length) throw new Error('bad void look');
   const regions = new Map();
@@ -146,18 +173,34 @@ export function parseLookFile(file) {
     const top = r.water / 256 + Math.max(...[...counts.keys()].map(look => looks[look].reach));
     regions.set(`${r.x},${r.y}`, {x: r.x, y: r.y, floor: r.floor / 256, water: r.water / 256, top, cells: counts.size > 1 ? cells : null, common});
   }
-  return {looks, sky: file.sky, regions, void: file.void};
+  if (ocean !== null && !(Number.isFinite(ocean) && Math.abs(ocean) <= 4096)) throw new Error('bad ocean height');
+  // The ocean's height (grid metres), or null for no ocean: the void then has no fog box and no water plane (an output without a 3D ocean).
+  return {looks, sky: file.sky, regions, void: file.void, water: withWater, ocean};
+}
+
+/**
+ * The void's fog box when the index names an ocean: a column with no region has the grid default's look from the ocean's height up
+ * to that height plus the look's reach, and the ocean's plane at that height. Shaped like a region so the walk treats it as one. Null without an ocean.
+ */
+export function voidBox(parsed) {
+  if (parsed.ocean === null || parsed.ocean === undefined) return null;
+  return {x: NaN, y: NaN, floor: parsed.ocean, water: parsed.ocean, top: parsed.ocean + parsed.looks[parsed.void].reach, cells: null, common: parsed.void};
 }
 
 /**
  * Where a set of regions' boxes can be: the rectangle of their columns [x0, y0, x1, y1] and the heights [lowest floor, highest top]. With
  * no region, x0 > x1 and nothing is anywhere.
  */
-export function boxBounds(regions) {
+export function boxBounds(regions, voidBoxOf = null) {
   const b = {rect: [Infinity, Infinity, -Infinity, -Infinity], z: [Infinity, -Infinity]};
   for (const r of regions) {
     b.rect = [Math.min(b.rect[0], r.x), Math.min(b.rect[1], r.y), Math.max(b.rect[2], r.x), Math.max(b.rect[3], r.y)];
     b.z = [Math.min(b.z[0], r.floor), Math.max(b.z[1], r.top)];
+  }
+  // The void's box is in every column: no column is outside the boxes' rectangle, and its heights count.
+  if (voidBoxOf) {
+    b.rect = [-Infinity, -Infinity, Infinity, Infinity];
+    b.z = [Math.min(b.z[0], voidBoxOf.floor), Math.max(b.z[1], voidBoxOf.top)];
   }
   return b;
 }
@@ -222,18 +265,21 @@ export const boxTop = (parsed, region, look) => region.water + parsed.looks[look
  * The sightline of one pixel, as the pass evaluates it (owner 2026-12-15: fog boxes). `drawn` is the distance (m) to what was
  * drawn, or Infinity where nothing was (then the sky is the surface). With something drawn, the surface is the first water plane of a listed
  * region that the ray crosses inside that region's column before the drawn surface (columns with no region have no water),
- * else the drawn surface. `pieces` are [look index, metres] from the eye outward: the ray's length inside each fog box it crosses before
+ * else the drawn surface. `seen` (ADR 0068) is whether anything was drawn at all: the page's water is translucent and writes no
+ * depth, so a pixel can have colour (not the clear colour) but no depth where only the water was drawn (its far edge over the void, the bed beyond the
+ * region); there the water plane still ends the sightline. `pieces` are [look index, metres] from the eye outward: the ray's length inside each fog box it crosses before
  * the surface. A region column is one box with the region's look (a parcel-split column is cut into equal parts each with its middle cell's
  * look, where the ray is within the region's tallest possible box, SPLIT_PIECES per column and SPLIT_BUDGET per sightline, then
  * the column's most common look), from the region's lowest terrain up to
  * its water height plus the look's reach. Columns with no region have no box; boxes past MAX_COLUMNS columns are left out.
  */
-export function pathPieces(parsed, cam, dir, drawn) {
-  const column = (cx, cy) => parsed.regions.get(`${cx},${cy}`) ?? null;
-  if (!boundsOf.has(parsed)) boundsOf.set(parsed, boxBounds(parsed.regions.values()));
+export function pathPieces(parsed, cam, dir, drawn, seen = Number.isFinite(drawn)) {
+  const empty = voidBox(parsed);
+  const column = (cx, cy) => parsed.regions.get(`${cx},${cy}`) ?? empty;
+  if (!boundsOf.has(parsed)) boundsOf.set(parsed, boxBounds(parsed.regions.values(), empty));
   const bounds = boundsOf.get(parsed);
   let dist = drawn, water = false;
-  if (Number.isFinite(drawn) && dir[2] < 0) walkColumns(cam, dir, drawn, (cx, cy, s0, s1) => {
+  if (seen && dir[2] < 0) walkColumns(cam, dir, drawn, (cx, cy, s0, s1) => {
     if (beyond(bounds, cam, dir, cx, cy, s0)) return false;
     const r = column(cx, cy);
     if (!r) return true;
@@ -247,8 +293,9 @@ export function pathPieces(parsed, cam, dir, drawn) {
     const inside = clipToSlab(cam, dir, a, b, r.floor, boxTop(parsed, r, look));
     if (inside) pieces.push([look, inside[1] - inside[0]]);
   };
-  walkColumns(cam, dir, dist, (cx, cy, s0, s1) => {
-    if (beyond(bounds, cam, dir, cx, cy, s0)) return false;
+  let stopped = false;
+  const reached = walkColumns(cam, dir, dist, (cx, cy, s0, s1) => {
+    if (beyond(bounds, cam, dir, cx, cy, s0)) { stopped = true; return false; }
     const r = column(cx, cy);
     if (!r) return true;
     if (!r.cells || budget <= 0) { box(r, r.common, s0, s1); return true; }
@@ -263,6 +310,9 @@ export function pathPieces(parsed, cam, dir, drawn) {
     }
     return true;
   });
+  // The walk is bounded (MAX_COLUMNS): past it the ray is taken to run on through the void, so the far ocean and the sky above it
+  // are hazed to the horizon.
+  if (empty && !stopped && reached < dist) box(empty, empty.common, reached, dist);
   return {dist, water, pieces};
 }
 
@@ -286,7 +336,9 @@ export function lookTable(parsed) {
  */
 export function regionWindow(parsed, origin) {
   const table = new Float32Array(WINDOW * WINDOW * 4);
-  for (let i = 0; i < WINDOW * WINDOW; i++) table.set([parsed.void, 0, -2, 0], i * 4);
+  // A column with no region: -2 for nothing, or -3 for the ocean's void, a fog box and a water plane at the ocean's height.
+  const empty = voidBox(parsed), voidColumn = empty ? [-3, empty.water, empty.floor] : [-2, 0, 0];
+  for (let i = 0; i < WINDOW * WINDOW; i++) table.set([parsed.void, voidColumn[1], voidColumn[0], voidColumn[2]], i * 4);
   const side = ATLAS_SIDE * CELLS, atlas = new Uint8Array(side * side * 4);
   let slots = 0, dropped = 0;
   const near = [...parsed.regions.values()]
@@ -306,9 +358,10 @@ export function regionWindow(parsed, origin) {
   }
   // Where the window's boxes can be (boxBounds, the rectangle relative to the window), for the walk's early exit: zRange the heights, rect
   // the columns; with no region the rectangle is empty (x0 > x1).
-  const b = boxBounds(near);
-  const rect = near.length ? [b.rect[0] - origin[0], b.rect[1] - origin[1], b.rect[2] - origin[0], b.rect[3] - origin[1]] : [1, 1, 0, 0];
-  return {table, atlas, atlasSide: side, dropped, zRange: near.length ? b.z : [1, -1], rect};
+  const b = boxBounds(near, empty);
+  // With the ocean's void in every column the boxes' rectangle is the whole window and more.
+  const rect = empty ? [-1e9, -1e9, 1e9, 1e9] : near.length ? [b.rect[0] - origin[0], b.rect[1] - origin[1], b.rect[2] - origin[0], b.rect[3] - origin[1]] : [1, 1, 0, 0];
+  return {table, atlas, atlasSide: side, dropped, zRange: near.length || empty ? b.z : [1, -1], rect, voidColumn};
 }
 
 /** The sky table as an RGBA byte texture, SKY_COLUMNS wide, row 0 the lowest elevation. */
@@ -340,8 +393,11 @@ uniform vec3 u_camLocal;
 uniform vec2 u_camRegion;
 uniform vec2 u_window;
 uniform float u_void;
+uniform vec3 u_background;  // the clear colour (the sky's horizon colour, as bytes)
+uniform float u_waterTiles; // 1 with a schema 3 look file: the tiles' water is translucent
 uniform vec2 u_zRange;  // the heights every fog box in the window lies within
 uniform vec4 u_rect;    // the window columns (x0, y0, x1, y1) holding every fog box; empty when x0 > x1
+uniform vec3 u_voidCol; // a column with no region: (-2 nothing, or -3 the ocean's void box and plane; water height; floor)
 in vec2 v_textureCoordinates;
 const float NODEPTH = 1.0e30;
 const int MAX_COLUMNS = ${MAX_COLUMNS};
@@ -360,7 +416,7 @@ vec4 regionAt(vec3 p, out vec2 local) {
   vec2 off = floor(p.xy / 256.0);
   local = p.xy - off * 256.0;
   vec2 reg = u_camRegion + off - u_window;
-  if (reg.x < 0.0 || reg.y < 0.0 || reg.x > ${WINDOW - 1}.0 || reg.y > ${WINDOW - 1}.0) return vec4(u_void, 0.0, -2.0, 0.0);
+  if (reg.x < 0.0 || reg.y < 0.0 || reg.x > ${WINDOW - 1}.0 || reg.y > ${WINDOW - 1}.0) return vec4(u_void, u_voidCol.y, u_voidCol.x, u_voidCol.z);
   return texelFetch(u_regionTex, ivec2(reg), 0);
 }
 int lookAt(vec3 p) {
@@ -417,7 +473,7 @@ bool beyond(ivec2 c, vec3 dir, float s0) {
 // The region texel of column c (offset from the camera's region), as regionAt.
 vec4 columnAt(ivec2 c) {
   ivec2 reg = ivec2(floor(u_camRegion + 0.5)) + c - ivec2(floor(u_window + 0.5));
-  if (reg.x < 0 || reg.y < 0 || reg.x > ${WINDOW - 1} || reg.y > ${WINDOW - 1}) return vec4(u_void, 0.0, -2.0, 0.0);
+  if (reg.x < 0 || reg.y < 0 || reg.x > ${WINDOW - 1} || reg.y > ${WINDOW - 1}) return vec4(u_void, u_voidCol.y, u_voidCol.x, u_voidCol.z);
   return texelFetch(u_regionTex, reg, 0);
 }
 // One piece of the sightline: len metres inside one fog box, eye outward (AerialHaze.Along; Beer-Lambert, no cap).
@@ -453,6 +509,10 @@ void main() {
   vec3 dir = dg / rayLen;
   float zs = viewDepth(v_textureCoordinates);
   bool drawn = zs < NODEPTH * 0.5;
+  // Something drawn without depth (a colour other than the clear colour): only the page's translucent water
+  // leaves colour without depth.
+  vec3 off = abs(base.rgb - u_background);
+  bool waterOnly = u_waterTiles > 0.5 && !drawn && max(off.r, max(off.g, off.b)) > 1.5 / 255.0;
   // The surface: what was drawn, or the sky (nothing drawn: the ray runs on through every box it crosses).
   float dist = drawn ? zs * rayLen : NODEPTH;
   // The column walk (a 2D DDA over the 256 m region columns, relative to the camera's region; walkColumns and pathPieces in JS).
@@ -461,7 +521,8 @@ void main() {
     dir.y > 0.0 ? (256.0 - u_camLocal.y) / dir.y : dir.y < 0.0 ? -u_camLocal.y / dir.y : NODEPTH);
   ivec2 stepTo = ivec2(dir.x > 0.0 ? 1 : -1, dir.y > 0.0 ? 1 : -1);
   // 1. The water plane: the first region column whose plane the ray crosses inside that column, before the drawn surface.
-  if (drawn && dir.z < 0.0) {
+  // Also where only the water was drawn.
+  if ((drawn || waterOnly) && dir.z < 0.0) {
     ivec2 c = ivec2(0);
     vec2 next = first;
     float s0 = 0.0;
@@ -469,7 +530,7 @@ void main() {
       if (beyond(c, dir, s0)) break;
       float s1 = min(min(next.x, next.y), dist);
       vec4 r = columnAt(c);
-      if (r.z > -1.5) { float sw = (r.y - u_camLocal.z) / dir.z; if (sw >= s0 && sw < s1) { dist = sw; break; } }
+      if (r.z > -1.5 || r.z < -2.5) { float sw = (r.y - u_camLocal.z) / dir.z; if (sw >= s0 && sw < s1) { dist = sw; drawn = true; base.a = 1.0; break; } }
       if (s1 >= dist) break;
       if (next.x < next.y) { c.x += stepTo.x; next.x += delta.x; } else { c.y += stepTo.y; next.y += delta.y; }
       s0 = s1;
@@ -483,12 +544,13 @@ void main() {
     vec2 next = first;
     float s0 = 0.0;
     int budget = SPLIT_BUDGET;
+    bool ended = false;
     for (int i = 0; i < MAX_COLUMNS; i++) {
       // Outside the boxes' columns and not heading back, above every box and not falling, or below every floor and not rising: done.
-      if (beyond(c, dir, s0)) break;
+      if (beyond(c, dir, s0)) { ended = true; break; }
       float s1 = min(min(next.x, next.y), dist);
       vec4 r = columnAt(c);
-      if (r.z > -1.5) {
+      if (r.z > -1.5 || r.z < -2.5) {
         if (r.z < -0.5 || budget <= 0) boxPiece(int(r.x + 0.5), r, s0, s1, eyeDir, dir, T, A, pieces);
         else {
           vec2 span = slab(dir, s0, s1, r.w, r.y + 256.0);
@@ -505,9 +567,11 @@ void main() {
         }
       }
       s0 = s1;
-      if (s1 >= dist) break;
+      if (s1 >= dist) { ended = true; break; }
       if (next.x < next.y) { c.x += stepTo.x; next.x += delta.x; } else { c.y += stepTo.y; next.y += delta.y; }
     }
+    // The walk is bounded: past it the ray runs on through the ocean's void, so the far ocean and the sky above it are hazed to the horizon.
+    if (u_voidCol.x < -2.5 && !ended) boxPiece(int(u_void + 0.5), vec4(u_void, u_voidCol.y, -3.0, u_voidCol.z), s0, dist, eyeDir, dir, T, A, pieces);
   }
   if (u_mode > 1.5 && u_mode < 2.5) {   // red: 1 drawn, 0.5 sky through a box, 0 clear sky; green and blue: log2 of the drawn distance
     if (!drawn) { out_FragColor = vec4(pieces > 0 ? 0.5 : 0.0, 0.0, 0.0, 1.0); return; }
@@ -544,7 +608,8 @@ export function createAerial(Cesium, scene, {tileset, pivot, onBackground}) {
   const camera = scene.camera;
   const st = {
     mat: new Cesium.Matrix3(), camLocal: new Cesium.Cartesian3(), camRegion: new Cesium.Cartesian2(), tan: new Cesium.Cartesian2(),
-    window: new Cesium.Cartesian2(), void: 0, zRange: new Cesium.Cartesian2(1, -1), rect: new Cesium.Cartesian4(1, 1, 0, 0),
+    window: new Cesium.Cartesian2(), void: 0, zRange: new Cesium.Cartesian2(1, -1), rect: new Cesium.Cartesian4(1, 1, 0, 0), voidCol: new Cesium.Cartesian3(-2, 0, 0),
+    background: new Cesium.Cartesian3(),
   };
   let parsed = null, stage = null, enabled = true, textures = null, windowOrigin = null, dropped = 0, name = null;
   const worldToGrid = new Cesium.Matrix4(), eyeToGrid = new Cesium.Matrix4(), t3 = new Cesium.Cartesian3();
@@ -567,8 +632,12 @@ export function createAerial(Cesium, scene, {tileset, pivot, onBackground}) {
     windowOrigin = origin;
     st.zRange = new Cesium.Cartesian2(w.zRange[0], w.zRange[1]);
     st.rect = new Cesium.Cartesian4(w.rect[0], w.rect[1], w.rect[2], w.rect[3]);
+    st.voidCol = new Cesium.Cartesian3(...w.voidColumn);
     st.window = new Cesium.Cartesian2(origin[0], origin[1]);
+    // The page's water reads the same window.
+    for (const listener of listeners) listener({parsed, window: w, origin});
   }
+  const listeners = [];
 
   function update() {
     if (!parsed || !stage) return;
@@ -596,7 +665,7 @@ export function createAerial(Cesium, scene, {tileset, pivot, onBackground}) {
     stage = new Cesium.PostProcessStage({name: 'anax-aerial', fragmentShader: FRAGMENT_SHADER, uniforms: {
       u_lookTex: () => textures.look, u_regionTex: () => textures.region, u_cellTex: () => textures.cell, u_skyTex: () => textures.sky,
       u_tan: () => st.tan, u_eyeToGrid: () => st.mat, u_camLocal: () => st.camLocal, u_camRegion: () => st.camRegion,
-      u_window: () => st.window, u_void: () => st.void, u_zRange: () => st.zRange, u_rect: () => st.rect, u_mode: () => MODES[enabled] ?? 0}});
+      u_window: () => st.window, u_void: () => st.void, u_zRange: () => st.zRange, u_rect: () => st.rect, u_voidCol: () => st.voidCol, u_mode: () => MODES[enabled] ?? 0, u_background: () => st.background, u_waterTiles: () => (parsed?.water ? 1 : 0)}});
     scene.postProcessStages.add(stage);
   }
   function uninstall() {
@@ -605,10 +674,10 @@ export function createAerial(Cesium, scene, {tileset, pivot, onBackground}) {
   }
 
   return {
-    load(file, fileName = null) {
+    load(file, fileName = null, {ocean = null} = {}) {
       uninstall();
       destroy();
-      parsed = file ? parseLookFile(file) : null;
+      parsed = file ? parseLookFile(file, {ocean}) : null;
       name = file ? fileName : null;
       windowOrigin = null;
       if (parsed) {
@@ -618,6 +687,8 @@ export function createAerial(Cesium, scene, {tileset, pivot, onBackground}) {
           sky: texture(SKY_COLUMNS, SKY_ROWS, skyTable(parsed), Cesium.PixelDatatype.UNSIGNED_BYTE, Cesium.TextureMinificationFilter.LINEAR),
         };
         st.void = parsed.void;
+        const horizon = horizonColour(parsed);
+        st.background = new Cesium.Cartesian3(horizon[0] / 255, horizon[1] / 255, horizon[2] / 255);
         // The region window and cell atlas exist before the pass is installed: a frame drawn before the next preRender update (or while the
         // tileset is being rebuilt after a new index, when update() returns early) would otherwise bind undefined textures and stop rendering.
         const p = pivot();
@@ -633,6 +704,12 @@ export function createAerial(Cesium, scene, {tileset, pivot, onBackground}) {
       onBackground(parsed && on ? horizonColour(parsed) : null);
       scene.requestRender();
     },
-    state: () => ({file: name, on: Boolean(stage), mode: typeof enabled === 'string' ? enabled : null, looks: parsed?.looks.length ?? 0, regions: parsed?.regions.size ?? 0, dropped}),
+    state: () => ({file: name, on: Boolean(stage), mode: typeof enabled === 'string' ? enabled : null, looks: parsed?.looks.length ?? 0, regions: parsed?.regions.size ?? 0, dropped, ocean: parsed?.ocean ?? null}),
+    // The page's water shares the decoded file, the camera frame and the region window.
+    parsed: () => parsed,
+    frame: () => st,
+    onWindow(listener) { listeners.push(listener); if (parsed && windowOrigin) listener({parsed, window: regionWindow(parsed, windowOrigin), origin: windowOrigin}); },
+    /** The water height (grid metres) of the listed region under a grid point, or null. */
+    waterAt(x, y) { return parsed?.regions.get(`${Math.floor(x / 256)},${Math.floor(y / 256)}`)?.water ?? null; },
   };
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {ATLAS_SLOTS, CELLS, MAX_COLUMNS, SPLIT_BUDGET, SPLIT_PIECES, WINDOW, apply, decodeLook, horizonColour, lookAt, lookTable, parseLookFile,
-  pathPieces, regionWindow, skyTable, toneForward, toneInverse, walkColumns, beyond, boxBounds, clipToSlab, boxTop} from './view3d-aerial.js';
+  pathPieces, regionWindow, skyTable, toneForward, toneInverse, walkColumns, beyond, boxBounds, clipToSlab, boxTop, voidBox} from './view3d-aerial.js';
 
 // Made by the C# reference (UnitTests.Eep.AerialLookTests); the mirror must reproduce it.
 const golden = JSON.parse(readFileSync(new URL('./testdata/aerial-golden.json', import.meta.url), 'utf8'));
@@ -146,6 +146,14 @@ test('water only inside a listed column; the void has none', () => {
   const hit = pathPieces(parsed, start, slant, 5000);
   assert.equal(hit.water, true);
   assert.ok(start[0] + slant[0] * hit.dist >= 1000 * 256, 'the plane hit is inside the listed column');
+  // Translucent water writes no depth, so a sightline where only the water was drawn (seen, no depth) still ends at a listed
+  // column's water plane; with nothing drawn at all (a tile not loaded yet) it stays the sky.
+  const waterOnly = pathPieces(parsed, overFog, [0, 0, -1], Infinity, true);
+  assert.equal(waterOnly.water, true);
+  assert.equal(waterOnly.dist, 100);
+  assert.deepEqual(waterOnly.pieces, [[1, 100]]);
+  assert.equal(pathPieces(parsed, overFog, [0, 0, -1], Infinity).water, false, 'nothing drawn: the sky');
+  assert.equal(pathPieces(parsed, overVoid, down, Infinity, true).water, false, 'over the void there is no plane');
 });
 
 test('boxes stack in order with no cap, and region edges move continuously with the camera', () => {
@@ -192,4 +200,58 @@ test('the early exit stops a walk only where no box is left to cross, so the pie
   assert.equal(beyond(bounds, [1000 * 256 + 5, 1000 * 256 + 5, 300], unit([1, 0, 0.1]), 1000, 1000, 0), true);
   assert.equal(beyond(bounds, [995 * 256, 1000 * 256, 50], [1, 0, 0], 995, 1000, 0), false);
   assert.equal(beyond(boxBounds([]), [0, 0, 0], [1, 0, 0], 0, 0, 0), true, 'no region: nothing to cross');
+});
+
+// ADR 0070: the ocean gives the void a fog box with the grid default's look and a water plane at the ocean's height.
+const oceanFile = (ocean = 20) => parseLookFile({...file, looks: [codes('default'), codes('fog')], regions: [
+  {x: 1000, y: 1000, floor: 10 * 256, water: 20 * 256, cells: [1, 4096]},
+]}, {ocean});
+
+test('an ocean height is checked, and only an ocean gives the void a box', () => {
+  assert.equal(oceanFile().ocean, 20);
+  assert.equal(parseLookFile(file).ocean, null);
+  for (const bad of [NaN, Infinity, 5000, -5000, '20']) assert.throws(() => parseLookFile(file, {ocean: bad}), /bad ocean height/, String(bad));
+  const parsed = oceanFile();
+  const box = voidBox(parsed);
+  assert.deepEqual([box.floor, box.water, box.common], [20, 20, parsed.void]);
+  assert.equal(box.top, 20 + parsed.looks[parsed.void].reach);
+  assert.equal(voidBox(parseLookFile(file)), null);
+  assert.deepEqual(boxBounds([], box).rect, [-Infinity, -Infinity, Infinity, Infinity]);
+  assert.deepEqual(boxBounds([], null).rect, [Infinity, Infinity, -Infinity, -Infinity]);
+});
+
+test('the region window marks the void as an ocean column (-3) or as nothing (-2)', () => {
+  const origin = [995, 995], at = (w, x, y) => [...w.table.slice((y * WINDOW + x) * 4, (y * WINDOW + x) * 4 + 4)];
+  const dry = regionWindow(parseLookFile(file), origin);
+  assert.deepEqual(at(dry, 0, 0), [0, 0, -2, 0]);
+  assert.deepEqual(dry.rect, [5, 5, 6, 5]);
+  const wet = regionWindow(oceanFile(), origin);
+  assert.deepEqual(at(wet, 0, 0), [0, 20, -3, 20]);
+  assert.deepEqual(at(wet, 5, 5), [1, 20, -1, 10], 'the listed region keeps its own texel');
+  assert.ok(wet.rect[0] <= -1e8 && wet.rect[2] >= 1e8);
+  assert.deepEqual(wet.voidColumn, [-3, 20, 20]);
+});
+
+test('with an ocean the void ends a sightline at its plane and hazes the sky above it', () => {
+  const parsed = oceanFile(), reach = parsed.looks[parsed.void].reach;
+  // Over the void and looking down at something drawn below the ocean's height: the plane ends it, and the void's box counts above it.
+  const over = [990 * 256 + 100, 1000 * 256 + 100, 120], down = unit([0.2, 0, -1]);
+  const hit = pathPieces(parsed, over, down, 400);
+  assert.equal(hit.water, true);
+  assert.ok(Math.abs(hit.dist - 100 / -down[2]) < 1e-9);
+  assert.equal(hit.pieces.length, 1);
+  assert.equal(hit.pieces[0][0], parsed.void);
+  assert.ok(hit.pieces[0][1] > 0 && hit.pieces[0][1] <= hit.dist + 1e-9);
+  // Without an ocean the same ray crosses no box and meets no plane.
+  const dry = pathPieces(parseLookFile(file), over, down, 400);
+  assert.equal(dry.water, false);
+  assert.deepEqual(dry.pieces, []);
+  // A level sightline over the void to the horizon is a stack of pieces and then one more for the rest, the void taken to run on past the
+  // walk's bound: the far ocean and the sky above it meet.
+  const level = pathPieces(parsed, [980 * 256, 1000 * 256, 20 + reach / 2], [-1, 0, 0], Infinity);
+  assert.equal(level.water, false);
+  assert.ok(level.pieces.length >= 1 && level.pieces.every(([look, length]) => look === parsed.void && length > 0));
+  assert.equal(level.pieces.at(-1)[1], Infinity, 'and the tail runs to the horizon');
+  // Rising above the box top the sightline ends at once.
+  assert.deepEqual(pathPieces(parsed, [990 * 256, 1000 * 256, 20 + reach + 50], unit([1, 0, 0.1]), Infinity).pieces, []);
 });

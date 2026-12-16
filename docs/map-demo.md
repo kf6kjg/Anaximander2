@@ -179,13 +179,30 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
 
 - **Aerial perspective and sky** ([ADR 0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md)). When the index names a look file
   (`3d/environment-<hash>.json`, written when environments are enabled), each region and parcel cell area is a fog box with its own
-  environment, from its lowest ground to its water plus the haze reach (at most 256 m), and the void has none. The page hazes every pixel by
+  environment, from its lowest ground to its water plus the haze reach (at most 256 m); with the 3D ocean the void has one too, the grid default's look
+  from the ocean's height up. The page hazes every pixel by
   the boxes its sightline crosses, by the length inside each, with the 2D map's haze terms, and draws the sky of the grid's default
   environment where nothing is drawn (hazed by any box in front of it), using the sky's horizon colour as the background. A dense-fog
   region is a white box from afar and its shapes appear as the camera nears it; straight down it matches the 2D tile. `/3d?aerial=off` leaves the pass out for comparisons; without a look file
   the page has the flat ocean-coloured background and no haze. `window.anax3d.aerial` says which file is shown and whether the pass is on.
   The pass walks at most 64 region columns per pixel: on software WebGL it slows each frame noticeably (see the ADR); a hardware GPU has
   not been timed. `anax3d.setAerial('sky' | 'mask' | 'haze')` shows the pass's diagnostics (no haze; what was drawn and how far; the haze terms).
+- **Water** ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)). When the index names a look file of schema 3 or 4 and a
+  water normal map (`3d/water-normal-<hash>.png`), a custom shader on the water primitives only (marked `_ANAXWATER`) draws the 2D map's
+  water for the actual view: fog by the water depth along the sightline, fresnel sky reflection, sun glint, three static wave layers, the
+  bed showing through. The fog follows the view ray from the surface to what the opaque pass drew behind it (the scene depth, as the viewer
+  does; the property texture's depth only where nothing was drawn behind), and the bed picture's colour under the surface point is used only
+  where that is the bed the ray reaches ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)); the sun's lit share masks only the glint.
+  Straight down it reproduces the 2D water; at a grazing angle the bed
+  fades and the sky's reflection takes over. No refraction displacement or animation, and the camera is kept above the water. The water's
+  side panes, where it stands above a lower neighbour or the void, show the tiles' baked depth fade on the page too.
+  `/3d?water=off` shows the baked fallback; `window.anax3d.water` says which normal map is shown and whether the shader is on, and
+  `anax3d.setWater(true | false | 'terms')` switches it (`'terms'`: alpha, depth and lit as red, green and blue). Classic tiles and
+  regions without water have no page water. A schema 2 look file still drives the aerial pass, without water.
+- **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). When the index lists ocean tiles (`extras.anaximander.ocean`), the
+  page shades them with the same shader: bottomless water under the grid default's look, opaque, its waves flattened by the tile's ripple
+  strength so ripples are strongest at coasts and fade to a faint ripple (35 % of the slope) in open sea, the haze and sky of the default look
+  out to the horizon. `/3d?water=off` shows the ocean tiles' baked pictures (the 2D ring and far tile). The far ocean reaches about 32 km.
 
 - **Controls** follow Google Maps ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md), Controls):
 
@@ -225,7 +242,7 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
   keeps the old tileset on screen until the new one has the tiles the current view needs (at most 30 seconds); the first load never waits like that.
   The footer counts loaded and failed tiles.
 - `/3d/` serves only `tileset.json` (`Cache-Control: no-cache`, always revalidated), content-addressed `<zoom>-<x>-<y>-<hash>.glb` tiles and the
-  content-addressed look file `environment-<hash>.json` (both `public, max-age=31536000, immutable`), read-only, opened without following links; anything else in `3d/`, other directories and methods are
+  content-addressed look file `environment-<hash>.json`, water normal map `water-normal-<hash>.png` and ocean tiles `ocean-ring-<x>-<y>-<hash>.glb` and `ocean-far-<hash>.glb` (all `public, max-age=31536000, immutable`), read-only, opened without following links; anything else in `3d/`, other directories and methods are
   refused. The 3D page's Content-Security-Policy additionally allows `unsafe-eval` and `blob:` for CesiumJS (the 2D pages do not get it).
 - The server **gzips** the pages, scripts, the tileset index and the `.glb` tiles for a client that sends `Accept-Encoding: gzip` (`Vary:
   Accept-Encoding`, a validator of its own per representation; images are left alone). The index shrinks about twenty-fold, `Cesium.js` to 29%, and tiles to
@@ -237,7 +254,7 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
   [view3d-presets.js](../eng/map-demo/view3d-presets.js), hooked in by `view3d-presets-page.js` through the extension point below;
   [fidelity-capture.md](fidelity-capture.md) lists the presets and how to take the Firestorm shots, and `eng/fidelity/` measures them.
 - **Extension point:** `window.anax3d` (the `Cesium` namespace, widget and scene, `gridToWorld(x, y, z)`, `getView()`/`setView()`, the current
-  `tileset`, counters, `aerial` and `setAerial(on)`), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
+  `tileset`, counters, `aerial` and `setAerial(on)`, `water` and `setWater(on)`), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
   says). The page that pushes
   the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.
 

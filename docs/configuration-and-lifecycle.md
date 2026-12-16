@@ -178,6 +178,13 @@ failed/cancelled renders retain the previous file. Membership cleanup removes
 only application-owned region files after an authoritative database snapshot;
 offline members retain their files. See [ADR 0025](adr/0025-private-processed-region-store.md).
 
+With 3D output on, the same directory also holds `.anaximander.look-salt`, a private pinned copy of the secret that keys the jitter of the published
+look values ([ADR 0069](adr/0069-look-jitter-keyed-per-value-under-a-private-salt.md), [ADR 0072](adr/0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md)). The secret is derived from `Database.MasterDatabaseConnectionString`
+and `Database.RDBConnectionStringPartial`, so two renders of one configuration agree (a fresh or disposable store gets the same value). Keep the file private and
+unpublished: it is created on first use with one warning, and a missing or damaged file is restored from the derivation with one warning. While the file exists
+it wins, so changing either string (a new database password, say) does not move it; without the file (no store, `ProcessedDataPath` blank, the default) a changed
+string renames the look files and rebakes the 3D tiles that carry look values once. The strings are never logged or published.
+
 The renderer now uses one geometry path. Remove the obsolete
 `MapTileInfo.RenderTechnique` setting from existing configuration; there is no
 renderer selector. Unknown settings continue to fail validation rather than

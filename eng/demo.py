@@ -42,6 +42,7 @@ STATIC.update({"view3d.html", "view3d-app.js", "view3d-logic.js", "view3d.css"})
 STATIC.update({"view3d-presets.js", "view3d-presets-page.js"})  # camera presets
 STATIC.add("view3d-controls.js")  # the 3D page's gesture arithmetic (ADR 0059, Controls)
 STATIC.add("view3d-aerial.js")  # aerial perspective, sky and display step (ADR 0064)
+STATIC.add("view3d-water.js")  # view-dependent water over the baked fallback (ADR 0068)
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
     "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
@@ -55,9 +56,11 @@ except (OSError, ValueError, KeyError, TypeError):
     CESIUM_FILES = []
 STATIC.update("vendor/cesium/" + name for name in CESIUM_FILES + ["LICENSE.md"])
 # The 3D Tiles tileset the renderer writes under the map folder (ADR 0058): its index and content-addressed terrain and structure
-# (ADR 0060) tiles, nothing else.
+# (ADR 0060) tiles, the look file (ADR 0064), the water normal map (ADR 0068) and the ocean tiles (ADR 0070), nothing else.
 TILES3D = re.compile(r"(?P<index>tileset\.json)|(?P<looks>environment-[0-9a-f]{16}\.json)"
-                     r"|[0-9]{1,2}-[0-9]{1,10}-[0-9]{1,10}-(?:structure-)?[0-9a-f]{16}\.glb")
+                     r"|(?P<normal>water-normal-[0-9a-f]{16}\.png)"
+                     r"|[0-9]{1,2}-[0-9]{1,10}-[0-9]{1,10}-(?:structure-)?[0-9a-f]{16}\.glb"
+                     r"|ocean-ring-(?:0|[1-9][0-9]{0,9})-(?:0|[1-9][0-9]{0,9})-[0-9a-f]{16}\.glb|ocean-far-[0-9a-f]{16}\.glb")
 # A tileset.json is replaced in place, so it is always revalidated. A tile's name changes with its bytes, so it never is.
 CACHE_REVALIDATE = "no-cache"
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
@@ -400,7 +403,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                 name = path[len("/3d/"):]
                 with self.server.source.tiles3d(name) as stream:
                     match = TILES3D.fullmatch(name)
-                    self.respond_file(stream, "application/json" if match["index"] or match["looks"] else "model/gltf-binary",
+                    self.respond_file(stream, "application/json" if match["index"] or match["looks"]
+                                      else "image/png" if match["normal"] else "model/gltf-binary",
                                       CACHE_REVALIDATE if match["index"] else CACHE_IMMUTABLE)
             elif path.startswith("/tiles/"):
                 filename = path[len("/tiles/"):]

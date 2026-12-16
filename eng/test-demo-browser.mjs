@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {deflateSync} from 'node:zlib';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 
@@ -148,6 +149,67 @@ function block(color) {
   header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
   const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
   return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
+}
+
+// A minimal PNG (8-bit RGBA, no filter) for the water fixtures, written here so the test needs no image library.
+const CRC_TABLE = Array.from({length: 256}, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+function png(width, height, rgba) {
+  const crc = data => { let c = 0xFFFFFFFF; for (const b of data) c = CRC_TABLE[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8); head.writeUInt32BE(data.length, 0); head.write(type, 4, 'latin1');
+    const tail = Buffer.alloc(4); tail.writeUInt32BE(crc(Buffer.concat([head.subarray(4), data])), 0);
+    return Buffer.concat([head, data, tail]);
+  };
+  const header = Buffer.alloc(13); header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header.set([8, 6, 0, 0, 0], 8);
+  const rows = Buffer.alloc(height * (width * 4 + 1));
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) rows.set(rgba(x, y), y * (width * 4 + 1) + 1 + x * 4);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+// A region tile with view-dependent water in the renderer's shape (ADR 0068): a flat bed at `bedHeight` showing the bed picture, and
+// the water primitive at `waterHeight` with its own vertices, the marker attribute, the baked water picture (blended, alpha 1) and the
+// EXT_structural_metadata property texture (depth and sun share in a PNG, the bed from the bed texture).
+function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit}) {
+  const images = [png(4, 4, () => [...bed, 255]), png(4, 4, () => [...baked, 255]), png(4, 4, () => [depthCode, lit, 0, 255])];
+  const parts = [];
+  let offset = 0;
+  const views = [];
+  const add = (data, target) => { const padded = Buffer.concat([data, Buffer.alloc((4 - data.length % 4) % 4)]); views.push({buffer: 0, byteOffset: offset, byteLength: data.length, ...(target ? {target} : {})}); parts.push(padded); offset += padded.length; return views.length - 1; };
+  const quad = up => { const b = Buffer.alloc(48); [[0, 0], [256, 0], [256, 256], [0, 256]].forEach(([e, n], i) => [e, up, -n].forEach((v, j) => b.writeFloatLE(v, i * 12 + j * 4))); return b; };
+  const uv = () => { const b = Buffer.alloc(32); [[0, 1], [1, 1], [1, 0], [0, 0]].flat().forEach((v, i) => b.writeFloatLE(v, i * 4)); return b; };
+  const indices = () => { const b = Buffer.alloc(12); [0, 1, 2, 0, 2, 3].forEach((v, i) => b.writeUInt16LE(v, i * 2)); return b; };
+  const marker = () => { const b = Buffer.alloc(16); for (let i = 0; i < 4; i++) b.writeFloatLE(1, i * 4); return b; };
+  const accessors = [];
+  const accessor = (view, count, type, componentType, extra = {}) => { accessors.push({bufferView: view, componentType, count, type, ...extra}); return accessors.length - 1; };
+  const bounds = up => ({min: [0, up, -256], max: [256, up, 0]});
+  const tp = accessor(add(quad(bedHeight), 34962), 4, 'VEC3', 5126, bounds(bedHeight)), tt = accessor(add(uv(), 34962), 4, 'VEC2', 5126), ti = accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
+  const wp = accessor(add(quad(waterHeight), 34962), 4, 'VEC3', 5126, bounds(waterHeight)), wt = accessor(add(uv(), 34962), 4, 'VEC2', 5126);
+  const wm = accessor(add(marker(), 34962), 4, 'SCALAR', 5126), wi = accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
+  const imageViews = images.map(image => add(image));
+  const material = (texture, blend) => ({pbrMetallicRoughness: {baseColorTexture: {index: texture}, metallicFactor: 0, roughnessFactor: 1},
+    ...(blend ? {alphaMode: 'BLEND'} : {}), doubleSided: true, extensions: {KHR_materials_unlit: {}}});
+  const property = type => ({type, componentType: 'UINT8', normalized: true});
+  const json = Buffer.from(JSON.stringify({
+    asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit', 'EXT_structural_metadata'],
+    extensions: {EXT_structural_metadata: {schema: {id: 'anaximander_water', classes: {water: {properties: {depth: property('SCALAR'), lit: property('SCALAR'), bed: property('VEC3')}}}},
+      propertyTextures: [{class: 'water', properties: {depth: {index: 2, texCoord: 0, channels: [0]}, lit: {index: 2, texCoord: 0, channels: [1]}, bed: {index: 0, texCoord: 0, channels: [0, 1, 2]}}}]}},
+    scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
+    meshes: [{primitives: [{attributes: {POSITION: tp, TEXCOORD_0: tt}, indices: ti, material: 0},
+      {attributes: {POSITION: wp, TEXCOORD_0: wt, _ANAXWATER: wm}, indices: wi, material: 1, extensions: {EXT_structural_metadata: {propertyTextures: [0]}}}]}],
+    materials: [material(0, false), material(1, true)],
+    textures: [0, 1, 2].map(source => ({sampler: 0, source})),
+    samplers: [{magFilter: 9729, minFilter: 9729, wrapS: 33071, wrapT: 33071}],
+    images: imageViews.map(bufferView => ({bufferView, mimeType: 'image/png'})),
+    accessors, bufferViews: views, buffers: [{byteLength: offset}],
+  }));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const bin = Buffer.concat(parts);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
+  const glbChunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
+  return Buffer.concat([header, glbChunk('JSON', padded), glbChunk('BIN\0', bin)]);
 }
 
 async function writeTileset(folder, regions) {
@@ -765,6 +827,59 @@ with listen(MapSource(root), 0, None) as server:
     }
     console.log('From 1.7 km and 5 km every clear-sky pixel was the sky the pass draws, sky through the fog boxes was hazed, and the haze ' +
       'changed continuously under a 3 m camera move.');
+
+    // View-dependent water (ADR 0068): region 1000 has a bed at 10 m under water at 20 m (depth code 128: 16.1 m, sun share 1),
+    // region 1001 is land. With a schema 3 look file and the normal map named, the water primitive gets the shader: its terms diagnostic
+    // reads the property texture; the land is unchanged; `setWater(false)` shows the baked (blue) water every other client sees.
+    const waterGolden = JSON.parse(await readFile('eng/map-demo/testdata/water-golden.json', 'utf8'));
+    const {name: _defaultName, ...defaultLook} = waterGolden.looks.find(look => look.name === 'default');
+    const waterLooks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook],
+      regions: [{x: 1000, y: 1000, floor: 10 * 256, water: 20 * 256, cells: [0, 4096]}, {x: 1001, y: 1000, floor: 40 * 256, water: 20 * 256, cells: [0, 4096]}]}));
+    const waterLookName = `environment-${createHash('sha256').update(waterLooks).digest('hex').slice(0, 16)}.json`;
+    await writeFile(join(folder, waterLookName), waterLooks);
+    const normal = png(4, 4, () => [128, 128, 255, 255]);
+    const normalName = `water-normal-${createHash('sha256').update(normal).digest('hex').slice(0, 16)}.png`;
+    await writeFile(join(folder, normalName), normal);
+    await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: green, height: 40}]);
+    const waterGlb = waterTile({bed: [160, 90, 40], baked: [0, 0, 255], bedHeight: 10, waterHeight: 20, depthCode: 128, lit: 255});
+    const tileName = `1-1000-1000-${createHash('sha256').update(waterGlb).digest('hex').slice(0, 16)}.glb`;
+    await writeFile(join(folder, tileName), waterGlb);
+    const waterIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+    waterIndex.root.children[0].content = {uri: tileName};
+    waterIndex.root.extras = {anaximander: {environment: waterLookName, waterNormal: normalName}};
+    await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(waterIndex));
+    await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
+    const waterEvents = page.events.length;
+    await goto(base + '/3d?reload=600&camera=1000,1000,256,128,700,0,90', "document.body?.dataset.preset === 'custom'");
+    await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.values && state.normalMap === normalName && state; }, 'the water shader on');
+    await until(async () => await field('allTilesLoaded') === 'true', 'the water view loaded');
+    const SAMPLE = `(${(() => {
+      const scene = anax3d.scene, gl = scene.context._gl, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const grab = mode => { anax3d.setWater(mode); scene.requestRender(); scene.render(); scene.requestRender(); scene.render();
+        const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      // About 108 m into region 1000 (water) and into region 1001 (land): the camera looks straight down at the boundary between them
+      // from 700 m, so the frame is about 1350 m across.
+      const at = (b, fx) => { const i = (Math.round(h / 2) * w + Math.round(w * fx)) * 4; return [b[i], b[i + 1], b[i + 2]]; };
+      anax3d.setAerial(false);
+      const terms = grab('terms'), on = grab(true), off = grab(false);
+      anax3d.setWater(true); anax3d.setAerial(true);
+      return JSON.stringify({terms: at(terms, 0.42), on: at(on, 0.42), off: at(off, 0.42), landOn: at(on, 0.58), landOff: at(off, 0.58)});
+    }).toString()})()`;
+    const sample = JSON.parse(await evaluate(SAMPLE));
+    // Terms: red the alpha, green depth / 64 (16.06 m: 64), blue the sun share.
+    assert.ok(sample.terms[0] > 0 && Math.abs(sample.terms[1] - 64) <= 3 && sample.terms[2] >= 250, 'the shader reads the property texture: ' + JSON.stringify(sample));
+    assert.ok(sample.off.every((v, i) => Math.abs(v - [0, 0, 255][i]) <= 2), 'with the shader off the baked water shows: ' + JSON.stringify(sample));
+    assert.notDeepEqual(sample.on, sample.off, 'the shader draws the water: ' + JSON.stringify(sample));
+    assert.deepEqual(sample.landOn, sample.landOff, 'the land is not touched: ' + JSON.stringify(sample));
+    const normalResponse = responses().find(response => response.url.endsWith('/3d/' + normalName));
+    assert.equal(normalResponse?.status, 200);
+    assert.equal(normalResponse.mimeType, 'image/png');
+    const waterLater = page.events.slice(waterEvents);
+    assert.equal(waterLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+    assert.deepEqual(waterLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level))
+      .map(event => event.params.entry.text), []);
+    console.log(`The 3D page drew view-dependent water on the water primitive only (terms ${sample.terms}, shaded ${sample.on}), read its property ` +
+      'texture and the generated normal map, and showed the baked water with the shader off.');
     console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, took the Google Maps gestures ' +
       '(grab-pan, right-drag and Ctrl-drag rotate and tilt, the pitch clamp, wheel and pinch zoom toward the cursor, double-click, keys, touch, the compass and tilt buttons, the distance and ground limits), linked positions both ways with the 2D viewers (straight down, the same centre and ground scale, the same zoom on the way back), rebuilt its tileset after the index changed and both superseded ' +
       'contents were removed, drew a coarse parent before its held-back leaves, with a load indicator that showed and then cleared, ' +

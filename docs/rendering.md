@@ -12,7 +12,7 @@ The sections below give the detail and the evidence; the linked ADRs are the aut
 - **Lights, shadows, projectors.** Sun (else moon) shadows come from a per-render height field of the picture's own top surface, swept along the light direction ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)); they remove the direct term only. Prim lights (PCode 9 only, at most 128 per render, not plants) have their own query. A light with a non-null light image is a **projector**: a textured frustum light with its own 256 x 256 depth-map shadow over the visible opaque triangles, never the height field ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)).
 - **Plants.** Trees (PCode 255, 111) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)).
 - **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
-- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step, at 0.25 m per texel as a JPEG ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), [0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file. 2D output is unchanged.
+- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step, at 0.25 m per texel as a JPEG ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), [0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file, and with environments enabled the page draws view-dependent water over the bed while plain glTF viewers keep the baked water ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)). 2D output is unchanged.
 - **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts.
 
 ## Overview
@@ -190,8 +190,29 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   geographic: a viewer chooses where to put it (in CesiumJS, a `modelMatrix` such as an east-north-up frame at any point, with the globe off).
   glTF content is y up, as 3D Tiles expects.
 - **Region tile.** The 256 x 256 height doubles as a 257 x 257 grid reaching the region's edge, simplified by RTIN with every sample within
-  0.25 m of its triangle, skirts 1 m below the lowest point, and an opaque water quad at the region's water height. Both use one unlit
+  0.25 m of its triangle, skirts whose every vertex hangs to `min(0 m, its edge vertex's terrain height - 1 m)` (0 m everywhere except where the edge terrain is below 1 m, which the server
+  allows; parents follow the same rule; the terrain material is single-sided and the skirts face outward, so a ray from inside a region passes the land edge and reaches
+  the ocean, [ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md), [ADR 0072](adr/0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md)), and an opaque water quad at the region's water height. Both use one unlit
   (`KHR_materials_unlit`) material whose texture is the drape (an embedded JPEG), so the water shows the 2D map's water look and hides the terrain under it.
+  With environments enabled and water in the region ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)) the tile has two
+  primitives instead: the terrain textured with the **bed** (the same drape with the submerged ground lit but not fogged and no water surface),
+  and the water quad with its own material (`alphaMode` `BLEND`, alpha 1: a plain glTF viewer still shows today's baked water), the
+  `_ANAXWATER` marker attribute, and `EXT_structural_metadata` (used, not required) with a lossless property texture (PNG: depth code,
+  sunlit fraction) and the bed colour read from the bed image (the property texture's entries use a linear sampler without mipmaps).
+  Depth codes are `round(255 sqrt(min(d, 64) / 64))` metres. Where the water stands more than 0.25 m above what lies across a region edge
+  (the neighbour's terrain or water, or 20 m, the default water height, over the void), a third primitive, the **side panes** (`_ANAXPANE`),
+  closes the side from the water down to that level: opaque and unlit, coloured only by the water fog fading with depth (a depth ramp PNG from
+  the look file's values), no waves. Where the levels are about the same nothing is added; the opaque ocean (below) covers the void side of such
+  an edge. Environments disabled and dry regions keep the single-material tile.
+- **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). With environments enabled the tileset also has flat ocean water at
+  20 m (the default water height) outside every region, as children of the root beside the region tree: `ocean-ring-<x>-<y>-<hash16>.glb`, one
+  256 m square for each position the 2D ring draws ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)), textured with
+  that ring tile's picture (a JPEG q85 copy), and `ocean-far-<hash16>.glb`, rectangles out to 128 region widths (about 32 km) past the grid except
+  over regions and ring tiles, textured with the repeating far tile. Each is one opaque, unlit, double-sided primitive with `_ANAXWATER` (2 plus a
+  ripple strength: 1 at a region's edge, 0 from 256 m, as the ring's weight) and the same lossless property texture as a water primitive
+  (`EXT_structural_metadata`, used and not required), so a generic client draws the ring and far pictures and ignores the rest, and the root's
+  `extras.anaximander.ocean` holds the height. The names are owned like the others: written before the index, kept 24 h after the index stops
+  naming them, removed only from an authoritative snapshot. Environments disabled, no look file or no ring: no ocean tiles.
 - **Drape.** The same renderer and passes as the region tile, called with no prims, at a constant 0.25 m per texel (1024 px for the region's 256 m)
   whatever `PixelScale` is, stored as a JPEG at quality 85 ([ADR 0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md)): terrain colour, water fog, light grade
   (sun or moon, hillshade, night, prim lights), shadows of the terrain on itself, wavelets on water. The overhead haze is left out because a 3D
@@ -204,6 +225,10 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   no normal map or height map for viewer lighting.
 - **Parents.** One per 2D zoom tile: the children's visible surfaces (the higher of terrain and water) resampled at the parent's spacing
   and simplified with a proportionally larger tolerance; the children's decoded drapes scaled into its quadrants (area-averaged when the reduction is more than 2 : 1) in a drape of `PixelScale` pixels, also a JPEG q85. Empty quadrants have no geometry.
+  When a child has view-dependent water (ADR 0068) the parent's surface is its terrain only, textured with the composed beds, and each
+  child's water is a set of flat rectangles at that child's own water height over the parent cells whose centre is under it, with a
+  composed water picture and property texture (texels outside the water filled from the nearest water texel), so the page's water reaches
+  every zoom; parents get side panes by the same rule along each region's water edges.
 - **Updates and safety.** Rendered regions' tiles are written first under new content names, then the changed ancestors, then
   `tileset.json` is replaced last; a reader sees the old tree or the new one. A superseded file stays for `[Tiles3D] RetainHours` (default
   24) after the index stopped naming it, so a viewer that reloads `tileset.json` at least that often never meets a missing file; the clock is
@@ -222,7 +247,8 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   blocks, so mip levels 0 to 2 never mix charts. It is not the prims: the region's visible
   static surface (the same prim loop, face sampler and omission rules as 2D, every facing, an 8 m margin, plants skipped, and of the
   neighbours' prims only those that can reach that margin) is sampled,
-  turned into 0.25 m voxels with thin sheets thickened to two voxels, cut at the terrain and the water plane, its enclosed interiors filled,
+  turned into 0.25 m voxels with thin sheets thickened to two voxels, cut at the terrain (not at the water plane since ADR 0068: what is under
+  water is published and the page's water draws over it; bake version 6), its enclosed interiors filled,
   remeshed by marching cubes and simplified to within half a voxel (0.125 m). Parents cluster their children's structure files on a
   grid of 0.25 m doubled per zoom (mean positions, a light simplification), textured from the children's pages (not relit), and are kept
   when those files are unchanged. Along an edge or corner with a neighbour region both regions bake the same solid near the edge and cut
@@ -242,13 +268,23 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   Measured on the geometry fixtures, drape included: Region A 5.0 s and about 0.29 GB, 202 KB; `lab-04` 12.5 s and 0.75 GB, 0.86 MB.
 - **Look file** (ADR 0064). `3d/environment-<hash16>.json`, named by the index's root `extras.anaximander.environment` and written before it:
   derived, integer-coded aerial values per distinct environment (extinction, scatter at nine glow knots, reach, light direction, a tone
-  table of the display step, HDR scale), quantized and roughed up by a repeatable content-keyed jitter so the source settings cannot be read
-  back; a sky table from the grid's default environment; and per region its lowest terrain, its water height and 64 x 64 map of cell
-  environments (parcels and regions alike); schema 2. No raw environment field, texture or UUID. Owned, retained and cleaned up like the
+  table of the display step, HDR scale), quantized and roughed up by a repeatable jitter, keyed on each value's own code under a private per-installation salt (ADR 0069; derived from the configuration, ADR 0072), so the source
+  settings cannot be read back and a setting shared by many looks ships as one number; a sky table from the grid's default environment; and per region its lowest terrain, its water height and 64 x 64 map of cell
+  environments (parcels and regions alike); schema 4 (shape of 3, ADR 0069), which adds per look its derived, integer-coded water values (fog, thickness,
+  a coarse 9-point reflection curve of the fresnel term at 1/64, wave lean, light direction in quarters of a degree, glint base
+  and sunlit colour and glint alpha on a coarse log scale; ADR 0068). No raw environment field, texture or UUID. Owned, retained and cleaned up like the
   tiles; none with environments disabled. On the 3D page every region and parcel cell area is a fog box from its lowest terrain to its water
-  plus the environment's reach (at most 256 m); the void has none. The page undoes the display step, applies each box the sightline crosses
+  plus the environment's reach (at most 256 m); with the 3D ocean (ADR 0070) the void has one too, the grid default's look from the ocean's
+  height up, and the sightline's walk past its 64-column bound runs on through the void to the horizon. The page undoes the display step, applies each box the sightline crosses
   by Beer-Lambert over the exact length inside it, nearest first and with no cap (the 2D E3 terms per box), draws the grid-wide sky and
   redisplays: a dense-fog region is a white box from afar. The bake's lighting version is 2.
+- **Water normal map** (ADR 0068). `3d/water-normal-<hash16>.png`, 256 x 256, generated by our own code (layered value noise scaled to a
+  fixed RMS slope; never a region's or the grid's custom map), named by root `extras.anaximander.waterNormal` and written with the look
+  file; owned, retained and cleaned up like it. On the 3D page a custom shader confined to the water primitives evaluates the 2D map's
+  water (E1 fog and E7 surface, three static wave layers) for the real view from the shipped values, the depth and lit codes and the bed,
+  and blends over the bed so straight down it reproduces the 2D water (development grid measurements in ADR 0068). The fog runs along the view
+  ray to the scene depth the opaque pass drew behind the surface, and the bed picture's colour is used only where that is the bed the ray
+  reaches (ADR 0070). No refraction displacement, no animation; the camera is kept above the water.
 - **Size.** The region-leaf drape is 1024 px at any `PixelScale` and JPEG q85, so a region tile is about 0.1 to 0.7 MB (development grid; ADR 0067 has the
   numbers), and the drape work per region update is about four times that of a 512 px drape. Parents follow `PixelScale` squared.
 

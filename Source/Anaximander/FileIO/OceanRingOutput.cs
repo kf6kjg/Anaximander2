@@ -95,6 +95,27 @@ namespace Anaximander {
 		/// and how many tiles this update drew.</summary>
 		internal sealed record Result(IReadOnlySet<(int X, int Y)> Ring, IReadOnlySet<(int X, int Y)> Live, IReadOnlySet<(int X, int Y)> Changed, int Drawn);
 
+		/// <summary>
+		/// What the 3D ocean is made from (ADR 0070): the ring tiles of ours that exist as regular files, as the 2D output wrote them, and
+		/// the far ocean tile, keyed by a hash of its bytes; the far key is null when there is no far tile file. Nothing at a position the ring
+		/// does not own is read, so an operator's tile never reaches the 3D output.
+		/// </summary>
+		internal RegionTilesetOutput.OceanInput ThreeDInput() {
+			var ring = new List<RegionTilesetOutput.OceanRingSource>();
+			foreach (var entry in _owned.Values) {
+				if (entry.Name != _writer.TileFileName(entry.X, entry.Y, 1)) continue;
+				string path = Path.Combine(_writer.TileFolder, entry.Name);
+				if (Inspect(path) != Kind.Regular) continue;
+				ring.Add(new RegionTilesetOutput.OceanRingSource(entry.X, entry.Y, entry.Mask, $"{entry.Scheme}|{entry.Format}|{entry.Key}",
+					() => SkiaSharp.SKBitmap.Decode(path) ?? throw new InvalidDataException($"'{path}' is not an image")));
+			}
+			string far = Path.Combine(_writer.TileFolder, _writer.OceanTileFileName);
+			if (Inspect(far) != Kind.Regular) return new RegionTilesetOutput.OceanInput(ring, null, null);
+			byte[] bytes = File.ReadAllBytes(far);
+			return new RegionTilesetOutput.OceanInput(ring, Anaximander.Tiles3D.Tileset.Hash(bytes),
+				() => SkiaSharp.SKBitmap.Decode(bytes) ?? throw new InvalidDataException("the far ocean tile is not an image"));
+		}
+
 		/// <summary>Every write of the update succeeded: forget the changed positions reported so far.</summary>
 		internal void Commit() => _uncommitted.Clear();
 

@@ -333,6 +333,11 @@ class DemoTests(unittest.TestCase):
         status, headers, data = self.request("/3d/environment-00112233445566aa.json")
         self.assertEqual((status, data), (200, b'{"format":"anaximander-aerial"}'))
         self.assertEqual((headers["Content-Type"], headers["Cache-Control"]), ("application/json", "public, max-age=31536000, immutable"))
+        # The water normal map of ADR 0068: a PNG, content-addressed.
+        (folder / "water-normal-00112233445566aa.png").write_bytes(b"\x89PNG normal")
+        status, headers, data = self.request("/3d/water-normal-00112233445566aa.png")
+        self.assertEqual((status, data), (200, b"\x89PNG normal"))
+        self.assertEqual((headers["Content-Type"], headers["Cache-Control"]), ("image/png", "public, max-age=31536000, immutable"))
         status, headers, data = self.request("/3d/" + tile, "HEAD")
         self.assertEqual((status, data), (200, b""))
         self.assertEqual(int(headers["Content-Length"]), len(b"glTF" + tile.encode()))
@@ -418,6 +423,9 @@ class DemoTests(unittest.TestCase):
         (folder / "environment-0123456789abcdef.json.tmp").write_bytes(b"temporary")
         (folder / "environment-0123456789abcdef.glb").write_bytes(b"wrong kind")
         (folder / "environment-fedcba9876543210.json").symlink_to(self.private)
+        (folder / "water-normal-0123456789abcde.png").write_bytes(b"short hash")
+        (folder / "water-normal-0123456789abcdef.jpg").write_bytes(b"wrong kind")
+        (folder / "water-normal-fedcba9876543210.png").symlink_to(self.private)
         (folder / ".hidden.glb").write_bytes(b"hidden")
         (folder / "9-1-1-0123456789abcdef.glb.tmp").write_bytes(b"temporary")
         (folder / "1-2-3-0123456789abcdef.glb").mkdir()
@@ -427,6 +435,7 @@ class DemoTests(unittest.TestCase):
                    "/3d/1-1-1-structures-0123456789abcdef.glb", "/3d/1-1-1-0123456789abcdef-structure.glb",
                    "/3d/tileset.json.bak", "/3d/environment-0123456789abcde.json", "/3d/environment-0123456789abcdef.json.tmp",
                    "/3d/environment-0123456789abcdef.glb", "/3d/environment-fedcba9876543210.json", "/3d/.hidden.glb", "/3d/9-1-1-0123456789abcdef.glb.tmp",
+                   "/3d/water-normal-0123456789abcde.png", "/3d/water-normal-0123456789abcdef.jpg", "/3d/water-normal-fedcba9876543210.png",
                    "/3d/1-2-3-0123456789abcdef.glb", "/3d/1-4-5-0123456789abcdef.glb", "/3d/1-6-7-0123456789abcdef.glb",
                    "/3d/../private.toml", "/3d/%2e%2e/private.toml", "/3d/..%2fprivate.toml", "/3d/..%5cprivate.toml",
                    "/3d/%2Fetc%2Fpasswd", "/3d/tileset.json%00", "/3d/tileset.json/", "/3d//tileset.json",
@@ -484,7 +493,7 @@ class DemoTests(unittest.TestCase):
             self.assertIn("script-src 'self';", strict, path)
             self.assertNotIn("eval", strict, path)
             self.assertNotIn("blob:", strict, path)
-        for path in ("/view3d-app.js", "/view3d-logic.js", "/view3d-controls.js", "/view3d-aerial.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
+        for path in ("/view3d-app.js", "/view3d-logic.js", "/view3d-controls.js", "/view3d-aerial.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
             self.assertEqual(self.request(path)[0], 200, path)
 
     def require_cesium(self):

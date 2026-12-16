@@ -73,13 +73,14 @@ internal static class AerialHaze {
 /// the viewer's sky colour (Firestorm <c>f73fec741f</c> <c>class1/deferred/skyF.glsl</c> 105-213, read, not copied; rainbow and halo left out,
 /// as Halcyon's defaults are 0; the dome at infinity, so <c>rel_pos</c> is scaled to <c>max_y / y</c> above the horizon and <c>32000 / |y|</c>
 /// below), made linear and scaled by <c>sky_hdr_scale</c> (<c>softenLightF.glsl</c> 195-205), displayed by the sky's display step, as sRGB8.
-/// Rows at <c>sin(elevation) = (r - 8) / 8</c>, columns at <c>c * 180 / 7</c> degrees from the light; each value jittered by one level.
+/// Rows at <c>sin(elevation) = (r - 8) / 8</c>, columns at <c>c * 180 / 7</c> degrees from the light; each value jittered by one level, keyed on its own byte under the installation's salt (ADR 0069).
 /// </summary>
 internal static class AerialSky {
     internal const int Rows = 17, Columns = 8;
 
     /// <summary>The table, <c>Rows * Columns * 3</c> bytes, row-major from the lowest elevation.</summary>
-    internal static byte[] Table(EnvironmentFrame frame) {
+    internal static byte[] Table(EnvironmentFrame frame, LookSalt salt) {
+        ArgumentNullException.ThrowIfNull(salt);
         var bytes = new byte[Rows * Columns * 3];
         for (int r = 0; r < Rows; ++r)
             for (int c = 0; c < Columns; ++c) {
@@ -87,10 +88,8 @@ internal static class AerialSky {
                 int o = (r * Columns + c) * 3;
                 bytes[o] = DisplayTransform.ToByte(shown.X); bytes[o + 1] = DisplayTransform.ToByte(shown.Y); bytes[o + 2] = DisplayTransform.ToByte(shown.Z);
             }
-        var codes = new int[bytes.Length];
-        for (int i = 0; i < bytes.Length; ++i) codes[i] = bytes[i];
-        var steps = AerialLook.Jitter("anax-aerial-sky/1", codes, codes.Length);
-        for (int i = 0; i < bytes.Length; ++i) bytes[i] = (byte)Math.Clamp(bytes[i] + steps[i], 0, 255);
+        // Each value moves by the step of its own position and byte under the salt (ADR 0069).
+        for (int i = 0; i < bytes.Length; ++i) bytes[i] = (byte)Math.Clamp(bytes[i] + salt.Step("anax-aerial-sky/2", i, bytes[i]), 0, 255);
         return bytes;
     }
 

@@ -14,7 +14,7 @@
 - Supersedes: [0058](0058-terrain-and-water-3d-tiles.md), in part: "the drape follows `PixelScale`" (Configuration), "The tile renderer's own passes ... at
   `PixelScale`" (The drape) for a region tile, "One unlit material ... carries the drape as its base colour texture, embedded as PNG" (Region tile), and the
   consequence "The drape is PNG at `PixelScale`" (Consequences). Everything else of 0058 stands, parents included.
-- Superseded by: None
+- Superseded by: in part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it)
 
 ## Context
 

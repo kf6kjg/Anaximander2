@@ -141,7 +141,10 @@ namespace Anaximander.Tiles3D.Structures {
 		/// The bake's version, part of a region's reuse key and of the index's mark that its parents' structures are current:
 		/// raise it whenever a region's or a parent's output for the same input can change, including the stop lines and the parents' clustering.
 		/// </summary>
-		internal const int BakeVersion = 5;
+		/// <remarks>6: ADR 0068: structures under the water plane are kept (the ground is the terrain alone), and a region tile with water
+		/// carries the view-dependent water layout, so every region is baked and drawn again once. 7: the look values a tile carries (the water panes' colour ramp)
+		/// are jittered per value under a private salt (ADR 0069), so every region is baked and drawn again once.</remarks>
+		internal const int BakeVersion = 7;
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
@@ -467,8 +470,10 @@ namespace Anaximander.Tiles3D.Structures {
 					int bx = Block(cx), by = Block(cy);
 					if (Band(cx, cy)) { g = double.NegativeInfinity; bandColumn[j * columnsX + i] = BandSolid(cx, cy); }
 					else if (!IsMember(bx, by)) g = double.NegativeInfinity; // the void: no ground and no sea floor
-					else if (hood?.GroundOf(bx, by) is { } owned) g = Math.Max(owned.Height(cx, cy), owned.Water);
-					else g = Math.Max(terrainAt(Math.Clamp(cx, 0, 255), Math.Clamp(cy, 0, 255)), waterHeight);
+					// The ground is the terrain alone (ADR 0068, superseding D15's water clip): what stands under the water is kept, so
+					// the page's translucent water shows it; a generic client's opaque water still hides it.
+					else if (hood?.GroundOf(bx, by) is { } owned) g = owned.Height(cx, cy);
+					else g = terrainAt(Math.Clamp(cx, 0, 255), Math.Clamp(cy, 0, 255));
 					ground[j * columnsX + i] = g;
 					if (double.IsFinite(g)) lowestGround = Math.Min(lowestGround, g);
 				}
@@ -477,7 +482,7 @@ namespace Anaximander.Tiles3D.Structures {
 			bool Visible(double x, double y, double z, bool foreign) {
 				if (Band(x, y)) return true;
 				int bx = Block(x), by = Block(y);
-				if (bx == 1 && by == 1) return z >= terrainAt(Math.Min(x, 255), Math.Min(y, 255)) - TerrainSlack && z >= waterHeight;
+				if (bx == 1 && by == 1) return z >= terrainAt(Math.Min(x, 255), Math.Min(y, 255)) - TerrainSlack;
 				return !foreign && !IsMember(bx, by);
 			}
 			// Over the void only the region's own prims occupy (ADR 0063), so another region's prim never closes or shapes what this one draws there.

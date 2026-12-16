@@ -52,6 +52,14 @@ namespace Anaximander.Tiles3D {
 	internal sealed record TileEntry(string Name, double MinUp, double MaxUp, string Structure = null, bool StaleStructure = false, int StructureFailures = 0,
 		double StructureError = 0, Extent? Reach = null, Eep.AerialRegion Aerial = null);
 
+	/// <summary>
+	/// An ocean tile of the index (ADR 0070): a child of the root with its own content, outside the region tree. <c>Far</c> is the one far
+	/// tile; a ring tile is at grid position (<c>X</c>, <c>Y</c>). <c>Source</c> names what its picture and shape were made from (the ring tile's
+	/// content key, its neighbour mask and this layout's version; the far tile's picture and the cells it leaves out), so an unchanged tile is not
+	/// made again; <c>Area</c> is its extent in the grid frame, metres.
+	/// </summary>
+	internal sealed record OceanTile(string Name, bool Far, int X, int Y, string Source, Extent Area);
+
 	/// <summary>A horizontal extent in a node's frame, metres east and north.</summary>
 	internal readonly record struct Extent(double MinX, double MinY, double MaxX, double MaxY) {
 		internal static Extent Square(double size) => new(0, 0, size, size);
@@ -85,8 +93,39 @@ namespace Anaximander.Tiles3D {
 		/// <summary>Whether a name is one of our look file names.</summary>
 		internal static bool IsEnvironmentName(string name) => name != null && EnvironmentFileName.IsMatch(name);
 
-		/// <summary>Every name cleanup may ever remove: a content name of ours (terrain or structure) or a look file name.</summary>
-		internal static bool IsOwnedName(string name) => ParseOwnedName(name) != null || IsEnvironmentName(name);
+		private static readonly Regex WaterNormalFileName = new(@"^water-normal-(?<h>[0-9a-f]{16})\.png\z", RegexOptions.CultureInvariant);
+
+		/// <summary>The water normal map's name for these bytes (ADR 0068): <c>water-normal-&lt;first 16 hex digits of SHA-256&gt;.png</c>.</summary>
+		internal static string WaterNormalNameFor(ReadOnlySpan<byte> content) => $"water-normal-{Hash(content)}.png";
+
+		/// <summary>Whether a name is one of our water normal map names.</summary>
+		internal static bool IsWaterNormalName(string name) => name != null && WaterNormalFileName.IsMatch(name);
+
+		private static readonly Regex OceanRingFileName = new(@"^ocean-ring-(?<x>0|[1-9][0-9]{0,9})-(?<y>0|[1-9][0-9]{0,9})-(?<h>[0-9a-f]{16})\.glb\z", RegexOptions.CultureInvariant);
+		private static readonly Regex OceanFarFileName = new(@"^ocean-far-(?<h>[0-9a-f]{16})\.glb\z", RegexOptions.CultureInvariant);
+
+		/// <summary>An ocean ring tile's name for these bytes (ADR 0070): <c>ocean-ring-&lt;x&gt;-&lt;y&gt;-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
+		internal static string OceanRingNameFor(int x, int y, ReadOnlySpan<byte> content) => string.Create(CultureInfo.InvariantCulture, $"ocean-ring-{x}-{y}-{Hash(content)}.glb");
+
+		/// <summary>The far ocean tile's name for these bytes: <c>ocean-far-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
+		internal static string OceanFarNameFor(ReadOnlySpan<byte> content) => $"ocean-far-{Hash(content)}.glb";
+
+		/// <summary>The grid position an ocean ring tile name belongs to, or null when it is not one of ours.</summary>
+		internal static (int X, int Y)? ParseOceanRingName(string name) {
+			if (name == null) return null;
+			var match = OceanRingFileName.Match(name);
+			return match.Success && int.TryParse(match.Groups["x"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int x)
+				&& int.TryParse(match.Groups["y"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int y) ? (x, y) : null;
+		}
+
+		/// <summary>Whether a name is our far ocean tile name.</summary>
+		internal static bool IsOceanFarName(string name) => name != null && OceanFarFileName.IsMatch(name);
+
+		/// <summary>Whether a name is one of our ocean tile names, ring or far.</summary>
+		internal static bool IsOceanName(string name) => ParseOceanRingName(name) != null || IsOceanFarName(name);
+
+		/// <summary>Every name cleanup may ever remove: a content name of ours (terrain or structure), a look file name, a water normal map name or an ocean tile name.</summary>
+		internal static bool IsOwnedName(string name) => ParseOwnedName(name) != null || IsEnvironmentName(name) || IsWaterNormalName(name) || IsOceanName(name);
 
 		/// <summary>The content file name of a node with these bytes: <c>&lt;z&gt;-&lt;x&gt;-&lt;y&gt;-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
 		internal static string NameFor(NodeKey key, ReadOnlySpan<byte> content) =>
@@ -126,7 +165,10 @@ namespace Anaximander.Tiles3D {
 		internal static string HashOf(string name) {
 			var match = ContentName.Match(name);
 			if (!match.Success) match = StructureContentName.Match(name);
-			return (match.Success ? match : EnvironmentFileName.Match(name)).Groups["h"].Value;
+			if (!match.Success) match = EnvironmentFileName.Match(name);
+			if (!match.Success) match = WaterNormalFileName.Match(name);
+			if (!match.Success) match = OceanRingFileName.Match(name);
+			return (match.Success ? match : OceanFarFileName.Match(name)).Groups["h"].Value;
 		}
 
 		/// <summary>A refinement hint: 0 for a region tile, 8 * 2^(zoom-1) metres above it.</summary>
@@ -152,7 +194,11 @@ namespace Anaximander.Tiles3D {
 		/// The <c>tileset.json</c> bytes for <paramref name="nodes"/> (every zoom from 1 to <paramref name="maxZoom"/>), nested as the quadtree.
 		/// </summary>
 		/// <param name="environment">The look file's name, written as the root's <c>extras.anaximander.environment</c>; null for none.</param>
-		internal static byte[] Write(IReadOnlyDictionary<NodeKey, TileEntry> nodes, int maxZoom, string environment = null) {
+		/// <param name="waterNormal">The water normal map's name (ADR 0068), the root's <c>extras.anaximander.waterNormal</c>; null for none.</param>
+		/// <param name="ocean">The ocean tiles (ADR 0070): children of the root beside the region tree, named by the root's <c>extras.anaximander.ocean</c>; null for none.</param>
+		internal static byte[] Write(IReadOnlyDictionary<NodeKey, TileEntry> nodes, int maxZoom, string environment = null, string waterNormal = null,
+				IReadOnlyList<OceanTile> ocean = null) {
+			ocean = ocean is { Count: > 0 } ? ocean.OrderBy(t => t.Far).ThenBy(t => t.Y).ThenBy(t => t.X).ThenBy(t => t.Name, StringComparer.Ordinal).ToList() : null;
 			// Each node's box covers its contents as they are and its descendants' boxes: nothing is assumed to reach past the square.
 			var ranges = new Dictionary<NodeKey, (double Min, double Max)>();
 			var extents = new Dictionary<NodeKey, Extent>();
@@ -182,19 +228,45 @@ namespace Anaximander.Tiles3D {
 				if (tops.Count == 0) Box(w, 0, 0, 0, 0, 0, 0);
 				else {
 					var all = tops.Select(k => extents[k].Shifted(256d * k.X, 256d * k.Y)).Aggregate((a, b) => a.Union(b));
-					Box(w, all.MinX, all.MinY, ranges.Where(p => p.Key.Zoom == maxZoom).Min(p => p.Value.Min), all.MaxX, all.MaxY,
-						ranges.Where(p => p.Key.Zoom == maxZoom).Max(p => p.Value.Max));
+					double low = ranges.Where(p => p.Key.Zoom == maxZoom).Min(p => p.Value.Min), high = ranges.Where(p => p.Key.Zoom == maxZoom).Max(p => p.Value.Max);
+					// The ocean's tiles are children too, so the root's box covers them (a tile is not drawn when its parent's box is out of view).
+					if (ocean != null) {
+						foreach (var t in ocean) all = all.Union(t.Area);
+						low = Math.Min(low, OceanMesh.Height); high = Math.Max(high, OceanMesh.Height);
+					}
+					Box(w, all.MinX, all.MinY, low, all.MaxX, all.MaxY, high);
 				}
 				w.WriteNumber("geometricError", rootError);
 				w.WriteString("refine", "REPLACE");
-				if (environment != null) {
-					w.WriteStartObject("extras"); w.WriteStartObject("anaximander"); w.WriteString("environment", environment); w.WriteEndObject(); w.WriteEndObject();
+				if (environment != null || waterNormal != null || ocean != null) {
+					w.WriteStartObject("extras"); w.WriteStartObject("anaximander");
+					if (environment != null) w.WriteString("environment", environment);
+					if (waterNormal != null) w.WriteString("waterNormal", waterNormal);
+					// The ocean's level, for the page's haze over the void.
+					if (ocean != null) { w.WriteStartObject("ocean"); w.WriteNumber("height", OceanMesh.Height); w.WriteEndObject(); }
+					w.WriteEndObject(); w.WriteEndObject();
 				}
 				w.WriteStartArray("children");
 				foreach (var top in tops) Node(w, top, 0, 0);
+				if (ocean != null) foreach (var tile in ocean) OceanNode(w, tile);
 				w.WriteEndArray();
 				w.WriteEndObject();
 				w.WriteEndObject();
+
+				static void OceanNode(Utf8JsonWriter writer, OceanTile tile) {
+					writer.WriteStartObject();
+					writer.WriteStartArray("transform"); foreach (double v in Translation(tile.Area.MinX, tile.Area.MinY)) writer.WriteNumberValue(v); writer.WriteEndArray();
+					Box(writer, 0, 0, OceanMesh.Height, tile.Area.MaxX - tile.Area.MinX, tile.Area.MaxY - tile.Area.MinY, OceanMesh.Height);
+					writer.WriteNumber("geometricError", 0);
+					writer.WriteString("refine", "REPLACE");
+					writer.WriteStartObject("content"); writer.WriteString("uri", tile.Name); writer.WriteEndObject();
+					writer.WriteStartObject("extras"); writer.WriteStartObject("anaximander"); writer.WriteStartObject("ocean");
+					writer.WriteString("kind", tile.Far ? "far" : "ring");
+					if (!tile.Far) { writer.WriteNumber("x", tile.X); writer.WriteNumber("y", tile.Y); }
+					writer.WriteString("source", tile.Source);
+					writer.WriteEndObject(); writer.WriteEndObject(); writer.WriteEndObject();
+					writer.WriteEndObject();
+				}
 
 				void Node(Utf8JsonWriter writer, NodeKey key, double parentX, double parentY) {
 					double x = 256d * key.X, y = 256d * key.Y;
@@ -255,13 +327,51 @@ namespace Anaximander.Tiles3D {
 		internal static string Version => $"anaximander-structures-{Structures.StructureBake.BakeVersion}";
 
 		/// <summary>The look file an index names (the root's <c>extras.anaximander.environment</c>), or null when none, not ours or unreadable.</summary>
-		internal static string ReadEnvironmentName(ReadOnlySpan<byte> json) {
+		internal static string ReadEnvironmentName(ReadOnlySpan<byte> json) => ReadRootName(json, "environment", IsEnvironmentName);
+
+		/// <summary>The water normal map an index names (the root's <c>extras.anaximander.waterNormal</c>), or null when none, not ours or unreadable.</summary>
+		internal static string ReadWaterNormalName(ReadOnlySpan<byte> json) => ReadRootName(json, "waterNormal", IsWaterNormalName);
+
+		private static readonly Regex OceanSource = new(@"^[0-9a-z.\-]{1,200}\z", RegexOptions.CultureInvariant);
+
+		/// <summary>
+		/// The ocean tiles of an index written by <see cref="Write"/>: each child of the root whose content is one of our ocean tile
+		/// names, with its recorded kind, position and source and the extent its transform and box give. Anything else about a child is ignored; an
+		/// unreadable document gives none.
+		/// </summary>
+		internal static List<OceanTile> ReadOcean(ReadOnlySpan<byte> json) {
+			var found = new List<OceanTile>();
+			try {
+				using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
+				if (!document.RootElement.TryGetProperty("root", out var root) || !root.TryGetProperty("children", out var children) || children.ValueKind != JsonValueKind.Array) return found;
+				foreach (var tile in children.EnumerateArray()) {
+					if (tile.ValueKind != JsonValueKind.Object || !tile.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Object
+						|| !content.TryGetProperty("uri", out var uri) || uri.ValueKind != JsonValueKind.String) continue;
+					string name = uri.GetString();
+					if (!IsOceanName(name) || !tile.TryGetProperty("extras", out var extras) || extras.ValueKind != JsonValueKind.Object
+						|| !extras.TryGetProperty("anaximander", out var ours) || ours.ValueKind != JsonValueKind.Object
+						|| !ours.TryGetProperty("ocean", out var ocean) || ocean.ValueKind != JsonValueKind.Object
+						|| !ocean.TryGetProperty("source", out var source) || source.ValueKind != JsonValueKind.String || !OceanSource.IsMatch(source.GetString())
+						|| !tile.TryGetProperty("transform", out var transform) || transform.ValueKind != JsonValueKind.Array || transform.GetArrayLength() != 16
+						|| !tile.TryGetProperty("boundingVolume", out var volume) || !volume.TryGetProperty("box", out var box) || box.ValueKind != JsonValueKind.Array || box.GetArrayLength() != 12) continue;
+					double west = transform[12].GetDouble(), south = transform[13].GetDouble(), halfX = Math.Abs(box[3].GetDouble()), halfY = Math.Abs(box[7].GetDouble());
+					if (!double.IsFinite(west) || !double.IsFinite(south) || !double.IsFinite(halfX) || !double.IsFinite(halfY)) continue;
+					var area = new Extent(west, south, west + 2 * halfX, south + 2 * halfY);
+					if (ParseOceanRingName(name) is { } position) found.Add(new OceanTile(name, false, position.X, position.Y, source.GetString(), area));
+					else found.Add(new OceanTile(name, true, 0, 0, source.GetString(), area));
+				}
+			}
+			catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { found.Clear(); }
+			return found;
+		}
+
+		private static string ReadRootName(ReadOnlySpan<byte> json, string property, Func<string, bool> isOurs) {
 			try {
 				using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
 				return document.RootElement.TryGetProperty("root", out var root) && root.ValueKind == JsonValueKind.Object
 					&& root.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object
 					&& extras.TryGetProperty("anaximander", out var ours) && ours.ValueKind == JsonValueKind.Object
-					&& ours.TryGetProperty("environment", out var name) && name.ValueKind == JsonValueKind.String && IsEnvironmentName(name.GetString())
+					&& ours.TryGetProperty(property, out var name) && name.ValueKind == JsonValueKind.String && isOurs(name.GetString())
 					? name.GetString() : null;
 			}
 			catch (JsonException) { return null; }

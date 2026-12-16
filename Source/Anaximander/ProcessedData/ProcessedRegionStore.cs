@@ -21,6 +21,9 @@ internal sealed class ProcessedRegionStore : IDisposable {
         _warn = warn;
     }
 
+    /// <summary>The store's full directory, where its other private files (the look salt, ADR 0069) are kept.</summary>
+    internal string PrivateFolder => _directory;
+
     internal static ProcessedRegionStore TryOpen(string path, Action<string> warn) {
         if (string.IsNullOrWhiteSpace(path)) return null;
         try {

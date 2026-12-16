@@ -280,7 +280,7 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task AThinPanelBecomesATwoVoxelSheetAndTheWaterPlaneClipsWhatIsUnderIt() {
+		public async Task AThinPanelBecomesATwoVoxelSheetAndWhatIsUnderTheWaterIsKept() {
 			var terrain = Fixtures.Terrain((_, _) => 10, water: 20);
 			// A 2 cm panel standing 4 m tall, from 18 m (under water) to 22 m.
 			var panel = await BakeAsync(terrain, [Box(new Vector3(100, 100, 20), new Vector3(4, 0.02f, 4))]);
@@ -289,7 +289,7 @@ namespace UnitTests.Rendering {
 			double thickness = vertices.Max(v => v.Y) - vertices.Min(v => v.Y);
 			Assert.That(thickness, Is.GreaterThanOrEqualTo(0.25).And.LessThanOrEqualTo(1.0), "dilated to about two voxels, not lost and not a slab");
 			Assert.That(vertices.Max(v => v.Z), Is.EqualTo(22).Within(0.3));
-			Assert.That(vertices.Min(v => v.Z), Is.GreaterThanOrEqualTo(20 - 0.3), "nothing under the water plane (D15)");
+			Assert.That(vertices.Min(v => v.Z), Is.EqualTo(18).Within(0.3), "kept under the water plane (ADR 0068 supersedes D15's clip)");
 			Assert.That(vertices.Max(v => v.X) - vertices.Min(v => v.X), Is.EqualTo(4).Within(0.6));
 		}
 

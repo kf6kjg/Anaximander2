@@ -23,7 +23,8 @@
   file the page draws the grid-wide sky and its background is the sky's horizon colour (without one it stays as 0059 says); and in part,
   [0063](0063-textured-lit-structures-and-traced-shadows.md)'s "No haze, no display step and no water fog, as for the drape": the drape and the
   texels now take the display step; haze is now applied on the page, not baked; water fog stays out. Everything else in both stands.
-- Superseded by: None
+- Superseded by: in part, [0069](0069-look-jitter-keyed-per-value-under-a-private-salt.md): the jitter is keyed on each value's own quantized code under a private per-installation salt, not on the look's codes (the look file is schema 4). In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): "the void has no fog box" (with the 3D ocean the void has the grid default's look from the ocean's height up, and a water plane)
+- Extended by: [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md): the look file's schema 3 carries each look's water values, and the page's water shares its tone tables, sky table and region window
 
 ## Context
 
@@ -47,7 +48,7 @@ page mechanisms (a full-screen post-process stage reading depth, camera split in
 **Derived values.** `AerialLook.Derive(frame)` gives integer codes only, per frame: extinction (log scale, 0.54 % per step), the haze
 colour before `(1 - atten)` at nine fixed glow knots, the vertical reach `min(max_y, 256)` to 10 m, the light direction to a degree, a
 17-point tone table of the display step on grey, and the HDR sky scale. Each code is quantized many-to-one, then moved by -1, 0 or +1
-steps by a SHA-256 stream keyed by a fixed label and the look's own pre-jitter codes, then clamped; the tone table is kept non-decreasing.
+steps by a SHA-256 stream keyed by a fixed label and the look's own pre-jitter codes, then clamped (amended by [0069](0069-look-jitter-keyed-per-value-under-a-private-salt.md): each value's step is keyed on that value's own code and position under a private salt, so a setting shared by many looks ships as one number and the key cannot be recomputed from public data); the tone table is kept non-decreasing.
 The same frame always gives the same codes. The sky table (17 elevations by 8 angles to the light, sRGB8) is the viewer's sky formula with
 the dome at infinity, from the grid's default environment only, each value jittered by one level the same way.
 

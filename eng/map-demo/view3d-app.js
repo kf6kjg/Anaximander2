@@ -4,6 +4,7 @@
 // so numbers stay small. Nothing here is geographic and nothing is written back.
 import {readViewFragment, viewerNavigation} from './destination.js';
 import {createAerial} from './view3d-aerial.js';
+import {createWater} from './view3d-water.js';
 import {IDLE_HIDE_MS, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fromFragmentView, loadSummary, occupiedRegions, orbit,
   region, regionExtent, reloadSeconds, toFragmentView} from './view3d-logic.js';
 import {DOUBLE_CLICK_ZOOM, KEY_SLIDE_RATE, KEY_TILT_RATE, KEY_TURN_RATE, TILT_PER_PIXEL, TOUCH_TILT_DEAD_PIXELS, TOUCH_TWIST_DEAD_RADIANS, anchorAtDepth, cameraPosition, constrainView, depthOf,
@@ -192,7 +193,10 @@ function groundFloor(candidate) {
   // samples again), and a still one for 2 s within 25 m.
   if (floorSample && (now - floorSample.at < 100 ||
       (Math.hypot(at[0] - floorSample.x, at[1] - floorSample.y) < 25 && now - floorSample.at < 2000))) return floorSample.z;
-  const z = sampleGround(at[0], at[1], at[2]);
+  let z = sampleGround(at[0], at[1], at[2]);
+  // The camera stays above the water: the shader draws the water seen from above only.
+  const waterHeight = aerial.waterAt(at[0], at[1]);
+  if (waterHeight !== null) z = Math.max(z ?? waterHeight, waterHeight);
   floorSample = {x: at[0], y: at[1], z, at: now};
   return z;
 }
@@ -429,23 +433,38 @@ const aerial = createAerial(Cesium, scene, {
   onBackground: rgb => { scene.backgroundColor = rgb ? Cesium.Color.fromBytes(rgb[0], rgb[1], rgb[2], 255) : FLAT_BACKGROUND; },
 });
 aerial.setEnabled(new URLSearchParams(location.search).get('aerial') !== 'off');
-let lookName = null;
+let lookName = null, oceanHeight = null;
+
+// View-dependent water (ADR 0068): the water primitives get the page's shader when the look file carries water values and the index
+// names the water normal map. `?water=off` shows the baked water every other client sees.
+const WATER_NORMAL_NAME = /^water-normal-[0-9a-f]{16}\.png$/;
+const water = createWater(Cesium, scene, {aerial, tileset: () => tileset});
+water.setEnabled(new URLSearchParams(location.search).get('water') !== 'off');
+function loadWaterNormal(index) {
+  const name = index.json.root?.extras?.anaximander?.waterNormal;
+  water.load(typeof name === 'string' && WATER_NORMAL_NAME.test(name) ? name : null);
+}
 
 async function loadLooks(index) {
   const name = index.json.root?.extras?.anaximander?.environment;
   const wanted = typeof name === 'string' && LOOK_NAME.test(name) ? name : null;
-  if (wanted === lookName) return;
-  if (!wanted) { aerial.load(null); lookName = null; return; }
+  // The ocean (ADR 0070): its height (grid metres) when the index lists ocean tiles; the aerial pass then gives the void its fog and plane.
+  const height = index.json.root?.extras?.anaximander?.ocean?.height;
+  const ocean = Number.isFinite(height) && Math.abs(height) <= 4096 ? height : null;
+  if (wanted === lookName && ocean === oceanHeight) return;
+  if (!wanted) { aerial.load(null); lookName = null; oceanHeight = null; return; }
   try {
     const response = await fetch(`/3d/${wanted}`);
     if (!response.ok) throw new Error(`the server answered ${response.status}`);
-    aerial.load(await response.json(), wanted);
+    aerial.load(await response.json(), wanted, {ocean});
     lookName = wanted;
+    oceanHeight = ocean;
   } catch (error) {
     // The tiles still show, as ADR 0059 drew them; the next index change tries again.
     console.warn('3D look file not loaded', wanted, error);
     aerial.load(null);
     lookName = null;
+    oceanHeight = null;
   }
 }
 
@@ -522,6 +541,7 @@ async function refreshTileset() {
     }
     progress.waiting('Loading 3D tiles…');
     await loadLooks(index);
+    loadWaterNormal(index);
     const next = await buildTileset(!firstIndex);
     const previous = tileset;
     tileset = next;
@@ -576,6 +596,10 @@ window.anax3d = Object.freeze({
   // 'mask' and 'haze' for tests.
   get aerial() { return aerial.state(); },
   setAerial: on => aerial.setEnabled(on),
+  // The water normal map and whether the water shader is on; `setWater(false)` shows the baked water, 'terms' the
+  // shader's alpha, depth and sun share for tests.
+  get water() { return water.state(); },
+  setWater: on => water.setEnabled(on),
 });
 
 bindControls(widget.canvas, $('stage'));

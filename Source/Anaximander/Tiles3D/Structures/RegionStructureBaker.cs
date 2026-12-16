@@ -55,6 +55,10 @@ namespace Anaximander.Tiles3D.Structures {
 			_drapeSize = drapeSize;
 		}
 
+		/// <summary>The installation's look salt (ADR 0069): with environments on, a region's 3D tiles carry look values (the water panes' colour
+		/// ramp), so a new salt is part of the reuse key and every region is baked again. Only its one-way fingerprint enters the key. Null in tests.</summary>
+		internal Eep.LookSalt LookSalt { get; init; }
+
 		/// <summary>The drape's pixels on a side.</summary>
 		internal int DrapeSize => _drapeSize;
 		/// <summary>The production drape size (tests compare keys against it).</summary>
@@ -142,6 +146,7 @@ namespace Anaximander.Tiles3D.Structures {
 					for (int cx = 0; cx < Eep.ParcelBitmap.CellsPerSide; ++cx) w.Int(field.FrameOfCell(cx, cy));
 				// The enabled terrain pass (ADR 0065): a change to it re-bakes enabled drapes only; the classic drape does not use it.
 				w.Int(terrainPassVersion);
+				if (LookSalt != null) w.Text(LookSalt.Fingerprint);
 			}
 			w.Int(drape.Lights?.Count ?? -1);
 			foreach (var light in drape.Lights ?? Array.Empty<PrimLight>()) {
@@ -279,6 +284,8 @@ namespace Anaximander.Tiles3D.Structures {
 						// The drape with the structures' traced shadows (ADR 0063), at the drape's own size; the grid is released after it.
 						bitmap = new DirectBitmap(_drapeSize, _drapeSize);
 						await _renderer.RenderDrapeAsync(terrain, drape.Location, bitmap, ct, drape.Environment, drape.Lights, tracer).ConfigureAwait(false);
+						// The water's side panes follow what lies across each edge; the neighbourhood is in the reuse key.
+						if (bitmap.Water != null) bitmap.Water.Across = DrapeWater.AcrossOf(hood);
 						Done("drape");
 					}
 				}

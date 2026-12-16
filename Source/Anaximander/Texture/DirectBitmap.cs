@@ -33,6 +33,8 @@ namespace Anaximander {
 		public int Width => Bitmap.Width;
 		public int Height => Bitmap.Height;
 		public bool Disposed { get; private set; }
+		/// <summary>A 3D region drape's water data (ADR 0068), disposed with this bitmap; null otherwise.</summary>
+		internal Tiles3D.DrapeWater Water { get; set; }
 		public DirectBitmap(int width, int height) {
 			if (width < 1 || height < 1) throw new ArgumentOutOfRangeException(nameof(width));
 			Bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
@@ -41,6 +43,7 @@ namespace Anaximander {
 		public void Dispose() {
 			if (Disposed) return;
 			Disposed = true;
+			Water?.Dispose();
 			Bitmap.Dispose();
 		}
 	}
