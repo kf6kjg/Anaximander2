@@ -64,8 +64,9 @@ namespace Anaximander {
 				AverageColor.R, AverageColor.G, AverageColor.B, AverageColor.A)));
 		}
 
-		internal Texture(ImmutableArray<TextureMip> levels, double opaqueShare) {
-			TextureMipBuilder.ValidateLevels(levels);
+		/// <param name="maximumAxis">The chain's cap per axis: 32 for every texture (ADR 0027), 64 for a terrain slot's detail (ADR 0065).</param>
+		internal Texture(ImmutableArray<TextureMip> levels, double opaqueShare, int maximumAxis = TextureMipBuilder.MaximumAxis) {
+			TextureMipBuilder.ValidateLevels(levels, maximumAxis);
 			ValidateCoverage(opaqueShare);
 			Levels = levels; OpaqueShare = opaqueShare;
 			var pixel = levels[0].Pixels;
@@ -77,10 +78,14 @@ namespace Anaximander {
 				throw new InvalidDataException("Invalid texture coverage.");
 		}
 
-		public static Texture FromAsset(StratusAsset asset, CancellationToken cancellationToken = default) {
+		public static Texture FromAsset(StratusAsset asset, CancellationToken cancellationToken = default) => FromAsset(asset, cancellationToken, TextureMipBuilder.MaximumAxis);
+
+		/// <summary>As <see cref="FromAsset(StratusAsset, CancellationToken)"/>, with the mip cap per axis: 32 (ADR 0027) or 64 for a terrain slot (ADR 0065).</summary>
+		/// <param name="ignoreAlpha">Plain area averages with every texel opaque (a terrain slot's detail chain, ADR 0065); else alpha-weighted.</param>
+		internal static Texture FromAsset(StratusAsset asset, CancellationToken cancellationToken, int maximumAxis, bool ignoreAlpha = false) {
 			try {
 				var decoded = BoundedTextureDecoder.Decode(asset, cancellationToken);
-				return FromRgba(decoded.Width, decoded.Height, decoded.Rgba, cancellationToken);
+				return FromRgba(decoded.Width, decoded.Height, decoded.Rgba, cancellationToken, maximumAxis, ignoreAlpha);
 			}
 			catch (Exception error) when (error is not OutOfMemoryException && error is not OperationCanceledException) {
 				throw new TextureDecodeException(asset.Id, error);
@@ -107,9 +112,10 @@ namespace Anaximander {
 			return FromRgba(bitmap.Width, bitmap.Height, rgba, cancellationToken);
 		}
 
-		internal static Texture FromRgba(int width, int height, ReadOnlySpan<byte> rgba, CancellationToken cancellationToken = default) {
-			var result = TextureMipBuilder.Build(width, height, rgba, cancellationToken);
-			return new Texture(result.Levels, result.OpaqueShare);
+		internal static Texture FromRgba(int width, int height, ReadOnlySpan<byte> rgba, CancellationToken cancellationToken = default,
+				int maximumAxis = TextureMipBuilder.MaximumAxis, bool ignoreAlpha = false) {
+			var result = TextureMipBuilder.Build(width, height, rgba, cancellationToken, maximumAxis, ignoreAlpha);
+			return new Texture(result.Levels, result.OpaqueShare, maximumAxis);
 		}
 
 	}

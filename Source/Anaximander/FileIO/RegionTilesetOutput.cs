@@ -75,7 +75,8 @@ namespace Anaximander {
 
 		/// <param name="mapTilePath">MapTilePath; the output lives in its <see cref="Tileset.FolderName"/> folder.</param>
 		/// <param name="maxZoom">HighestZoomLevel: the tree has nodes at zoom 1 to this.</param>
-		/// <param name="drapePixels">PixelScale: every tile's drape is this many pixels square.</param>
+		/// <param name="drapePixels">PixelScale: every parent tile's drape is this many pixels square. A region tile's drape is its own size
+		/// (<see cref="DrapeDensity.RegionLeafPixels"/>, ADR 0067) and is scaled into a quadrant.</param>
 		/// <param name="retain">How long an unreferenced content file is kept (<c>[Tiles3D] RetainHours</c>); <see cref="DefaultRetention"/> when null.</param>
 		/// <param name="clock">The retention clock, read only through its monotonic timestamp; the system's when null.</param>
 		internal RegionTilesetOutput(string mapTilePath, int maxZoom, int drapePixels, TimeSpan? retain = null, TimeProvider clock = null) {
@@ -221,11 +222,11 @@ namespace Anaximander {
 			if (!Usable()) return;
 			var key = new NodeKey(1, x, y);
 			TileEntry entry;
-			if (drape != null) entry = WriteContent(key, TileMesh.ForRegion(terrain, drape.Width, drape.Height), EncodePng(drape), cancellationToken);
+			if (drape != null) entry = WriteContent(key, TileMesh.ForRegion(terrain, drape.Width, drape.Height), EncodeDrape(drape), cancellationToken);
 			else if (structure is { Reused: true, ReusedTerrain: string terrainName }) {
 				if (Tileset.ParseName(terrainName) != key) throw new IOException($"The reused 3D tile {terrainName} belongs to another node.");
 				if (!IsPublishedTerrain(terrainName)) throw new IOException($"The reused 3D tile {terrainName} is no longer published.");
-				var (min, max) = TileMesh.ForRegion(terrain, _drapePixels, _drapePixels).HeightRange();
+				var (min, max) = TileMesh.ForRegion(terrain, DrapeDensity.RegionLeafPixels, DrapeDensity.RegionLeafPixels).HeightRange();
 				entry = new TileEntry(terrainName, min, max);
 			}
 			else throw new ArgumentNullException(nameof(drape), "A region's 3D tile needs its drape or a reused terrain content.");
@@ -332,15 +333,18 @@ namespace Anaximander {
 			}
 		}
 
-		private static byte[] EncodePng(SKBitmap bitmap) {
+		/// <summary>A drape's bytes (ADR 0067): JPEG at <see cref="DrapeDensity.JpegQuality"/>, by Skia. A drape is opaque, so no alpha is lost. A parent
+		/// reads its children's decoded drapes, so the loss is taken once more per level (measured on the development grid: mean CIEDE2000 1.3 at a region
+		/// tile against its lossless drape).</summary>
+		internal static byte[] EncodeDrape(SKBitmap bitmap) {
 			using var image = SKImage.FromBitmap(bitmap);
-			using var encoded = image.Encode(SKEncodedImageFormat.Png, 100) ?? throw new InvalidDataException("Skia cannot encode PNG.");
+			using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, DrapeDensity.JpegQuality) ?? throw new InvalidDataException("Skia cannot encode JPEG.");
 			return encoded.ToArray();
 		}
 
 		/// <summary>Writes a tile under its content name unless a regular file with that name and hash is already there.</summary>
-		private TileEntry WriteContent(NodeKey key, TileMesh mesh, byte[] png, CancellationToken cancellationToken) {
-			byte[] bytes = Glb.Write(mesh, png);
+		private TileEntry WriteContent(NodeKey key, TileMesh mesh, byte[] drape, CancellationToken cancellationToken) {
+			byte[] bytes = Glb.Write(mesh, drape);
 			string name = Tileset.NameFor(key, bytes);
 			string path = Path.Combine(_folder, name);
 			var (min, max) = mesh.HeightRange();
@@ -617,7 +621,10 @@ namespace Anaximander {
 						float half = _drapePixels / 2f;
 						float left = child.X > parent.X ? half : 0, top = child.Y > parent.Y ? 0 : half;
 						using var source = SKImage.FromBitmap(image);
-						canvas.DrawImage(source, new SKRect(left, top, left + half, top + half), Imaging.Sampling, paint);
+						// A child more than twice the quadrant's size (a 1024 px region drape into a quadrant of at most 512, ADR 0067) is averaged by
+						// area (mip levels), so the parent shows the mean of its texels, not a sparse sample of them; up to twice, linear sampling is
+						// exactly the 2 x 2 mean it always was.
+						canvas.DrawImage(source, new SKRect(left, top, left + half, top + half), image.Width > 2 * half ? Imaging.AreaSampling : Imaging.Sampling, paint);
 					}
 					present++;
 				}
@@ -627,7 +634,7 @@ namespace Anaximander {
 			var mesh = new TileMesh(parent.Size);
 			mesh.AddSurface(heights, spacing, TileMesh.MaxError(parent.Zoom));
 			if (mesh.Terrain.Count == 0) return null;
-			var composedEntry = WriteContent(parent, mesh, EncodePng(drape), cancellationToken);
+			var composedEntry = WriteContent(parent, mesh, EncodeDrape(drape), cancellationToken);
 			if (structures.Count == 0) return composedEntry;
 			old.TryGetValue(parent, out var published);
 			// The failure count and stale mark belong to the bake that published them: under another bake version they start again.
@@ -698,7 +705,7 @@ namespace Anaximander {
 				content = Glb.Read(bytes);
 				if (entry.Structure != null && !TryLoadStructure(entry.Structure, out structure, out string structureError))
 					throw new InvalidDataException($"its structure {entry.Structure}: {structureError}");
-				image = SKBitmap.Decode(content.Png) ?? throw new InvalidDataException("the drape cannot be decoded");
+				image = SKBitmap.Decode(content.Image) ?? throw new InvalidDataException("the drape cannot be decoded");
 				return true;
 			}
 			catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) {

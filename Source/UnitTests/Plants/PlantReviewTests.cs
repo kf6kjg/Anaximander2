@@ -51,15 +51,16 @@ public class PlantReviewTests {
 
     private static double Luma(SKColor c) => 0.2126 * c.Red + 0.7152 * c.Green + 0.0722 * c.Blue;
 
-    /// <summary>Pixel hashes of the review scenes, recorded after the images were inspected. Replace them with a new look at the images.</summary>
+    /// <summary>Pixel hashes of the review scenes, recorded after the images were inspected. Replace them with a new look at the images
+    /// (last by ADR 0065: the scenes with an environment have the viewer's terrain composition under the plants).</summary>
     private static readonly Dictionary<string, string> ReviewGoldens = new() {
-        ["pine1-shadow"] = "3E170360D0CCC8A56212059840BFEF7D449B3988D84F5FCA34EB52BD0811E66B",
-        ["oak-shadow"] = "83FCEC8BB8342CA22C7B8CDB926E13385B9C63927448EBA74E8EBDC10FB29856",
-        ["palm1-shadow"] = "442DD52F3CB0F6792A8BB5987C57953012D253BD3763B8769BC4C9E1A17C44EA",
-        ["cypress1-shadow"] = "E2C87DC38AAC39E8F7ADADFA772F8E02BC234530C60940320731541B0556C361",
+        ["pine1-shadow"] = "93CBDBF16962AFEDF91C33EBB156EC0D1939E68814C1F63C45E707E2ECF6531B",
+        ["oak-shadow"] = "7921EFD25CFE7FEC63BD198BBCB919157B3BD6EABF1CDD3A285562B24040B7F3",
+        ["palm1-shadow"] = "12C43E0859273538879AFDA7A4415EE171450FB7C593336CF324F7559CD03D28",
+        ["cypress1-shadow"] = "F8AC356D26A9EBD3D4E35AAABF6A570E6FC66BB652E8D4A15D023523D7148660",
         ["grove-default"] = "DED7E64EBBFD91248E604D17DEC68809F9DF5B44D857B6D44D566BA7B2CED8E4",
-        ["grove-noon"] = "F47E39275AD92244217DC588389EBF29EADBFB6DF77D4110689D1F0EAC9ADD3F",
-        ["grove-morning"] = "FE6765EA0B7093A061FD7063360F21D991BADCC5FB7AC1072557BB2D2BFAB0CA",
+        ["grove-noon"] = "72166B9DC100DCBF6B440F961B1AE74D7ACE96B08341CF25D42FC82760495311",
+        ["grove-morning"] = "6FF2F95A1DA169E595B0AA40CD492914E1B08F68D3E990732EB21CEFBC2B064C",
     };
 
     [Test]
@@ -120,11 +121,12 @@ public class PlantReviewTests {
         return prims.ToArray();
     }
 
-    /// <summary>Pixel hashes of the grass review scenes, recorded after the images were inspected (exact on the recording platform only).</summary>
+    /// <summary>Pixel hashes of the grass review scenes, recorded after the images were inspected (exact on the recording platform only;
+    /// grass-grove-morning re-recorded by ADR 0065 for the viewer's terrain composition).</summary>
     private static readonly Dictionary<string, string> GrassGoldens = new() {
         ["grass-flat"] = "BCD413261BDCCAB2376073F02C3F90608DEDD7F9F944840384931670A7EBB40F",
         ["grass-slope"] = "4F4EFC842DB56C1B8B614F16694E75F5F3F9688252E8C6365FCEF213DCA205B6",
-        ["grass-grove-morning"] = "90E1F88644D1133C8D7BC96130F9F572AC55FF14F06D294B65F52314E36667F9",
+        ["grass-grove-morning"] = "54291B40009CA1332889D09E6E2746300BA3C1BEDB8C5C4C827BCD77B6E2ECF9",
     };
 
     [Test]

@@ -7,13 +7,14 @@ using System.Text.Json;
 namespace Anaximander.Tiles3D {
 	/// <summary>
 	/// What <see cref="Glb.Read"/> returns from a tile written by <see cref="Glb.Write"/>: float32 positions as glTF stores them (x east, y up,
-	/// z south), texture coordinates, the index list of each primitive (terrain first, then water if any) and the embedded PNG.
+	/// z south), texture coordinates, the index list of each primitive (terrain first, then water if any) and the embedded drape image (JPEG since ADR 0067; a PNG drape is still read).
 	/// </summary>
 	internal sealed class GlbContent {
 		internal float[] Positions { get; init; }
 		internal float[] TexCoords { get; init; }
 		internal List<int[]> Primitives { get; init; }
-		internal byte[] Png { get; init; }
+		/// <summary>The drape's encoded bytes, JPEG (ADR 0067) or PNG.</summary>
+		internal byte[] Image { get; init; }
 		internal bool Unlit { get; init; }
 		internal int VertexCount => Positions.Length / 3;
 		/// <summary>Vertex <paramref name="index"/> in the tile's own frame: (east, north, up) in metres.</summary>
@@ -23,8 +24,8 @@ namespace Anaximander.Tiles3D {
 
 	/// <summary>
 	/// A minimal glTF 2.0 binary writer and reader for the 3D tiles (ADR 0058): one node, one mesh, one unlit material whose base colour texture is
-	/// the embedded PNG drape, float32 POSITION and TEXCOORD_0, unsigned 16- or 32-bit indices. No dependency beyond the base library. The output is
-	/// deterministic: the same mesh and PNG give the same bytes, which the content-addressed file names rely on.
+	/// the embedded drape image (JPEG q85, ADR 0067), float32 POSITION and TEXCOORD_0, unsigned 16- or 32-bit indices. No dependency beyond the base library. The output is
+	/// deterministic: the same mesh and drape bytes give the same bytes, which the content-addressed file names rely on.
 	/// </summary>
 	internal static class Glb {
 		private const uint Magic = 0x46546C67; // "glTF"
@@ -33,10 +34,17 @@ namespace Anaximander.Tiles3D {
 		/// <summary>The largest file <see cref="Read"/> accepts.</summary>
 		internal const long MaxBytes = 256L * 1024 * 1024;
 
-		/// <summary>Writes <paramref name="mesh"/> with <paramref name="png"/> as its drape.</summary>
+		/// <summary>The glTF mime type of a drape's bytes, by their signature: JPEG or PNG; anything else is refused.</summary>
+		internal static string DrapeMime(byte[] image) =>
+			image is { Length: > 8 } && image[0] == 0xFF && image[1] == 0xD8 && image[2] == 0xFF ? "image/jpeg"
+			: image is { Length: > 8 } && image[0] == 0x89 && image[1] == 0x50 && image[2] == 0x4E && image[3] == 0x47 ? "image/png"
+			: throw new InvalidDataException("The drape is neither a JPEG nor a PNG.");
+
+		/// <summary>Writes <paramref name="mesh"/> with <paramref name="png"/> (a JPEG or PNG image) as its drape.</summary>
 		internal static byte[] Write(TileMesh mesh, byte[] png) {
 			if (mesh == null) throw new ArgumentNullException(nameof(mesh));
-			if (png == null || png.Length == 0) throw new ArgumentException("The drape PNG is required.", nameof(png));
+			if (png == null || png.Length == 0) throw new ArgumentException("The drape image is required.", nameof(png));
+			string mime = DrapeMime(png);
 			int count = mesh.Vertices.Count;
 			if (count == 0 || mesh.Terrain.Count == 0) throw new ArgumentException("A tile needs terrain triangles.", nameof(mesh));
 			bool wide = count > ushort.MaxValue;
@@ -104,7 +112,7 @@ namespace Anaximander.Tiles3D {
 				w.WriteNumber("magFilter", 9729); w.WriteNumber("minFilter", 9987); w.WriteNumber("wrapS", 33071); w.WriteNumber("wrapT", 33071);
 				w.WriteEndObject(); w.WriteEndArray();
 				int imageView = 2 + indexViews.Count;
-				w.WriteStartArray("images"); w.WriteStartObject(); w.WriteNumber("bufferView", imageView); w.WriteString("mimeType", "image/png"); w.WriteEndObject(); w.WriteEndArray();
+				w.WriteStartArray("images"); w.WriteStartObject(); w.WriteNumber("bufferView", imageView); w.WriteString("mimeType", mime); w.WriteEndObject(); w.WriteEndArray();
 				w.WriteStartArray("accessors");
 				w.WriteStartObject();
 				w.WriteNumber("bufferView", 0); w.WriteNumber("componentType", 5126); w.WriteNumber("count", count); w.WriteString("type", "VEC3");
@@ -600,10 +608,10 @@ namespace Anaximander.Tiles3D {
 				lists.Add(list);
 			}
 			var image = root.GetProperty("images")[0];
-			if (image.GetProperty("mimeType").GetString() != "image/png") throw new InvalidDataException("The drape must be PNG.");
-			var png = View(image.GetProperty("bufferView").GetInt32(), bin).ToArray();
+			var drape = View(image.GetProperty("bufferView").GetInt32(), bin).ToArray();
+			if (image.GetProperty("mimeType").GetString() != DrapeMime(drape)) throw new InvalidDataException("The drape must be a JPEG or a PNG, as its mime type says.");
 			bool unlit = root.GetProperty("materials")[0].TryGetProperty("extensions", out var ext) && ext.TryGetProperty("KHR_materials_unlit", out _);
-			return new GlbContent { Positions = positions, TexCoords = tex, Primitives = lists, Png = png, Unlit = unlit };
+			return new GlbContent { Positions = positions, TexCoords = tex, Primitives = lists, Image = drape, Unlit = unlit };
 		}
 	}
 }

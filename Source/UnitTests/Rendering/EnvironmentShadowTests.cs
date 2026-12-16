@@ -406,12 +406,13 @@ namespace UnitTests.Rendering {
 			BlueHorizon = new Vec3(0.7, 0.45, 0.4),
 		}, w => WaterSettings.Create(new Vec3(0.08, 0.3, 0.3), 1.5));
 
-		/// <summary>Pixel hashes of the review scenes, recorded only after the images were inspected: a tripwire, regenerated with a new look at the images.</summary>
+		/// <summary>Pixel hashes of the review scenes, recorded only after the images were inspected: a tripwire, regenerated with a new look at the images
+		/// (last by ADR 0065, the viewer's terrain composition).</summary>
 		private static readonly Dictionary<string, string> ReviewGoldens = new() {
-			["low-sun"] = "5148B797D90C7198CE7B1DDFA7F5636254A17D247EE0FD0D9CAAC40FBED35D48",
-			["noon"] = "4998B77DE5D50AF11075C686C06CE3AC6B5888104606FD194585CB91BE9F1F64",
-			["dusk"] = "6F6CA80B02463F1677BAC0638B16D6E6DD4A33584BD75DFA1DE5701CE6EA97D8",
-			["hill"] = "1238BA80C877E6197230020E7FE5B51F89822ACC55D5BA5A9E3BDEBA7AFE333E",
+			["low-sun"] = "70B9CF052BDFED8B37E76756074913C37E76EBE87B34928B483E8F922E502A5F",
+			["noon"] = "57C276E766E1D0524072262E1B86ECE3333CEB34B270BAE85DB1704F851A178E",
+			["dusk"] = "E4E878FDA8B9E628DF865CD9795BA1EF4C2BBB1222F9780A75506676178F8FC4",
+			["hill"] = "824D39F81A1FCEC36812D385A39944C116957D62A3A7261112054B0E167800DF",
 		};
 
 		[Test]

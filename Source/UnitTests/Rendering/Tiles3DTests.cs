@@ -212,7 +212,7 @@ namespace UnitTests.Rendering {
 			Assert.That(BitConverter.ToUInt32(glb, 8), Is.EqualTo((uint)glb.Length));
 			var back = Glb.Read(glb);
 			Assert.That(back.Unlit, Is.True);
-			Assert.That(back.Png, Is.EqualTo(png));
+			Assert.That(back.Image, Is.EqualTo(png));
 			Assert.That(back.VertexCount, Is.EqualTo(mesh.Vertices.Count));
 			Assert.That(back.Primitives.Select(p => p.Length), Is.EqualTo(new[] { mesh.Terrain.Count, mesh.Water.Count }));
 			for (int i = 0; i < mesh.Vertices.Count; ++i) {
@@ -296,12 +296,18 @@ namespace UnitTests.Rendering {
 			var parent = Glb.Read(File.ReadAllBytes(Path.Combine(Folder3D, uris.Single(u => u.StartsWith("2-")))));
 			Assert.That(Enumerable.Range(0, parent.VertexCount).Max(i => parent.Point(i).East), Is.EqualTo(512));
 			Assert.That(Enumerable.Range(0, parent.VertexCount).Where(i => parent.Point(i).Up > 0).Max(i => parent.Point(i).North), Is.EqualTo(256));
-			using var parentDrape = SKBitmap.Decode(parent.Png);
-			Assert.That(parentDrape.GetPixel(4, 12), Is.EqualTo(SKColors.Green));
-			Assert.That(parentDrape.GetPixel(12, 12), Is.EqualTo(SKColors.Brown));
+			using var parentDrape = SKBitmap.Decode(parent.Image);
+			// The drapes are JPEG q85 (ADR 0067), so flat colours come back within a few levels (largest measured: 4 levels, in the blue of Green).
+			void Near(SKColor actual, SKColor expected) {
+				Assert.That(Math.Abs(actual.Red - expected.Red), Is.LessThanOrEqualTo(6), actual.ToString());
+				Assert.That(Math.Abs(actual.Green - expected.Green), Is.LessThanOrEqualTo(6), actual.ToString());
+				Assert.That(Math.Abs(actual.Blue - expected.Blue), Is.LessThanOrEqualTo(6), actual.ToString());
+			}
+			Near(parentDrape.GetPixel(4, 12), SKColors.Green);
+			Near(parentDrape.GetPixel(12, 12), SKColors.Brown);
 			// The empty northern quadrants carry the southern edge upward, never black.
-			Assert.That(parentDrape.GetPixel(4, 2), Is.EqualTo(SKColors.Green));
-			Assert.That(parentDrape.GetPixel(12, 2), Is.EqualTo(SKColors.Brown));
+			Near(parentDrape.GetPixel(4, 2), SKColors.Green);
+			Near(parentDrape.GetPixel(12, 2), SKColors.Brown);
 			Assert.That(Temporaries(), Is.Empty);
 		}
 
@@ -816,6 +822,67 @@ namespace UnitTests.Rendering {
 			Assert.That(drape.GetPixel(6, 5), Is.EqualTo(drape.GetPixel(3, 5)));
 			Assert.That(drape.GetPixel(1, 2), Is.EqualTo(drape.GetPixel(1, 4)));
 			Assert.That(drape.GetPixel(6, 1), Is.EqualTo(drape.GetPixel(3, 4)));
+		}
+
+		// ADR 0067: a region tile's drape is its own size and a parent's is PixelScale, so a parent reduces a drape by more than 2 : 1.
+		[Test]
+		public void AParentAveragesAChildDrapeLargerThanItsQuadrantByArea() {
+			var output = new RegionTilesetOutput(_folder.FullName, 2, 16);
+			// 64 px stripes of period 8 (white at x mod 8 in 2..5): an 8 : 1 reduction into a quadrant of 8. Linear sampling alone reads the two
+			// texels around each centre (both white or both black by phase); the mean of the covered texels is half white everywhere.
+			using (var drape = new SKBitmap(new SKImageInfo(64, 64, SKColorType.Bgra8888, SKAlphaType.Premul))) {
+				for (int y = 0; y < 64; ++y)
+					for (int x = 0; x < 64; ++x) drape.SetPixel(x, y, x % 8 is >= 2 and <= 5 ? SKColors.White : SKColors.Black);
+				output.StageRegion(1000, 1000, Fixtures.Terrain(Hill, 21), drape, CancellationToken.None);
+			}
+			output.Commit(Set((1000, 1000)), true, true, null, CancellationToken.None);
+			var parent = Glb.Read(File.ReadAllBytes(Path.Combine(Folder3D, IndexUris(Index).Single(u => u.StartsWith("2-")))));
+			using var image = SKBitmap.Decode(parent.Image);
+			Assert.That(image.Width, Is.EqualTo(16), "a parent's drape follows the drape size given to the output (PixelScale)");
+			// The south-west quadrant is the bottom-left 8 x 8.
+			for (int y = 8; y < 16; ++y)
+				for (int x = 0; x < 8; ++x)
+					Assert.That((int)image.GetPixel(x, y).Red, Is.InRange(120, 135), $"{x},{y}: the mean of white and black stripes");
+		}
+
+		// ADR 0067: every drape, region tile and parent alike, is a JPEG at quality 85, and a glb with a JPEG or a PNG drape reads back.
+		[Test]
+		public void EveryDrapeIsAJpegAndEitherFormatReadsBack() {
+			var output = new RegionTilesetOutput(_folder.FullName, 2, 16);
+			Stage(output, 1000, 1000, Fixtures.Terrain(Hill, 21), SKColors.Green);
+			output.Commit(Set((1000, 1000)), true, true, null, CancellationToken.None);
+			foreach (var uri in IndexUris(Index)) {
+				var content = Glb.Read(File.ReadAllBytes(Path.Combine(Folder3D, uri)));
+				Assert.That(Glb.DrapeMime(content.Image), Is.EqualTo("image/jpeg"), uri);
+				Assert.That(System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(Path.Combine(Folder3D, uri))), Does.Contain("\"mimeType\":\"image/jpeg\"").And.Not.Contain("image/png"), uri);
+			}
+			using var bitmap = Drape(SKColors.Brown);
+			var jpeg = RegionTilesetOutput.EncodeDrape(bitmap);
+			Assert.That(RegionTilesetOutput.EncodeDrape(bitmap), Is.EqualTo(jpeg), "deterministic");
+			Assert.That(Glb.DrapeMime(jpeg), Is.EqualTo("image/jpeg"));
+			Assert.Throws<InvalidDataException>(() => Glb.DrapeMime(new byte[16]));
+		}
+
+		// ADR 0067: the traced shadow's sample grid is the drape bitmap's own (0058's sample-to-pixel rule).
+		[Test]
+		public void TheTracersDrapeSamplesFollowTheBitmapSizeNotPixelScale() {
+			foreach (int size in new[] { 256, 512, 1024, 300 }) {
+				var (east, north) = Anaximander.Tiles3D.Structures.ShadowTracer.DrapeSample(size - 1, size - 1, size, size);
+				Assert.That(east, Is.EqualTo(255).Within(1e-9), $"{size}: the last pixel is the last height sample");
+				Assert.That(north, Is.EqualTo(255).Within(1e-9));
+				var (e0, n0) = Anaximander.Tiles3D.Structures.ShadowTracer.DrapeSample(0, 0, size, size);
+				Assert.That((e0, n0), Is.EqualTo((0d, 0d)));
+			}
+			Assert.That(Anaximander.Tiles3D.Structures.ShadowTracer.DrapeSample(512, 0, 1024, 1024).East, Is.EqualTo(255d * 512 / 1023).Within(1e-12));
+			Assert.That(TileMesh.DrapeCoordinate(255, 1024), Is.EqualTo((255d * 1023 / 255 + 0.5) / 1024).Within(1e-12), "the mesh's UV rule at 1024 px");
+		}
+
+		[Test]
+		public async Task TheRegionLeafDrapeIsAQuarterMetreAWhateverPixelScaleIs() {
+			Assert.That(DrapeDensity.RegionLeafPixels * DrapeDensity.MetresPerTexel, Is.EqualTo(256));
+			await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
+			var baker = new Anaximander.Tiles3D.Structures.RegionStructureBaker(new OBBRenderer(Fixtures.Config("."), cache), null, TimeSpan.FromMinutes(1));
+			Assert.That(baker.DrapeSize, Is.EqualTo(1024), "the production baker's drape, with PixelScale left at its default");
 		}
 
 		// The drape ----------------------------------------------------------------------------------------------------------------------------

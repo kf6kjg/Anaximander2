@@ -6,7 +6,7 @@
 - Kind: Change
 - Implementation: area-averaged texture mips
 - Supersedes: [0017](0017-skia-ownership-and-png-zoom-caches.md), only retention of one decoded color per texture
-- Superseded by: [0028](0028-decode-textures-as-stored.md), only the decoder choice and decode-completeness requirements; the mip, sampling, texture-entry and store decisions here stand
+- Superseded by: [0028](0028-decode-textures-as-stored.md), only the decoder choice and decode-completeness requirements; the mip, sampling, texture-entry and store decisions here stand; [0065](0065-viewer-terrain-composition-and-detail-textures.md), only the 1x1 mean as the terrain level and the 32 cap for the four terrain slots with environments enabled (they keep mips to 64 per axis, sampled at the level closest to the pixel's footprint); prim textures and the classic terrain path are unchanged
 
 ## Context
 

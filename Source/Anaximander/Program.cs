@@ -209,7 +209,7 @@ namespace Anaximander {
                         TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) { StructureDeadline = TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds) };
                     // ADR 0060: the region's structures, baked from the tile renderer's own per-prim path under the render deadline.
                     _structures = new Tiles3D.Structures.RegionStructureBaker(_tileGenerator.RegionRenderer, _processedStore,
-                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds), drapeSize: configSource.MapTileInfo.PixelScale);
+                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds));
                 }
 
                 LOG.Debug("Writing ocean tile.");

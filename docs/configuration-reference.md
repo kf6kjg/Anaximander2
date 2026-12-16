@@ -94,8 +94,7 @@ any ring tiles an earlier run wrote are removed. Textured water compresses poorl
 `Tiles3D.Enabled` (default `true`) writes a 3D Tiles 1.1 tileset of terrain and water into MapTilePath's `3d/` folder next to the 2D
 tiles: `3d/tileset.json` and content-addressed `3d/<z>-<x>-<y>-<hash>.glb` tiles in grid metres, one per region and one per 2D zoom tile above
 it, each draped with the region's ground as the 2D tile draws it before any prim ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md),
-[rendering](rendering.md#3d-tiles-terrain-and-water)). It follows `PixelScale` (drape size) and `HighestZoomLevel` (tree depth). At
-`PixelScale = 512` a region tile is about 0.2 to 0.45 MB. With it `false` no 3D work is done and an existing `3d/` folder is left
+[rendering](rendering.md#3d-tiles-terrain-and-water)). A region tile's drape is a constant 0.25 m per texel (1024 px) JPEG whatever `PixelScale` is ([ADR 0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md)); a parent's drape follows `PixelScale`, and `HighestZoomLevel` sets the tree depth. A region tile is about 0.1 to 0.7 MB. With it `false` no 3D work is done and an existing `3d/` folder is left
 as it is; delete it to remove the output. A `3d` that is a symbolic link or not a directory is the operator's: 3D output is skipped with a warning.
 
 `Tiles3D.RetainHours` (default `24`, 1..720) is how long a superseded 3D content file stays on disk after `3d/tileset.json` stopped naming it.

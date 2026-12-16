@@ -20,12 +20,15 @@ namespace UnitTests.Rendering;
 [TestFixture, Category("Rendering")]
 public class ProcessedVersionTripwireTests {
     // Inputs: sculpts/plane-16.jp2 (type 3, invert, sides 4/8/16); meshes/high-ring-low-solid.llmesh detail tiers 0-3;
-    // textures/alpha-mask.jp2 mask thresholds 64/128/255; textures/fence-cutout.jp2 color summary.
-    // Sizes at pinning time: sculpt 9,803 bytes, mesh 1,966, mask 282, color 5,485 (processor version 4).
+    // textures/alpha-mask.jp2 mask thresholds 64/128/255; textures/fence-cutout.jp2 color summary and terrain detail chain.
+    // Sizes at pinning time: sculpt 9,803 bytes, mesh 1,966, mask 282, color 5,485 (processor version 4); terrain detail 21,871
+    // (processor version 5, ADR 0065; re-pinned before it was first committed when the chains began to ignore alpha, so no stored
+    // kind 5 value of the earlier bytes exists and the version stays 5).
     private const string SculptGroupSha256 = "dfc83b3aa9842a69aa11a631d0366160f05247172c6083df87929f8b8d5ebc28";
     private const string MeshGroupSha256 = "a68b42c2c3bf6c88efb82206fb34ac59f896b0489b47a7a5dddd56d96176971e";
     private const string MaskGroupSha256 = "8f0ab3fc5a1f61c631b40563ef6234bb50adcf2e419e1a8f8f5c2528b4b0ef83";
     private const string ColorSummarySha256 = "9af507cb3bb15e35906f67dce05ed855b1e33e5e01d1bc0d804649950a192a22";
+    private const string TerrainDetailSha256 = "c29ad729e9898648178499ce43b6391df394af4d323bb639c0c73ca73ed5c85c";
 
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
@@ -54,6 +57,11 @@ public class ProcessedVersionTripwireTests {
         var variants = new byte[] { 64, 128, 255 }.Select(t => MaskVariantBuilder.Build(decoded.Width, decoded.Height, decoded.Rgba, t)).ToArray();
         Pin("mask group", MaskVariantCodec.Encode(variants), MaskGroupSha256);
     }
+
+    [Test]
+    public void TerrainDetailBytesArePinned() =>
+        Pin("terrain detail", TextureSummaryCodec.EncodeDetail(Anaximander.ViewerTerrain.TerrainDetail.FromAsset(
+            TextureDecodeTests.Asset("textures/fence-cutout.jp2"), default)), TerrainDetailSha256);
 
     [Test]
     public void ColorSummaryBytesArePinned() =>

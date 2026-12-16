@@ -47,6 +47,8 @@ namespace Anaximander {
 		private readonly Color _waterColor;
 		private readonly Color _beachColor;
 		private readonly Color[,] _waterOverlay;
+		// The same overlay image at the 3D drape's size (ADR 0067: the region-leaf drape is a constant 1024 px); the very array above when PixelScale is 1024.
+		private readonly Color[,] _waterOverlayDrape;
 
 		// [Environment] Enabled (ADR 0033), resolved (ADR 0048): true, false, or auto as the grid's EEP schema decides, shared with the
 		// update scheduler so that neither probes. Off: no environment row is read and every pixel is as before. Read once per render.
@@ -124,12 +126,16 @@ namespace Anaximander {
 		internal (long Triangles, int Omitted) LastAssetShare { get; private set; }
 
 		private readonly TextureCache _textures;
+		/// <summary>Test seam: where the environments-enabled terrain pass takes its four detail chains (ADR 0065). Production asks the texture
+		/// cache (<see cref="TextureCache.GetTerrainDetailAsync"/>).</summary>
+		internal Func<Guid, Color, CancellationToken, Task<Texture>> TerrainDetailSource { get; set; }
 		private readonly ParametricMesher _mesher = new();
 		private readonly AssetGeometryCache _assetGeometry;
 
 		/// <param name="environment">The resolved [Environment] Enabled. Null takes the configured value, where <c>auto</c> stays off because nothing resolved it.</param>
 		public OBBRenderer(AppConfiguration config, TextureCache textures, EnvironmentSwitch environment = null) {
 			_textures = textures;
+			TerrainDetailSource = (id, fallback, ct) => _textures.GetTerrainDetailAsync(id, fallback, ct);
 			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct),
 				(id, detail, ct) => _textures.GetMeshAsync(id, detail, ct), scope: () => _textures.CurrentScope);
 			var tileInfo = config.MapTileInfo;
@@ -153,20 +159,33 @@ namespace Anaximander {
 			if (!string.IsNullOrWhiteSpace(waterOverlayPath)) {
 				try {
 					using var overlay = Imaging.Decode(waterOverlayPath);
-					using var scaled = Imaging.Resize(overlay, pixelScale, pixelScale);
-					_waterOverlay = new Color[pixelScale, pixelScale];
-					for (int y = 0; y < pixelScale; ++y)
-						for (int x = 0; x < pixelScale; ++x) {
-							var c = scaled.GetPixel(x, y);
-							_waterOverlay[x, y] = Color.FromArgb(c.Alpha,
-								c.Red * c.Alpha / 255, c.Green * c.Alpha / 255, c.Blue * c.Alpha / 255);
-						}
+					var atScale = ScaledOverlay(overlay, pixelScale);
+					var atDrape = pixelScale == Tiles3D.DrapeDensity.RegionLeafPixels ? atScale : ScaledOverlay(overlay, Tiles3D.DrapeDensity.RegionLeafPixels);
+					_waterOverlay = atScale;
+					_waterOverlayDrape = atDrape;
 				}
 				catch (Exception e) {
 					LOG.Warn($"Error loading water overlay '{waterOverlayPath}', skipping.", e);
 				}
 			}
 		}
+
+		// The overlay image resized to size x size, premultiplied: the arrays the classic water pass indexes by pixel.
+		private static Color[,] ScaledOverlay(SKBitmap overlay, int size) {
+			using var scaled = Imaging.Resize(overlay, size, size);
+			var result = new Color[size, size];
+			for (int y = 0; y < size; ++y)
+				for (int x = 0; x < size; ++x) {
+					var c = scaled.GetPixel(x, y);
+					result[x, y] = Color.FromArgb(c.Alpha,
+						c.Red * c.Alpha / 255, c.Green * c.Alpha / 255, c.Blue * c.Alpha / 255);
+				}
+			return result;
+		}
+
+		// The overlay for a bitmap of this width: the drape's own when it is the region-leaf size and PixelScale is not.
+		private Color[,] OverlayFor(int width) =>
+			_waterOverlayDrape != null && width == _waterOverlayDrape.GetLength(0) ? _waterOverlayDrape : _waterOverlay;
 
 		public async Task<DirectBitmap> RenderTileFromAsync(Region region, DirectBitmap bitmap, CancellationToken cancellationToken = default) {
 			cancellationToken.ThrowIfCancellationRequested();
@@ -348,19 +367,29 @@ namespace Anaximander {
 			return hsv3.InterpolateHSV(ref hsv4, (float)((hmod * 3d) - 2d));
 		}
 
-		private Color OverlayWater(Color baseColor, int x, int y) {
-			if (_waterOverlay == null) return baseColor;
-			var overlayColor = _waterOverlay[x, y];
+		private Color OverlayWater(Color baseColor, int x, int y, Color[,] overlay) {
+			if (overlay == null) return baseColor;
+			var overlayColor = overlay[x, y];
 			var resultR = overlayColor.R + (baseColor.R * (255 - overlayColor.A) / 255);
 			var resultG = overlayColor.G + (baseColor.G * (255 - overlayColor.A) / 255);
 			var resultB = overlayColor.B + (baseColor.B * (255 - overlayColor.A) / 255);
 			return Color.FromArgb(resultR, resultG, resultB);
 		}
 
-		private async Task TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				PixelEnvironment environment, SKColor[] terrainColors) {
+		// The terrain pass. With environments disabled (no PixelEnvironment) it is the classic pass, unchanged: the four textures' means
+		// interpolated in HSV over three bands with OpenSim's noise, and palette water (byte-identical). With environments enabled it is the
+		// viewer's legacy terrain (ADR 0065): every pixel's unfogged colour goes to terrainColors for E2, E1 and E7, as before.
+		internal Task TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
+				PixelEnvironment environment, SKColor[] terrainColors) =>
+			environment == null
+				? ClassicTerrainToBitmapAsync(terrain, location, mapbmp, cancellationToken)
+				: ViewerTerrainToBitmapAsync(terrain, location, mapbmp, cancellationToken, environment, terrainColors);
+
+		private static readonly Color[] TerrainDefaults = { Texture.TERRAIN_TEXTURE_1_COLOR, Texture.TERRAIN_TEXTURE_2_COLOR, Texture.TERRAIN_TEXTURE_3_COLOR, Texture.TERRAIN_TEXTURE_4_COLOR };
+
+		private async Task ClassicTerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken) {
 			var ids = new[] { terrain.TerrainTexture1, terrain.TerrainTexture2, terrain.TerrainTexture3, terrain.TerrainTexture4 };
-			var defaults = new[] { Texture.TERRAIN_TEXTURE_1_COLOR, Texture.TERRAIN_TEXTURE_2_COLOR, Texture.TERRAIN_TEXTURE_3_COLOR, Texture.TERRAIN_TEXTURE_4_COLOR };
+			var defaults = TerrainDefaults;
 			var textures = new Texture[4];
 			for (int i = 0; i < 4; ++i) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -372,6 +401,7 @@ namespace Anaximander {
 			}
 
 			// the four terrain colors as HSVs for interpolation
+			var overlay = OverlayFor(mapbmp.Width);
 			var hsv1 = new HSV(textures[0].AverageColor);
 			var hsv2 = new HSV(textures[1].AverageColor);
 			var hsv3 = new HSV(textures[2].AverageColor);
@@ -430,22 +460,9 @@ namespace Anaximander {
 					}
 
 					Color result;
-					// The frame of this pixel (null only without environments: then the configured palette).
-					var water = environment?.WaterAt(x, yr);
 					if (heightvalue > terrain.WaterHeight) {
 						// Above water
 						result = TerrainHsv(hmod, low, high, ref hsv1, ref hsv2, ref hsv3, ref hsv4).ToColor();
-						if (terrainColors != null) terrainColors[yr * mapbmp.Width + x] = result.ToSkia();
-					}
-					else if (water != null) {
-						// Under water with environments (E1, every frame, the default's included: ADR 0049): the bed's own terrain color seen
-						// through the frame's water fog; no ocean/beach palette and no WaterOverlay. Palette copies keep the land pixels' hue
-						// state untouched. GradeTerrain then replaces this pixel with the lit bed, fogged.
-						HSV bed1 = hsv1, bed2 = hsv2, bed3 = hsv3, bed4 = hsv4;
-						var bed = TerrainHsv(hmod, low, high, ref bed1, ref bed2, ref bed3, ref bed4).ToColor();
-						if (terrainColors != null) terrainColors[yr * mapbmp.Width + x] = bed.ToSkia();
-						var fogged = WaterFog.Shade(bed.ToSkia(), terrain.WaterHeight - heightvalue, water);
-						result = Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue);
 					}
 					else {
 						// Under water, environments disabled: the configured palette.
@@ -455,7 +472,7 @@ namespace Anaximander {
 						var waterColor = deepwater.InterpolateHSV(ref beachwater, (float)MathUtilities.SCurve(heightvalue / terrain.WaterHeight));
 
 						// Overlay the water image, if any
-						result = OverlayWater(waterColor.ToColor(), x, y);
+						result = OverlayWater(waterColor.ToColor(), x, y, overlay);
 					}
 
 					// Shade the terrain for shadows
@@ -487,6 +504,71 @@ namespace Anaximander {
 			}
 
 		}
+
+		/// <summary>Test/diagnostic: milliseconds the most recent environments-enabled terrain pass took (last writer wins).</summary>
+		internal long LastTerrainMilliseconds => Volatile.Read(ref _lastTerrainMilliseconds);
+		private long _lastTerrainMilliseconds;
+
+		// The viewer's legacy terrain at map scale (ADR 0065): per pixel, the composition and ramp row bilinear from the region's 1 m
+		// lattice, the alpha ramp's four weights, and the four detail textures sampled at 12 m repeats in global grid metres from the mip closest
+		// to the pixel's footprint, mixed in stored sRGB. Above water that is the pixel; under water it is the bed, seen through E1's fog
+		// (every frame, the default's included: ADR 0049; no palette, no WaterOverlay). GradeTerrain then lights it from terrainColors.
+		private async Task ViewerTerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
+				PixelEnvironment environment, SKColor[] terrainColors) {
+			var started = System.Diagnostics.Stopwatch.StartNew();
+			var ids = new[] { terrain.TerrainTexture1, terrain.TerrainTexture2, terrain.TerrainTexture3, terrain.TerrainTexture4 };
+			var textures = new Texture[4];
+			for (int i = 0; i < 4; ++i) {
+				cancellationToken.ThrowIfCancellationRequested();
+				try { textures[i] = await TerrainDetailSource(ids[i], TerrainDefaults[i], cancellationToken).ConfigureAwait(false); }
+				catch (TextureDecodeException error) {
+					LOG.Warn($"Corrupt terrain texture {ids[i]}; using fallback color without caching the failure.", error);
+					textures[i] = new Texture(TerrainDefaults[i]);
+				}
+			}
+			int width = mapbmp.Width, height = mapbmp.Height;
+			var composition = ViewerTerrain.TerrainComposition.Build(terrain, location, cancellationToken);
+			double footprint = Math.Max(255d / (width - 1), 255d / (height - 1));
+			var level0 = textures[0].Levels[ViewerTerrain.TerrainDetail.LevelFor(textures[0], footprint)];
+			var level1 = textures[1].Levels[ViewerTerrain.TerrainDetail.LevelFor(textures[1], footprint)];
+			var level2 = textures[2].Levels[ViewerTerrain.TerrainDetail.LevelFor(textures[2], footprint)];
+			var level3 = textures[3].Levels[ViewerTerrain.TerrainDetail.LevelFor(textures[3], footprint)];
+			double originX = location.X * 256d, originY = location.Y * 256d;
+
+			for (int x = 0; x < width; x++) {
+				cancellationToken.ThrowIfCancellationRequested();
+				var columnRatio = (double)x / (width - 1);
+				// The pixel's terrain position, exactly as its height is read: x metres at 256 px, else stretched over 0 to 255.
+				double mx = width == 256 ? x : 255 * columnRatio;
+				for (int y = 0; y < height; y++) {
+					var rowRatio = (double)y / (height - 1);
+					var yr = (height - 1) - y; // bitmap row 0 is north; y counts from the south
+					double my = width == 256 ? y : 255 * rowRatio;
+					var heightvalue = width == 256 ? terrain.GetBlendedHeight(x, y) : terrain.GetBlendedHeight(255 * columnRatio, 255 * rowRatio);
+					if (double.IsInfinity(heightvalue) || double.IsNaN(heightvalue)) heightvalue = 0d;
+
+					var (comp, row) = composition.At(mx, my);
+					var (w0, w1, w2, w3) = ViewerTerrain.TerrainRamp.Weights(comp, row);
+					double gx = originX + mx, gy = originY + my;
+					var c0 = ViewerTerrain.TerrainDetail.Sample(level0, gx, gy);
+					var c1 = ViewerTerrain.TerrainDetail.Sample(level1, gx, gy);
+					var c2 = ViewerTerrain.TerrainDetail.Sample(level2, gx, gy);
+					var c3 = ViewerTerrain.TerrainDetail.Sample(level3, gx, gy);
+					var ground = new SKColor(
+						ToByte(w0 * c0.R + w1 * c1.R + w2 * c2.R + w3 * c3.R),
+						ToByte(w0 * c0.G + w1 * c1.G + w2 * c2.G + w3 * c3.G),
+						ToByte(w0 * c0.B + w1 * c1.B + w2 * c2.B + w3 * c3.B));
+					terrainColors[yr * width + x] = ground;
+					// Under water: the bed seen through the frame's fog. GradeTerrain then replaces the pixel with the lit bed, fogged.
+					var result = heightvalue > terrain.WaterHeight ? ground : WaterFog.Shade(ground, terrain.WaterHeight - heightvalue, environment.WaterAt(x, yr));
+					mapbmp.Bitmap.SetPixel(x, yr, new SKColor(result.Red, result.Green, result.Blue));
+				}
+			}
+			Volatile.Write(ref _lastTerrainMilliseconds, started.ElapsedMilliseconds);
+		}
+
+		/// <summary>A blended stored value to a byte, half up.</summary>
+		private static byte ToByte(double value) => (byte)Math.Clamp((int)Math.Floor(value + 0.5), 0, 255);
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
 				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location, bool overheadHaze = true,
@@ -595,8 +677,9 @@ namespace Anaximander {
 			// image rows (row 0 north). Both must read the same overlay texel at the same image pixel. With environments there is no overlay
 			// (ADR 0049): the water is the frame's.
 			int lastRow = mapbmp.Height - 1;
-			rasterizer.Draw(terrain, mapbmp, cancellationToken, _waterOverlay == null || environment != null ? null : (x, row, fogged) => {
-				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, lastRow - row);
+			var overlay = OverlayFor(mapbmp.Width);
+			rasterizer.Draw(terrain, mapbmp, cancellationToken, overlay == null || environment != null ? null : (x, row, fogged) => {
+				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, lastRow - row, overlay);
 				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
 			}, environment, surface);
 			cancellationToken.ThrowIfCancellationRequested();

@@ -7,7 +7,7 @@
 - Historical evidence: `6da8c14`, 2017-01-01; `eba8bdb`, 2017-05-21 (author dates)
 - Implementation: Source observed at `cb1b245`; no rendered baseline captured
 - Supersedes: None
-- Superseded by: [0026](0026-coarse-prim-meshes-and-depth.md), oriented-bounds prim geometry and renderer selection; historical reasoning and terrain/coordinate contracts remain recorded here
+- Superseded by: [0026](0026-coarse-prim-meshes-and-depth.md), oriented-bounds prim geometry and renderer selection; historical reasoning and terrain/coordinate contracts remain recorded here; [0065](0065-viewer-terrain-composition-and-detail-textures.md), only the terrain colouring with environments enabled (the viewer's composition and detail textures); the classic path keeps the colouring recorded here
 
 ## Context
 

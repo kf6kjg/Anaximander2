@@ -132,6 +132,27 @@ public class ProcessedStoreLimitTests {
         Assert.That(actualDropped.Count(id => sizes[id] == sizes.Values.Max()), Is.EqualTo(Math.Min(drop, sizes.Values.Count(v => v == sizes.Values.Max()))), "every large group went before any small one");
     }
 
+    // The four terrain detail chains (kind 5, ADR 0065) are exempt as colours are, although they are the largest entries.
+    [Test]
+    public async Task TerrainDetailChainsAreNeverDroppedForTheLimitsEvenWhenTheyAreTheLargestEntries() {
+        using var temp = new TempStore(); var region = Guid.NewGuid();
+        await using var cache = NoUpstream();
+        var rgba = new byte[64 * 64 * 4]; new Random(5).NextBytes(rgba); for (int i = 3; i < rgba.Length; i += 4) rgba[i] = 255;
+        var detail = Anaximander.ViewerTerrain.TerrainDetail.FromRgba(64, 64, rgba);
+        var tiny = Tiny();
+        Assert.That(TextureSummaryCodec.EncodeDetail(detail).Length, Is.GreaterThan(MaskVariantCodec.Encode([tiny]).Length * 100), "the chains are the largest");
+        using (var scope = cache.BeginRegion(temp.Store, region)) {
+            for (int i = 0; i < 4; ++i) scope.UseDetail(Id(1_000_000 + i), detail);
+            for (int i = 0; i < 65_536; ++i) scope.UseMask(Id(i), tiny);
+            scope.Commit();
+        }
+        var entries = temp.Entries(region);
+        Assert.That(entries.Count, Is.EqualTo(65_536));
+        Assert.That(entries.Keys.Count(k => k.Kind == ProcessedKinds.TerrainDetail), Is.EqualTo(4), "no terrain detail chain is dropped");
+        Assert.That(Enumerable.Range(0, 4).All(i => !entries.ContainsKey(new ProcessedAssetKey(ProcessedKinds.MaskGroup, Id(i)))), Is.True,
+            "four mask groups (equal sizes: the lowest ids) went instead");
+    }
+
     [Test]
     public async Task TheRetainedValueCapStopsRegisteringBeyondItOnceWarnsAndNeverAffectsWhatWasRegistered() {
         using var temp = new TempStore(); using var log = new LogCapture(); var region = Guid.NewGuid();

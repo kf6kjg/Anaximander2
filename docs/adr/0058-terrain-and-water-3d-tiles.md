@@ -11,7 +11,7 @@
   (findings fixed)); `Tiles3D/Rtin.cs`, `Tiles3D/TileMesh.cs`, `Tiles3D/Glb.cs`, `Tiles3D/Tileset.cs`, `FileIO/RegionTilesetOutput.cs`, `OBBRenderer.RenderDrapeAsync` (`Renderers/OBBRenderer/OBBRenderer.Drape.cs`, and the haze switch of `DrawObjectsAsync`), `TileGenerator.RenderRegionDrapeAsync`, `[Tiles3D] Enabled` and `RetainHours`, the startup commit in `Program` and the update commit in `MapUpdateCoordinator`. Container-free unit tests, a process integration assertion, dev-grid batch runs with a byte-for-byte 2D comparison and a CesiumJS load in headless Chrome (Evidence); not run against an operator grid, not measured on large grids; reviewed three times, every finding resolved
 - Extended by: [0060](0060-structure-mesh-in-3d-tiles.md), static structures as a second content on the same nodes
 - Supersedes: None
-- Superseded by: in part, [0063](0063-textured-lit-structures-and-traced-shadows.md): only the drape clause "E4 shadows from the terrain-only height field (terrain self-shadowing; no prim casts a shadow, because no prim is drawn)"; the drape now takes the structures' traced sun and projector shadows. Everything else stands
+- Superseded by: in part, [0063](0063-textured-lit-structures-and-traced-shadows.md): only the drape clause "E4 shadows from the terrain-only height field (terrain self-shadowing; no prim casts a shadow, because no prim is drawn)"; the drape now takes the structures' traced sun and projector shadows. And in part, [0067](0067-constant-quarter-metre-region-drape-stored-as-jpeg.md): "the drape follows `PixelScale`" and the PNG drape (a region tile's drape is a constant 0.25 m per texel stored as JPEG q85; parents keep following `PixelScale`). Everything else stands
 
 ## Context
 

@@ -1440,5 +1440,43 @@ namespace UnitTests.Rendering {
 			finally { AssetMisses.Current = null; }
 			Assert.That(inFlight, Is.True, "a bake's read");
 		}
+
+		// ADR 0067: the drape's size is in the reuse key, so a 512 px drape (what PixelScale 512 drew before) is never reused as the 1024 px one.
+		[Test]
+		public async Task TheDrapeSizeIsInTheReuseKey() {
+			await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
+			var renderer = new OBBRenderer(Fixtures.Config("."), cache);
+			var terrain = Fixtures.Terrain((_, _) => 20);
+			var region = Guid.Parse("7b2c0a41-2f43-4c8e-9d55-0a1b2c3d4e5f");
+			var prims = new List<Prim> { StructureBakeTests.Box(new Vector3(100, 100, 24), new Vector3(6, 6, 8)) };
+			var field = Anaximander.Eep.EnvironmentField.Uniform(Anaximander.Eep.EnvironmentFrame.Default);
+			string Key(int size, Anaximander.Eep.EnvironmentField environment) =>
+				new RegionStructureBaker(renderer, null, TimeSpan.FromMinutes(5), drapeSize: size)
+					.DrapeKey(region, 3, 4, terrain, prims, new Vector2(1000, 1000), environment, Array.Empty<PrimLight>());
+			Assert.That(Key(1024, field), Is.EqualTo(Key(RegionStructureBaker.ProductionDrapeSize, field)));
+			Assert.That(Key(512, field), Is.Not.EqualTo(Key(1024, field)), "enabled");
+			Assert.That(Key(512, null), Is.Not.EqualTo(Key(1024, null)), "classic");
+		}
+
+		// The terrain pass's version (ADR 0065) is in an environments-enabled drape's key only, so a change to the pass re-bakes
+		// enabled drapes and leaves classic ones reused.
+		[Test]
+		public async Task TheTerrainPassVersionIsInTheEnabledDrapeKeyOnly() {
+			await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
+			var baker = new RegionStructureBaker(new OBBRenderer(Fixtures.Config("."), cache), null, TimeSpan.FromMinutes(5));
+			var terrain = Fixtures.Terrain((_, _) => 20);
+			var region = Guid.Parse("7b2c0a41-2f43-4c8e-9d55-0a1b2c3d4e5f");
+			var prims = new List<Prim> { StructureBakeTests.Box(new Vector3(100, 100, 24), new Vector3(6, 6, 8)) };
+			var location = new Vector2(1000, 1000);
+			var field = Anaximander.Eep.EnvironmentField.Uniform(Anaximander.Eep.EnvironmentFrame.Default);
+			int version = Anaximander.ViewerTerrain.TerrainComposition.Version;
+			string Key(Anaximander.Eep.EnvironmentField environment, int passVersion) =>
+				baker.DrapeKey(region, 3, 4, terrain, prims, location, environment, Array.Empty<PrimLight>(), passVersion);
+			Assert.That(Key(field, version), Is.EqualTo(baker.DrapeKey(region, 3, 4, terrain, prims, location, field, Array.Empty<PrimLight>())),
+				"the production key uses TerrainComposition.Version");
+			Assert.That(Key(field, version + 1), Is.Not.EqualTo(Key(field, version)), "enabled: another pass version is another key");
+			Assert.That(Key(null, version + 1), Is.EqualTo(Key(null, version)), "classic: the pass version is not in the key");
+			Assert.That(Key(null, version), Is.Not.EqualTo(Key(field, version)), "only the environment changed: the keys differ");
+		}
 	}
 }

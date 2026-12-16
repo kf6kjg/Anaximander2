@@ -447,10 +447,10 @@ namespace UnitTests.Rendering {
 		/// inspection, with the default sky's hillshade and shadows on land and the custom water as before. Land pixels must equal the
 		/// default frame's render, which is asserted beside the hash.
 		/// </summary>
-		[TestCase("overrides-murky-water.llsd", false, "87D7D5DCD9DE7050F51C40866EE3B011847A2FA49EA66716E40DA86EBB08E6DB")]
-		[TestCase("overrides-murky-water.llsd", true, "87D7D5DCD9DE7050F51C40866EE3B011847A2FA49EA66716E40DA86EBB08E6DB")]
-		[TestCase("overrides-red-water.llsd", false, "29E5C28D1D0BB7A99C4851DA803744C7A5E19E2AE76952471B7FA6CE949A95FC")]
-		[TestCase("overrides-clear-water.llsd", true, "C86EF43A847E2E366B478FBBCB5D43FE43ADB18F95809245BE3582AEB161239B")]
+		[TestCase("overrides-murky-water.llsd", false, "13C185DDF3A7DC8E25AD76215487A77B09C9ECBAE40FEA479326635E9E5E88D4")]
+		[TestCase("overrides-murky-water.llsd", true, "13C185DDF3A7DC8E25AD76215487A77B09C9ECBAE40FEA479326635E9E5E88D4")]
+		[TestCase("overrides-red-water.llsd", false, "EB0E6FD99062086AFC62E8EE7721E9F408B78F490389324CC53C40F71FDFB7F4")]
+		[TestCase("overrides-clear-water.llsd", true, "89CF5DE3F41065916F87CCD4C03862C3525BDF094323320060BA4B7CAF041AB1")]
 		public async Task WaterOnlyFramesAreTheDefaultLitPictureOnLandAndGoldenOnWater(string overrides, bool withOverlay, string golden) {
 			var frame = EnvironmentResolver.Resolve(new EnvironmentInputs(null, LlsdNotationTests.Fixture(overrides)), message => Assert.Fail(message));
 			Assert.That(frame.IsDefault, Is.False);
@@ -485,27 +485,28 @@ namespace UnitTests.Rendering {
 		/// and terrain now shade; night and the dense fog are unchanged. ADR 0043 re-recorded the water-only strip (strip-a) after inspection: its frame has the default's lighting, which is now lit, so land shows the default sun's hillshade. The earlier values stay in
 		/// <see cref="ShadowlessReviewGoldens"/> as the shadows-off pictures. ADR 0049 re-recorded every one after the before/after images were
 		/// inspected: the light is absolute (no normalization to the default sky), the default sky's haze applies, the moon lights with the
-		/// sunlight colour and the sky gamma is the display step's, so every scene is darker and warmer by day and the lamps relatively brighter.
+		/// sunlight colour and the sky gamma is the display step's, so every scene is darker and warmer by day and the lamps relatively brighter. ADR 0065 re-recorded every one, and the shadowless set, after inspecting the images: the
+		/// land is the viewer's terrain composition over the default terrain colours (noise-blended bands instead of HSV bands).
 		/// </summary>
 		private static readonly Dictionary<string, string> ReviewGoldens = new() {
-			["noon"] = "9AADCF0B307C5F1ED92A1DB0F45950B808A17FAEC3B05F7D64A238F69DA6F095",
-			["dusk"] = "C35C147201FF4482933A394A47F0049DFC7C3CB58320750AE873438733A765B2",
-			["night"] = "AEC3DAAE3CD6533787797951EA2038C9A142A542E735CF0E19218075721C21CA",
-			["moonlit"] = "59C1AC2AA07925AC0C33B0DF39EECDA735ED84737063237E5E719FDAC74A5155",
-			["fog"] = "3B5A10907B3453CE0BCF575947DEE274E9ADF20A4EA229001B7EFB3AB25F1820",
-			["strip-a"] = "08B210EE3C522C5C60E306B2291B7D3269214216BCE24651375A1047EB4E3629",
-			["strip-b"] = "94533386D3069A6739A2AE0D74F4D7FBEB3D31D13B0A5DC744C8561E624A96E4",
-			["strip-c"] = "0E94DB35D80873AEBB8F7AAFB74A65B7E4E2C45013D5192FD34EF8C929B97E4A",
+			["noon"] = "FE5FA089912EA34A6B04FFC8F7A634A437CB6B151E200C0F5CB2ACBD619EC916",
+			["dusk"] = "ED7F6F26A61342A6E1E599BA9DDA63E26C1A55E3B924181D32862EF218B3802C",
+			["night"] = "F906F64BD0DD7257830537C79319BC86F961DB9243FAA8B52AD447CBA6B4AB5B",
+			["moonlit"] = "A027B7AAAB8F4921DB3518CAFC786BE8BDBE0B4AF988DA68050EF2D3FE8F022A",
+			["fog"] = "46A5EB24F9BBD9A3B6535F1707ABA42F858B76C1F5A11D8FDFF742B5B9C76389",
+			["strip-a"] = "7CEBADA3DEEFE493D1CDB07C48EE424AFBC3E871A326FB27D6E92F195C17145A",
+			["strip-b"] = "6516ECDC0E3744273C92BB4EEF593BB15F5B279EC0427E36A3669A5C79E8E9BF",
+			["strip-c"] = "7E858111C02FA20692FD8A4261B553CB242CF6B96E1DB597419163D7546CC6BF",
 		};
 
 		/// <summary>What the review scenes render with E4's shadows switched off (first recorded by ADR 0034, before E4; re-recorded by ADR 0049 with
 		/// the absolute light), and still what they render with them on whenever the frame has no up and bright light body.</summary>
 		private static readonly Dictionary<string, string> ShadowlessReviewGoldens = new() {
-			["noon"] = "A93FF41DA9CE191ED905F24BBD9A6F2E846221FD2CB044A81B9D32DB5593FB01",
-			["dusk"] = "F88B5E5E150106F69DEF300227580156C827A2EE5EC98308743C030A8CB2F60A",
-			["night"] = "AEC3DAAE3CD6533787797951EA2038C9A142A542E735CF0E19218075721C21CA",
-			["moonlit"] = "6CF01AA5BD956255349DBD6D07C5AB24DDFF734E55A74E87FB8D7678B8548523",
-			["fog"] = "3B5A10907B3453CE0BCF575947DEE274E9ADF20A4EA229001B7EFB3AB25F1820",
+			["noon"] = "9E7D61AD5C5AF2FD5AC826779B1B4518DBDF85805356E175CC783580A69BFF69",
+			["dusk"] = "7CFDF02D84E52C1FCCBCEE67F3B0305E44C9ED3E98690F3DBAC4AE5013498A17",
+			["night"] = "F906F64BD0DD7257830537C79319BC86F961DB9243FAA8B52AD447CBA6B4AB5B",
+			["moonlit"] = "7998291863B705056E16CB4947BE0289B2CB22480E8DD50C0BB320C510B69FA9",
+			["fog"] = "46A5EB24F9BBD9A3B6535F1707ABA42F858B76C1F5A11D8FDFF742B5B9C76389",
 		};
 
 		internal static string EarlierReviewHash(string name) => ShadowlessReviewGoldens[name];

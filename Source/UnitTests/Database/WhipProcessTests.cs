@@ -205,6 +205,9 @@ public partial class DatabaseTests {
     public async Task ConcurrentNotificationsPublishReadableImagesAndShutdownCancelsAnInFlightWhipRead() {
         await using var whip = await WhipService.Start(); ConfigureWhip(whip);
         _config.MapTileInfo.PixelScale = 64;
+        // This case is about 2D concurrency and shutdown. The 3D drape is a constant 1024 px whatever PixelScale is (ADR 0067), so twelve serialized
+        // updates of an all-water region would pass the 30 s client timeout; 3D publishing is covered by ProcessSmokeTests (batch and server process).
+        _config.Tiles3D.Enabled = false;
         await SeedProcessTerrain(); await whip.Put(WhipAsset(TextureId)); await TerrainTexture(TextureId);
         var config = ProcessConfig(true);
         await using var host = new ChildApplication(PublishedApp, config.Config, config.Log, _output.FullName, isolated: true);

@@ -12,12 +12,17 @@ internal static class TextureMipBuilder {
     internal const int MaximumSourcePixels = 4 * 1024 * 1024;
     private const byte OpaqueAlpha = 250;
 
+    /// <param name="maximumAxis">The largest level's cap per axis: <see cref="MaximumAxis"/> (32, ADR 0027), or 64 for the terrain slots
+    /// (<see cref="ViewerTerrain.TerrainDetail.MaximumAxis"/>, ADR 0065).</param>
+    /// <param name="ignoreAlpha">Treat every source texel as opaque: plain area averages of the stored colour, alpha 255 in every cell. The
+    /// terrain slots' detail chains (ADR 0065), because the viewer ignores terrain alpha; every other chain is alpha-weighted (ADR 0027).</param>
     internal static (ImmutableArray<TextureMip> Levels, double OpaqueShare) Build(
-        int width, int height, ReadOnlySpan<byte> rgba, CancellationToken ct = default) {
+        int width, int height, ReadOnlySpan<byte> rgba, CancellationToken ct = default, int maximumAxis = MaximumAxis, bool ignoreAlpha = false) {
         ct.ThrowIfCancellationRequested();
+        ValidateCap(maximumAxis);
         ValidateSource(width, height, rgba.Length);
         int largest = Math.Max(width, height);
-        int cap = PowerOfTwoAtMost(Math.Min(MaximumAxis, largest));
+        int cap = PowerOfTwoAtMost(Math.Min(maximumAxis, largest));
         int w = Math.Max(1, PowerOfTwoAtMost((int)((long)width * cap / largest)));
         int h = Math.Max(1, PowerOfTwoAtMost((int)((long)height * cap / largest)));
         // Per-cell sums: R*A, G*A, B*A, A and covered source area.
@@ -28,7 +33,7 @@ internal static class TextureMipBuilder {
             int firstY = y * h / height, lastY = ((y + 1) * h - 1) / height;
             for (int x = 0; x < width; ++x) {
                 int source = (y * width + x) * 4;
-                int a = rgba[source + 3];
+                int a = ignoreAlpha ? 255 : rgba[source + 3];
                 if (a >= OpaqueAlpha) ++opaque;
                 int firstX = x * w / width, lastX = ((x + 1) * w - 1) / width;
                 for (int cy = firstY; cy <= lastY; ++cy) {
@@ -48,7 +53,7 @@ internal static class TextureMipBuilder {
             }
         }
 
-        var levels = new List<TextureMip>(6);
+        var levels = new List<TextureMip>(LevelsFor(maximumAxis));
         while (true) {
             ct.ThrowIfCancellationRequested();
             var bytes = new byte[w * h * 4];
@@ -85,11 +90,19 @@ internal static class TextureMipBuilder {
             throw new InvalidDataException("Texture dimensions or RGBA byte length exceed supported bounds.");
     }
 
-    internal static void ValidateLevels(ImmutableArray<TextureMip> levels) {
-        if (levels.IsDefaultOrEmpty || levels.Length > 6) throw new InvalidDataException("Invalid texture mip count.");
+    /// <summary>The most levels a chain capped at <paramref name="maximumAxis"/> can have: 6 at 32, 7 at 64.</summary>
+    internal static int LevelsFor(int maximumAxis) => System.Numerics.BitOperations.Log2((uint)maximumAxis) + 1;
+
+    private static void ValidateCap(int maximumAxis) {
+        if (maximumAxis != MaximumAxis && maximumAxis != ViewerTerrain.TerrainDetail.MaximumAxis) throw new ArgumentOutOfRangeException(nameof(maximumAxis));
+    }
+
+    internal static void ValidateLevels(ImmutableArray<TextureMip> levels, int maximumAxis = MaximumAxis) {
+        ValidateCap(maximumAxis);
+        if (levels.IsDefaultOrEmpty || levels.Length > LevelsFor(maximumAxis)) throw new InvalidDataException("Invalid texture mip count.");
         for (int i = levels.Length - 1; i >= 0; --i) {
             var level = levels[i];
-            if (level == null || level.Width < 1 || level.Height < 1 || level.Width > MaximumAxis || level.Height > MaximumAxis
+            if (level == null || level.Width < 1 || level.Height < 1 || level.Width > maximumAxis || level.Height > maximumAxis
                 || (level.Width & (level.Width - 1)) != 0 || (level.Height & (level.Height - 1)) != 0
                 || level.Pixels.IsDefault || level.Pixels.Length != level.Width * level.Height * 4)
                 throw new InvalidDataException("Invalid texture mip dimensions or bytes.");

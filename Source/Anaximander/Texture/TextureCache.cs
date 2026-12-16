@@ -191,7 +191,9 @@ namespace Anaximander {
 			catch { /* Mesh loads are observed by their callers. */ }
 			try { await DrainMasksAsync().ConfigureAwait(false); }
 			catch { /* Mask loads are observed by their callers. */ }
-			lock (_gate) { _colors.Clear(); _lru.Clear(); }
+			try { await DrainDetailsAsync().ConfigureAwait(false); }
+			catch { /* Terrain detail loads are observed by their callers. */ }
+			lock (_gate) { _colors.Clear(); _lru.Clear(); _details.Clear(); _detailLru.Clear(); }
 			_decoders.Dispose(); _bakeDecoders.Dispose(); _stop.Dispose();
 		}
 	}

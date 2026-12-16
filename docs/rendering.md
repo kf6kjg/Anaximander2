@@ -5,13 +5,14 @@
 The sections below give the detail and the evidence; the linked ADRs are the authority.
 
 - **One renderer, one switch.** `[Environment] Enabled` (`true`, `false` or `"auto"`, default `"auto"` = on when a region database has `region_environment`, [ADR 0048](adr/0048-environment-auto-detects-eep.md)) chooses the picture. **Resolved true: the resolved environment (EEP) always wins** over the classic look, for the default environment too, with no calibration to it ([ADR 0049](adr/0049-the-default-environment-follows-eep.md)). **Resolved false: the classic picture only**: `OceanColor*`, `BeachColor*`, `OceanOverlay` and `WaterOverlay`, flat water, no lighting, no shadows, no wavelets, no ocean ring; byte-identical to the starting renderer. The palette and overlay keys are ignored when enabled (one startup info line names those set to non-default values).
+- **Terrain.** Enabled: the viewer's legacy terrain at map scale, its composition (Elevation 2 a range, the glibc-seeded noise of Firestorm on Linux), an analytic fit of its alpha ramp and the four detail textures at 12 m per repeat from mips up to 64 per axis, in the 2D tile and the 3D drape alike ([ADR 0065](adr/0065-viewer-terrain-composition-and-detail-textures.md)). Disabled: the classic HSV bands over texture means, byte-identical.
 - **What is drawn, in order.** Terrain; opaque prims through the top-down depth buffer, then translucent faces; Linden trees and grass (always, no setting); the water surface. Per pixel when enabled: surface colour, light (sun or moon, shadow, prim lights, projectors), water fog if submerged, haze, display step ([ADR 0034](adr/0034-environment-light-and-haze.md), ADR 0049). Every frame, the default's included, is lit, shadowed and hazed by its own values ([ADR 0043](adr/0043-light-and-shadow-every-region.md), ADR 0049).
 - **Water.** Submerged terrain and prims are seen through the frame's water fog; there is no beach colour. Every water pixel gets the viewer's wavelets, fresnel, refraction, sky reflection and sun glitter at a fixed phase ([ADR 0050](adr/0050-water-surface-wavelets.md)). Parcels with their own environment show it on 4 m cells with hard seams ([ADR 0036](adr/0036-parcel-environments-as-a-per-pixel-frame-field.md)).
 - **Ocean.** The void ocean is bottomless water under the grid's default environment (Halcyon's built-in day), not a flat colour: the `OceanTileName` tile is a seamlessly repeating **far tile**; each empty position next to a region (diagonals included, one tile) is a real **ring tile** whose waves continue from the neighbouring water and crossfade into the far tile; zoom tiles fill other empty space with the far tile. No new keys; above 2048 ring positions the ring is not drawn ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)).
 - **Lights, shadows, projectors.** Sun (else moon) shadows come from a per-render height field of the picture's own top surface, swept along the light direction ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)); they remove the direct term only. Prim lights (PCode 9 only, at most 128 per render, not plants) have their own query. A light with a non-null light image is a **projector**: a textured frustum light with its own 256 x 256 depth-map shadow over the visible opaque triangles, never the height field ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)).
 - **Plants.** Trees (PCode 255, 111) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)).
 - **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
-- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file. 2D output is unchanged.
+- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step, at 0.25 m per texel as a JPEG ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), [0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file. 2D output is unchanged.
 - **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts.
 
 ## Overview
@@ -34,7 +35,9 @@ rasterizer samples pixel centres, so a 0.1 m pole at 2 px per metre is hit only 
 ## Ownership, failures and deadlines
 
 The renderer samples small area-averaged RGBA mip levels of each texture (at most
-32 pixels per axis, the 1x1 mean being the terrain and summary level, [ADR 0027](adr/0027-area-averaged-texture-mips.md)).
+32 pixels per axis, the 1x1 mean being the summary level and the classic terrain level, [ADR 0027](adr/0027-area-averaged-texture-mips.md)).
+With environments enabled the four terrain slots are decoded through their own path with levels up to 64 per axis (processed kind 5),
+averaged with alpha ignored as the viewer ignores terrain alpha, and sampled at the level closest to the pixel's footprint ([ADR 0065](adr/0065-viewer-terrain-composition-and-detail-textures.md)).
 TextureCache shares one in-flight task per ID and retains at most 4096 decoded
 textures (their mip levels) in LRU order. Decoded SKBitmaps are immediately disposed; no cached native bitmap lease
 can outlive an eviction. Up to four decodes run concurrently by default. Misses,
@@ -188,8 +191,9 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   glTF content is y up, as 3D Tiles expects.
 - **Region tile.** The 256 x 256 height doubles as a 257 x 257 grid reaching the region's edge, simplified by RTIN with every sample within
   0.25 m of its triangle, skirts 1 m below the lowest point, and an opaque water quad at the region's water height. Both use one unlit
-  (`KHR_materials_unlit`) material whose texture is the drape, so the water shows the 2D map's water look and hides the terrain under it.
-- **Drape.** The same renderer and passes as the region tile, called with no prims, at `PixelScale`: terrain colour, water fog, light grade
+  (`KHR_materials_unlit`) material whose texture is the drape (an embedded JPEG), so the water shows the 2D map's water look and hides the terrain under it.
+- **Drape.** The same renderer and passes as the region tile, called with no prims, at a constant 0.25 m per texel (1024 px for the region's 256 m)
+  whatever `PixelScale` is, stored as a JPEG at quality 85 ([ADR 0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md)): terrain colour, water fog, light grade
   (sun or moon, hillshade, night, prim lights), shadows of the terrain on itself, wavelets on water. The overhead haze is left out because a 3D
   view is not overhead; the display step is applied last, per pixel with its cell's frame, as for structure texels (ADR 0064: the identity for
   gamma-1 legacy and classic skies, so those tiles are unchanged). No prim is drawn, but the structures cast their shadows on it:
@@ -199,7 +203,7 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   2D tile keeps its own height-field shadows. Environments disabled: the classic terrain and palette water. The lighting is baked; there is
   no normal map or height map for viewer lighting.
 - **Parents.** One per 2D zoom tile: the children's visible surfaces (the higher of terrain and water) resampled at the parent's spacing
-  and simplified with a proportionally larger tolerance; the children's drapes scaled into its quadrants. Empty quadrants have no geometry.
+  and simplified with a proportionally larger tolerance; the children's decoded drapes scaled into its quadrants (area-averaged when the reduction is more than 2 : 1) in a drape of `PixelScale` pixels, also a JPEG q85. Empty quadrants have no geometry.
 - **Updates and safety.** Rendered regions' tiles are written first under new content names, then the changed ancestors, then
   `tileset.json` is replaced last; a reader sees the old tree or the new one. A superseded file stays for `[Tiles3D] RetainHours` (default
   24) after the index stopped naming it, so a viewer that reloads `tileset.json` at least that often never meets a missing file; the clock is
@@ -245,8 +249,8 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   plus the environment's reach (at most 256 m); the void has none. The page undoes the display step, applies each box the sightline crosses
   by Beer-Lambert over the exact length inside it, nearest first and with no cap (the 2D E3 terms per box), draws the grid-wide sky and
   redisplays: a dense-fog region is a white box from afar. The bake's lighting version is 2.
-- **Size.** On the development grid at `PixelScale = 512`: region tiles 0.19 to 0.43 MB, 44 nodes for 12 regions, 5.3 MB in all; the
-  startup 3D commit took about 1 s. The drape is PNG, so tiles grow with `PixelScale` squared.
+- **Size.** The region-leaf drape is 1024 px at any `PixelScale` and JPEG q85, so a region tile is about 0.1 to 0.7 MB (development grid; ADR 0067 has the
+  numbers), and the drape work per region update is about four times that of a 512 px drape. Parents follow `PixelScale` squared.
 
 ## Linden trees and grass (ADR 0039)
 
@@ -340,7 +344,7 @@ default environment to read: its default is the built-in default day, which the 
 `d881bc44` and unchanged in the values the map uses at `b8677802`, not verified against a live Halcyon).
 
 E1 water: in every frame, the default's included, submerged terrain is drawn as its own terrain
-colour, lit, seen through the frame's water fog (Firestorm 26.5.0 straight-down form: linear
+colour (the viewer-composed colour of ADR 0065), lit, seen through the frame's water fog (Firestorm 26.5.0 straight-down form: linear
 light, transmittance `0.98^(depth * density)`, in-scatter of the fog colour, minimum
 0.1 m). There is no beach colour: shallows are the bed seen through little water. Submerged prim fragments (opaque and
 translucent) use the same function. `OceanColor*`, `BeachColor*`, `WaterOverlay` and `OceanOverlay` apply only with environments disabled

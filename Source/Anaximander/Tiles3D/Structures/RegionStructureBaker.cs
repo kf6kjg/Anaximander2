@@ -43,8 +43,10 @@ namespace Anaximander.Tiles3D.Structures {
 		private readonly int _drapeSize;
 
 		/// <param name="limits">The bake's stop lines; null for <see cref="StructureLimits.Production"/> (tests force a small budget).</param>
-		/// <param name="drapeSize">The drape's pixels on a side (PixelScale, ADR 0058).</param>
-		internal RegionStructureBaker(OBBRenderer renderer, ProcessedRegionStore store, TimeSpan deadline, StructureLimits limits = null, int drapeSize = 256) {
+		/// <param name="drapeSize">The drape's pixels on a side: <see cref="DrapeDensity.RegionLeafPixels"/> (0.25 m a texel, whatever PixelScale is, ADR 0067);
+		/// tests use a smaller one. It is part of the reuse key, so a drape of another size is never reused.</param>
+		internal RegionStructureBaker(OBBRenderer renderer, ProcessedRegionStore store, TimeSpan deadline, StructureLimits limits = null,
+				int drapeSize = DrapeDensity.RegionLeafPixels) {
 			_renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
 			_store = store;
 			_deadline = deadline;
@@ -52,6 +54,11 @@ namespace Anaximander.Tiles3D.Structures {
 			if (drapeSize < 2) throw new ArgumentOutOfRangeException(nameof(drapeSize));
 			_drapeSize = drapeSize;
 		}
+
+		/// <summary>The drape's pixels on a side.</summary>
+		internal int DrapeSize => _drapeSize;
+		/// <summary>The production drape size (tests compare keys against it).</summary>
+		internal const int ProductionDrapeSize = DrapeDensity.RegionLeafPixels;
 
 		/// <summary>Tests only: the number of region bakes run (not reused) by this baker.</summary>
 		internal int Baked => Volatile.Read(ref _baked);
@@ -119,15 +126,22 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>The drape's inputs beyond the terrain: the grid location, the environment field (null: disabled) and the lights.</summary>
 		private sealed record DrapeInputs(LibreMetaverse.Vector2 Location, Eep.EnvironmentField Environment, IReadOnlyList<PrimLight> Lights);
 
-		/// <summary>The drape's part of the key: its size, its field (frames and cell map), its lights, the terrain's textures and the renderer's own.</summary>
-		private void WriteDrapeKey(StructureInputKey.Writer w, Terrain terrain, DrapeInputs drape) {
+		/// <summary>The drape's size is the key's first value: a drape drawn at another size (before ADR 0067 the drape followed PixelScale, 512 px
+		/// at the development grid) is never reused for this one. The rest of the key: its field (frames and cell map) and, when enabled, the terrain pass's version, its lights, the
+		/// terrain's textures and elevations, and the renderer's own.</summary>
+		private void WriteDrapeKey(StructureInputKey.Writer w, Terrain terrain, DrapeInputs drape,
+				int terrainPassVersion = ViewerTerrain.TerrainComposition.Version) {
 			w.Int(_drapeSize);
+			// The drape's stored encoding (ADR 0067): a published PNG leaf is never reused as the JPEG one.
+			w.Int(DrapeDensity.EncodingId); w.Int(DrapeDensity.JpegQuality);
 			w.Int(drape.Environment == null ? 0 : 1);
 			if (drape.Environment is { } field) {
 				w.Int(field.Frames.Count);
 				foreach (var frame in field.Frames) w.Bytes(Eep.EnvironmentFrameCodec.Encode(frame));
 				for (int cy = 0; cy < Eep.ParcelBitmap.CellsPerSide; ++cy)
 					for (int cx = 0; cx < Eep.ParcelBitmap.CellsPerSide; ++cx) w.Int(field.FrameOfCell(cx, cy));
+				// The enabled terrain pass (ADR 0065): a change to it re-bakes enabled drapes only; the classic drape does not use it.
+				w.Int(terrainPassVersion);
 			}
 			w.Int(drape.Lights?.Count ?? -1);
 			foreach (var light in drape.Lights ?? Array.Empty<PrimLight>()) {
@@ -150,6 +164,17 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static string StructuresKey(Guid regionId, int x, int y, Terrain terrain, IEnumerable<Prim> prims, int neighbours = StructureBake.AllNeighbours,
 				Neighbourhood hood = null) =>
 			KeyOf(regionId, x, y, terrain, InputsOf(regionId, terrain, prims, neighbours, hood), neighbours, hood, null, CancellationToken.None);
+
+		/// <summary>
+		/// The reuse key of a production bake with a drape (tests): as <see cref="BakeRegionAsync"/> computes it, with the terrain pass's version
+		/// given, so a test can show where <see cref="ViewerTerrain.TerrainComposition.Version"/> enters the key.
+		/// </summary>
+		internal string DrapeKey(Guid regionId, int x, int y, Terrain terrain, IEnumerable<Prim> prims, LibreMetaverse.Vector2 location,
+				Eep.EnvironmentField environment, IReadOnlyList<PrimLight> lights, int terrainPassVersion = ViewerTerrain.TerrainComposition.Version) {
+			var drape = new DrapeInputs(location, environment, lights);
+			return KeyOf(regionId, x, y, terrain, InputsOf(regionId, terrain, prims, StructureBake.AllNeighbours, null), StructureBake.AllNeighbours, null,
+				w => WriteDrapeKey(w, terrain, drape, terrainPassVersion), CancellationToken.None);
+		}
 
 		/// <summary>A bake's input prims (<see cref="StructureBake.Inputs"/>): with a void edge, every one of the region's own prims (ADR 0063).</summary>
 		private static List<Prim> InputsOf(Guid regionId, Terrain terrain, IEnumerable<Prim> prims, int neighbours, Neighbourhood hood) =>

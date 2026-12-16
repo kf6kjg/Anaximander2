@@ -21,11 +21,13 @@ namespace UnitTests.Rendering {
 	[TestFixture, Category("Rendering")]
 	public class WaterSurfaceRenderTests {
 		/// <summary>The default environment over <see cref="EnvironmentScene"/> with the synthetic map, recorded after inspecting
-		/// `water-surface-default.png` beside `water-surface-default-e1.png` (the same render without the surface, E1 alone).</summary>
-		private const string GoldenDefault = "A2FA86AFC528CF856758279FEF5E1C7EECBB360AD60CE0E1139BE348C837B29C";
+		/// `water-surface-default.png` beside `water-surface-default-e1.png` (the same render without the surface, E1 alone);
+		/// re-recorded by ADR 0065 (the viewer's terrain composition on land and bed) after inspecting both again.</summary>
+		private const string GoldenDefault = "96D126DEE42DB7AD113DAB57A90F82457F76F0E0D47C3C8F1E2C530F129FA5A1";
 		/// <summary>The murky custom water (fixture <c>murky-water.llsd</c>, surface keys from Halcyon's default water) with a stronger refraction
-		/// and broader glitter by override, recorded after inspecting `water-surface-custom.png`.</summary>
-		private const string GoldenCustom = "BC2B445BB5FC273391A21EE8B7E0E189E49EAE49CFD3BB916032D5311850DCC6";
+		/// and broader glitter by override, recorded after inspecting `water-surface-custom.png`;
+		/// re-recorded by ADR 0065 (the viewer's terrain composition) after inspecting it again.</summary>
+		private const string GoldenCustom = "6E6516D5052B3D038F4AF3E4ABA1C6B87138B1654FBDD2DD17A3478D028E0102";
 
 		private static TextureCache Missing(List<Guid> requested = null) => new((id, _) => {
 			if (requested != null) lock (requested) requested.Add(id);
@@ -65,8 +67,9 @@ namespace UnitTests.Rendering {
 			TestContext.Out.WriteLine($"default {EnvironmentScene.Hash(image)}");
 			Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(GoldenDefault));
 			// Without the surface the picture is E6's: ADR 0049's E1 to E5 picture (F363A91D... at E6; re-recorded after its amendment, which
-			// gave the default sky its own glow and carried the lit bed into the water fog in linear light, after the images were compared).
-			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo("F1A84F971189468B831A9607B57768303C66C8B164DB139EB798278FD3E255DA"));
+			// gave the default sky its own glow and carried the lit bed into the water fog in linear light, after the images were compared; re-recorded
+			// by ADR 0065 for the viewer's terrain composition after inspecting `water-surface-default-e1.png`).
+			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo("3C605090D0969F80EA9C98673E0ACB83B9EAE838A7CE42C0515399238E74BFE8"));
 			// Only water pixels change: dry land and the dry box are the E1 picture.
 			var terrain = EnvironmentScene.Islands();
 			int changed = 0, water = 0;

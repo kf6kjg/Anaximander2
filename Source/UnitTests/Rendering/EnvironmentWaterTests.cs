@@ -29,9 +29,10 @@ namespace UnitTests.Rendering {
 		/// `environment-water-default-lit.png` beside `environment-water-default.png` and the ADR 0043 picture it replaces
 		/// (3445394C..., palette water, flat default ground at its old colour). ADR 0050 (E7) re-recorded it after comparing
 		/// `water-surface-default.png` with `water-surface-default-e1.png` (E6's F363A91D...): only water pixels changed, which now carry the
-		/// default water's surface over the synthetic normal map these tests serve (glints, the wobble of the bed, 3 % sky reflection).
+		/// default water's surface over the synthetic normal map these tests serve (glints, the wobble of the bed, 3 % sky reflection). ADR 0065 re-recorded it after inspecting `environment-water-default-lit.png`: the
+		/// land and the bed are the viewer's terrain composition over the default terrain colours.
 		/// </summary>
-		private const string GoldenDefault = "A2FA86AFC528CF856758279FEF5E1C7EECBB360AD60CE0E1139BE348C837B29C";
+		private const string GoldenDefault = "96D126DEE42DB7AD113DAB57A90F82457F76F0E0D47C3C8F1E2C530F129FA5A1";
 
 		private DirectoryInfo _folder;
 		[SetUp] public void CreateFolder() => _folder = Directory.CreateTempSubdirectory("anax-environment-");

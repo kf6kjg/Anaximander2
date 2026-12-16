@@ -17,12 +17,15 @@ internal static class ProcessedKinds {
     internal const byte MeshGroup = 3;
     /// <summary>Alpha-mask variant group (<see cref="MaskVariantCodec"/>), keyed by texture id.</summary>
     internal const byte MaskGroup = 4;
+    /// <summary>A terrain slot's detail chain (mips up to 64 per axis, <see cref="TextureSummaryCodec.EncodeDetail"/>), keyed by texture id (ADR 0065).</summary>
+    internal const byte TerrainDetail = 5;
 }
 
 public sealed partial class TextureCache {
-    // Version 4: sculpt, mesh and mask-variant groups (kinds 2-4) joined the color summaries (kind 1). Older files are
-    // ignored and recomputed, as for every version change.
-    internal const int ProcessorVersion = 4;
+    // Version 4: sculpt, mesh and mask-variant groups (kinds 2-4) joined the color summaries (kind 1). Version 5: the terrain
+    // slots' detail chains, mips up to 64 per axis (kind 5, ADR 0065). Older files are ignored and recomputed,
+    // as for every version change.
+    internal const int ProcessorVersion = 5;
     private readonly AsyncLocal<RegionScope> _regionScope = new();
 
     /// <summary>The calling render's region scope, or null. Read on the caller's context, never from shared background work.</summary>
@@ -62,6 +65,7 @@ public sealed partial class TextureCache {
         private readonly Guid _region;
         private readonly RegionScope _previous;
         private readonly Dictionary<Guid, Texture> _loaded = new();
+        private readonly Dictionary<Guid, Texture> _loadedDetails = new();
         private readonly Dictionary<AssetGeometryCache.Key, GeometryMesh> _loadedGeometry = new();
         private readonly Dictionary<(Guid Id, byte Threshold), MaskVariant> _loadedMasks = new();
         private readonly Dictionary<ProcessedAssetKey, byte[]> _used = new();
@@ -94,13 +98,16 @@ public sealed partial class TextureCache {
                         case ProcessedKinds.MaskGroup:
                             foreach (var variant in MaskVariantCodec.Decode(pair.Value)) _loadedMasks.Add((pair.Key.Id, variant.Threshold), variant);
                             break;
+                        case ProcessedKinds.TerrainDetail:
+                            _loadedDetails.Add(pair.Key.Id, TextureSummaryCodec.DecodeDetail(pair.Value));
+                            break;
                         default: throw new InvalidDataException("Unknown processed asset kind.");
                     }
                 }
             }
             catch (InvalidDataException) {
                 // One bad entry makes the whole file untrustworthy: recompute everything, exactly as for colors.
-                _loaded.Clear(); _loadedGeometry.Clear(); _loadedMasks.Clear();
+                _loaded.Clear(); _loadedGeometry.Clear(); _loadedMasks.Clear(); _loadedDetails.Clear();
                 log4net.LogManager.GetLogger(typeof(TextureCache)).Warn($"Ignoring invalid processed texture and geometry data for {region}.");
             }
         }
@@ -120,6 +127,26 @@ public sealed partial class TextureCache {
                 // A value that cannot be encoded is not stored; it never fails the render that produced it.
                 try { _used.Add(key, TextureSummaryCodec.Encode(texture)); }
                 catch (InvalidDataException error) { log4net.LogManager.GetLogger(typeof(TextureCache)).Warn($"Not storing color summary {id} for region {_region}: {error.Message}"); }
+            }
+        }
+
+        // ---- Terrain detail chains (ADR 0065) -------------------------------------------------------------------------------------
+
+        /// <summary>A stored terrain detail chain for the id (and registers its use), or false.</summary>
+        internal bool TryGetDetail(Guid id, out Texture texture) {
+            texture = null;
+            if (_disposed || id == Guid.Empty || !_loadedDetails.TryGetValue(id, out texture)) return false;
+            UseDetail(id, texture);
+            return true;
+        }
+
+        internal void UseDetail(Guid id, Texture texture) {
+            if (_disposed || _store == null || id == Guid.Empty) return;
+            var key = new ProcessedAssetKey(ProcessedKinds.TerrainDetail, id);
+            lock (_used) {
+                if (_disposed || _used.ContainsKey(key)) return;
+                try { _used.Add(key, TextureSummaryCodec.EncodeDetail(texture)); }
+                catch (InvalidDataException error) { log4net.LogManager.GetLogger(typeof(TextureCache)).Warn($"Not storing terrain detail {id} for region {_region}: {error.Message}"); }
             }
         }
 
@@ -220,7 +247,8 @@ public sealed partial class TextureCache {
             long total = FileOverheadBytes + (long)entries.Count * IndexRowBytes; int count = entries.Count;
             foreach (var value in entries.Values) total += value.Length;
             if (total <= RegionTable.MaxFileBytes && count <= MaxEntries) return;
-            var order = entries.Where(pair => pair.Key.Kind != ProcessedKinds.Color)
+            // Colours and terrain detail chains (at most four per region) are never dropped; only geometry and mask groups are.
+            var order = entries.Where(pair => pair.Key.Kind is not (ProcessedKinds.Color or ProcessedKinds.TerrainDetail))
                 .OrderByDescending(pair => pair.Value.Length).ThenBy(pair => pair.Key.Kind).ThenBy(pair => pair.Key.Id)
                 .Select(pair => (pair.Key, pair.Value.Length)).ToArray();
             int dropped = 0;
@@ -234,7 +262,7 @@ public sealed partial class TextureCache {
 
         public void Dispose() {
             if (_disposed) return;
-            lock (_used) { _disposed = true; _loaded.Clear(); _loadedGeometry.Clear(); _loadedMasks.Clear(); _used.Clear(); _usedGeometry.Clear(); _usedMasks.Clear(); }
+            lock (_used) { _disposed = true; _loaded.Clear(); _loadedDetails.Clear(); _loadedGeometry.Clear(); _loadedMasks.Clear(); _used.Clear(); _usedGeometry.Clear(); _usedMasks.Clear(); }
             _owner._regionScope.Value = _previous;
         }
     }

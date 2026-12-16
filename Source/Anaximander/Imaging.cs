@@ -6,6 +6,8 @@ using SkiaSharp;
 namespace Anaximander {
 	internal static class Imaging {
 		internal static readonly SKSamplingOptions Sampling = new(SKFilterMode.Linear, SKMipmapMode.None);
+		/// <summary>Linear with mip levels: a reduction by more than 2 averages the source texels it covers (a 4:1 reduction is the 4 x 4 mean).</summary>
+		internal static readonly SKSamplingOptions AreaSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
 		public static SKColor ToSkia(this Color c) => new(c.R, c.G, c.B, c.A);
 		public static Color ToDrawing(this SKColor c) => Color.FromArgb(c.Alpha, c.Red, c.Green, c.Blue);
 		public static SKBitmap Decode(string path) => SKBitmap.Decode(path)

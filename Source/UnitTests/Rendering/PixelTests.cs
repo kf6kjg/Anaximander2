@@ -75,6 +75,34 @@ namespace UnitTests.Rendering {
 			finally { directory.Delete(true); }
 		}
 
+		// ADR 0067: the classic drape is 1024 px whatever PixelScale is, so the water overlay is also kept at that size (256 here).
+		[Test]
+		public async Task TheClassicDrapeAt1024PixelsOverlaysTheWaterAtItsOwnSize() {
+			var directory = Directory.CreateTempSubdirectory("anax-overlay-drape-");
+			try {
+				var config = Fixtures.Config(directory.FullName);
+				using var overlay = new SKBitmap(new SKImageInfo(256, 256, SKColorType.Bgra8888, SKAlphaType.Premul));
+				overlay.Erase(new SKColor(255, 0, 0, 128));
+				string path = Path.Combine(directory.FullName, "overlay.png");
+				using (var image = SKImage.FromBitmap(overlay))
+				using (var encoded = image.Encode(SKEncodedImageFormat.Png, 100))
+				using (var output = File.Create(path)) encoded.SaveTo(output);
+				config.MapTileInfo.WaterOverlay = path;
+				await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
+				var renderer = new OBBRenderer(config, cache);
+				var terrain = Fixtures.Terrain((x, y) => y < 128 ? 0 : 1000, water: 20);
+				using var drape = new DirectBitmap(1024, 1024);
+				await renderer.RenderDrapeAsync(terrain, Vector2.Zero, drape, CancellationToken.None);
+				Assert.That(drape.Bitmap.GetPixel(120, 120), Is.EqualTo(Texture.TERRAIN_TEXTURE_4_COLOR.ToSkia()));
+				Assert.That(drape.Bitmap.GetPixel(120, 880), Is.EqualTo(new SKColor(128, 0, 127)), "the overlay reaches the last drape row");
+				Assert.That(drape.Bitmap.GetPixel(1023, 1023), Is.EqualTo(new SKColor(128, 0, 127)));
+				using var tile = new DirectBitmap(256, 256);
+				await renderer.RenderAsync(terrain, Vector2.Zero, Array.Empty<Prim>(), tile);
+				Assert.That(tile.Bitmap.GetPixel(30, 220), Is.EqualTo(new SKColor(128, 0, 127)), "the 2D tile keeps its own PixelScale overlay");
+			}
+			finally { directory.Delete(true); }
+		}
+
 		[Test]
 		public async Task CorruptPrimTextureIsOmittedButReadFailureAndCancellationAbortRendering() {
 			var directory = Directory.CreateTempSubdirectory("anax-failure-");

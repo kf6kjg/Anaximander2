@@ -50,10 +50,12 @@ namespace Anaximander {
 		/// </summary>
 		internal void WriteDrapeKey(Tiles3D.Structures.StructureInputKey.Writer w) {
 			w.Int(_waterColor.ToArgb()); w.Int(_beachColor.ToArgb());
-			if (_waterOverlay == null) w.Int(-1);
+			// The overlay as the drape draws it (at the region-leaf size, ADR 0067).
+			var overlay = OverlayFor(Tiles3D.DrapeDensity.RegionLeafPixels);
+			if (overlay == null) w.Int(-1);
 			else {
-				w.Int(_waterOverlay.GetLength(0)); w.Int(_waterOverlay.GetLength(1));
-				foreach (var c in _waterOverlay) w.Int(c.ToArgb());
+				w.Int(overlay.GetLength(0)); w.Int(overlay.GetLength(1));
+				foreach (var c in overlay) w.Int(c.ToArgb());
 			}
 			w.Int((CastShadows ? 1 : 0) | (CastProjectorShadows ? 2 : 0) | (DrawWaterSurface ? 4 : 0));
 		}
