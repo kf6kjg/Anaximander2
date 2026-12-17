@@ -21,15 +21,25 @@
     <nav aria-label="Demo viewers" id="viewer-links"></nav>
   </header>
   <main>
+    <!-- The region directory: the same list, search and layer switches as the Leaflet viewer's sidebar (shared code: region-directory.js,
+         region-list.js, layer-settings.js). Searching takes a name or `X, Y`; choosing a region flies to it. -->
+    <aside aria-label="Map tools">
+      <div class="section-heading"><h2><span id="region-list-title">Regions</span> <span id="region-count">0</span></h2><button id="refresh" class="text-button" title="Rescan map output">Refresh ↻</button></div>
+      <form id="search-form" role="search"><label class="sr-only" for="search">Find region by name or X, Y coordinates</label><span aria-hidden="true">⌕</span><input id="search" placeholder="Find a region name or X, Y" autocomplete="off"><button type="submit" aria-label="Go to region">↵</button></form>
+      <p id="search-status" role="status"></p>
+      <div id="regions" role="list" aria-label="Available regions"></div>
+      <div class="layers">
+        <h2>Map layers</h2>
+        <label class="toggle-row"><span><strong>Region boundaries</strong><small>Hatched sides of each 256 × 256 meter box</small></span><input id="grid-toggle" type="checkbox" role="switch" checked></label>
+        <label class="toggle-row"><span><strong>Region labels</strong><small>Name, users, rating and coordinates</small></span><input id="labels-toggle" type="checkbox" role="switch" checked></label>
+      </div>
+    </aside>
     <section id="stage-shell" class="map-shell" aria-label="3D map">
       <div id="stage" tabindex="0" role="application" aria-roledescription="3D map" aria-label="3D grid map" aria-describedby="help"></div>
+      <!-- Region labels: screen-space tags over the canvas, below the controls. Decorative: the directory list carries the same text. -->
+      <div id="label-layer" class="label-layer" aria-hidden="true"></div>
       <div class="map-top">
         <div class="map-title"><span class="map-icon" aria-hidden="true">⌘</span><div><strong>3D map</strong><small id="tileset-state">Loading the 3D tileset…</small></div></div>
-        <form id="goto-form" class="goto-form" role="search">
-          <label>Region <input id="goto-x" type="number" min="0" max="16777215" step="1" required aria-label="Region X"></label>
-          <label>, <input id="goto-y" type="number" min="0" max="16777215" step="1" required aria-label="Region Y"></label>
-          <button type="submit">Go</button>
-        </form>
       </div>
       <!-- Map controls (ADR 0059, Controls): the compass turns the map to north, the tilt button toggles straight down and tilted, and the
            zoom buttons are one level. They duplicate the gestures for a pointer without them and for assistive technology. -->

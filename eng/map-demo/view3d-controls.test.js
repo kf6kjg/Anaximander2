@@ -208,3 +208,21 @@ test('a mouse press pans, except the right or middle button or Ctrl or Cmd, whic
   assert.equal(dragKind({pointerType: 'touch', button: 0, ctrlKey: true}), 'pan');
   assert.equal(dragKind({pointerType: 'pen', button: 2}), 'pan');
 });
+
+test('projectToScreen is the inverse of pixelRay, and puts the pivot in the middle of the canvas', async () => {
+  const {projectToScreen} = await import('./view3d-controls.js');
+  for (const v of [view, {...view, pitch: -Math.PI / 2, heading: 0}, {...view, heading: 4, pitch: -0.2, range: 30}]) {
+    const middle = projectToScreen(v, shape, [v.x, v.y, v.z]);
+    nearAll([middle.x, middle.y], [500, 400], 1e-6);
+    near(middle.depth, v.range, 1e-6);
+    for (const [px, py] of [[10, 20], [900, 700], [333, 111]]) {
+      const ray = pixelRay(v, shape, px, py);
+      const point = ray.direction.map((d, i) => ray.origin[i] + d * 250);
+      const at = projectToScreen(v, shape, point);
+      nearAll([at.x, at.y], [px, py], 1e-6);
+      near(at.distance, 250, 1e-6);
+    }
+  }
+  const behind = cameraPosition(view).map((c, i) => c - basis(view).forward[i] * 5);
+  assert.equal(projectToScreen(view, shape, behind), null, 'a point behind the camera is not on the screen');
+});

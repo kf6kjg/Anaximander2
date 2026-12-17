@@ -509,7 +509,7 @@ class DemoTests(unittest.TestCase):
             self.assertNotIn("eval", strict, path)
             self.assertNotIn("blob:", strict, path)
         for path in ("/view3d-app.js", "/view3d-page.js", "/view3d-engine.js", "/view3d-input.js", "/view3d-tiles.js", "/view3d-multicontent.js", "/view3d-logic.js",
-                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-wall.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
+                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-wall.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js", "/view3d-stats.js"):
             self.assertEqual(self.request(path)[0], 200, path)
         for path in ("/vendor/cesium/Cesium.js", "/Workers/x.js"):
             self.assertEqual(self.request(path)[0], 404, path)

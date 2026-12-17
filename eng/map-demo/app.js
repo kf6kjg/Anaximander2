@@ -1,5 +1,7 @@
 import {gridPosition, nativeMaxZoom, tileKey} from './coordinates.js';
 import {regionLabelLines} from './labels.js';
+import {bindLayerSettings} from './layer-settings.js';
+import {createRegionDirectory, fetchCatalog, regionBounds, regionKey} from './region-directory.js';
 import {createRegionList} from './region-list.js';
 import {handoff, readViewFragment, validLocal, viewerNavigation, worldDestination} from './destination.js';
 
@@ -20,14 +22,13 @@ if (classic) {
 
 const notice = message => { $('notice').textContent = message; $('notice').hidden = !message; };
 const tileUrl = tile => `/tiles/${encodeURIComponent(tile.file)}`;
-const regionKey = ({x, y}) => `${x},${y}`;
-const regionBounds = ({x, y}) => ({west: x * 256, south: y * 256, east: (x + 1) * 256, north: (y + 1) * 256});
 const supplied = readViewFragment(location.hash);
-let data, extent, target, regionIndex = new Map(), searchIndex = [], classicQuery = '';
+let data, extent, target, classicQuery = '';
+const directory = createRegionDirectory({classic});
 const regionList = createRegionList($('regions'), focusRegion, {classic});
 let settings = {gridAuthority: null, live: null}, viewer, subscriber;
-let minZoom = -10, maxZoom = 4, tilePixels = 256, loadGeneration = 0;
-let missingImages = false, pollingSample = false;
+let minZoom = -10, maxZoom = 4, tilePixels = 256;
+let missingImages = false;
 
 function imageCache() {
   const images = new Map();
@@ -103,42 +104,11 @@ function updateAnnotations() {
 }
 
 function bindLayers() {
-  let storage;
-  try { storage = window.localStorage; } catch { /* Controls still work without storage. */ }
-  const layers = (classic ? ['activity'] : ['grid', 'labels', 'activity']).map(name => ({
-    key: `anaximander.demo.layer.${name}`,
-    control: $(`${name}-toggle`),
-  }));
-
-  function sync(key = null) {
-    if (!storage) return;
-    for (const {key: savedKey, control} of layers) {
-      if (key !== null && key !== savedKey) continue;
-      try {
-        const saved = storage.getItem(savedKey);
-        control.checked = saved === 'true' || (saved !== 'false' && control.defaultChecked);
-      } catch { /* Keep the current setting if storage cannot be read. */ }
-    }
-    updateAnnotations();
-  }
-
-  for (const {key, control} of layers) {
-    control.addEventListener('change', () => {
-      try { storage?.setItem(key, String(control.checked)); } catch { /* Keep the current page usable. */ }
-      updateAnnotations();
-    });
-  }
-  window.addEventListener('storage', event => {
-    if (event.storageArea === storage && (event.key === null || layers.some(layer => layer.key === event.key))) {
-      sync(event.key);
-    }
-  });
-  window.addEventListener('pageshow', event => { if (event.persisted) sync(); });
-  sync();
+  bindLayerSettings((classic ? ['activity'] : ['grid', 'labels', 'activity']).map(name => ({name, control: $(`${name}-toggle`)})), updateAnnotations);
 }
 
 function destinationDetails() {
-  const region = target && regionIndex.get(regionKey(target));
+  const region = target && directory.get(regionKey(target));
   $('selection').hidden = !region;
   if (!region) return;
   const lines = regionLabelLines(region);
@@ -177,15 +147,8 @@ function focusRegion(region, focus = true) {
   else viewer.fit(regionBounds(region), {maxZoom: 1});
 }
 
-function matchingRegions() {
-  if (classic) return classicQuery ? searchIndex.filter(entry => entry.term.includes(classicQuery))
-    .map(entry => entry.region) : [];
-  const query = $('search').value.replace(/\s/g, '').toLowerCase();
-  return query ? searchIndex.filter(entry => entry.term.includes(query)).map(entry => entry.region) : data.regions;
-}
-
 function renderRegions(reset = false) {
-  const matches = matchingRegions();
+  const matches = directory.matching(classic ? classicQuery : $('search').value);
   if (classic) $('region-count').textContent = matches.length.toLocaleString();
   regionList.setRegions(matches, classic && !classicQuery ? 'Find a region by name.' : data.regions.length ? 'No matching regions.' :
     'No base tiles found. Render map output, then refresh.', reset);
@@ -207,14 +170,7 @@ function mapExtent(catalog) {
 }
 
 function indexRegions() {
-  regionIndex = new Map(data.regions.map(region => [regionKey(region), region]));
-  if (classic) {
-    searchIndex = data.regions.filter(region => region.name).map(region => ({region, term: region.name.toLowerCase()}));
-    searchIndex.sort((a, b) => a.term.localeCompare(b.term));
-  } else {
-    searchIndex = data.regions.map(region => ({region,
-      term: `${region.name || ''}${regionKey(region)}`.replace(/\s/g, '').toLowerCase()}));
-  }
+  directory.reindex();
   $('region-count').textContent = data.regions.length.toLocaleString();
   renderRegions();
 }
@@ -223,11 +179,9 @@ async function load() {
   $('refresh').disabled = true;
   const initial = !data;
   const shouldFit = initial || !data.tiles.length;
-  loadGeneration++;
+  directory.beginLoad();
   try {
-    const response = await fetch('/api/map', {cache: 'no-store'});
-    if (!response.ok) throw new Error(`Map catalog returned HTTP ${response.status}`);
-    const next = await response.json();
+    const next = await fetchCatalog();
     const loadImage = imageCache();
     const firstBase = next.tiles.find(tile => tile.z === 1 && !tile.ring) || next.tiles.find(tile => tile.z === 1);
     const [ocean, tileImage] = await Promise.all([next.ocean ? loadImage(tileUrl({file: next.ocean})) : null,
@@ -235,6 +189,7 @@ async function load() {
     const oceanColor = ocean ? oceanAverage(ocean) : '#25484e';
     tilePixels = tileImage ? tileImage.naturalWidth : 256;
     data = next;
+    directory.setCatalog(data);
     missingImages = Boolean((firstBase && !tileImage) || (next.ocean && !ocean));
     extent = mapExtent(data);
     maxZoom = classic ? 4 : nativeMaxZoom(tilePixels) + 2;
@@ -257,7 +212,7 @@ async function load() {
         target = supplied.target;
       }
     }
-    setTarget(target && regionIndex.has(regionKey(target)) ? target : null);
+    setTarget(target && directory.has(regionKey(target)) ? target : null);
     showNotice();
   } catch (error) {
     notice(`Could not load map output. ${error.message}. Use Refresh to try again.`);
@@ -270,14 +225,14 @@ async function load() {
 
 function pointInfo(x, y) {
   const point = gridPosition({lat: y, lng: x});
-  const here = regionIndex.get(regionKey(point));
+  const here = directory.get(regionKey(point));
   $('position').textContent = `${here?.name ? here.name + ' · ' : ''}Grid ${point.x}, ${point.y} / Local ${point.localX}, ${point.localY} m`;
   return point;
 }
 
 function choosePoint(x, y) {
   const point = pointInfo(x, y);
-  setTarget(regionIndex.has(regionKey(point)) ? {...point, z: target?.z ?? 128} : null);
+  setTarget(directory.has(regionKey(point)) ? {...point, z: target?.z ?? 128} : null);
 }
 
 function changeZoom(zoom) {
@@ -299,7 +254,7 @@ function editTarget() {
     updateAnnotations();
     viewChanged();
   } else {
-    updateHandoff(regionIndex.get(regionKey(target)), next);
+    updateHandoff(directory.get(regionKey(target)), next);
   }
 }
 
@@ -334,41 +289,26 @@ function bindControls() {
   $('search-form').addEventListener('submit', event => {
     event.preventDefault();
     if (!data) return;
-    const query = $('search').value.trim().toLowerCase();
     if (classic) {
+      const query = $('search').value.trim().toLowerCase();
       classicQuery = query;
       const matches = renderRegions(true);
       const result = matches.find(item => item.name.toLowerCase() === query) || matches[0];
       if (result) focusRegion(result);
       return;
     }
-    const match = $('search').value.match(/^\s*(\d+)\s*[,\s]\s*(\d+)\s*$/);
-    const region = match ? regionIndex.get(`${Number(match[1])},${Number(match[2])}`) :
-      data.regions.find(item => item.name?.toLowerCase() === query) || (query && matchingRegions()[0]);
-    $('search-status').textContent = region ? '' : match ? 'No region at these coordinates.' : 'No region matches.';
+    const {region, message} = directory.lookup($('search').value);
+    $('search-status').textContent = message;
     if (region) focusRegion(region);
   });
   $('show-live').addEventListener('click', () => {
-    const first = settings.live.focus.find(region => regionIndex.has(regionKey(region)));
+    const first = settings.live.focus.find(region => directory.has(regionKey(region)));
     if (first) viewer.fit(regionBounds(first), {maxZoom: 1});
   });
 }
 
 async function pollMetadata() {
-  if (!data || data.sample || document.hidden || $('refresh').disabled) return;
-  const generation = loadGeneration;
-  try {
-    const response = await fetch('/api/regions', {cache: 'no-store'});
-    if (!response.ok) throw new Error();
-    const details = await response.json();
-    if (generation !== loadGeneration) return;
-    data.regions = details.regions;
-    data.metadataWarning = details.metadataWarning;
-  } catch {
-    if (generation !== loadGeneration) return;
-    for (const region of data.regions) { region.online = null; region.users = null; }
-    data.metadataWarning = 'Region details unavailable. Refresh to retry.';
-  }
+  if ($('refresh').disabled || !await directory.pollMetadata()) return;
   if (target && !data.regions.some(region => regionKey(region) === regionKey(target))) target = null;
   indexRegions();
   destinationDetails();
@@ -378,25 +318,10 @@ async function pollMetadata() {
 }
 
 async function pollSample() {
-  if (!data?.sample || document.hidden || $('refresh').disabled || pollingSample) return;
-  const generation = loadGeneration;
-  pollingSample = true;
-  try {
-    const response = await fetch(`/api/regions?since=${data.sampleRevision}`, {cache: 'no-store'});
-    if (!response.ok) return;
-    const {sampleRevision, regionChanges} = await response.json();
-    if (generation !== loadGeneration) return;
-    data.sampleRevision = sampleRevision;
-    if (!regionChanges.length) return;
-    for (const {x, y, online, users} of regionChanges) {
-      const region = regionIndex.get(regionKey({x, y}));
-      if (region) Object.assign(region, {online, users});
-    }
-    regionList.refresh();
-    destinationDetails();
-    updateAnnotations();
-  } catch { /* The next poll can recover all changes since the last revision. */ }
-  finally { pollingSample = false; }
+  if ($('refresh').disabled || !await directory.pollSample()) return;
+  regionList.refresh();
+  destinationDetails();
+  updateAnnotations();
 }
 
 async function startFeed() {
@@ -427,13 +352,13 @@ async function startFeed() {
     const show = view && $('activity-toggle').checked;
     if (classic) {
       const people = show && view.zoom > -3 ? subscriber.classicPeople(now) : [];
-      paintClassicPeople($('activity'), viewer.project, people, regionIndex);
+      paintClassicPeople($('activity'), viewer.project, people, directory);
       requestAnimationFrame(frame);
       return;
     }
     let scene = show ? subscriber.scene(now) : [];
     if (settings.live.synthetic && data?.sample) scene = scene.filter(region =>
-      regionIndex.get(regionKey(region))?.online !== false);
+      directory.get(regionKey(region))?.online !== false);
     if (spriteModule && spritePixels !== tilePixels) {
       sprites = spriteModule.makeDemoSprites(tilePixels);
       spritePixels = tilePixels;

@@ -176,8 +176,8 @@ sprites, density cells, and feed quality indicators.
 with the map's lighting, unlit) with three.js and 3DTilesRendererJS ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md);
 it replaces the CesiumJS page of [ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md) in part). It needs `3d/tileset.json` in the map folder
 (`[Tiles3D] Enabled`, on by default) and a browser with WebGL 2; the built-in sample has no tileset and says so. It reads the same folder as the 2D
-tiles, read-only. Besides terrain and water it draws what the tiles carry (structures and panes; the ocean it draws itself); no labels, hatching or live
-activity yet.
+tiles, read-only. Besides terrain and water it draws what the tiles carry (structures and panes; the ocean it draws itself), and the Leaflet viewer's directory, region
+bounds and labels (see **Directory, bounds and labels**); no live activity yet.
 
 The page is a module shell (`view3d-app.js`) that loads `view3d-page.js`; the engine-free parts (`view3d-logic.js`, `view3d-presets.js`,
 `view3d-aerial.js`, `view3d-water.js`) have Node tests, and `view3d-engine.js` (renderer, depth, picking), `view3d-tiles.js` (tileset and model
@@ -313,6 +313,43 @@ the page builds under every terrain tile (border detection, wall building, the f
   plain navigation), a 2D viewer moved to another place, a preset or `?camera=`. A stored pose is never trusted: a malformed or old entry is ignored, and the
   pitch, range and ground clearance are limited as for any view. A page restored whole from the browser's back-forward cache is already live and keeps
   what it had.
+- **Directory, bounds and labels** ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md), amended).
+  The page has Leaflet's sidebar (320 px, the same markup and style) and the viewer's three layer-style features, from the shared modules `region-directory.js`
+  (the `/api/map` catalog, the search index and the Enter rule, the 15 s `/api/regions` poll), `region-list.js` (the virtual list) and `layer-settings.js` (the
+  switches); Leaflet and Classic use the same ones, and 2D behaviour is unchanged by the extraction.
+  - **Directory.** The count, the list, **Refresh** and one search box: a name (case and spaces ignored, a part of the name matches) or `X, Y` (a part of the
+    coordinates matches too), as in Leaflet. Enter picks the region at `X, Y`, else the region with exactly that name, else the first match, and says "No region
+    at these coordinates." or "No region matches." There is no separate Region X, Y box. The list takes Home, End and the arrow keys. Choosing a region (a click,
+    Enter on a row, or Enter in the search box) **flies** to it in half a second and makes it the destination the links to the other viewers carry
+    (`destination=<x>,<y>,128,128,128`, as in Leaflet): the region's 256 m square is fitted into the canvas with the viewers' padding at most at zoom 1 (two
+    pixels a metre), **keeping the current heading and pitch**, with the pivot at the ground height under the region's centre (the page re-anchors on the
+    ground once it settles). The destination is not kept across a reload; the camera pose is. Refresh rescans the catalog and checks the tileset index at once.
+    `?regions=SECONDS` (1 to 600, default 15) sets how often the page asks `/api/regions`.
+  - **Bounds.** Each region in the 64 nearest the pivot is drawn as the four vertical faces of its box, **sides only, no top**, as mostly transparent diagonal
+    hatching: 45 degree lines 4 m apart and 0.5 m wide in the face's own metres, light (`#f2f3d4`, Leaflet's boundary colour) at alpha 0.2, antialiased, and a
+    flat alpha of 0.06 once a stripe period is under 3 px, so they neither shimmer nor vanish at a distance. A face two regions share is drawn once. A face
+    runs from the lower of the skirts' floor (the ocean's height less the fade depth) and the region's `floor` to the top of the region tile's bounding box,
+    at least 30 m above its water. The destination's faces are amber (`#f1bd78`, Leaflet's destination rectangle). They are scene geometry drawn **after** the
+    haze and the water pass, straight onto the canvas: the shader reads the nearer of the opaque depth and the water's and hides what lies behind it, so terrain,
+    structures and water hide them; they are not fogged, tinted or refracted (they stay legible at a distance) and they write no depth, so picking and the haze
+    do not see them. Seen from straight above a face is edge-on, so tilt the view to see the bounds.
+  - **Labels.** One tag per region of the 64 nearest the pivot: a rounded, translucent dark box with light text, the name (with "(offline)" for a region known
+    to be offline) over its `x, y · (users - rating)` (the unavailable-value rules of the 2D labels apply), with a short pointer, floating 12 m above the
+    region's highest point at its centre, in the manner of a viewer's avatar name tags (designed here; no viewer code or art was used). The tags are DOM
+    elements over the canvas and below the page's controls, projected every frame at a constant CSS size, so the haze, the water and the refraction cannot
+    touch them and terrain does not hide them (as name tags show through). A tag is hidden when it would overlap one already shown (nearest first, 4 px
+    apart), is behind the camera or off the canvas, or is beyond 3 km; it is opaque to 1.5 km and fades linearly to nothing at 3 km. They follow the metadata
+    poll (a region going offline, its users and rating, a new name). The labels are decorative (`aria-hidden`); the directory carries the same text.
+  - **Switches.** *Region boundaries* and *Region labels* in the sidebar are the keys `anaximander.demo.layer.grid` and `anaximander.demo.layer.labels` of
+    Leaflet's switches, in `localStorage`: a switch changed on one page shows on the others served from the same address, and in the page's other tabs (the
+    `storage` event; a page restored from the back-forward cache re-reads them). `/3d?bounds=off` and `/3d?labels=off` pin an overlay off whatever its switch
+    says (the fidelity capture uses them), and `anax3d.setBounds(on)` and `anax3d.setLabels(on)` do so at run time; an overlay draws only when its switch, the
+    URL and the API all allow it. `anax3d.bounds` reports `on`, `requested`, `faces` (`{edge, horizontal, x0, y0, x1, y1, bottom, top, selected}`) and
+    `inspect()` (the GPU triangles: how many, how many are not vertical, the box they span); `anax3d.labels` reports `requested`, `candidates`, `shown`
+    (`{key, left, top, opacity}`) and `hidden` (`{key, reason}`, the reason one of `behind`, `far`, `off-screen`, `overlap`, `limit`); `anax3d.directory`
+    reports the region count and the destination. Each tag is a `.region-tag[data-key="x,y"]` that is `.shown` or carries `data-hidden=<reason>`.
+  - **Data.** Both overlays come from `/api/map` and `/api/regions` and the tileset index (the tops of the region leaves' bounding boxes) and the look
+    file's `floor` and `water`; nothing new is read from the tileset (see **3D output conventions**: a generic client has no such overlays).
 - **Loading is progressive.** The first view is placed from the index alone, before any tile is fetched, so the coarse parent tiles draw as soon as they
   arrive and finer tiles replace them as they load (the parent is loaded with its leaves, `?load=lean` drops that and `?load=full` also loads siblings).
   A **progress bar** at the bottom of the
@@ -347,10 +384,35 @@ the page builds under every terrain tile (border detection, wall building, the f
   flicker. `anax3d.stats.reversedDepth` says which is in use.
 - **Extension point:** `window.anax3d`: `THREE`, `renderer`, `scene`, `camera`, `gridToWorld(x, y, z)`, `getView()`/`setView()`, `setFov(deg)`,
   `fovy`, `pick(x, y)` (the nearest surface under a screen point, water included, from a one-pixel depth readback), `groundHeight(x, y)`, `requestRender()`, `resize()`,
-  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on | 'terms' | 'glint' | 'mirror')`, `ocean` and `setOcean(on | 'coast')`, `reflections` and `setReflections(tier | 'auto')`), an empty hidden
+  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on | 'terms' | 'glint' | 'mirror')`, `ocean` and `setOcean(on | 'coast')`, `reflections` and `setReflections(tier | 'auto')`, `bounds` and `setBounds(on)`, `labels` and `setLabels(on)`, `directory`), an empty hidden
   `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
   says). The page that pushes
   the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.
+
+### Frame statistics and measuring the 3D page
+
+- **`/3d?stats`** shows a small readout at the top left of the map: the median frame time over the last 60 drawn frames (`?stats=N`
+  changes the count, 2 to 600) with the frame rate it implies, the reflection tier in force, the tiles loaded (and failed), the GL texture and geometry
+  counts and, in Chrome, the JS heap. It also sets `data-stats-median` and `data-stats-frames` on the body. A frame time is the interval between two
+  drawn frames that follow one another in consecutive animation frames, so it is what the eye sees while you pan, turn or zoom; an idle page draws
+  nothing, and the readout keeps its last numbers until you move again. Without the parameter the readout's module is never fetched, nothing is
+  created and the page's frame loop has no hook for it (it reads `anax3d.stats.frames` from its own animation-frame callback).
+- **`eng/measure-3d.mjs`** is the measurement gate. It starts a read-only `eng/demo.py` on the map folder
+  and, for each of five views (land-down, pit, pond, coast, horizon), a cold Chrome that it drives over the DevTools protocol, and records: settle time
+  (navigation to the last tile arriving, declared once nothing has arrived for 1.5 s), first draw, the median, minimum and maximum of 12 frames
+  (`anax3d.bench(12)`) with and without the haze pass, bytes fetched by kind, the Chrome process tree's resident memory once settled (Linux), GL texture and geometry
+  counts and an estimate of the bytes the scene holds, tiles loaded, failed requests, console errors and warnings, and ocean `.glb` fetches. One JSON
+  line per view and pass goes to `--out`, followed by a summary line per view and tier (the median over `--passes`).
+
+  ```sh
+  node eng/measure-3d.mjs --maps /path/to/maptiles --out artifacts/measure.jsonl            # SwiftShader, as the gate runs
+  node eng/measure-3d.mjs --gpu --maps /path/to/maptiles --reflections off,full --out artifacts/measure-gpu.jsonl   # headed Chrome on the real GPU
+  ```
+
+  `--gpu` opens a window and leaves Chrome on the machine's GPU (the row names the WebGL renderer); the default is headless SwiftShader. `--reflections`
+  takes tiers to pin (default `off`, which keeps SwiftShader numbers comparable; add `full` for the reflection cost), `--passes 3` repeats everything,
+  `--views` picks some views, `--seam --shots DIR` also takes the straight-down shots and scores them against the 2D tile with `eng/fidelity/measure.py`
+  (needs Pillow and numpy), and `--help` lists the rest. It stops only what it started and never writes into the map folder.
 
 ### 3D output conventions
 
@@ -363,6 +425,8 @@ viewers. The page relies on these conventions; a change to any of them changes t
 | `tileset.json` | the map's `3d/` folder, `no-cache` | The index. A changed text rebuilds the tileset every minute; `asset` and `root.extras.anaximander` carry the rest below |
 | Grid-metre frame | the index's root and every tile | Tiles are in grid metres (x east, y north, z up, region (0,0)'s south-west corner at the origin) with an identity root transform; the loader's y-up glTF turn gives z up. The root `boundingVolume.box` gives the engine origin and the first view's fallback extent |
 | `1-<x>-<y>-<hash>.glb` | region leaf names in `tileset.json` (`content.uri`, or the first of `contents`) | Zoom-1 region terrain: `occupiedRegions` (`view3d-logic.js`) frames the first view on these regions |
+| Region leaf `boundingVolume.box` | a region leaf of `tileset.json` | The top of the box (`transform` height plus centre plus half height) is the highest thing the region's tile holds, structures included: `regionTops` (`view3d-logic.js`) takes it for the height of the region's bounds faces and of its label; a region with no leaf gets the water height plus 30 m |
+| Region bounds and labels | the page, from `/api/map`, `/api/regions`, the leaf boxes and the look file's `floor` and `water` | Not part of the tileset: the hatched faces and the name tags are the viewer's own (see **Directory, bounds and labels**); a client without them sees no region outline or name |
 | `extras.anaximander.environment` | index root | The look file `environment-<hash>.json` (schema 2 to 4): one environment per region and parcel area, the grid default |
 | Look file fields | `environment-<hash>.json` | Read by `parseLookFile` (`view3d-aerial.js`), integer codes only: `format`, `version`, `void`, `sky`, `looks` (`ext`, `scatter`, `reach`, `light`, `tone`, `hdr`, and from schema 3 `water`: `fog`, `thick`, `reflect`, `lean`, `sun`, `glint`) and `regions` (`x`, `y`, `floor`, `water`, `cells`); anything else is refused |
 | Page-drawn haze and sky | the page, from the look file | Fog boxes per region and parcel cell (the region's `floor` to its `water` plus the look's `reach`), the void's box and water plane at the ocean `height`, the grid-wide `sky` table; a client without them shows the tiles unhazed on a flat background |
@@ -547,7 +611,7 @@ vectors, the read-only `3d/` routes and their headers, the 3D page's gesture ari
 both 2D viewers and their shared navigation, live activity and location links. A second Chrome with
 software WebGL (SwiftShader) then opens a generated two-region tileset on the 3D page: the Leaflet to 3D to Leaflet location round trip,
 both regions drawn in their colours, no failed request, the cache headers, the Google Maps gestures (real mouse, key and touch events: grab-pan with the point held under the cursor, right- and Ctrl-drag turn and tilt, Ctrl pressed and released mid-drag, held arrow keys turning, sliding and pitching, the tilt limits, wheel, pinch and double-click zoom toward the cursor, the compass and tilt buttons, the distance and terrain-clearance limits), and a one-second reload after the index is replaced and a
-superseded tile deleted; then a two-level tileset whose leaf requests the test holds back, to check that the coarse parent draws first, that the
+superseded tile deleted; the directory and labels checks (the directory's search by name and `X, Y`, the list's keys, a flight that keeps the heading and pitch and sets the destination the links carry, the bounds' faces and the absence of a top, the labels' overlap, distance fade and following a status change, and the layer switches shared with Leaflet both ways); then a two-level tileset whose leaf requests the test holds back, to check that the coarse parent draws first, that the
 progress bar shows and its text and `aria-valuenow` are right, and that the leaves replace the parent and the bar clears and announces it. Set
 `ANAX_DEMO_CHROME` to select a different Chrome executable. See
 [ADR 0052](adr/0052-linked-2d-map-demos.md) for execution evidence.

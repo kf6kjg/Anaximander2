@@ -18,3 +18,8 @@ try {
   throw error;
 }
 await import('./view3d-presets-page.js'); // after the page, so `window.anax3d` exists for it
+// `/3d?stats`: the frame-time readout is fetched and started only when asked for.
+if (new URLSearchParams(location.search).has('stats')) {
+  const {createStatsOverlay} = await import('./view3d-stats.js');
+  createStatsOverlay({anax3d: window.anax3d, container: $('stage-shell'), search: location.search});
+}

@@ -1,15 +1,31 @@
-.view3d-demo main { display: block; }
-#stage-shell { height: 100%; background: #25484e; }
+#stage-shell { background: #25484e; }
+.view3d-demo aside { padding-top: 20px; }
+.view3d-demo .section-heading { margin-top: 0; }
 #stage { position: absolute; inset: 0 0 44px 0; touch-action: none; outline-offset: -3px; }
 #stage:focus-visible, #stage:has(canvas:focus-visible) { outline: 3px solid #d86c4d; }
 #stage canvas { width: 100%; height: 100%; display: block; }
-.goto-form {
-  display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 6px;
-  background: rgba(255, 254, 250, .94); color: var(--ink); font-size: 12px; pointer-events: auto;
+/* Region labels: the tags are placed by view3d-labels.js with a transform; a tag it does not place stays hidden. */
+.label-layer { position: absolute; inset: 0 0 44px 0; overflow: hidden; pointer-events: none; z-index: 600; }
+.region-tag {
+  position: absolute; left: 0; top: 0; visibility: hidden; padding: 4px 9px 5px; border-radius: 6px; background: rgba(16, 20, 18, .62);
+  color: #f6f7e4; font: 11px/1.3 system-ui, sans-serif; text-align: center; white-space: nowrap; will-change: transform, opacity;
 }
-.goto-form input { width: 76px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: #f8f9f5; }
-.goto-form button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 4px; background: #dfe8d9; color: var(--ink); }
+.region-tag.shown { visibility: visible; }
+.region-tag[hidden] { display: none; }
+.region-tag strong { display: block; font-size: 12px; font-weight: 650; }
+.region-tag small { display: block; font-size: 10px; opacity: .82; }
+.region-tag::after {
+  content: ""; position: absolute; left: 50%; top: 100%; margin-left: -5px; border: 5px solid transparent; border-top-color: rgba(16, 20, 18, .62); border-bottom: 0;
+}
+.region-tag.offline { background: rgba(48, 30, 28, .66); }
+.region-tag.offline::after { border-top-color: rgba(48, 30, 28, .66); }
+.region-tag.selected { box-shadow: 0 0 0 1.5px #f1bd78; }
 .view3d-demo .map-top { gap: 12px; }
+/* The frame-time readout behind /3d?stats (view3d-stats.js): the element exists only when the parameter is given. */
+.stats-overlay {
+  position: absolute; left: 16px; top: 72px; z-index: 900; margin: 0; padding: 6px 10px; border-radius: 6px; background: rgba(20, 24, 22, .78);
+  color: #e8f0e4; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; pointer-events: none; white-space: pre;
+}
 .extension-panel { position: absolute; right: 16px; top: 84px; z-index: 800; max-width: 320px; }
 .load-progress {
   position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); z-index: 800; display: flex; align-items: center; gap: 10px;

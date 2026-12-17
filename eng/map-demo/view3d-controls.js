@@ -50,6 +50,20 @@ export function pixelRay(view, shape, px, py) {
   return {origin: cameraPosition(view), direction: direction.map(v => v / length)};
 }
 
+/**
+ * Where a grid point appears on the screen (CSS pixels from the canvas's top-left corner): the inverse of `pixelRay`. `depth` is its distance along the
+ * view axis and `distance` its distance from the camera. Null for a point at or behind the camera's plane (`depth` under `near`).
+ */
+export function projectToScreen(view, shape, point, near = 0.01) {
+  const {forward, right, up} = basis(view), eye = cameraPosition(view);
+  const d = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
+  const depth = dot(d, forward);
+  if (!(depth > near)) return null;
+  const half = Math.tan(shape.fovy / 2);
+  const nx = dot(d, right) / depth / (half * shape.width / shape.height), ny = dot(d, up) / depth / half;
+  return {x: (nx + 1) * shape.width / 2, y: (1 - ny) * shape.height / 2, depth, distance: Math.hypot(...d)};
+}
+
 /** Where a ray meets the horizontal plane at height `z`, or null if it points away from it or runs almost along it. */
 export function rayPlane({origin, direction}, z) {
   if (direction[2] > -MIN_RAY_SLOPE || origin[2] <= z) return null;

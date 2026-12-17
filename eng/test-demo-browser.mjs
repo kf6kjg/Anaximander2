@@ -332,11 +332,19 @@ async function check3d() {
 import sys
 from pathlib import Path
 sys.path.insert(0, 'eng')
+import json
 from demo import MapSource, listen, sample_tile
 root = Path(sys.argv[1])
 for x in (1000, 1001):
     (root / f'map-1-{x}-1000-objects.png').write_bytes(sample_tile(1, x, 1000))
-with listen(MapSource(root), 0, None) as server:
+# Region details as the database would give them: the checks rewrite meta.json to change a region's name or state.
+class Details:
+    def read(self):
+        try:
+            return json.loads((root / 'meta.json').read_text())
+        except (OSError, ValueError):
+            return {'regions': [], 'warning': None}
+with listen(MapSource(root, metadata=Details()), 0, None) as server:
     print(f'Map demo: http://127.0.0.1:{server.server_port}', flush=True)
     server.serve_forever()
 `, root]);
@@ -363,6 +371,11 @@ with listen(MapSource(root), 0, None) as server:
     await page.call('Network.enable');
     await page.call('Log.enable');
     await page.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 800, deviceScaleFactor: 1, mobile: false});
+    // The 3D page has a sidebar. The checks before the directory section drive the canvas at the whole window's width, in window coordinates, so they
+    // hide the sidebar; the directory section removes this and tests the real layout.
+    await page.call('Page.enable');
+    const hideSidebar = await page.call('Page.addScriptToEvaluateOnNewDocument', {source: `if (location.pathname === '/3d') document.addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style'); style.textContent = 'aside{display:none!important}'; document.head.append(style); });`});
     const evaluate = async expression => {
       const result = await page.call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
       if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
@@ -371,8 +384,11 @@ with listen(MapSource(root), 0, None) as server:
     const field = name => evaluate(`document.body?.dataset.${name}`);
     // The 3D page's reflections are pinned off unless a URL names a tier (ADR 0076): the ladder chooses from the measured frame time, so an
     // unpinned page could add the mirror to the water and ocean comparisons on a fast machine and not on a slow one.
+    // The region bounds and labels are pinned off in the same way, so the colour and pixel comparisons below see the scene alone; the directory checks name them.
     const goto = async (url, ready) => {
-      if (/\/3d(\?|#|$)/.test(url) && !/[?&]reflections=/.test(url)) url = url.replace(/\/3d\??/, match => match.endsWith('?') ? '/3d?reflections=off&' : '/3d?reflections=off');
+      for (const pin of ['reflections', 'bounds', 'labels']) {
+        if (/\/3d(\?|#|$)/.test(url) && !new RegExp(`[?&]${pin}=`).test(url)) url = url.replace(/\/3d\??/, match => match.endsWith('?') ? `/3d?${pin}=off&` : `/3d?${pin}=off`);
+      }
       await page.call('Page.navigate', {url});
       await until(async () => await evaluate('location.href') === new URL(url).href && await evaluate(ready), url, 90000);
     };
@@ -488,7 +504,12 @@ with listen(MapSource(root), 0, None) as server:
       return anax3d.pick(x - box.left, y - box.top); // draws first if the camera has moved since the last frame
     }`);
     const ground = (x, y) => evaluate(`ground(${x}, ${y})`);
-    const groundSoon = (x, y) => until(() => ground(x, y), `terrain at ${x}, ${y}`, 30000); // the tiles of a new view arrive a moment after it is set
+    const groundSoon = (x, y) => until(() => ground(x, y), `terrain at ${x}, ${y}`, 30000).catch(async error => {
+      // (diagnostic) what the page said before it gave up
+      console.log(JSON.stringify(page.events.filter(event => event.method === 'Runtime.exceptionThrown' || (event.method === 'Log.entryAdded' && event.params.entry.level !== 'info')).slice(-4)).slice(0, 2500));
+      console.log(await evaluate('JSON.stringify({view: anax3d.getView(), size: [innerWidth, innerHeight, document.querySelector("#stage").clientWidth], aside: getComputedStyle(document.querySelector("aside")).display, path: location.pathname, styles: document.head.querySelectorAll("style").length, stats: anax3d.stats})'));
+      throw error;
+    }); // the tiles of a new view arrive a moment after it is set
     const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
     const PITCH_LOWEST = -Math.PI / 2 + 0.01, PITCH_HIGHEST = -0.07, STRAIGHT_DOWN = -Math.PI / 2; // dragging stops a little short of straight down
     await settled();
@@ -1924,6 +1945,255 @@ with listen(MapSource(root), 0, None) as server:
     await until(async () => await evaluate("performance.getEntriesByType('navigation')[0].type === 'reload' && document.body?.dataset.preset === 'water-p30'"), 'the preset page reloaded', 90000);
     assert.equal(await evaluate('anax3d.getView().pitch'), -Math.PI / 6, 'a preset wins over a stored pose');
     console.log('A reload of the 3D page restored the camera\'s target, range, heading and pitch; a new navigation, another fragment and a preset all gave the usual first view.');
+
+    // ADR 0073, amended: the directory, region bounds and labels. These checks use the real layout, with the sidebar.
+    await page.call('Page.removeScriptToEvaluateOnNewDocument', {identifier: hideSidebar.identifier});
+    const t6Events = page.events.length;
+    const details = async regions => writeFile(join(root, 'meta.json'), JSON.stringify({regions, warning: null}));
+    const alpha = {x: 1000, y: 1000, name: 'Alpha Isle', online: true, users: 3, rating: 'General'};
+    const beta = {x: 1001, y: 1000, name: 'Beta Reef', online: true, users: 0, rating: 'Mature'};
+    await details([alpha, beta]);
+    // The tileset the checks began with (the earlier checks rewrote it): region 1000 at 20 m, region 1001 at 40 m with a 60 m structure.
+    await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: orange, height: 40, structure: magenta}]);
+    // Fresh switches: nothing stored, so the defaults (both on) apply.
+    await goto(base + '/', "String(document.querySelector('#map-subtitle')?.textContent).includes('regions')");
+    await evaluate('localStorage.clear()');
+    const t6Url = '/3d?reload=600&regions=1&bounds=on&labels=on';
+    await goto(base + t6Url, "document.body?.dataset.ready === 'true'");
+    await until(async () => await evaluate("document.querySelector('#region-count').textContent") === '2', 'the directory to list both regions');
+    assert.equal(await evaluate("document.querySelector('#goto-form')"), null, 'the Region X, Y box is folded into the search');
+    const sizes = await evaluate(`(() => { const a = document.querySelector('aside').getBoundingClientRect(), s = document.querySelector('#stage').getBoundingClientRect();
+      return {asideLeft: a.left, asideWidth: a.width, stageLeft: s.left, stageWidth: s.width}; })()`);
+    assert.deepEqual([sizes.asideLeft, sizes.asideWidth, sizes.stageLeft, sizes.stageWidth], [0, 320, 320, 830], 'the sidebar is Leaflet\'s 320 px and the canvas takes the rest');
+    const rows = () => evaluate("[...document.querySelectorAll('#regions .region')].map(row => row.dataset.key + '|' + row.querySelector('span > span').textContent)");
+    await until(async () => (await rows()).length === 2, 'two directory rows');
+    assert.deepEqual(await rows(), ['1000,1000|Alpha Isle', '1001,1000|Beta Reef']);
+    // Search by name, by coordinates and by a part of either, as Leaflet's does.
+    const search = async text => {
+      await evaluate(`(() => { const input = document.querySelector('#search'); input.value = ${JSON.stringify(text)}; input.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+      await until(async () => await evaluate("document.querySelector('#search-status').textContent") === '', 'the status line to clear');
+      await delay(150);
+      return (await rows()).map(row => row.split('|')[0]);
+    };
+    const enter = async text => {
+      await search(text);
+      await evaluate("document.querySelector('#search-form').requestSubmit()");
+      await delay(100);
+      return evaluate("document.querySelector('#search-status').textContent");
+    };
+    assert.deepEqual(await search('beta'), ['1001,1000']);
+    assert.deepEqual(await search('  ALPHA  isle'), ['1000,1000']);
+    assert.deepEqual(await search('1001, 1000'), ['1001,1000']);
+    assert.deepEqual(await search('1000,1000'), ['1000,1000']);
+    assert.deepEqual(await search('100'), ['1000,1000', '1001,1000']);
+    assert.deepEqual(await search('nothing'), []);
+    assert.equal(await evaluate("document.querySelector('#regions .empty').hidden"), false);
+    assert.equal(await evaluate("document.querySelector('#region-count').textContent"), '2', 'the count is the directory\'s, not the matches\'');
+    assert.equal(await enter('nothing'), 'No region matches.');
+    assert.equal(await enter('5, 5'), 'No region at these coordinates.');
+    assert.deepEqual(await search(''), ['1000,1000', '1001,1000']);
+    // Choosing a region flies to it keeping the heading and pitch, as Leaflet's fit does at zoom 1, and sets the destination the links carry.
+    await evaluate('anax3d.setView({heading: 1, pitch: -0.7})');
+    await settled();
+    assert.equal(await enter('1001, 1000'), '');
+    await until(async () => (await evaluate('anax3d.directory')).target?.x === 1001, 'the destination to be set');
+    await delay(1300); // the flight takes half a second, and the page settles 250 ms after it
+    let flown = await currentView();
+    assert.ok(Math.abs(flown.heading - 1) < 1e-6 && Math.abs(flown.pitch + 0.7) < 1e-6, `the heading and pitch are kept: ${JSON.stringify(flown)}`);
+    assert.ok(Math.hypot(flown.x - (1001 * 256 + 128), flown.y - (1000 * 256 + 128)) < 15, `the region is in the middle: ${JSON.stringify(flown)}`);
+    assert.deepEqual(await evaluate('anax3d.directory.target'), {x: 1001, y: 1000, localX: 128, localY: 128, z: 128});
+    const carried = async () => new URLSearchParams(new URL(await evaluate("document.querySelector('#viewer-links a:not([aria-current])').href")).hash.slice(1)).get('destination');
+    await until(async () => await carried() === '1001,1000,128,128,128', 'the links to carry the destination');
+    assert.equal(await evaluate("document.querySelector('#regions .region.active').dataset.key"), '1001,1000');
+    assert.equal(await evaluate("document.querySelector('.region-tag.selected')?.dataset.key"), '1001,1000');
+    assert.deepEqual((await evaluate('anax3d.bounds.faces')).filter(face => face.selected).map(face => face.edge).sort(), ['h1001,1000', 'h1001,1001', 'v1001,1000', 'v1002,1000']);
+    // Straight down the region is centred exactly, at the zoom Leaflet's fit gives it.
+    await evaluate('anax3d.setView({heading: 0, pitch: -Math.PI / 2, x: 1000 * 256 + 128, y: 1000 * 256 + 128})');
+    await settled();
+    assert.equal(await enter('beta reef'), '', 'an exact name');
+    await delay(1300);
+    flown = await currentView();
+    assert.ok(Math.hypot(flown.x - (1001 * 256 + 128), flown.y - (1000 * 256 + 128)) < 1, `straight down it is centred: ${JSON.stringify(flown)}`);
+    const fit = await evaluate(`import('/view3d-logic.js').then(logic => { const stage = document.querySelector('#stage'), shape = {width: stage.clientWidth, height: stage.clientHeight,
+      heightPx: stage.clientHeight, fovy: anax3d.fovy}; return {zoom: logic.zoomForRange(anax3d.getView().range, shape), expected: logic.defaultFit({west: 1001 * 256, south: 1000 * 256, east: 1002 * 256,
+      north: 1001 * 256}, shape, 1).zoom}; })`);
+    assert.ok(fit.zoom <= 1 + 1e-6 && Math.abs(fit.zoom - fit.expected) < 0.05, `the zoom is the fit's: ${JSON.stringify(fit)}`);
+    assert.equal(await enter('alpha isle'), '');
+    await delay(1300);
+    assert.ok(Math.hypot((await currentView()).x - (1000 * 256 + 128), (await currentView()).y - (1000 * 256 + 128)) < 1);
+    // The list's keys: arrows move between rows, Home and End go to the ends, and the focused row is the one a key acts on.
+    await search('');
+    await evaluate("document.querySelector('#regions .region').focus()");
+    const focused = () => evaluate('document.activeElement?.dataset?.key ?? null');
+    assert.equal(await focused(), '1000,1000');
+    await key('ArrowDown');
+    assert.equal(await focused(), '1001,1000');
+    await key('ArrowDown');
+    assert.equal(await focused(), '1001,1000', 'the last row stays');
+    await key('ArrowUp');
+    assert.equal(await focused(), '1000,1000');
+    await key('End');
+    assert.equal(await focused(), '1001,1000');
+    await key('Home');
+    assert.equal(await focused(), '1000,1000');
+    await evaluate('document.activeElement.blur()');
+
+    // Bounds: four faces a region, the shared edge once, vertical only (no top), in the GPU's own triangles.
+    const bounds = await evaluate('(() => { const {inspect, ...rest} = anax3d.bounds; return {...rest, gpu: inspect()}; })()');
+    assert.equal(bounds.on, true);
+    assert.equal(bounds.faces.length, 7, 'two squares side by side: 4 + 4 - 1 shared');
+    assert.equal(bounds.gpu.triangles, 14);
+    assert.equal(bounds.gpu.horizontal, 0, 'no triangle faces up or down: the boxes have no top');
+    const heights = Object.fromEntries(bounds.faces.map(face => [face.edge, [face.bottom, face.top]]));
+    assert.deepEqual(heights['h1000,1000'], [0, 30], 'region 1000\'s box: the floor to 30 m above its water');
+    assert.deepEqual(heights['h1001,1000'], [0, 60], 'region 1001\'s box reaches the top of its structure');
+    assert.deepEqual(heights['v1001,1000'], [0, 60], 'the shared face spans both');
+    assert.deepEqual([bounds.gpu.low[2], bounds.gpu.high[2]], [0, 60]);
+    // They are drawn: from beside the south edge at 20 m, the faces lighten the picture, and the switch and the API take them away again and back exactly.
+    await goto(base + t6Url + '&camera=1000,999,128,200,20,0,5', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'tiles for the bounds view', 60000);
+    await settled();
+    await until(async () => (await evaluate('anax3d.bounds')).faces.length === 7, 'the faces');
+    const shot = async () => { const taken = await page.call('Page.captureScreenshot', {format: 'png'}); return taken.data; };
+    const compare = (a, b) => evaluate(`(async () => {
+      const decode = async base64 => { const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], {type: 'image/png'}));
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height), context = canvas.getContext('2d'); context.drawImage(bitmap, 0, 0); return context.getImageData(320, 88, bitmap.width - 320, bitmap.height - 88 - 44).data; };
+      const [x, y] = [await decode(${JSON.stringify(a)}), await decode(${JSON.stringify(b)})];
+      let changed = 0, lighter = 0;
+      for (let i = 0; i < x.length; i += 4) {
+        const d = [0, 1, 2].map(k => x[i + k] - y[i + k]);
+        if (Math.max(...d.map(Math.abs)) > 4) { changed++; if (d[0] + d[1] + d[2] > 0) lighter++; }
+      }
+      return {changed, lighter, total: x.length / 4};
+    })()`);
+    await delay(300);
+    const withBounds = await shot();
+    await evaluate('anax3d.setBounds(false)');
+    await delay(500);
+    assert.equal((await evaluate('anax3d.bounds')).on, false);
+    const withoutBounds = await shot();
+    await evaluate('anax3d.setBounds(true)');
+    await delay(500);
+    const again = await shot();
+    const faces = await compare(withBounds, withoutBounds);
+    assert.ok(faces.changed > 2000 && faces.lighter > 0.95 * faces.changed, `the faces lighten the picture where they stand: ${JSON.stringify(faces)}`);
+    assert.ok((await compare(withBounds, again)).changed < 30, 'and the same frame comes back with them on');
+
+    // Labels: a tag per region, hidden when they would overlap, fading with distance, and following the metadata's changes.
+    const lookDown = range => evaluate(`anax3d.setView({x: 1001 * 256, y: 1000 * 256 + 128, z: 10, heading: 0, pitch: -Math.PI / 2, range: ${range}})`);
+    const labelState = () => evaluate('JSON.stringify(anax3d.labels)').then(JSON.parse);
+    await lookDown(900);
+    await until(async () => (await labelState()).shown.length === 2, 'both labels at 900 m');
+    let labels = await labelState();
+    assert.deepEqual(labels.shown.map(tag => tag.opacity), [1, 1], 'opaque within 1.5 km');
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.region-tag.shown')].map(tag => tag.textContent).sort()"),
+      ['Alpha Isle1000, 1000 · (3 - General)', 'Beta Reef1001, 1000 · (0 - Mature)']);
+    // Each tag floats over its region: the screen position is the region's centre, raised by its height.
+    const place = await evaluate(`import('/view3d-controls.js').then(c => { const view = anax3d.getView(), stage = document.querySelector('#stage');
+      const at = c.projectToScreen(view, {width: stage.clientWidth, height: stage.clientHeight, fovy: anax3d.fovy}, [1001 * 256 + 128, 1000 * 256 + 128, 72]);
+      const tag = document.querySelector('.region-tag[data-key="1001,1000"]').getBoundingClientRect(), box = stage.getBoundingClientRect();
+      return {anchor: [at.x, at.y], tag: [tag.left + tag.width / 2 - box.left, tag.bottom - box.top]}; })`);
+    assert.ok(Math.abs(place.tag[0] - place.anchor[0]) < 1.5 && Math.abs(place.anchor[1] - 6 - place.tag[1]) < 1.5, `the tag is centred over its region, its pointer on the anchor: ${JSON.stringify(place)}`);
+    // Overlap: from 2.4 km the two tags are about 60 px apart, so only the nearer shows, and fainter with the distance.
+    await lookDown(2400);
+    await until(async () => (await labelState()).shown.length === 1, 'one label at 2.4 km');
+    labels = await labelState();
+    assert.deepEqual(labels.shown.map(tag => tag.key), ['1001,1000'], 'the nearer tag (the taller box) wins');
+    assert.ok(labels.shown[0].opacity > 0.40 && labels.shown[0].opacity < 0.48, `faded by distance: ${labels.shown[0].opacity}`);
+    assert.deepEqual(labels.hidden, [{key: '1000,1000', reason: 'overlap'}]);
+    assert.equal(await evaluate("document.querySelector('.region-tag[data-key=\"1000,1000\"]').dataset.hidden"), 'overlap');
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.region-tag[data-key=\"1000,1000\"]')).visibility"), 'hidden');
+    assert.ok(Math.abs(Number(await evaluate("document.querySelector('.region-tag.shown').style.opacity")) - labels.shown[0].opacity) < 0.002);
+    await lookDown(1800);
+    await until(async () => { const l = await labelState(); return l.shown.length === 1 && l.shown[0].opacity > 0.78; }, 'a fainter tag at 1.8 km');
+    assert.ok((await labelState()).shown[0].opacity < 0.9);
+    // Beyond 3 km none show.
+    await lookDown(3200);
+    await until(async () => (await labelState()).shown.length === 0, 'no labels at 3.2 km');
+    assert.deepEqual((await labelState()).hidden.map(tag => tag.reason), ['far', 'far']);
+    // The tags follow the metadata poll (every second here): a region going offline, its users and rating, a new name.
+    await lookDown(900);
+    await until(async () => (await labelState()).shown.length === 2, 'both labels again');
+    await details([alpha, {...beta, online: false, users: 7, rating: 'Adult'}]);
+    const tagText = key => evaluate(`document.querySelector('.region-tag[data-key="${key}"]')?.textContent`);
+    await until(async () => String(await tagText('1001,1000')).includes('(offline)'), 'the label to follow the region going offline', 20000);
+    assert.equal(await tagText('1001,1000'), 'Beta Reef (offline)1001, 1000 · (7 - Adult)');
+    assert.equal(await evaluate("document.querySelector('.region-tag[data-key=\"1001,1000\"]').classList.contains('offline')"), true);
+    assert.deepEqual((await rows())[1], '1001,1000|Beta Reef (offline)', 'and so does the directory');
+    await details([alpha, {...beta, name: 'Beta Atoll', online: true, users: 1}]);
+    await until(async () => String(await tagText('1001,1000')).startsWith('Beta Atoll'), 'the label to follow a rename', 20000);
+    assert.equal(await tagText('1001,1000'), 'Beta Atoll1001, 1000 · (1 - Mature)');
+    assert.deepEqual(await search('atoll'), ['1001,1000'], 'the search follows too');
+
+    // The switches are shared with the Leaflet viewer through local storage: a change here shows there, and the reverse.
+    await search('');
+    assert.deepEqual(await evaluate("[document.querySelector('#grid-toggle').checked, document.querySelector('#labels-toggle').checked]"), [true, true]);
+    await evaluate("document.querySelector('#labels-toggle').click()");
+    await until(async () => (await labelState()).requested === false, 'the labels switch to take effect');
+    assert.equal(await evaluate("localStorage.getItem('anaximander.demo.layer.labels')"), 'false');
+    assert.equal(await evaluate("document.querySelectorAll('.region-tag.shown').length"), 0);
+    assert.equal((await evaluate('anax3d.bounds')).on, true, 'the bounds are a switch of their own');
+    await goto(base + '/', "String(document.querySelector('#map-subtitle')?.textContent).includes('regions')");
+    await until(async () => await evaluate("document.querySelectorAll('.leaflet-container').length") === 1, 'Leaflet');
+    assert.deepEqual(await evaluate("[document.querySelector('#grid-toggle').checked, document.querySelector('#labels-toggle').checked]"), [true, false], 'Leaflet shows the 3D page\'s switch');
+    assert.equal(await evaluate("document.querySelectorAll('.region-label').length"), 0);
+    await evaluate("document.querySelector('#grid-toggle').click()");
+    await evaluate("document.querySelector('#labels-toggle').click()");
+    await until(async () => await evaluate("document.querySelectorAll('.region-label').length") === 2, 'Leaflet\'s labels with the switch on');
+    await goto(base + t6Url, "document.body?.dataset.ready === 'true'");
+    assert.deepEqual(await evaluate("[document.querySelector('#grid-toggle').checked, document.querySelector('#labels-toggle').checked]"), [false, true], 'the 3D page shows Leaflet\'s switches');
+    await until(async () => (await labelState()).shown.length > 0, 'the labels, on again');
+    assert.deepEqual(await evaluate('(() => { const {on, requested, faces} = anax3d.bounds; return [on, requested, faces.length]; })()'), [false, false, 7],
+      'the bounds are off by Leaflet\'s switch, though built');
+    // The URL's pin beats a switch that is on, and the API has its say too.
+    await evaluate("localStorage.clear()");
+    await goto(base + '/3d?reload=600&regions=1&bounds=off&labels=off', "document.body?.dataset.ready === 'true'");
+    assert.deepEqual(await evaluate('(() => [anax3d.bounds.requested, anax3d.labels.requested, document.querySelector("#grid-toggle").checked])()'), [false, false, true],
+      '?bounds=off and ?labels=off pin the overlays off while their switches stay on');
+    await goto(base + t6Url, "document.body?.dataset.ready === 'true'");
+    await evaluate('anax3d.setLabels(false)');
+    assert.equal((await labelState()).requested, false);
+    await evaluate('anax3d.setLabels(true)');
+    assert.equal((await labelState()).requested, true);
+
+    // A flight is part of the pose a reload restores (ADR 0073, amended).
+    await evaluate('anax3d.setView({heading: 0.4, pitch: -0.9})');
+    await settled();
+    assert.equal(await enter('beta atoll'), '');
+    await delay(1300);
+    const afterFlight = await currentView();
+    await page.call('Page.reload');
+    await reloaded();
+    bothAre(await currentView(), afterFlight, 'a reload after a flight restores the pose');
+    await until(async () => (await evaluate('anax3d.directory')).regions === 2, 'the directory after the reload');
+    await evaluate('localStorage.clear()');
+    const t6Later = page.events.slice(t6Events);
+    assert.equal(t6Later.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+    assert.deepEqual(t6Later.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+    console.log('The 3D page has Leaflet\'s directory (search by name and X, Y, the list keys, a flight that keeps heading and pitch and sets the destination the links carry), ' +
+      'hatched region bounds with four vertical faces a box and no top, and name-tag labels that hide on overlap, fade with distance and follow a status change; ' +
+      'the layer switches are shared with Leaflet both ways, and a reload after a flight restored the pose.');
+
+    // /3d?stats shows the frame-time readout; without it nothing is created and the module is not even fetched.
+    const t7Events = page.events.length;
+    await goto(base + '/3d?reload=600&regions=1', "document.body?.dataset.ready === 'true'");
+    await delay(600);
+    assert.equal(await evaluate("document.querySelector('.stats-overlay')"), null, 'no readout without ?stats');
+    assert.equal(await evaluate("document.body.dataset.statsMedian"), undefined);
+    assert.equal(responses().some(response => response.url.includes('view3d-stats.js')), false, 'the readout\'s module is not fetched without ?stats');
+    await goto(base + '/3d?reload=600&regions=1&stats=8', "document.body?.dataset.ready === 'true'");
+    await until(async () => await evaluate("document.querySelector('.stats-overlay') !== null"), 'the readout');
+    await evaluate(`(async () => { for (let i = 0; i < 10; i++) { anax3d.requestRender(); await new Promise(done => requestAnimationFrame(done)); } })()`);
+    await until(async () => /ms median/.test(await evaluate("document.querySelector('.stats-overlay').textContent")), 'the median frame time', 30000);
+    const readout = await evaluate("document.querySelector('.stats-overlay').textContent");
+    assert.match(readout, /^frame: [\d.]+ ms median \(\d+ fps\), last \d+\nreflections: off\ntiles: \d+ loaded\nGL: \d+ textures, \d+ geometries/, readout);
+    assert.ok(Number(await field('statsMedian')) > 0, 'the median is also on the body');
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.stats-overlay')).pointerEvents"), 'none', 'the readout does not take the pointer');
+    assert.equal(responses().some(response => response.url.includes('view3d-stats.js') && response.status === 200), true);
+    const t7Later = page.events.slice(t7Events);
+    assert.equal(t7Later.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+    assert.deepEqual(t7Later.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+    console.log('The frame-time readout (/3d?stats) showed a median frame time, the tier, the tiles and the GL counts, and is absent (and its module not fetched) without the parameter.');
 
     console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, took the Google Maps gestures ' +
       '(grab-pan, right-drag and Ctrl-drag rotate and tilt, the pitch clamp, wheel and pinch zoom toward the cursor, double-click, keys, touch, the compass and tilt buttons, the distance and ground limits), linked positions both ways with the 2D viewers (straight down, the same centre and ground scale, the same zoom on the way back), rebuilt its tileset after the index changed and both superseded ' +

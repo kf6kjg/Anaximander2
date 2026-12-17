@@ -127,11 +127,11 @@ void main() {
    * 2. With `water` (the water pass): A's colour copied into B and A's depth, pushed back by the water's tolerance, into B's depth (`prime`),
    * then the camera's `water.layer` drawn into B over it; the water's materials read A's colour and depth (`water.bind(target)`). 3. `pass` is a full-screen material (the haze and sky) that reads the
    * colour (B, or A without water) as `colorTexture`, A's depth as `depthTexture` and, if it has the uniform, B's depth as `waterDepthTexture`, and draws
-   * the canvas; without one the colour is shown as it is. A is cleared to the background at alpha 0 and every opaque material writes alpha 1, so A's
+   * the canvas; without one the colour is shown as it is. 4. `overlay` ({scene, bind}, the region bounds (ADR 0073)) is drawn onto the canvas after that. A is cleared to the background at alpha 0 and every opaque material writes alpha 1, so A's
    * resolved alpha is the share of a pixel's samples the opaque pass covered: the ocean shows through the uncovered share of a silhouette instead of
    * the background the resolve blended in (the coast's bright dotted line).
    */
-  function render(pass = null, water = null) {
+  function render(pass = null, water = null, overlay = null) {
     renderer.setRenderTarget(target);
     renderer.setClearColor(background, 0);
     renderer.clear(true, true, true);
@@ -163,6 +163,12 @@ void main() {
       show.material = plain;
     }
     renderer.render(screenScene, screenCamera);
+    if (overlay) {
+      // 4. The overlay: scene geometry drawn on the canvas after the haze, so it is not fogged, tinted or refracted. It reads the nearer of the
+      // opaque and the water depth (B's depth, which the prime step made at least A's) to hide what lies behind, and writes no depth.
+      overlay.bind({depth: water ? waterTarget.depthTexture : target.depthTexture, planes, reversed});
+      renderer.render(overlay.scene, camera);
+    }
     drawnPlanes = planes;
     drawnVersion = version;
   }

@@ -17,7 +17,8 @@ const maps = args.get('maps'), out = args.get('out');
 if (!maps || !out) throw new Error('usage: capture-presets.mjs --maps DIR --out DIR [--size 1600x900] [--only name,name]');
 const [width, height] = (args.get('size') ?? '1600x900').split('x').map(Number);
 const only = args.has('only') ? new Set(args.get('only').split(',')) : null;
-const query = args.has('query') ? '?' + new URLSearchParams(args.get('query')) : '';
+// The region bounds and labels are the viewer's own overlays, not part of the render being measured: pinned off unless `--query` says otherwise.
+const query = '?' + new URLSearchParams({bounds: 'off', labels: 'off', ...Object.fromEntries(new URLSearchParams(args.get('query') ?? ''))});
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 await mkdir(out, {recursive: true});
 

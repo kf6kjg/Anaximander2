@@ -13,7 +13,10 @@
   `view3d-logic.test.js`, `eng/test-demo.py` (policy, vendoring, conventions) and the `--only-3d` set of `eng/test-demo-browser.mjs`.
   The haze and sky amendments below: `view3d-haze.js`, `view3d-aerial-glsl.js`, the pass hook in
   `view3d-engine.js`, `view3d-page.js` (`aerial`, `setAerial`, the saved pose), `view3d-logic.js` (`restorePose`), `view3d-aerial-glsl.test.js`, and the haze,
-  sky and pose checks of `eng/test-demo-browser.mjs --only-3d`
+  sky and pose checks of `eng/test-demo-browser.mjs --only-3d`.
+  The directory amendment of 2026-12-17: `region-directory.js`, `layer-settings.js` (extracted from
+  `app.js`), `view3d-bounds.js`, `view3d-labels.js`, the overlay step of `view3d-engine.js`, `view3d.html`, `view3d.css`, `view3d-page.js`, `view3d-logic.js`
+  (`regionFlight`, `nearestRegions`, `regionTops`), `view3d-controls.js` (`projectToScreen`) and `eng/fidelity/capture-presets.mjs`
 - Extends: [0071](0071-best-effort-3d-tiles-compatibility.md) (the page is the reference client and `docs/map-demo.md` documents every convention it relies on)
 - Supersedes: in part, [0059](0059-3d-demo-page-with-cesiumjs.md): CesiumJS as the engine, its fetched vendoring (`eng/vendor-cesium.py`, 10.1 MB) and the wide
   policy (`unsafe-eval`, `worker-src blob:`), and the extension point's Cesium names; its controls, hand-off, limits and progressive loading stand. In part,
@@ -111,6 +114,41 @@ range, heading and pitch, which the fragment (a position and a zoom) cannot carr
 - **Tests.** `view3d-logic.test.js` (match, mismatch, malformed, preset, navigation type) and a browser check: pan, turn and tilt, reload, the pose is back
   within a hundredth of a radian and half a metre; a new navigation, another fragment and a preset give the first view.
 
+## Amendment 2026-12-17: the directory, region bounds and labels
+
+The owner asked (2026-12-16) for the Leaflet viewer's features on the 3D page: a searchable directory of regions, region bounds drawn as mostly transparent
+diagonal hatching on each box's sides only (no top), and region labels styled after a viewer's avatar name tags, reproduced as our own design (no viewer
+code or art was read or copied). The page is still one renderer; nothing here changes the tileset, the server or 2D output.
+
+- **Shared modules, extracted with no change to 2D.** `region-directory.js` (the `/api/map` catalog, the search index, the Enter rule "`X, Y`, else the exact name,
+  else the first match", the metadata and sample polls) and `layer-settings.js` (the `anaximander.demo.layer.<name>` switches and their storage, `storage` and
+  `pageshow` handling) come out of `app.js`; Leaflet and Classic use them, with the full 2D browser suite as the guard. `region-list.js`, `labels.js` and
+  `destination.js` are reused as they were.
+- **The sidebar.** The page has Leaflet's sidebar (list, count, search, Refresh, the two switches). The Region X, Y box is gone: the search takes `X, Y`.
+  Choosing a region flies to it in half a second as Leaflet's `fit(bounds, {maxZoom: 1})` frames it (`regionFlight`, `view3d-logic.js`: the same padding, at
+  most two pixels a metre), keeping the heading and pitch, and sets the destination (`<x>,<y>,128,128,128`) that the links to the other viewers carry. The
+  camera pose still comes back on a reload; the destination, which the pose does not hold, does not.
+- **Bounds** (`view3d-bounds.js`). The four vertical faces of each box of the 64 regions nearest the pivot, a shared face once, from the lower of the
+  skirt floor and the region's `floor` to the top of the region leaf's bounding box (at least 30 m above its water), hatched at 45 degrees, 4 m apart and
+  0.5 m wide, light at alpha 0.2 with a flat 0.06 once a stripe is under 3 px, amber for the destination. **Compositing:** they are drawn as the engine's
+  fourth step, after the haze and the water pass, onto the canvas. The shader samples the nearer of the opaque depth and the water's and discards what lies
+  behind it; the faces write no depth. So terrain, structures and water hide them, and they are not hazed, water-fogged or refracted (a face standing in a pond
+  is cut at the water's surface, not bent by it), which keeps them legible at any distance. This is a departure from drawing them in the opaque pass: there,
+  the water pass (which reads the opaque colour but not the faces, which write no depth) would paint over the part of a face that stands in front of the
+  water.
+- **Labels** (`view3d-labels.js`). One DOM tag per region, 12 m above the region's highest point at its centre, projected each frame at a constant size:
+  rounded translucent dark box, light text (the name with "(offline)", then `x, y` and `(users - rating)`), a short pointer. Placement is pure arithmetic
+  (`layoutLabels`): nearest first; hidden when it would overlap one placed, is behind the camera, off the canvas or beyond 3 km (reasons are reported); opaque
+  to 1.5 km and faded to nothing at 3 km; at most 64. The tags are screen-space, above the canvas and below the controls, so the passes cannot affect them, and
+  terrain does not hide them (as name tags show through). They follow the 15 s metadata poll. They are `aria-hidden`; the directory has the same text.
+- **Switches and the URL.** The two switches are Leaflet's keys, so a change in either viewer shows in the other (and in other tabs by the `storage` event).
+  `/3d?bounds=off` and `?labels=off` pin an overlay off, `?regions=SECONDS` sets the poll interval, and `anax3d` gains `bounds`/`setBounds`, `labels`/`setLabels`
+  and `directory`. The fidelity capture pins both off, since the overlays are not part of the render it measures.
+- **Cost.** One draw of at most 256 triangles and at most 64 DOM tags written only when they move; frames with the bounds and labels on and off are within noise of each other (software WebGL).
+- **Tests.** `region-directory.test.js`, `layer-settings.test.js`, `view3d-bounds.test.js`, `view3d-labels.test.js` and additions to `view3d-logic.test.js`
+  and `view3d-controls.test.js` (Node), the conventions check of `eng/test-demo.py`, and the directory section of `eng/test-demo-browser.mjs` (the full suite for 2D
+  and `--only-3d`).
+
 ## Consequences
 
 - No CesiumJS code or notice remains in the repository's tracked files. The owner removes the git-ignored `eng/map-demo/vendor/cesium/` from the main checkout.
@@ -124,4 +162,6 @@ range, heading and pitch, which the fragment (a position and a zoom) cannot carr
 
 - `view3d-multicontent.test.js` 7 tests, `view3d-logic.test.js`, `view3d-presets.test.js`, `view3d-aerial.test.js` and `view3d-water.test.js` (Node), and
   `eng/test-demo.py`, `eng/test-demo-browser.mjs --only-3d`.
-- The five spike views were measured against the spike's Cesium numbers.
+- Gate against the CesiumJS page (2026-12-17; software WebGL, 1600 x 900, haze on; the views land-down, pit, pond, coast and horizon): frames of 455, 414,
+  628, 580 and 596 ms against 500, 583, 723, 726 and 735; settled in 4.9 to 7.0 s against 6.7 to 11.8; resident memory 1.53 to 1.69 GB against 1.96 to 2.45.
+  On an RTX 4070 Ti the same views draw in 4.1 to 6.8 ms without mirrors and 5.8 to 8.4 ms with the `full` mirror tier.

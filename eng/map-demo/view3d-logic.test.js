@@ -216,3 +216,49 @@ test('the water\'s depth tolerance survives the 24-bit buffer\'s quantisation fa
   assert.equal(depthTolerance(10, 0.3, 150000, false), Math.max(0.02, 2 * 100 * (150000 - 0.3) / (150000 * 0.3 * 2 ** 24)));
   assert.ok(DEPTH_TOLERANCE_GLSL.includes('16777216.0') && DEPTH_TOLERANCE_GLSL.includes('max(0.02, 2.0e-4 * z)'));
 });
+
+// The directory's flight, the bounds' and labels' window, the tops from the index and the poll interval.
+test('flying to a region frames it as Leaflet and Classic fit a region at zoom 1, keeping the heading and pitch', async () => {
+  const {regionFlight, nearestRegions} = await import('./view3d-logic.js');
+  const view = {x: 5, y: 6, z: 70, heading: 1.25, pitch: -0.6, range: 900};
+  for (const [width, height] of [[1150, 800], [830, 800], [400, 600], [2000, 1200]]) {
+    const shape = {width, height, heightPx: height, fovy: Math.PI / 3};
+    const flight = regionFlight(view, {x: 1001, y: 999}, shape);
+    assert.deepEqual([flight.x, flight.y, flight.heading, flight.pitch, flight.z], [1001 * 256 + 128, 999 * 256 + 128, 1.25, -0.6, 70]);
+    // The 2D zoom it stands for is what Classic's fit gives the region (Leaflet's `fitBounds` with maxZoom 1, the padding the viewers share).
+    const classic = fittedView({west: 1001 * 256, south: 999 * 256, east: 1002 * 256, north: 1000 * 256}, width, height, 1);
+    near(zoomForRange(flight.range, shape), classic.zoom, 1e-9);
+    assert.ok(zoomForRange(flight.range, shape) <= 1 + 1e-9, 'never closer than two pixels a metre');
+  }
+  assert.equal(regionFlight(view, {x: 1, y: 1}, canvas, 12).z, 12, 'the pivot height is the caller\'s');
+  // The default fit is unchanged by the optional ceiling.
+  assert.deepEqual(defaultFit({west: 0, south: 0, east: 16, north: 16}, canvas), defaultFit({west: 0, south: 0, east: 16, north: 16}, canvas, 0));
+  assert.ok(defaultFit({west: 0, south: 0, east: 16, north: 16}, canvas, 1).zoom > 0);
+  // The nearest regions to a point, nearest first, ties by x then y.
+  const grid = [];
+  for (let x = 10; x < 14; x++) for (let y = 20; y < 23; y++) grid.push({x, y});
+  const near3 = nearestRegions(grid, [11 * 256 + 128, 21 * 256 + 128], 3);
+  assert.deepEqual(near3[0], {x: 11, y: 21});
+  assert.equal(near3.length, 3);
+  assert.equal(nearestRegions(grid, [0, 0], 100).length, grid.length);
+  assert.deepEqual(nearestRegions(grid, [10 * 256 + 128, 20 * 256 + 128], 2).map(r => `${r.x},${r.y}`), ['10,20', '10,21']);
+});
+
+test('the tops of the region leaves come from the index\'s bounding boxes, structures included', async () => {
+  const {regionTops, regionsPollSeconds, REGIONS_POLL_SECONDS} = await import('./view3d-logic.js');
+  const leaf = (uri, box, transform) => ({content: {uri}, boundingVolume: {box}, ...(transform ? {transform} : {})});
+  const index = {root: {children: [
+    leaf('1-1000-1000-0123456789abcdef.glb', [128, 128, 30, 128, 0, 0, 0, 128, 0, 0, 0, 20]),
+    leaf('1-1001-1000-0123456789abcdef.glb', [128, 128, 5, 128, 0, 0, 0, 128, 0, 0, 0, 5], [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 100, 1]),
+    {contents: [{uri: '1-1001-1001-0123456789abcdef.glb'}, {uri: '1-1001-1001-structure-0123456789abcdef.glb'}], boundingVolume: {box: [128, 128, 60, 128, 0, 0, 0, 128, 0, 0, 0, 60]}},
+    leaf('8-896-896-0123456789abcdef.glb', [1, 2, 3, 4, 0, 0, 0, 4, 0, 0, 0, 4]),
+    leaf('1-1002-1000-0123456789abcdef.glb', [128, 128, NaN, 128, 0, 0, 0, 128, 0, 0, 0, 5])]}};
+  const tops = regionTops(index);
+  assert.deepEqual([...tops], [['1000,1000', 50], ['1001,1000', 110], ['1001,1001', 120]]);
+  assert.equal(regionTops({}).size, 0);
+  assert.equal(regionsPollSeconds(''), REGIONS_POLL_SECONDS);
+  assert.equal(regionsPollSeconds('?regions=2'), 2);
+  assert.equal(regionsPollSeconds('?regions=0'), REGIONS_POLL_SECONDS);
+  assert.equal(regionsPollSeconds('?regions=9999'), 600);
+  assert.equal(regionsPollSeconds('?regions=junk'), REGIONS_POLL_SECONDS);
+});

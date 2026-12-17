@@ -2,10 +2,15 @@
 // Read-only. The tileset's frame is grid metres (x east, y north, z up, region (0,0)'s south-west corner at the origin), which is also the
 // engine's world frame, shifted by `origin` so numbers stay small. Nothing here is geographic and nothing is written back.
 import {readViewFragment, viewerNavigation} from './destination.js';
+import {bindLayerSettings} from './layer-settings.js';
+import {createRegionDirectory, fetchCatalog, regionKey} from './region-directory.js';
+import {createRegionList} from './region-list.js';
 import {parseLookFile} from './view3d-aerial.js';
 import {createEngine} from './view3d-engine.js';
 import {createHaze} from './view3d-haze.js';
 import {bindControls} from './view3d-input.js';
+import {MAX_REGIONS, boundsFaces, createBounds, regionHeights} from './view3d-bounds.js';
+import {LIFT, MAX_LABELS, createLabels} from './view3d-labels.js';
 import {createOcean} from './view3d-ocean.js';
 import {createTileset, skirtUniforms} from './view3d-tiles.js';
 import {wallBottom} from './view3d-wall.js';
@@ -13,8 +18,8 @@ import {createWaterPass, normalVariance} from './view3d-water-pass.js';
 import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
 import {TIER_SETTINGS, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes} from './view3d-reflect.js';
 import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, loadSummary, occupiedRegions, poseRecord, restorePose,
-  region, regionExtent, reloadSeconds, toFragmentView} from './view3d-logic.js';
-import {anchorAtDepth, cameraPosition, constrainView, depthOf, groundPoint, maximumRange} from './view3d-controls.js';
+  nearestRegions, region, regionExtent, regionFlight, regionTops, regionsPollSeconds, reloadSeconds, toFragmentView} from './view3d-logic.js';
+import {anchorAtDepth, cameraPosition, constrainView, depthOf, easeOut, groundPoint, lerpView, maximumRange, projectToScreen} from './view3d-controls.js';
 import {presetFromSearch, viewForPreset} from './view3d-presets.js';
 
 const $ = id => document.getElementById(id);
@@ -44,7 +49,7 @@ earlyIndex.catch(() => {}); // refreshTileset reports the failure when it awaits
 const supplied = readViewFragment(location.hash);
 const requested = presetFromSearch(location.search);
 const intervalMs = reloadSeconds(location.search) * 1000;
-const target = supplied?.target ?? null;
+let target = supplied?.target ?? null; // the destination the links carry: from the fragment, or the region last chosen in the directory
 const stats = {loaded: 0, failed: 0, revision: 0, reloads: 0, lastIndex: null, frames: 0};
 const state = {view: null, busy: false, fitted: null, limits: {rangeMin: RANGE_MIN, rangeMax: RANGE_MAX}};
 let origin = {x: 0, y: 0};
@@ -178,6 +183,22 @@ let viewVersion = 0, sampledVersion = 0, lastDrawn = null;
 // The water the camera must stay above: a region's, or the ocean's over the void (the camera floor; the server's ocean tiles gave it).
 const waterAt = (x, y) => look.parsed?.regions.get(`${Math.floor(x / 256)},${Math.floor(y / 256)}`)?.water ?? ocean.height;
 
+// Region bounds and labels (ADR 0073 amended): hatched faces drawn after the haze and DOM tags over the canvas, from the catalog (`/api/map`, polled
+// at `/api/regions`) and the index. Each follows its shared layer switch (`anaximander.demo.layer.grid` and `.labels`) unless pinned off by `?bounds=off`,
+// `?labels=off` or `anax3d.setBounds(false)` / `setLabels(false)`.
+const bounds = createBounds({THREE});
+const labels = createLabels({container: $('label-layer'), size: () => ({width: Math.max(1, $('stage').clientWidth), height: Math.max(1, $('stage').clientHeight)})});
+const layerFlags = {bounds: true, labels: true}; // the API's say (the switches and the URL are read where they apply)
+function applyLayers() {
+  bounds.setRequested($('grid-toggle').checked && layerFlags.bounds && params.get('bounds') !== 'off');
+  labels.setRequested($('labels-toggle').checked && layerFlags.labels && params.get('labels') !== 'off');
+  dirty = true;
+}
+// The region directory: Leaflet's list, search and polling, from the shared modules.
+const directory = createRegionDirectory();
+const regionList = createRegionList($('regions'), region => flyToRegion(region));
+let regionTopMap = new Map(), overlayRevision = 0, overlayKey = '';
+
 const cameraShape = () => ({heightPx: Math.max(1, $('stage').clientHeight), width: Math.max(1, $('stage').clientWidth),
   height: Math.max(1, $('stage').clientHeight), fovy: THREE.MathUtils.degToRad(camera.fov)});
 const requestRender = () => { dirty = true; };
@@ -195,10 +216,6 @@ function applyView() {
 function report() {
   const view = state.view, at = region(view);
   $('position').textContent = `Region ${at.x}, ${at.y} · local ${at.localX.toFixed(0)}, ${at.localY.toFixed(0)} · ${view.range.toFixed(0)} m away`;
-  if (document.activeElement !== $('goto-x') && document.activeElement !== $('goto-y')) {
-    $('goto-x').value = at.x;
-    $('goto-y').value = at.y;
-  }
   const degrees = Math.round(view.heading * 180 / Math.PI) % 360;
   $('compass').firstElementChild.style.transform = `rotate(${-view.heading}rad)`;
   $('compass').setAttribute('aria-label', degrees === 0 ? 'Compass: north is up. Press to turn the map to north.' :
@@ -307,7 +324,9 @@ function drawFrame() {
     water.bindMirror(() => null);
     ocean.bindMirror(null);
   }
-  engine.render(haze.material, drawWater ? water : null);
+  updateOverlays();
+  engine.render(haze.material, drawWater ? water : null, bounds.on ? bounds : null);
+  labels.update(point => projectToScreen(view, cameraShape(), point));
   stats.frames++;
   stats.refractionPlanes = drawWater && water.refraction ? refraction.count : 0;
   stats.mirrorPlanes = drawWater && settings.planes > 0 ? mirrors.count : 0;
@@ -371,7 +390,97 @@ function settle() {
 function scheduleSettle() { clearTimeout(settleTimer); settleTimer = setTimeout(settle, 250); }
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-bindControls({canvas: renderer.domElement, stage: $('stage'), state, changeView, groundAt, reanchor, scheduleSettle, cameraShape, onGround, reducedMotion});
+const controls = bindControls({canvas: renderer.domElement, stage: $('stage'), state, changeView, groundAt, reanchor, scheduleSettle, cameraShape, onGround, reducedMotion});
+
+// The directory and the overlays. The list, search and Refresh are Leaflet's (region-directory.js, region-list.js); choosing a region flies to it
+// as Leaflet's `fit(bounds, {maxZoom: 1})` does, keeping the heading and pitch, and makes it the destination the links to the other viewers carry.
+function renderRegions(reset = false) {
+  regionList.setRegions(directory.matching($('search').value), directory.regions.length ? 'No matching regions.' : 'No base tiles found. Render map output, then refresh.', reset);
+}
+function indexDirectory() {
+  directory.reindex();
+  $('region-count').textContent = directory.regions.length.toLocaleString();
+  renderRegions();
+  overlayRevision++;
+  dirty = true;
+}
+function setTarget(next) {
+  target = next;
+  regionList.setSelected(target ? regionKey(target) : null);
+  labels.setSelected(target ? regionKey(target) : null);
+  overlayRevision++;
+  dirty = true;
+  if (state.view) report();
+}
+function flyToRegion(region) {
+  setTarget({x: region.x, y: region.y, localX: 128, localY: 128, z: 128});
+  const start = state.view;
+  if (!start) return;
+  const ground = sampleGround(region.x * 256 + 128, region.y * 256 + 128);
+  const end = constrainView(regionFlight(start, region, cameraShape(), ground === null ? start.z : Math.max(ground, 0)), {...state.limits, clampPitch: false});
+  controls.animate(500, t => lerpView(start, end, easeOut(t)));
+}
+async function loadCatalog() {
+  $('refresh').disabled = true;
+  directory.beginLoad();
+  try {
+    directory.setCatalog(await fetchCatalog());
+    if (target && !directory.has(regionKey(target))) target = null;
+    indexDirectory();
+    setTarget(target);
+  } catch (error) {
+    regionList.setRegions([], `Could not load the region list. ${error.message}. Use Refresh to try again.`, true);
+  } finally {
+    $('refresh').disabled = false;
+  }
+}
+// The region metadata poll: names, users, ratings and online state (a label follows a region going offline).
+async function pollMetadata() {
+  if ($('refresh').disabled || !await directory.pollMetadata()) return;
+  if (target && !directory.regions.some(region => regionKey(region) === regionKey(target))) target = null;
+  indexDirectory();
+  setTarget(target);
+  labels.refresh();
+}
+async function pollSample() {
+  if ($('refresh').disabled || !await directory.pollSample()) return;
+  regionList.refresh();
+  labels.refresh();
+  dirty = true;
+}
+// What an overlay frame draws from: the regions nearest the pivot (at most 64, both for faces and tags), rebuilt when the catalog, the index, the look
+// file or the destination changed, or the pivot crossed into another region.
+const heightsOf = region => {
+  const key = regionKey(region);
+  return regionHeights({look: look.parsed?.regions.get(key) ?? null, top: regionTopMap.get(key) ?? null, wallBottom: wallBottom(look.parsed), ocean: ocean.height});
+};
+function updateOverlays() {
+  const view = state.view;
+  if (!view || !directory.data) return;
+  const key = `${overlayRevision}|${Math.floor(view.x / 256)},${Math.floor(view.y / 256)}`;
+  if (key === overlayKey) return;
+  overlayKey = key;
+  const near = nearestRegions(directory.regions, [view.x, view.y], Math.max(MAX_REGIONS, MAX_LABELS));
+  bounds.set({faces: boundsFaces(near.slice(0, MAX_REGIONS), heightsOf, target ? regionKey(target) : null), origin: engine.origin});
+  labels.setRegions(near.slice(0, MAX_LABELS).map(region => ({region, anchor: [region.x * 256 + 128, region.y * 256 + 128, heightsOf(region).top + LIFT]})));
+  labels.setSelected(target ? regionKey(target) : null);
+}
+$('search').addEventListener('input', () => {
+  if (directory.data) renderRegions(true);
+  $('search-status').textContent = '';
+});
+$('search-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!directory.data) return;
+  const {region, message} = directory.lookup($('search').value);
+  $('search-status').textContent = message;
+  if (region) flyToRegion(region);
+});
+$('refresh').addEventListener('click', () => { void loadCatalog(); void refreshTileset(); });
+bindLayerSettings([{name: 'grid', control: $('grid-toggle')}, {name: 'labels', control: $('labels-toggle')}], applyLayers);
+void loadCatalog();
+setInterval(pollMetadata, regionsPollSeconds(location.search) * 1000);
+setInterval(pollSample, 2000);
 
 // The tileset. Names inside it change with content, so the page rebuilds the whole object when the index changes:
 // a long-lived page then never asks for a file that retention has removed (ADR 0058, viewer contract).
@@ -526,6 +635,8 @@ async function refreshTileset() {
     }
     progress.waiting('Loading 3D tiles…');
     await loadLooks(index);
+    regionTopMap = regionTops(index.json);
+    overlayRevision++;
     const next = await buildTileset(!firstIndex, index.text);
     const previous = current;
     current = next;
@@ -560,14 +671,6 @@ async function refreshTileset() {
     reloading = false;
   }
 }
-
-$('goto-form').addEventListener('submit', event => {
-  event.preventDefault();
-  const x = Number($('goto-x').value), y = Number($('goto-y').value);
-  if (state.view && Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0) {
-    changeView({...state.view, x: x * 256 + 128, y: y * 256 + 128});
-  }
-});
 
 function resize() {
   engine.resize();
@@ -648,6 +751,16 @@ window.anax3d = Object.freeze({
   // ADR 0075: the skirts' procedural strata; the skirt's edge colour and depth gradient always draw.
   get strata() { return skirtUniforms.u_strata.value > 0.5; },
   setStrata: on => { skirtUniforms.u_strata.value = on ? 1 : 0; dirty = true; },
+  // ADR 0073 amended: the region bounds and labels. `on` is true while they draw (the shared layer switch, the URL's `?bounds=off` or `?labels=off` and
+  // the API's `setBounds` / `setLabels` all have a say; `requested` is the combined answer to the first of those). `faces` lists the bounds' faces
+  // [{edge, horizontal, x0, y0, x1, y1, bottom, top, selected}], `inspect()` counts the GPU triangles and those that are not vertical (none: no top). The labels'
+  // `shown` lists [{key, left, top, opacity}] and `hidden` [{key, reason}] ('behind', 'far', 'off-screen', 'overlap' or 'limit') of the last frame.
+  get bounds() { return {on: bounds.on, requested: bounds.requested, faces: bounds.faces.map(face => ({...face})), inspect: () => bounds.inspect()}; },
+  setBounds: on => { layerFlags.bounds = Boolean(on); applyLayers(); },
+  get labels() { return labels.state; },
+  setLabels: on => { layerFlags.labels = Boolean(on); applyLayers(); },
+  /** The directory: how many regions the catalog holds, and the destination the links carry (`{x, y, localX, localY, z}` or null). */
+  get directory() { return {regions: directory.regions.length, target: target && {...target}}; },
   // ADR 0077: the skirt walls the page builds under every terrain tile's border. `bottom` is the height they hang to (the ocean's height less the
   // fade depth, or 0 with no water look or ocean), `built` the walls made, `triangles` their triangles and `dropped` the server's skirt primitives it left out.
   get skirts() { return (current ?? building)?.walls ?? {bottom: wallBottom(look.parsed), built: 0, dropped: 0, triangles: 0}; },

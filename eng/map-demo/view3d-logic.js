@@ -101,11 +101,28 @@ export function restorePose(stored, supplied, {navigation = 'navigate', preset =
 
 // The area the 2D viewers show first: the bounding box of the grid's regions, fitted into the map with the padding the viewers use
 // (Leaflet's `fitBounds` and the Classic viewer's `fittedView`, both at most zoom 0), and the 2D zoom that gives.
-export function defaultFit(extent, {width, height}) {
+export function defaultFit(extent, {width, height}, maxZoom = 0) {
   const available = (size, pad) => Math.max(size / 2, size - pad * 2, 1);
   const zoom = Math.log2(Math.min(available(width, Math.min(70, width / 4)) / (extent.east - extent.west),
     available(height, Math.min(85, height / 4)) / (extent.north - extent.south)));
-  return {x: (extent.west + extent.east) / 2, y: (extent.south + extent.north) / 2, zoom: clamp(Math.min(0, zoom), ZOOM_MIN, ZOOM_MAX)};
+  return {x: (extent.west + extent.east) / 2, y: (extent.south + extent.north) / 2, zoom: clamp(Math.min(maxZoom, zoom), ZOOM_MIN, ZOOM_MAX)};
+}
+
+/**
+ * The view that shows one region as Leaflet's `fit(regionBounds, {maxZoom: 1})` does: the region's 256 m square centred, at the 2D zoom that
+ * fits it with the viewers' padding (at most zoom 1, two pixels a metre), keeping the current view's heading and pitch. `z` is the pivot's height, which
+ * the caller knows better than a 2D position does (the ground under the region's centre).
+ */
+export function regionFlight(view, {x, y}, camera, z = view.z) {
+  const fit = defaultFit({west: x * 256, south: y * 256, east: (x + 1) * 256, north: (y + 1) * 256}, camera, 1);
+  return {...fromFragmentView(fit, camera, view.heading, view.pitch), z};
+}
+
+/** The regions of `regions` ({x, y} region numbers) nearest to the grid point `at`, at most `count`, nearest first (ties by x, then y). */
+export function nearestRegions(regions, at, count) {
+  const cx = at[0] / 256 - 0.5, cy = at[1] / 256 - 0.5;
+  return regions.map(region => ({region, d: Math.hypot(region.x - cx, region.y - cy)}))
+    .sort((a, b) => a.d - b.d || a.region.x - b.region.x || a.region.y - b.region.y).slice(0, count).map(entry => entry.region);
 }
 
 export const defaultView = (extent, camera) => fromFragmentView(defaultFit(extent, camera), camera);
@@ -136,6 +153,25 @@ export function occupiedRegions(index) {
   return found;
 }
 
+/**
+ * The height of the top of each region leaf's bounding box in a tileset index, by "x,y" (grid metres): the highest thing the tile holds, structures
+ * included. The bounds and the labels stand on it. Regions with no leaf in the index have none.
+ */
+export function regionTops(index) {
+  const tops = new Map();
+  const walk = node => {
+    const match = /^1-([0-9]+)-([0-9]+)-[0-9a-f]{16}\.glb$/.exec(String(node?.content?.uri ?? node?.contents?.[0]?.uri ?? ''));
+    const box = node?.boundingVolume?.box;
+    if (match && Array.isArray(box) && box.length === 12 && box.every(Number.isFinite)) {
+      const lift = Array.isArray(node.transform) && node.transform.length === 16 && Number.isFinite(node.transform[14]) ? node.transform[14] : 0;
+      tops.set(`${Number(match[1])},${Number(match[2])}`, lift + box[2] + Math.abs(box[9]) + Math.abs(box[10]) + Math.abs(box[11]));
+    }
+    for (const child of node?.children ?? []) walk(child);
+  };
+  walk(index?.root);
+  return tops;
+}
+
 export function region({x, y}) {
   const rx = Math.floor(x / 256), ry = Math.floor(y / 256);
   return {x: rx, y: ry, localX: x - rx * 256, localY: y - ry * 256};
@@ -145,6 +181,13 @@ export function region({x, y}) {
 export function reloadSeconds(search) {
   const value = Number(new URLSearchParams(search).get('reload'));
   return Number.isFinite(value) && value > 0 ? clamp(value, RELOAD_MIN_SECONDS, RELOAD_MAX_SECONDS) : RELOAD_SECONDS;
+}
+
+// `?regions=SECONDS`: how often the page asks `/api/regions` for names, users, ratings and online state; default 15 s, as Leaflet's.
+export const REGIONS_POLL_SECONDS = 15;
+export function regionsPollSeconds(search) {
+  const value = Number(new URLSearchParams(search).get('regions'));
+  return Number.isFinite(value) && value > 0 ? clamp(value, 1, 600) : REGIONS_POLL_SECONDS;
 }
 
 // How long the load indicator stays after the last tile arrived: a view change often asks for more tiles a moment later.
