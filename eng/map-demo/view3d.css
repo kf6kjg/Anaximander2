@@ -9,8 +9,10 @@
 .region-tag {
   position: absolute; left: 0; top: 0; visibility: hidden; padding: 4px 9px 5px; border-radius: 6px; background: rgba(16, 20, 18, .62);
   color: #f6f7e4; font: 11px/1.3 system-ui, sans-serif; text-align: center; white-space: nowrap; will-change: transform, opacity;
+  /* A tag fades over 150 ms whenever it is hidden or shown (a ridge's edge must not make it flicker); the hide keeps it visible while it fades. */
+  opacity: 0; transition: opacity 150ms linear, visibility 0s linear 150ms;
 }
-.region-tag.shown { visibility: visible; }
+.region-tag.shown { visibility: visible; transition: opacity 150ms linear; }
 .region-tag[hidden] { display: none; }
 .region-tag strong { display: block; font-size: 12px; font-weight: 650; }
 .region-tag small { display: block; font-size: 10px; opacity: .82; }

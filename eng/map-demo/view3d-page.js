@@ -357,12 +357,13 @@ function drawFrame() {
     ...(drawWater && settings.panes > 0 ? paneMirrors.mirrorViews(tileCamera(MAX_PLANES), cssSize) : [])];
   updateOverlays();
   engine.render(haze.material, drawWater ? water : null, bounds.on ? bounds : null);
-  labels.update(point => projectToScreen(view, cameraShape(), point));
+  // Terrain hides a tag whose anchor is behind it; the sight lines and the stamp are made only while the tags are on.
+  labels.update(point => projectToScreen(view, cameraShape(), point), {sight: labels.requested ? current?.terrainSight(cameraPosition(view)) : null, stamp: () => `${viewVersion}|${current?.terrainStamp}`});
   stats.frames++;
   stats.refractionPlanes = drawWater && water.refraction ? refraction.count : 0;
   stats.mirrorPlanes = drawWater && settings.planes > 0 ? mirrors.count : 0;
   stats.paneMirrors = drawWater && settings.panes > 0 ? paneMirrors.count : 0;
-  dirty = easing;
+  dirty = easing || labels.pending; // a tag's terrain verdict that waits out its 100 ms interval wants one more frame
 }
 // The animation loop draws when something changed, while tiles are outstanding and shortly after, and while the reflection ladder measures. A frame drawn
 // in the animation frame right after another gives the ladder the interval between them (what the eye sees); the ladder may climb on any animation frame.

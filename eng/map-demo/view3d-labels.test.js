@@ -102,3 +102,69 @@ test('labels switched off and on again show at once, without a camera move', () 
     globalThis.document = saved;
   }
 });
+
+test('an occluded tag is hidden for that reason and blocks no other tag', () => {
+  // `near` stands in front of `behind` on the screen but terrain hides it, so `behind`, which would have overlapped it, shows.
+  const {shown, hidden} = layoutLabels([tag('near', 500, 300, 400, {occluded: true}), tag('behind', 540, 300, 900)], canvas);
+  assert.deepEqual(shown.map(s => s.key), ['behind']);
+  assert.deepEqual(hidden, [{key: 'near', reason: 'occluded'}]);
+  // Without the terrain the nearer one wins, as before.
+  assert.deepEqual(layoutLabels([tag('near', 500, 300, 400), tag('behind', 540, 300, 900)], canvas).hidden, [{key: 'behind', reason: 'overlap'}]);
+  // The other reasons come first: a tag behind the camera, beyond the fade or off the canvas is not reported as occluded.
+  const out = layoutLabels([{...tag('b', 0, 0, 100, {occluded: true}), x: null, y: null}, tag('f', 300, 300, 3200, {occluded: true}), tag('o', -300, 300, 50, {occluded: true}),
+    tag('t', 700, 300, 70, {occluded: true})], canvas);
+  assert.deepEqual(Object.fromEntries(out.hidden.map(h => [h.key, h.reason])), {b: 'behind', f: 'far', o: 'off-screen', t: 'occluded'});
+});
+
+test('terrain verdicts hide a tag, are asked only for tags that could show and only while the labels are on, and a hidden tag fades to nothing', () => {
+  const saved = globalThis.document, made = [];
+  globalThis.document = {createElement: () => { const element = fakeElement(); made.push(element); return element; }};
+  try {
+    let time = 0;
+    const labels = createLabels({container: fakeElement(), size: () => canvas, now: () => time});
+    labels.setRegions([{region: {x: 1000, y: 1000, name: 'Near', online: true}, anchor: [1, 0, 0]}, {region: {x: 1001, y: 1000, name: 'Far', online: true}, anchor: [2, 0, 0]},
+      {region: {x: 1002, y: 1000, name: 'Behind', online: true}, anchor: [3, 0, 0]}]);
+    const element = key => made.find(e => e.dataset.key === key);
+    const project = anchor => anchor[0] === 3 ? null : {x: 200 + anchor[0] * 300, y: 350, depth: 100, distance: 100 * anchor[0]};
+    const asked = [];
+    let blocked = false;
+    const sight = anchor => { asked.push(anchor[0]); return blocked && anchor[0] === 1 ? -20 : 10; };
+    labels.update(project, {sight, stamp: () => 'a'});
+    assert.deepEqual(asked.sort(), [1, 2], 'the tag behind the camera is not tested');
+    assert.ok(element('1000,1000').classList.contains('shown'));
+    assert.equal(element('1000,1000').style.opacity, '1.000');
+    // The view moves and terrain now stands in front of the near tag: it goes (its opacity to 0, which view3d.css fades) and the others stay.
+    blocked = true; time = 500; asked.length = 0;
+    labels.update(project, {sight, stamp: () => 'b'});
+    assert.equal(element('1000,1000').dataset.hidden, 'occluded');
+    assert.ok(!element('1000,1000').classList.contains('shown'));
+    assert.equal(element('1000,1000').style.opacity, '0');
+    assert.equal(element('1001,1000').dataset.hidden, undefined);
+    assert.ok(element('1001,1000').classList.contains('shown'));
+    assert.deepEqual(labels.state.hidden.find(h => h.key === '1000,1000'), {key: '1000,1000', reason: 'occluded'});
+    // The same stamp: no new test.
+    labels.update(project, {sight, stamp: () => 'b'});
+    assert.equal(asked.length, 2);
+    // The camera moved again at once: the verdicts wait out the interval, and the page is asked to draw again.
+    time = 520;
+    labels.update(project, {sight, stamp: () => 'c'});
+    assert.equal(asked.length, 2);
+    assert.equal(labels.pending, true);
+    time = 700;
+    labels.update(project, {sight, stamp: () => 'c'});
+    assert.equal(asked.length, 4);
+    assert.equal(labels.pending, false);
+    // No sight function (the page has no tiles yet): nothing is hidden.
+    labels.update(project, {});
+    assert.ok(element('1000,1000').classList.contains('shown'));
+    assert.equal(element('1000,1000').dataset.hidden, undefined);
+    // Labels off: nothing is asked, nothing computed.
+    labels.setRequested(false);
+    asked.length = 0;
+    let stamps = 0;
+    labels.update(project, {sight, stamp: () => { stamps++; return 'b'; }});
+    assert.deepEqual([asked.length, stamps, labels.pending], [0, 0, false]);
+  } finally {
+    globalThis.document = saved;
+  }
+});

@@ -2209,7 +2209,8 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     assert.ok(labels.shown[0].opacity > 0.40 && labels.shown[0].opacity < 0.48, `faded by distance: ${labels.shown[0].opacity}`);
     assert.deepEqual(labels.hidden, [{key: '1000,1000', reason: 'overlap'}]);
     assert.equal(await evaluate("document.querySelector('.region-tag[data-key=\"1000,1000\"]').dataset.hidden"), 'overlap');
-    assert.equal(await evaluate("getComputedStyle(document.querySelector('.region-tag[data-key=\"1000,1000\"]')).visibility"), 'hidden');
+    // A hidden tag keeps its visibility for the 150 ms it fades out.
+    await until(async () => await evaluate("getComputedStyle(document.querySelector('.region-tag[data-key=\"1000,1000\"]')).visibility") === 'hidden', 'the hidden tag to finish fading');
     assert.ok(Math.abs(Number(await evaluate("document.querySelector('.region-tag.shown').style.opacity")) - labels.shown[0].opacity) < 0.002);
     await lookDown(1800);
     await until(async () => { const l = await labelState(); return l.shown.length === 1 && l.shown[0].opacity > 0.78; }, 'a fainter tag at 1.8 km');
@@ -2274,11 +2275,53 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     bothAre(await currentView(), afterFlight, 'a reload after a flight restores the pose');
     await until(async () => (await evaluate('anax3d.directory')).regions === 2, 'the directory after the reload');
     await evaluate('localStorage.clear()');
+
+    // Terrain hides a tag whose anchor is behind it, structures and water do not, and a clear view shows it again. Region 1000 is flat at 20 m (its tag's
+    // anchor is 32 m) and 1001 a ramp up to 100 m at its north edge. From the east of 1001, 40 m up and looking west across it, the ridge stands in front of
+    // 1000's tag; from straight above it does not.
+    const sightWest = {x: 1001 * 256 + 128, y: 1000 * 256 + 240, z: 30, heading: 3 * Math.PI / 2, pitch: -0.05, range: 200};
+    const tag1000 = key => evaluate(`(() => { const t = document.querySelector('.region-tag[data-key="${key}"]');
+      return t && {hidden: t.dataset.hidden ?? null, shown: t.classList.contains('shown'), visibility: getComputedStyle(t).visibility, opacity: t.style.opacity}; })()`);
+    const seeTags = async (rows, view, label) => {
+      await writeTileset(folder, rows);
+      await goto(base + t6Url, "document.body?.dataset.ready === 'true'");
+      await until(async () => await field('allTilesLoaded') === 'true', `tiles for ${label}`, 60000);
+      await evaluate(`anax3d.setView(${JSON.stringify(view)})`);
+      await settled();
+    };
+    await seeTags([{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: orange, height: 100}], sightWest, 'the ridge');
+    await until(async () => (await labelState()).hidden.some(tag => tag.key === '1000,1000' && tag.reason === 'occluded'), 'the tag behind the ridge to hide');
+    let behindRidge = await labelState();
+    assert.ok(behindRidge.clearances['1000,1000'] < -20, `terrain stands well above the sight line: ${behindRidge.clearances['1000,1000']}`);
+    assert.equal((await tag1000('1000,1000')).hidden, 'occluded');
+    assert.equal(behindRidge.shown.some(tag => tag.key === '1000,1000'), false);
+    await until(async () => (await tag1000('1000,1000')).visibility === 'hidden', 'the hidden tag to finish fading');
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.region-tag')).transitionDuration.split(', ')[0]"), '0.15s', 'a tag fades over 150 ms');
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.region-tag')).transitionProperty.split(', ')[0]"), 'opacity');
+    await lookDown(900);
+    await until(async () => (await labelState()).shown.some(tag => tag.key === '1000,1000'), 'the tag to show from above the ridge');
+    assert.equal((await tag1000('1000,1000')).hidden, null);
+    assert.ok((await labelState()).clearances['1000,1000'] > 0);
+    const comes = (await labelState()).shown.find(tag => tag.key === '1000,1000');
+    assert.ok(comes.opacity > 0.3, `faded in by the distance rule only: ${comes.opacity}`);
+    await until(async () => Math.abs(Number((await tag1000('1000,1000')).opacity) - comes.opacity) < 0.002, 'its opacity to be written (it fades in over 150 ms)');
+    await evaluate(`anax3d.setView(${JSON.stringify(sightWest)})`);
+    await until(async () => (await tag1000('1000,1000')).hidden === 'occluded', 'the tag to hide again from the low view');
+    // A structure in the way does not hide it: the same view with 1001 flat at 20 m and the 60 m block in its middle, which the sight line passes through.
+    await seeTags([{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: orange, height: 20, structure: magenta}], sightWest, 'the structure');
+    await until(async () => (await labelState()).shown.some(tag => tag.key === '1000,1000'), 'the tag behind a structure to show');
+    assert.equal((await tag1000('1000,1000')).hidden, null);
+    assert.ok((await labelState()).clearances['1000,1000'] > 5, 'the sight line clears the terrain');
+    // The labels switched off ask nothing: the tags go and no verdict is kept.
+    await evaluate('anax3d.setLabels(false)');
+    assert.deepEqual((await labelState()).clearances, {});
+    await evaluate('anax3d.setLabels(true)');
+    await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: orange, height: 40, structure: magenta}]);
     const t6Later = page.events.slice(t6Events);
     assert.equal(t6Later.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
     assert.deepEqual(t6Later.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
     console.log('The 3D page has Leaflet\'s directory (search by name and X, Y, the list keys, a flight that keeps heading and pitch and sets the destination the links carry), ' +
-      'hatched region bounds with four vertical faces a box and no top, and name-tag labels that hide on overlap, fade with distance and follow a status change; ' +
+      'hatched region bounds with four vertical faces a box and no top, and name-tag labels that hide on overlap, fade with distance, hide behind terrain (not structures) and follow a status change; ' +
       'the layer switches are shared with Leaflet both ways, and a reload after a flight restored the pose.');
 
     // /3d?stats shows the frame-time readout; without it nothing is created and the module is not even fetched.

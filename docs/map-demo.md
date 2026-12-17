@@ -356,8 +356,11 @@ the page builds under every terrain tile (border detection, wall building, the f
     to be offline) over its `x, y · (users - rating)` (the unavailable-value rules of the 2D labels apply), with a short pointer, floating 12 m above the
     region's highest point at its centre, in the manner of a viewer's avatar name tags (designed here; no viewer code or art was used). The tags are DOM
     elements over the canvas and below the page's controls, projected every frame at a constant CSS size, so the haze, the water and the refraction cannot
-    touch them and terrain does not hide them (as name tags show through). A tag is hidden when it would overlap one already shown (nearest first, 4 px
-    apart), is behind the camera or off the canvas, or is beyond 3 km; it is opaque to 1.5 km and fades linearly to nothing at 3 km. They follow the metadata
+    touch them. Structures and water do not hide a tag (as name tags show through), but **terrain does**: a tag whose anchor lies behind a hill or
+    ridge nearer the camera is hidden, tested by a line of sight over height grids of the drawn terrain tiles (no depth read), re-tested at most every
+    100 ms while the view or the tiles change, with a 3 m dead band so a ridge's edge does not make it flicker. A tag is also hidden when it would overlap one
+    already shown (nearest first, 4 px apart; a tag hidden by terrain blocks none), is behind the camera or off the canvas, or is beyond 3 km; it is opaque to
+    1.5 km and fades linearly to nothing at 3 km. Every tag fades in and out over 150 ms. They follow the metadata
     poll (a region going offline, its users and rating, a new name). The labels are decorative (`aria-hidden`); the directory carries the same text.
   - **Switches.** *Region boundaries* and *Region labels* in the sidebar are the keys `anaximander.demo.layer.grid` and `anaximander.demo.layer.labels` of
     Leaflet's switches, in `localStorage`: a switch changed on one page shows on the others served from the same address, and in the page's other tabs (the
@@ -365,8 +368,8 @@ the page builds under every terrain tile (border detection, wall building, the f
     says (the fidelity capture uses them), and `anax3d.setBounds(on)` and `anax3d.setLabels(on)` do so at run time; an overlay draws only when its switch, the
     URL and the API all allow it. `anax3d.bounds` reports `on`, `requested`, `faces` (`{edge, horizontal, x0, y0, x1, y1, bottom, top, selected}`) and
     `inspect()` (the GPU triangles: how many, how many are not vertical, the box they span); `anax3d.labels` reports `requested`, `candidates`, `shown`
-    (`{key, left, top, opacity}`) and `hidden` (`{key, reason}`, the reason one of `behind`, `far`, `off-screen`, `overlap`, `limit`); `anax3d.directory`
-    reports the region count and the destination. Each tag is a `.region-tag[data-key="x,y"]` that is `.shown` or carries `data-hidden=<reason>`.
+    (`{key, left, top, opacity}`) and `hidden` (`{key, reason}`, the reason one of `behind`, `far`, `off-screen`, `occluded`, `overlap`, `limit`; `clearances` gives each tested tag's lowest sight-line height above the terrain in metres, negative where terrain hides it); `anax3d.directory`
+    reports the region count and the destination. Each tag is a `.region-tag[data-key="x,y"]` that is `.shown` or carries `data-hidden=<reason>` (it stays visible for the 150 ms of its fade-out).
   - **Data.** Both overlays come from `/api/map` and `/api/regions` and the tileset index (the tops of the region leaves' bounding boxes) and the look
     file's `floor` and `water`; nothing new is read from the tileset (see **3D output conventions**: a generic client has no such overlays).
 - **Loading is progressive.** The first view is placed from the index alone, before any tile is fetched, so the coarse parent tiles draw as soon as they

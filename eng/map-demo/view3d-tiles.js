@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import {TilesRenderer} from '3d-tiles-renderer/three';
 import {GLTFExtensionsPlugin} from '3d-tiles-renderer/three/plugins';
 import {MultipleContentsPlugin} from './view3d-multicontent.js';
+import {buildHeightGrid, terrainClearance} from './view3d-occlusion.js';
 import {isOceanNode, oceanSkipPlugin} from './view3d-ocean.js';
 import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
@@ -18,6 +19,7 @@ export const ANISOTROPY = 16;  // texture filtering for the drape seen at a low 
 // skirt primitive of the layout before ADR 0077 and 0078, which the page never draws (it builds its own walls) and is the name of the depth attribute of the
 // walls it builds (metres below the column's top, ADR 0075). three's glTF loader lower-cases custom attribute names.
 export const WATER_ATTRIBUTE = '_anaxwater', PANE_ATTRIBUTE = '_anaxpane', SKIRT_ATTRIBUTE = '_anaxskirt';
+let tilesetCount = 0; // tilesets made, so a terrain stamp differs between the page's successive tilesets
 export const OCEAN_MARKER = 1.5; // a value above this on `_ANAXWATER` is an ocean primitive
 
 // The skirt material's uniforms, shared by every skirt: the engine origin modulo the strata's period (set by createTileset), and whether the strata draw.
@@ -126,6 +128,7 @@ export function prepareModel(root, options = {}, tile = null) {
     counts.dropped++;
   }
   if (terrain && !terrain.userData.anaxKind) {
+    terrain.userData.anaxTerrain = true; // what the region tags' line of sight reads: terrain only, never structures, water or walls
     const wall = buildWallMesh(terrain, bottom);
     if (wall) {
       terrain.parent.add(wall);
@@ -177,6 +180,28 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
   tiles.group.position.set(-origin.x, -origin.y, 0);
   tiles.group.updateMatrixWorld(true);
 
+  // The terrain's height grids, made the first time a tag's line of sight needs a terrain mesh and kept with it: in the group's frame, which is the
+  // grid's (the group sits at minus the origin), so they do not move when the origin does. `epoch` counts models loaded and disposed.
+  const heightGrids = new WeakMap(), toGrid = new THREE.Matrix4(), point = new THREE.Vector3();
+  let epoch = 0;
+  const identity = ++tilesetCount;
+  tiles.addEventListener('load-model', () => { epoch++; });
+  tiles.addEventListener('dispose-model', () => { epoch++; });
+  function gridOf(mesh) {
+    if (heightGrids.has(mesh)) return heightGrids.get(mesh);
+    const source = mesh.geometry.getAttribute('position'), index = mesh.geometry.getIndex();
+    let grid = null;
+    if (source && index && source.itemSize === 3) {
+      tiles.group.updateMatrixWorld(true);
+      mesh.updateWorldMatrix(true, false);
+      toGrid.copy(tiles.group.matrixWorld).invert().multiply(mesh.matrixWorld);
+      const positions = new Float32Array(source.count * 3);
+      for (let i = 0; i < source.count; i++) { point.fromBufferAttribute(source, i).applyMatrix4(toGrid); positions.set([point.x, point.y, point.z], i * 3); }
+      grid = buildHeightGrid({positions, indices: index.array});
+    }
+    heightGrids.set(mesh, grid);
+    return grid;
+  }
   const raycaster = new THREE.Raycaster();
   raycaster.layers.enableAll(); // the water pass's layer too: the highest drawn surface is the water's where there is water
   const down = new THREE.Vector3(0, 0, -1), from = new THREE.Vector3();
@@ -208,6 +233,23 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
       }
       tiles.update();
     },
+    /**
+     * A function `anchor => clearance` for the region tags: how far the line from `eye` to `anchor` (grid metres) clears the terrain of the drawn
+     * tiles, negative where terrain stands above it, null where no terrain is drawn under the line (view3d-occlusion.js). Structures, water and walls
+     * do not count. The grids of the drawn tiles are gathered on its first call.
+     */
+    terrainSight(eye) {
+      let grids = null;
+      return anchor => {
+        if (!grids) {
+          grids = [];
+          for (const tile of tiles.activeTiles) tile.engineData?.scene?.traverse(mesh => { if (mesh.userData.anaxTerrain) { const grid = gridOf(mesh); if (grid) grids.push(grid); } });
+        }
+        return terrainClearance(grids, eye, anchor);
+      };
+    },
+    /** A value that differs whenever the drawn terrain may have changed (a tile loaded, disposed, shown or hidden). */
+    get terrainStamp() { return `${identity}:${epoch}:${tiles.activeTiles.size}`; },
     /** The grid height of the highest surface of the drawn tiles at (x, y), or null while none is drawn there. */
     sampleHeight(x, y) {
       raycaster.set(from.set(x - origin.x, y - origin.y, 8000), down);

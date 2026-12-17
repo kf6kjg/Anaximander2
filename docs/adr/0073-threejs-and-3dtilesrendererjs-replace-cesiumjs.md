@@ -17,6 +17,8 @@
   The directory amendment of 2026-12-17: `region-directory.js`, `layer-settings.js` (extracted from
   `app.js`), `view3d-bounds.js`, `view3d-labels.js`, the overlay step of `view3d-engine.js`, `view3d.html`, `view3d.css`, `view3d-page.js`, `view3d-logic.js`
   (`regionFlight`, `nearestRegions`, `regionTops`), `view3d-controls.js` (`projectToScreen`) and `eng/fidelity/capture-presets.mjs`
+  The terrain-hides-tags amendment of 2026-12-17 below: `view3d-occlusion.js` and its test, `view3d-labels.js`, `view3d-tiles.js` (`terrainSight`, `terrainStamp`, the
+  terrain mark), `view3d.css`, `view3d-page.js` (two lines in `drawFrame`) and the occlusion checks of `eng/test-demo-browser.mjs --only-3d`.
 - Extends: [0071](0071-best-effort-3d-tiles-compatibility.md) (the page is the reference client and `docs/map-demo.md` documents every convention it relies on)
 - Supersedes: in part, [0059](0059-3d-demo-page-with-cesiumjs.md): CesiumJS as the engine, its fetched vendoring (`eng/vendor-cesium.py`, 10.1 MB) and the wide
   policy (`unsafe-eval`, `worker-src blob:`), and the extension point's Cesium names; its controls, hand-off, limits and progressive loading stand. In part,
@@ -140,7 +142,8 @@ code or art was read or copied). The page is still one renderer; nothing here ch
   rounded translucent dark box, light text (the name with "(offline)", then `x, y` and `(users - rating)`), a short pointer. Placement is pure arithmetic
   (`layoutLabels`): nearest first; hidden when it would overlap one placed, is behind the camera, off the canvas or beyond 3 km (reasons are reported); opaque
   to 1.5 km and faded to nothing at 3 km; at most 64. The tags are screen-space, above the canvas and below the controls, so the passes cannot affect them, and
-  terrain does not hide them (as name tags show through). They follow the 15 s metadata poll. They are `aria-hidden`; the directory has the same text.
+  terrain does not hide them (as name tags show through; **changed by the amendment of 2026-12-17 below: terrain now hides a tag, structures and water still do not**).
+  They follow the 15 s metadata poll. They are `aria-hidden`; the directory has the same text.
 - **Switches and the URL.** The two switches are Leaflet's keys, so a change in either viewer shows in the other (and in other tabs by the `storage` event).
   `/3d?bounds=off` and `?labels=off` pin an overlay off, `?regions=SECONDS` sets the poll interval, and `anax3d` gains `bounds`/`setBounds`, `labels`/`setLabels`
   and `directory`. The fidelity capture pins both off, since the overlays are not part of the render it measures.
@@ -148,6 +151,37 @@ code or art was read or copied). The page is still one renderer; nothing here ch
 - **Tests.** `region-directory.test.js`, `layer-settings.test.js`, `view3d-bounds.test.js`, `view3d-labels.test.js` and additions to `view3d-logic.test.js`
   and `view3d-controls.test.js` (Node), the conventions check of `eng/test-demo.py`, and the directory section of `eng/test-demo-browser.mjs` (the full suite for 2D
   and `--only-3d`).
+
+## Amendment 2026-12-17: terrain hides a region's tag
+
+The owner asked (2026-12-17): "Distant labels are not being masked by foreground terrain." The directory amendment above let tags show through terrain (as a
+viewer's name tags do); the owner has now decided otherwise for terrain, and only terrain. This amendment replaces that one statement. Everything else about
+the labels stands.
+
+- **Rule.** A tag is hidden, with `data-hidden="occluded"` and the reason `occluded` in `anax3d.labels.hidden`, while terrain stands between the camera and
+  its anchor (12 m above the region's top at its centre). **Structures and water are not occluders**: a tag behind a building, or behind a raised water
+  box whose own terrain is lower, shows. An occluded tag is not placed, so it blocks no other tag in the overlap layout (the reason comes after `behind`,
+  `far` and `off-screen`, and before `overlap` and `limit`).
+- **Method: a CPU line of sight over height grids, not the depth buffer.** The depth buffer holds structures and water as well as terrain, and a GPU read
+  would hide a tag behind any building (the owner asked for terrain), would need a read-back (a pipeline stall, or a frame of latency made worse by the
+  water pass's own depth). Instead each terrain mesh (the first mesh of a tile's first content, now
+  marked `userData.anaxTerrain` by `prepareModel`; never a structure, water, pane, ocean or wall) is rasterised once, the first time a tag needs it, into a
+  coarse height grid in grid metres (4 m cells, at most 128 a side, the highest terrain in each cell; `view3d-occlusion.js`), cached with the mesh. A tag's
+  sight line is marched across the grids it touches, a sample every distance / 300 m within 2 to 6 m, ignoring the first 12 m from the eye, and its lowest
+  clearance above the ground decides: below 0 the terrain hides it. That is a few hundred table lookups per tag, where a ray cast through the meshes would test
+  tens of thousands of triangles (a terrain tile holds up to 60,000). A line with no terrain under it (tiles not yet loaded) hides nothing.
+- **When.** Only tags that could otherwise show (in front of the camera, within 3 km, on the canvas) are tested. Each verdict is cached with a stamp of the
+  view and the drawn terrain and re-tested at most every 100 ms while either changes; a tag new to the screen is tested at once, a still camera costs
+  nothing, and with the labels off no sight line, grid or stamp is made. A verdict waiting out its interval makes the page draw once more.
+- **No flicker.** A dead band of 3 m of clearance: a tag with no earlier verdict hides when terrain stands above its sight line; a hidden tag shows again only
+  once the line clears the ground by 3 m, a shown tag hides only once the ground stands 3 m above it. And every tag fades in and out over 150 ms (a CSS
+  transition on its opacity, the hide keeping it visible while it fades), so a tag that crosses a ridge's edge eases rather than blinks. The fade also
+  smooths the distance fade by the same 150 ms.
+- **Accuracy.** Grid cells are 4 m on a region tile and up to 8 m on a coarse parent; with the dead band, a tag may show or hide a few metres of clearance
+  early or late. Terrain that is not drawn (a tile not yet loaded, or beyond the loaded view) does not occlude.
+- **Tests.** `view3d-occlusion.test.js` (grids, line of sight, dead band, throttle), additions to `view3d-labels.test.js` (the layout ignoring an occluded tag,
+  verdicts, nothing asked with the labels off) and the occlusion checks of `eng/test-demo-browser.mjs --only-3d` (a tag behind a ridge fixture is `occluded`, the same tag
+  from above is shown, a structure in the way does not hide it). Cost: 7 ms once to build the grids, then 0.53 ms for a pass over 64 tags.
 
 ## Consequences
 

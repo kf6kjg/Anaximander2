@@ -53,7 +53,7 @@ STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy
 STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
 STATIC.add("view3d-reflect.js")  # reflections: the quality ladder, the mirror planes and their geometry (ADR 0076)
 STATIC.update({"region-directory.js", "layer-settings.js"})  # the region directory and layer switches the Leaflet, Classic and 3D pages share
-STATIC.update({"view3d-bounds.js", "view3d-labels.js"})  # the 3D page's region bounds and labels (ADR 0073 amended)
+STATIC.update({"view3d-bounds.js", "view3d-labels.js", "view3d-occlusion.js"})  # the 3D page's region bounds and labels (ADR 0073 amended; the tags' terrain line of sight)
 STATIC.add("view3d-stats.js")  # the frame-time readout behind /3d?stats, fetched only then
 STATIC.update({"view3d-page.js", "view3d-engine.js", "view3d-input.js", "view3d-tiles.js", "view3d-multicontent.js"})  # the three.js page's modules (ADR 0073)
 STATIC.update("vendor/leaflet/" + name for name in (

@@ -4,8 +4,11 @@
 // whatever the distance. The layout (which tags show, where, how faintly) is pure arithmetic in `layoutLabels`, so Node can test it.
 //
 // Compositing. The tags are screen-space DOM above the canvas and below the page's controls: they are never part of the scene, so the haze, the water
-// and the refraction cannot touch them; terrain does not hide them (as name tags show through). Only distance, the screen's edge and other tags do.
+// and the refraction cannot touch them. Structures and water do not hide them (as name tags show through); terrain does (a tag whose anchor
+// is behind a hill or ridge nearer the camera is hidden, view3d-occlusion.js), and so do distance, the screen's edge and other tags. A tag fades in and
+// out over 150 ms (view3d.css), so a ridge's edge does not make it flicker.
 import {regionLabelLines} from './labels.js';
+import {createOcclusion} from './view3d-occlusion.js';
 
 export const MAX_LABELS = 64;        // tags in the DOM at once (the regions nearest the pivot are candidates)
 export const LIFT = 12;              // metres above the region's highest point the tag's pointer touches
@@ -20,21 +23,31 @@ export function labelOpacity(distance) {
   return distance <= FADE_START ? 1 : (FADE_END - distance) / (FADE_END - FADE_START);
 }
 
+/** A tag's rectangle and opacity, or `{reason}` ('behind', 'far' or 'off-screen') when it cannot show whatever else is on the screen. */
+function tagBox(tag, {width, height}) {
+  if (tag.x === null) return {reason: 'behind'};
+  const opacity = labelOpacity(tag.distance);
+  if (opacity <= 0) return {reason: 'far'};
+  const left = tag.x - tag.width / 2, top = tag.y - POINTER - tag.height, right = left + tag.width, bottom = top + tag.height;
+  if (right < 0 || bottom < 0 || left > width || top > height) return {reason: 'off-screen'};
+  return {left, top, right, bottom, opacity};
+}
+
 /**
- * Which tags show. `tags` is [{key, x, y, depth, distance, width, height}]: the anchor's screen point (CSS pixels) and distance from the camera, null
- * `x` for a point behind the camera, and the tag's own size. A tag is placed centred over its anchor with its bottom edge `POINTER` above it. Tags go
- * nearest first; one is hidden when it is behind the camera, beyond FADE_END, entirely off the canvas (`width` x `height`), or overlapping (within GAP) a tag
- * already placed. At most MAX_LABELS are placed. Returns `{shown: [{key, left, top, opacity}], hidden: [{key, reason}]}` with reason one of
- * 'behind', 'far', 'off-screen', 'overlap', 'limit'.
+ * Which tags show. `tags` is [{key, x, y, depth, distance, width, height, occluded}]: the anchor's screen point (CSS pixels) and distance from the camera,
+ * null `x` for a point behind the camera, the tag's own size, and `occluded` for a tag whose anchor terrain hides. A tag is placed centred over
+ * its anchor with its bottom edge `POINTER` above it. Tags go nearest first; one is hidden when it is behind the camera, beyond FADE_END, entirely off the
+ * canvas (`width` x `height`), occluded, or overlapping (within GAP) a tag already placed; an occluded tag is not placed, so it blocks no other. At most
+ * MAX_LABELS are placed. Returns `{shown: [{key, left, top, opacity}], hidden: [{key, reason}]}` with reason one of 'behind', 'far', 'off-screen',
+ * 'occluded', 'overlap', 'limit'.
  */
 export function layoutLabels(tags, {width, height}) {
   const shown = [], hidden = [], placed = [];
   for (const tag of [...tags].sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity) || (a.key < b.key ? -1 : 1))) {
-    if (tag.x === null) { hidden.push({key: tag.key, reason: 'behind'}); continue; }
-    const opacity = labelOpacity(tag.distance);
-    if (opacity <= 0) { hidden.push({key: tag.key, reason: 'far'}); continue; }
-    const left = tag.x - tag.width / 2, top = tag.y - POINTER - tag.height, right = left + tag.width, bottom = top + tag.height;
-    if (right < 0 || bottom < 0 || left > width || top > height) { hidden.push({key: tag.key, reason: 'off-screen'}); continue; }
+    const box = tagBox(tag, {width, height});
+    if (box.reason) { hidden.push({key: tag.key, reason: box.reason}); continue; }
+    const {left, top, right, bottom, opacity} = box;
+    if (tag.occluded) { hidden.push({key: tag.key, reason: 'occluded'}); continue; }
     if (placed.some(p => left < p.right + GAP && right > p.left - GAP && top < p.bottom + GAP && bottom > p.top - GAP)) { hidden.push({key: tag.key, reason: 'overlap'}); continue; }
     if (shown.length >= MAX_LABELS) { hidden.push({key: tag.key, reason: 'limit'}); continue; }
     placed.push({left, top, right, bottom});
@@ -48,10 +61,16 @@ export function layoutLabels(tags, {width, height}) {
  * pivot and each one's anchor in grid metres), `setSelected(key)` marks the destination's tag, `update(project)` lays the tags out for the frame
  * (`project(point)` gives `{x, y, depth, distance}` or null) and writes them to the DOM; `refresh()` re-reads the regions' text (names, users, rating and
  * online state change with the poll). Elements are kept per region key and reused, so a steady view writes only what moved.
+ *
+ * Terrain occlusion: `update(project, {sight, stamp})` takes `sight(anchor)`, the clearance of the line from the eye to an anchor above the
+ * terrain in metres (view3d-occlusion.js; negative: hidden by terrain; null: unknown) and `stamp()`, a value that changes when the view or the tiles do.
+ * Only tags that could otherwise show are tested, and each verdict is kept until the stamp changes and 100 ms have passed. `pending` is true while a
+ * verdict is stale, so the page draws once more to refresh it. With no `sight` (or with the labels off) nothing is tested.
  */
-export function createLabels({container, size}) {
+export function createLabels({container, size, now = undefined}) {
   const elements = new Map();  // key -> {element, name, detail, text, width, height, applied}
-  let candidates = [], selected = null, requested = true, last = {shown: [], hidden: []};
+  let candidates = [], selected = null, requested = true, last = {shown: [], hidden: []}, candidatesVersion = 0, pending = false;
+  const occlusion = createOcclusion({now});
 
   function build(key) {
     const element = document.createElement('div');
@@ -100,22 +119,30 @@ export function createLabels({container, size}) {
 
   return {
     get requested() { return requested; },
-    setRequested(on) { requested = Boolean(on); sync(); if (!requested) last = {shown: [], hidden: []}; },
-    setRegions(next) { candidates = next; sync(); },
+    get pending() { return requested && pending; },
+    setRequested(on) { requested = Boolean(on); sync(); if (!requested) { last = {shown: [], hidden: []}; occlusion.clear(); pending = false; } },
+    setRegions(next) { candidates = next; candidatesVersion++; sync(); },
     refresh: sync,
     setSelected(key) {
       selected = key;
       for (const [id, entry] of elements) entry.element.classList.toggle('selected', id === key);
     },
     /** The last layout: what showed and what was hidden and why. */
-    get state() { return {requested, candidates: candidates.length, shown: last.shown.map(s => ({...s})), hidden: last.hidden.map(h => ({...h}))}; },
-    update(project) {
+    get state() {
+      return {requested, candidates: candidates.length, shown: last.shown.map(s => ({...s})), hidden: last.hidden.map(h => ({...h})), clearances: occlusion.clearances};
+    },
+    update(project, {sight = null, stamp = () => 0} = {}) {
       if (!requested) return last;
+      const canvas = size();
       const tags = candidates.map(({region, anchor}) => {
         const key = `${region.x},${region.y}`, entry = elements.get(key), at = project(anchor);
-        return {key, x: at ? at.x : null, y: at ? at.y : null, depth: at?.depth ?? null, distance: at?.distance ?? Infinity, width: entry.width, height: entry.height};
+        return {key, anchor, x: at ? at.x : null, y: at ? at.y : null, depth: at?.depth ?? null, distance: at?.distance ?? Infinity, width: entry.width, height: entry.height, occluded: false};
       });
-      last = layoutLabels(tags, size());
+      // Only a tag that could show at all is tested: not one behind the camera, beyond the fade or off the canvas.
+      const verdicts = sight ? occlusion.update(tags.filter(tag => !tagBox(tag, canvas).reason), {stamp: `${stamp()}|${candidatesVersion}`, sight}) : null;
+      pending = Boolean(verdicts?.pending);
+      if (verdicts) for (const tag of tags) tag.occluded = verdicts.occluded.has(tag.key);
+      last = layoutLabels(tags, canvas);
       const shownKeys = new Map(last.shown.map(s => [s.key, s]));
       for (const [key, entry] of elements) {
         const place = shownKeys.get(key);
@@ -123,10 +150,11 @@ export function createLabels({container, size}) {
         if (next === entry.applied) continue;
         entry.applied = next;
         entry.element.classList.toggle('shown', Boolean(place));
+        // A hidden tag's opacity goes to 0 and `.shown` leaves, which view3d.css delays by the 150 ms fade, so it fades out where it stood.
         if (place) {
           entry.element.style.transform = `translate(${place.left.toFixed(1)}px, ${place.top.toFixed(1)}px)`;
           entry.element.style.opacity = place.opacity.toFixed(3);
-        }
+        } else entry.element.style.opacity = '0';
       }
       for (const {key, reason} of last.hidden) { const entry = elements.get(key); if (entry) entry.element.dataset.hidden = reason; }
       for (const {key} of last.shown) { const entry = elements.get(key); if (entry) delete entry.element.dataset.hidden; }
