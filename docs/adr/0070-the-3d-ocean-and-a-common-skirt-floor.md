@@ -1,6 +1,6 @@
 # 0070. The 3D ocean, water fogged along the view path, and a common skirt floor
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0073
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -21,7 +21,7 @@
   only for a region with ground below 0). In part, [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md): "the void has no fog box" (with the 3D
   ocean it has the grid default's). In part, [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md): "fog by the property texture's depth"
   (the view path from the scene depth where there is one, the property depth otherwise) and "the gap at the void stays until the ocean" (closed)
-- Superseded by: in part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it). In part, [0072](0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md): "a region below 0 hangs its skirts 1 m below its own lowest point" (now per edge vertex, `min(0, top - 1)`) and the terrain primitive's double-sided material (now single-sided)
+- Superseded by: in part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it). In part, [0072](0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md): "a region below 0 hangs its skirts 1 m below its own lowest point" (now per edge vertex, `min(0, top - 1)`) and the terrain primitive's double-sided material (now single-sided). In part, [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md): the Cesium scene-depth plumbing the water and the ocean's page code used (rewritten for three.js in a later stage; the ocean, the view-path fog and the skirt floor stand)
 
 ## Context
 

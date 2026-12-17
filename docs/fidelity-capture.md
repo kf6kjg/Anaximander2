@@ -89,7 +89,7 @@ same position, heading and pitch and use `/5 where` or the position readout to c
 The page side of each preset (headless Chrome, 1600 x 900, no panels) and the numbers:
 
 ```sh
-python3 eng/vendor-cesium.py                                   # once
+python3 eng/vendor-three.py                                    # once
 node --experimental-websocket eng/fidelity/capture-presets.mjs --maps MAPS --out artifacts/fidelity/page
 python3 eng/fidelity/measure.py compare --maps MAPS --preset land-down-1040-1010 --image artifacts/fidelity/firestorm/land-down-1040-1010.png
 python3 eng/fidelity/measure.py water-pitch --shots artifacts/fidelity/page --reference artifacts/fidelity/firestorm --maps MAPS

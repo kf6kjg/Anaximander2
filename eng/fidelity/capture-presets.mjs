@@ -1,5 +1,5 @@
 // Takes one 3D-page screenshot per camera preset of a map folder, for the fidelity measurements (docs/fidelity-capture.md).
-// Read-only: it starts `eng/demo.py --maps DIR --no-database --port 0` and a separate headless Chrome with software WebGL (SwiftShader), makes
+// Drives the three.js page (ADR 0073) through `window.anax3d`. Read-only: it starts `eng/demo.py --maps DIR --no-database --port 0` and a separate headless Chrome with software WebGL (SwiftShader), makes
 // the 3D canvas fill the window, applies each preset through window.anax3dPresets, waits until the tile loading settles and saves
 // OUT/<preset>.png at the window size (default 1600x900, the size the Firestorm shots use). It stops only the two processes it started.
 //
@@ -64,16 +64,16 @@ try {
   if (await evaluate("document.body?.dataset.ready") !== 'true') throw new Error('the 3D page did not show a tileset');
   // The canvas fills the window and sits above the page's own panels, so the screenshot is the 3D view only.
   await evaluate(`(() => { const style = document.createElement('style');
-    style.textContent = '#stage{position:fixed!important;left:0;top:0;width:${width}px!important;height:${height}px!important;z-index:100000}.cesium-widget-credits{display:none!important}';
-    document.head.append(style); anax3d.widget.resize(); anax3d.scene.requestRender(); })()`);
+    style.textContent = '#stage{position:fixed!important;left:0;top:0;width:${width}px!important;height:${height}px!important;z-index:100000}';
+    document.head.append(style); anax3d.resize(); })()`);
   await sleep(500);
   const names = JSON.parse(await evaluate('JSON.stringify(anax3dPresets.names())')).filter(name => !only || only.has(name));
   const settle = async () => {
     let last = '', same = 0;
     for (let i = 0; i < 240 && same < 6; i++) {
       await sleep(500);
-      await evaluate('anax3d.scene.requestRender()');
-      const now = await evaluate('JSON.stringify([anax3d.stats.loaded, anax3d.stats.failed, anax3d.tileset?.tilesLoaded])');
+      await evaluate('anax3d.requestRender()');
+      const now = await evaluate('JSON.stringify([anax3d.stats.loaded, anax3d.stats.failed, anax3d.stats.queued, anax3d.stats.downloading, anax3d.stats.parsing, document.body.dataset.tilesBusy])');
       same = now === last ? same + 1 : 0;
       last = now;
     }
@@ -85,8 +85,8 @@ try {
     await settle();
     const image = await call('Page.captureScreenshot', {format: 'png'});
     await writeFile(join(out, `${name}.png`), Buffer.from(image.result.data, 'base64'));
-    const state = JSON.parse(await evaluate(`JSON.stringify({fovy: anax3d.widget.camera.frustum.fovy * 180 / Math.PI,
-      width: anax3d.widget.canvas.width, height: anax3d.widget.canvas.height, loaded: anax3d.stats.loaded, failed: anax3d.stats.failed,
+    const state = JSON.parse(await evaluate(`JSON.stringify({fovy: anax3d.fovy * 180 / Math.PI,
+      width: anax3d.renderer.domElement.width, height: anax3d.renderer.domElement.height, loaded: anax3d.stats.loaded, failed: anax3d.stats.failed,
       aerial: anax3d.aerial})`));
     shots.push({name, ...state});
     console.log(`${name}.png ${state.width}x${state.height} fovy=${state.fovy.toFixed(3)} tiles=${state.loaded} failed=${state.failed} ` +

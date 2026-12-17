@@ -259,18 +259,27 @@ namespace UnitTests.Rendering {
 
 		// The common skirt floor --------------------------------------------------------------------------------------------------------------
 
-		/// <summary>Every skirt bottom of <paramref name="mesh"/> against the rule: a skirt's bottom vertex is at the same (east, north) as its top
-		/// and at <see cref="TileMesh.SkirtBottom"/> of the top's height. Returns how many skirt vertices were checked.</summary>
+		/// <summary>The skirt columns of <paramref name="mesh"/> (ADR 0075): two vertices each, the top first, at one (east, north).</summary>
+		private static List<SkirtVertex[]> Columns(TileMesh mesh) {
+			Assert.That(mesh.SkirtVertices.Count % 2, Is.Zero);
+			var columns = new List<SkirtVertex[]>();
+			for (int i = 0; i < mesh.SkirtVertices.Count; i += 2) columns.Add(mesh.SkirtVertices.GetRange(i, 2).ToArray());
+			return columns;
+		}
+
+		/// <summary>Every skirt bottom of <paramref name="mesh"/> against the rule: a column's bottom vertex is at the same (east, north) as its top
+		/// and at <see cref="TileMesh.SkirtBottom"/> of the top's height, with the same drape coordinate; the depths are 0 and the wall's height.
+		/// Returns how many columns were checked.</summary>
 		private static int AssertSkirtsFollowTheRule(TileMesh mesh, string name) {
-			int checkedCount = 0;
-			var used = new HashSet<int>(mesh.Terrain);
-			foreach (var group in used.GroupBy(i => (mesh.Vertices[i].East, mesh.Vertices[i].North)).Where(g => g.Count() > 1)) {
-				var ordered = group.OrderBy(i => mesh.Vertices[i].Up).ToList();
-				Assert.That(ordered, Has.Count.EqualTo(2), name);
-				Assert.That(mesh.Vertices[ordered[0]].Up, Is.EqualTo(TileMesh.SkirtBottom(mesh.Vertices[ordered[1]].Up)).Within(1e-12), name);
-				++checkedCount;
+			var columns = Columns(mesh);
+			foreach (var column in columns) {
+				Assert.That(column.Select(v => (v.East, v.North, v.U, v.V)).Distinct().Count(), Is.EqualTo(1), name);
+				Assert.That(column[1].Up, Is.EqualTo(TileMesh.SkirtBottom(column[0].Up)).Within(1e-12), name);
+				Assert.That(column[0].Up, Is.GreaterThan(column[1].Up), name + ": every wall has height");
+				Assert.That(column[0].Depth, Is.Zero, name);
+				Assert.That(column[1].Depth, Is.EqualTo(column[0].Up - column[1].Up).Within(1e-12), name);
 			}
-			return checkedCount;
+			return columns.Count;
 		}
 
 		[Test]
@@ -291,9 +300,9 @@ namespace UnitTests.Rendering {
 			}
 			var dipped = TileMesh.ForRegion(Fixtures.Terrain(Dip, 21), 16, 16);
 			Assert.That(dipped.HeightRange().Min, Is.EqualTo(-7).Within(1e-12), "the dip's vertices hang one metre under their own terrain");
-			var used = new HashSet<int>(dipped.Terrain);
-			Assert.That(used.Where(i => dipped.Vertices[i].North == 256 && dipped.Vertices[i].Up < 30).Select(i => dipped.Vertices[i].Up), Is.All.EqualTo(0).Within(1e-12),
+			Assert.That(Columns(dipped).Where(c => c[0].North == 256).Select(c => c[1].Up), Is.All.EqualTo(0).Within(1e-12),
 				"the north edge stands above 0, so its skirts hang to 0, not to the dip's depth");
+			Assert.That(Columns(dipped).Where(c => c[0].North == 0 && c[0].East is >= 100 and <= 140).Select(c => c[1].Up), Is.All.EqualTo(-7).Within(1e-12));
 		}
 
 		[Test]
@@ -303,23 +312,84 @@ namespace UnitTests.Rendering {
 			var bytes = Glb.Write(mesh, picture.Encode(SKEncodedImageFormat.Png, 100).ToArray());
 			var glb = Glb.Read(bytes);
 			int walls = 0, ground = 0;
-			foreach (var list in glb.Primitives)
+			// (east, north, up) of a triangle's corner, from float32 glTF positions (x east, y up, z south).
+			(double, double, double) P(float[] positions, int i) => (positions[i * 3], -(double)positions[i * 3 + 2], positions[i * 3 + 1]);
+			void Triangles(float[] positions, int[] list, bool skirt) {
 				for (int t = 0; t + 2 < list.Length; t += 3) {
-					var (ax, ay, az) = glb.Point(list[t]); var (bx, by, bz) = glb.Point(list[t + 1]); var (cx, cy, cz) = glb.Point(list[t + 2]);
+					var (ax, ay, az) = P(positions, list[t]); var (bx, by, bz) = P(positions, list[t + 1]); var (cx, cy, cz) = P(positions, list[t + 2]);
 					// Normal of the triangle in (east, north, up).
 					double ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
 					double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-					if (Math.Abs(nz) > 1e-9) { Assert.That(nz, Is.GreaterThan(0), "a surface triangle faces up"); ++ground; continue; }
-					// A wall: the normal points away from the tile's centre, out of the region.
+					if (!skirt) { Assert.That(nz, Is.GreaterThan(0), "every terrain triangle is a surface triangle and faces up"); ++ground; continue; }
+					// A wall: vertical, with the normal pointing away from the tile's centre, out of the region.
+					Assert.That(Math.Abs(nz), Is.LessThan(1e-9), "a skirt triangle is vertical");
 					double mx = (ax + bx + cx) / 3 - 128, my = (ay + by + cy) / 3 - 128;
 					Assert.That(nx * mx + ny * my, Is.GreaterThan(0), "a skirt wall faces outward");
 					++walls;
 				}
+			}
+			foreach (var list in glb.Primitives) Triangles(glb.Positions, list, false);
+			Triangles(glb.SkirtPositions, glb.SkirtIndices, true);
 			Assert.That(ground, Is.GreaterThan(0)); Assert.That(walls, Is.GreaterThan(0));
 			using var document = JsonDocument.Parse(JsonOf(bytes));
 			var materials = document.RootElement.GetProperty("materials");
-			Assert.That(materials[0].GetProperty("doubleSided").GetBoolean(), Is.False, "the terrain, skirts included, is culled from behind");
+			Assert.That(materials.GetArrayLength(), Is.EqualTo(3), "terrain, water and skirts");
+			Assert.That(materials[0].GetProperty("doubleSided").GetBoolean(), Is.False, "the terrain is culled from behind");
 			Assert.That(materials[1].GetProperty("doubleSided").GetBoolean(), Is.True, "the water quad is seen from below too");
+			Assert.That(materials[2].GetProperty("doubleSided").GetBoolean(), Is.False, "the skirts are culled from behind, like the terrain");
+			Assert.That(materials[2].GetProperty("pbrMetallicRoughness").GetProperty("baseColorTexture").GetProperty("index").GetInt32(), Is.Zero, "a skirt shows the terrain's own texture");
+			Assert.That(materials[2].GetProperty("extensions").TryGetProperty("KHR_materials_unlit", out _), Is.True);
+			var primitives = document.RootElement.GetProperty("meshes")[0].GetProperty("primitives");
+			var skirtAttributes = primitives[primitives.GetArrayLength() - 1].GetProperty("attributes");
+			Assert.That(skirtAttributes.TryGetProperty(Glb.SkirtAttribute, out _), Is.True);
+			Assert.That(skirtAttributes.TryGetProperty("TEXCOORD_0", out _), Is.True, "the drape coordinate of the edge");
+			Assert.That(skirtAttributes.TryGetProperty("COLOR_0", out _), Is.False, "no baked colour: the page draws the skirt");
+		}
+
+		[Test]
+		public void SkirtsCarryTheEdgesDrapeCoordinateAndTheirDepthBelowTheirTop() {
+			// A plateau 40 m high with a flat top: every wall is 40 m.
+			var mesh = TileMesh.ForRegion(Fixtures.Terrain((_, _) => 40, 21), 64, 64);
+			var columns = Columns(mesh);
+			Assert.That(columns, Is.Not.Empty);
+			Assert.That(columns.Count, Is.LessThan(4 * 256 / 8), "a column per surface vertex on the edge: no 8 m columns of baked colour any more");
+			foreach (var column in columns) {
+				var (u, v) = (TileMesh.DrapeCoordinate(column[0].East, 64), 1 - TileMesh.DrapeCoordinate(column[0].North, 64));
+				Assert.That(column[0].U, Is.EqualTo(u).Within(1e-12));
+				Assert.That(column[0].V, Is.EqualTo(v).Within(1e-12));
+				Assert.That(column[0].Depth, Is.Zero);
+				Assert.That(column[1].Depth, Is.EqualTo(40).Within(1e-12));
+			}
+			// The depth is linear on the wall, so a point halfway down a quad is halfway in depth: check one triangle's corners against height.
+			foreach (var vertex in mesh.SkirtVertices) Assert.That(vertex.Depth, Is.EqualTo(40 - vertex.Up).Within(1e-12));
+		}
+
+		[Test]
+		public void ASkirtDepthIsMeasuredFromItsOwnColumnsTopWhereTheEdgeSlopes() {
+			var mesh = TileMesh.ForRegion(Fixtures.Terrain((x, _) => 25 + 0.1 * x, 21), 16, 16);
+			foreach (var column in Columns(mesh)) {
+				Assert.That(column[0].Depth, Is.Zero);
+				Assert.That(column[1].Depth, Is.EqualTo(column[0].Up).Within(1e-9), "the floor is 0 m, so the depth of the foot is the column's own height");
+			}
+			Assert.That(Columns(mesh).Select(c => c[1].Depth).Distinct().Count(), Is.GreaterThan(1), "depths differ along a sloping edge");
+		}
+
+		[Test]
+		public void TheTerrainPrimitiveHoldsNoWallsAndTheSkirtPrimitiveRoundTrips() {
+			using var drape = Picture(SKColors.Green);
+			var terrain = Fixtures.Terrain((x, y) => 25 + 0.01 * x + 0.02 * y, 21);
+			var mesh = TileMesh.ForRegion(terrain, 64, 64);
+			foreach (int i in mesh.Terrain.Distinct()) Assert.That(mesh.Vertices[i].Up, Is.GreaterThan(24.9), "the terrain primitive's vertices are the surface only");
+			var png = drape.Encode(SKEncodedImageFormat.Png, 100).ToArray();
+			var bytes = Glb.Write(mesh, png);
+			Assert.That(Glb.Write(mesh, png), Is.EqualTo(bytes), "deterministic bytes");
+			var glb = Glb.Read(bytes);
+			Assert.That(glb.VertexCount, Is.EqualTo(mesh.Vertices.Count), "the terrain's vertex list holds no skirt vertex");
+			Assert.That(glb.SkirtPositions.Length, Is.EqualTo(mesh.SkirtVertices.Count * 3));
+			Assert.That(glb.SkirtTexCoords.Length, Is.EqualTo(mesh.SkirtVertices.Count * 2));
+			Assert.That(glb.SkirtDepths, Is.EqualTo(mesh.SkirtVertices.Select(v => (float)v.Depth).ToArray()));
+			Assert.That(glb.SkirtTexCoords[0], Is.EqualTo((float)mesh.SkirtVertices[0].U));
+			Assert.That(glb.SkirtTexCoords[1], Is.EqualTo((float)mesh.SkirtVertices[0].V));
 		}
 
 		private static byte[] JsonOf(byte[] glb) => glb.AsSpan(20, (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12))).ToArray();
@@ -335,7 +405,8 @@ namespace UnitTests.Rendering {
 			double LowestOf(string folder, int zoom) {
 				return IndexNames(Path.Combine(folder, Tileset.FolderName, Tileset.IndexName)).Where(n => Tileset.ParseName(n)?.Zoom == zoom).Min(name => {
 					var glb = Glb.Read(File.ReadAllBytes(Path.Combine(folder, Tileset.FolderName, name)));
-					return Enumerable.Range(0, glb.VertexCount).Min(i => glb.Point(i).Up);
+					// The skirts' bottoms are in their own primitive (ADR 0074).
+					return Math.Min(Enumerable.Range(0, glb.VertexCount).Min(i => glb.Point(i).Up), Enumerable.Range(0, glb.SkirtPositions.Length / 3).Min(i => (double)glb.SkirtPositions[i * 3 + 1]));
 				});
 			}
 			string positive = Directory.CreateTempSubdirectory("anax-floor-a-").FullName, dipping = Directory.CreateTempSubdirectory("anax-floor-b-").FullName;
@@ -343,6 +414,12 @@ namespace UnitTests.Rendering {
 				Commit(positive, (x, _) => 25 + 0.01 * x, (_, _) => 30);
 				Assert.That(LowestOf(positive, 1), Is.EqualTo(0).Within(1e-12));
 				Assert.That(LowestOf(positive, 2), Is.EqualTo(0).Within(1e-12), "the parent hangs to the same floor");
+				// The parent's skirts hang from the edge of its composed drape: drape coordinates inside the picture, depths from 0 at the top (ADR 0075).
+				var parentName = IndexNames(Path.Combine(positive, Tileset.FolderName, Tileset.IndexName)).First(n => Tileset.ParseName(n)?.Zoom == 2);
+				var parent = Glb.Read(File.ReadAllBytes(Path.Combine(positive, Tileset.FolderName, parentName)));
+				Assert.That(parent.SkirtTexCoords, Is.All.InRange(0f, 1f));
+				Assert.That(parent.SkirtDepths.Min(), Is.Zero);
+				Assert.That(parent.SkirtDepths.Max(), Is.GreaterThan(1));
 				Commit(dipping, (x, _) => -3 + 0.01 * x, (_, _) => 30, -10); // water below the ground: the parent's surface is the terrain itself
 				Assert.That(LowestOf(dipping, 2), Is.EqualTo(-4).Within(1e-9), "a parent over a region below 0 follows that region's edge terrain, one metre lower");
 			}

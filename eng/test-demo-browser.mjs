@@ -166,6 +166,44 @@ function png(width, height, rgba) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
 }
 
+// A region tile with a skirt in the renderer's shape (ADR 0075): a flat top at `height` showing a solid-colour picture and, under its south edge,
+// the skirt primitive: its own vertices with POSITION, TEXCOORD_0 (the edge's drape coordinate at the top and the bottom) and `_ANAXSKIRT` (the depth
+// below the top, metres: 0 at the top, `height` at the bottom, which hangs to 0), unlit and single-sided, textured with the same picture.
+function skirtTile({color, height}) {
+  const parts = [], views = [], accessors = [];
+  let offset = 0;
+  const add = (data, target) => { const padded = Buffer.concat([data, Buffer.alloc((4 - data.length % 4) % 4)]); views.push({buffer: 0, byteOffset: offset, byteLength: data.length, ...(target ? {target} : {})}); parts.push(padded); offset += padded.length; return views.length - 1; };
+  const accessor = (view, count, type, componentType, extra = {}) => { accessors.push({bufferView: view, componentType, count, type, ...extra}); return accessors.length - 1; };
+  const floats = values => { const b = Buffer.alloc(values.length * 4); values.forEach((v, i) => b.writeFloatLE(v, i * 4)); return b; };
+  const shorts = values => { const b = Buffer.alloc(values.length * 2); values.forEach((v, i) => b.writeUInt16LE(v, i * 2)); return b; };
+  // y up: (east, up, -north). The skirt's vertices: top west, bottom west, top east, bottom east, along north 0, outward (south) facing.
+  const top = [[0, height, 0], [256, height, 0], [256, height, -256], [0, height, -256]];
+  const terrain = [accessor(add(floats(top.flat()), 34962), 4, 'VEC3', 5126, {min: [0, height, -256], max: [256, height, 0]}),
+    accessor(add(floats([0, 1, 1, 1, 1, 0, 0, 0]), 34962), 4, 'VEC2', 5126), accessor(add(shorts([0, 1, 2, 0, 2, 3]), 34963), 6, 'SCALAR', 5123)];
+  const wall = [[0, height, 0], [0, 0, 0], [256, height, 0], [256, 0, 0]];
+  const skirt = [accessor(add(floats(wall.flat()), 34962), 4, 'VEC3', 5126, {min: [0, 0, 0], max: [256, height, 0]}),
+    accessor(add(floats([0, 1, 0, 1, 1, 1, 1, 1]), 34962), 4, 'VEC2', 5126), accessor(add(floats([0, height, 0, height]), 34962), 4, 'SCALAR', 5126),
+    accessor(add(shorts([2, 0, 1, 2, 1, 3]), 34963), 6, 'SCALAR', 5123)];
+  const image = add(png(4, 4, () => [...color.map(c => Math.round(c * 255)), 255]));
+  const material = {pbrMetallicRoughness: {baseColorTexture: {index: 0}, metallicFactor: 0, roughnessFactor: 1}, doubleSided: false, extensions: {KHR_materials_unlit: {}}};
+  const json = Buffer.from(JSON.stringify({
+    asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit'], scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
+    meshes: [{primitives: [{attributes: {POSITION: terrain[0], TEXCOORD_0: terrain[1]}, indices: terrain[2], material: 0},
+      {attributes: {POSITION: skirt[0], TEXCOORD_0: skirt[1], _ANAXSKIRT: skirt[2]}, indices: skirt[3], material: 1}]}],
+    materials: [material, material], textures: [{sampler: 0, source: 0}],
+    samplers: [{magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071}], images: [{bufferView: image, mimeType: 'image/png'}],
+    accessors, bufferViews: views, buffers: [{byteLength: offset}],
+  }));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const bin = Buffer.concat(parts);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
+  const glbChunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
+  return Buffer.concat([header, glbChunk('JSON', padded), glbChunk('BIN\0', bin)]);
+}
+
 // A region tile with view-dependent water in the renderer's shape (ADR 0068): a flat bed at `bedHeight` showing the bed picture, and
 // the water primitive at `waterHeight` with its own vertices, the marker attribute, the baked water picture (blended, alpha 1) and the
 // EXT_structural_metadata property texture (depth and sun share in a PNG, the bed from the bed texture).
@@ -215,8 +253,8 @@ function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit}) {
 async function writeTileset(folder, regions) {
   await mkdir(folder, {recursive: true});
   const tiles = [];
-  for (const {x, y, color, height, structure} of regions) {
-    const bytes = ramp(color, height);
+  for (const {x, y, color, height, structure, skirt} of regions) {
+    const bytes = skirt ? skirtTile({color, height}) : ramp(color, height);
     const name = `1-${x}-${y}-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
     await writeFile(join(folder, name), bytes);
     const top = structure ? 60 : height;
@@ -274,9 +312,9 @@ async function writeParentTileset(folder, {parent, leaves}) {
 }
 
 async function check3d() {
-  // The engine is fetched, not committed (ADR 0059): say what to run rather than fail on 404s.
-  try { await stat('eng/map-demo/vendor/cesium/Cesium.js'); } catch {
-    throw new Error('CesiumJS is not in eng/map-demo/vendor/cesium. Run python3 eng/vendor-cesium.py (mise run test:demo:browser does it first).');
+  // The engine is fetched, not committed (ADR 0073): say what to run rather than fail on 404s.
+  try { await stat('eng/map-demo/vendor/three/build/three.module.js'); await stat('eng/map-demo/vendor/3d-tiles-renderer/build/index.three.js'); } catch {
+    throw new Error('three.js and 3DTilesRendererJS are not in eng/map-demo/vendor. Run python3 eng/vendor-three.py (mise run test:demo:browser does it first).');
   }
   const root = join(workspace, 'maps3d');
   await mkdir(root, {recursive: true});
@@ -395,6 +433,20 @@ with listen(MapSource(root), 0, None) as server:
     assert.equal(tile.mimeType, 'model/gltf-binary');
     assert.equal(tile.headers['Cache-Control'] ?? tile.headers['cache-control'], 'public, max-age=31536000, immutable');
     assert.deepEqual(responses().filter(response => response.status >= 400).map(response => response.url), []);
+    // The page's policy (ADR 0073): the import map's hash and nothing else inline, no eval, no workers, no WebAssembly; the page loaded under it.
+    const header = response => response.headers['Content-Security-Policy'] ?? response.headers['content-security-policy'];
+    const pagePolicy = header(responses().find(response => new URL(response.url).pathname === '/3d'));
+    assert.match(pagePolicy, /script-src 'self' 'sha256-[A-Za-z0-9+/]{43}='/);
+    assert.doesNotMatch(pagePolicy, /unsafe-eval|wasm-unsafe-eval|worker-src|'unsafe-inline'.*script-src/);
+    assert.match(pagePolicy, /img-src 'self' data: blob:/);
+    assert.match(header(responses().find(response => response.url.endsWith('/3d/tileset.json'))), /script-src 'self';/, 'the tiles get the 2D policy');
+    assert.equal(await evaluate('anax3d.stats.reversedDepth'), await evaluate("anax3d.renderer.getContext().getExtension('EXT_clip_control') !== null"),
+      'reversed depth is used exactly when the browser has EXT_clip_control');
+    // The multiple-contents plugin against the real library (ADR 0073): every hook it uses is there, and the page drew a two-content node above.
+    assert.deepEqual(await evaluate("import('/view3d-multicontent.js').then(m => m.missingHooks(anax3d.tiles))"), []);
+    assert.equal(await evaluate("anax3d.tiles.getPluginByName('ANAX_MULTIPLE_CONTENTS') !== null"), true);
+    console.log('The 3D page loaded under a Content-Security-Policy of script-src self plus its import map hash (no eval, workers or WebAssembly), ' +
+      'with the multiple-contents plugin\'s hooks present in 3DTilesRendererJS.');
 
     // Controls (ADR 0059, Controls): Google Maps' scheme, driven with real input events. `ground(x, y)` is the tileset surface under a screen
     // point (grid metres) read from the depth buffer, so a gesture is judged by what is on screen, not by the page's own arithmetic.
@@ -419,14 +471,11 @@ with listen(MapSource(root), 0, None) as server:
     const currentView = async () => JSON.parse(await evaluate('JSON.stringify(anax3d.getView())'));
     const settled = () => delay(700); // the page re-anchors and checks the ground 250 ms after a gesture
     await evaluate(`window.ground = (x, y) => {
-      const {scene, Cesium, gridToWorld} = anax3d, V = Cesium.Cartesian3, box = scene.canvas.getBoundingClientRect();
-      scene.render();
-      const p = scene.pickPosition(new Cesium.Cartesian2(x - box.left, y - box.top));
-      if (!p) return null;
-      const o = gridToWorld(0, 0, 0), r = V.subtract(p, o, new V());
-      return [1, 0, 0].map((_, i) => { const e = V.subtract(gridToWorld(+(i === 0), +(i === 1), +(i === 2)), o, new V()); return V.dot(r, e); });
+      const box = anax3d.renderer.domElement.getBoundingClientRect();
+      return anax3d.pick(x - box.left, y - box.top); // draws first if the camera has moved since the last frame
     }`);
     const ground = (x, y) => evaluate(`ground(${x}, ${y})`);
+    const groundSoon = (x, y) => until(() => ground(x, y), `terrain at ${x}, ${y}`, 30000); // the tiles of a new view arrive a moment after it is set
     const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
     const PITCH_LOWEST = -Math.PI / 2 + 0.01, PITCH_HIGHEST = -0.07, STRAIGHT_DOWN = -Math.PI / 2; // dragging stops a little short of straight down
     await settled();
@@ -434,7 +483,7 @@ with listen(MapSource(root), 0, None) as server:
 
     // Arriving from 2D (Leaflet at x 256300, y 256128, zoom -0.25 above): the 2D centre is at the middle of the canvas, the ground has the 2D
     // scale (2^zoom CSS pixels per metre) there, and the pivot is on the ground the tileset has there, not a nominal height.
-    const middleAt = await evaluate(`(() => { const box = anax3d.scene.canvas.getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; })()`);
+    const middleAt = await evaluate(`(() => { const box = anax3d.renderer.domElement.getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; })()`);
     const middle = await ground(...middleAt);
     const wanted = 2 ** 0.25; // metres per pixel at zoom -0.25
     assert.ok(middle && apart(middle, [256300, 256128]) < 3 * wanted, `the 2D centre is at the middle of the canvas: ${JSON.stringify(middle)}`);
@@ -494,42 +543,40 @@ with listen(MapSource(root), 0, None) as server:
     await settled();
 
     // The wheel zooms toward the cursor: the point under it stays under it.
-    const aimed = await ground(800, 500);
-    assert.ok(aimed, 'there is terrain at the wheel cursor');
+    const aimed = await groundSoon(680, 470);
     const distance = (await currentView()).range;
     for (let tick = 0; tick < 4; tick++) {
-      await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 800, y: 500, deltaX: 0, deltaY: -100});
+      await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 680, y: 470, deltaX: 0, deltaY: -100});
       await delay(60);
     }
     await settled();
     assert.ok((await currentView()).range < distance * 0.7, 'the wheel zoomed in');
-    assert.ok(apart(await ground(800, 500), aimed) < 2, `the point under the wheel cursor stayed: ${JSON.stringify([aimed, await ground(800, 500)])}`);
+    assert.ok(apart(await ground(680, 470), aimed) < 2, `the point under the wheel cursor stayed: ${JSON.stringify([aimed, await ground(680, 470)])}`);
     // A trackpad pinch arrives as ctrl+wheel and zooms the same way, out this time.
     const pinchStart = (await currentView()).range;
     for (let tick = 0; tick < 4; tick++) {
-      await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 800, y: 500, deltaX: 0, deltaY: 20, modifiers: 2});
+      await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 680, y: 470, deltaX: 0, deltaY: 20, modifiers: 2});
       await delay(60);
     }
     await settled();
     assert.ok((await currentView()).range > pinchStart * 1.3, 'a ctrl+wheel pinch zoomed out');
-    assert.ok(apart(await ground(800, 500), aimed) < 2, 'and kept the point under the cursor');
+    assert.ok(apart(await ground(680, 470), aimed) < 2, 'and kept the point under the cursor');
 
     // A double click zooms in toward the point: half the distance, the point still under the cursor.
     await evaluate('anax3d.setView({x: 256256, y: 256128, z: 25, heading: 0, pitch: -0.7853981633974483, range: 1184})');
     await settled();
-    const pointed = await ground(400, 450);
-    assert.ok(pointed, 'there is terrain at the double-click point');
+    const pointed = await groundSoon(500, 430);
     const closer = (await currentView()).range;
-    await mouse('mouseMoved', 400, 450, 'none', 0);
+    await mouse('mouseMoved', 500, 430, 'none', 0);
     for (const clickCount of [1, 2]) {
-      await page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: 400, y: 450, button: 'left', buttons: 1, clickCount});
-      await page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: 400, y: 450, button: 'left', buttons: 0, clickCount});
+      await page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: 500, y: 430, button: 'left', buttons: 1, clickCount});
+      await page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: 500, y: 430, button: 'left', buttons: 0, clickCount});
     }
     await until(async () => (await currentView()).range < closer * 0.55, 'the double click to zoom in');
     await settled();
     const doubled = await currentView();
     assert.ok(Math.abs(doubled.range / closer - 0.5) < 0.05, JSON.stringify([closer, doubled.range]));
-    assert.ok(apart(await ground(400, 450), pointed) < 2, 'the double-clicked point stayed under the cursor');
+    assert.ok(apart(await ground(500, 430), pointed) < 2, 'the double-clicked point stayed under the cursor');
 
     // The keyboard, when the map has focus, as Google Maps': held Left and Right turn (Shift or not), Up and Down slide forward and back,
     // Shift+Up and Shift+Down pitch down and up, Ctrl+arrows do nothing, plus and minus zoom.
@@ -618,8 +665,8 @@ with listen(MapSource(root), 0, None) as server:
     await settled();
     const lowest = await currentView();
     assert.ok(lowest.range >= 8 - 1e-9 && lowest.range < 100, 'the distance floor: ' + lowest.range);
-    const clearance = await evaluate(`(() => { const {scene, Cesium} = anax3d, c = Cesium.Cartographic.fromCartesian(scene.camera.positionWC);
-      return c.height - scene.sampleHeight(c); })()`);
+    const clearance = await evaluate(`(() => { const {camera, gridToWorld} = anax3d, o = gridToWorld(0, 0, 0);
+      return camera.position.z - anax3d.groundHeight(camera.position.x - o.x, camera.position.y - o.y); })()`);
     assert.ok(clearance > 1, 'the camera is above the terrain under it, by ' + clearance);
     for (let tick = 0; tick < 40; tick++) { await page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 575, y: 400, deltaX: 0, deltaY: 300}); await delay(20); }
     await settled();
@@ -704,11 +751,10 @@ with listen(MapSource(root), 0, None) as server:
     // Camera presets: a named preset and a custom camera put the camera exactly at the recorded eye with the viewer's 60 degree
     // vertical field of view; a bad name changes nothing and says so.
     const cameraState = `(() => {
-      const {Cesium, widget, gridToWorld} = anax3d, camera = widget.camera;
+      const {camera, gridToWorld} = anax3d;
       const spec = anax3dPresets.find(document.body.dataset.preset) ?? {region: [1001, 1000], eye: [128, 128, 300]};
       const want = gridToWorld(spec.region[0] * 256 + spec.eye[0], spec.region[1] * 256 + spec.eye[1], spec.eye[2]);
-      return {eyeError: Cesium.Cartesian3.distance(camera.positionWC, want), fovy: camera.frustum.fovy * 180 / Math.PI,
-        preset: document.body.dataset.preset};
+      return {eyeError: camera.position.distanceTo(want), fovy: anax3d.fovy * 180 / Math.PI, preset: document.body.dataset.preset};
     })()`;
     await goto(base + '/3d?camera=1001,1000,128,128,300,0,90', "document.body?.dataset.preset === 'custom'");
     const custom = await evaluate(cameraState);
@@ -724,13 +770,13 @@ with listen(MapSource(root), 0, None) as server:
     assert.ok(stayed.eyeError < 0.01 && (await evaluate('anax3d.getView().pitch')) === -Math.PI / 6, 'the preset stays: ' + JSON.stringify(stayed));
     // A different canvas shape keeps the vertical field of view.
     await page.call('Emulation.setDeviceMetricsOverride', {width: 900, height: 900, deviceScaleFactor: 1, mobile: false});
-    await until(async () => { await evaluate('anax3d.widget.resize(); anax3d.scene.requestRender()'); return Math.abs((await evaluate(cameraState)).fovy - 60) < 1e-6; }, 'the field of view to hold at a square canvas');
+    await until(async () => { await evaluate('anax3d.resize()'); return Math.abs((await evaluate(cameraState)).fovy - 60) < 1e-6; }, 'the field of view to hold at a square canvas');
     await page.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 800, deviceScaleFactor: 1, mobile: false});
     await goto(base + '/3d?preset=nowhere', "document.body?.dataset.preset === 'invalid'");
     console.log('The 3D page placed its camera from a named preset and from a custom camera, at the recorded eye and the 60 degree vertical field of view, and refused an unknown preset.');
 
-    // Aerial perspective (ADR 0064): an index that names a look file gets the pass. Region 1000 is in dense fog (the golden vectors'
-    // "fog" look), so its green goes grey with the pass on and comes back with it off; nothing is logged. Each region is a fog box from its
+    // Aerial perspective and sky (ADR 0064 and 0073): an index that names a look file gets the pass. Region 1000 is in dense fog (the golden
+    // vectors' "fog" look), so its green goes grey with the pass on and comes back with it off; nothing is logged. Each region is a fog box from its
     // lowest ground (floor, 1/256 m) to its water plus the look's reach.
     const golden = JSON.parse(await readFile('eng/map-demo/testdata/aerial-golden.json', 'utf8'));
     const codes = name => { const {name: _, ...look} = golden.looks.find(look => look.name === name); return look; };
@@ -740,34 +786,119 @@ with listen(MapSource(root), 0, None) as server:
     const lookName = `environment-${createHash('sha256').update(looks).digest('hex').slice(0, 16)}.json`;
     await writeFile(join(folder, lookName), looks);
     await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: blue, height: 40}]);
-    const withLooks = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
-    withLooks.root.extras = {anaximander: {environment: lookName}};
-    await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(withLooks));
-    await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
+    // The index with the look file, and optionally the ocean (ADR 0070: the void is one more fog box and a water plane at the ocean's height).
+    const writeIndexWithLooks = async ocean => {
+      const withLooks = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+      withLooks.root.extras = {anaximander: {environment: lookName, ...(ocean ? {ocean: {height: 20}} : {})}};
+      await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(withLooks));
+      await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
+    };
+    await writeIndexWithLooks(false);
     const eventsBefore = page.events.length;
     await goto(base + '/3d?reload=600#x=256256&y=256128&zoom=-0.25', "document.body?.dataset.ready === 'true'");
-    await until(async () => { const state = await evaluate('anax3d.aerial'); return state.on && state.file === lookName && state; }, 'the look file loaded and the pass on');
+    const lookState = await until(async () => { const state = await evaluate('anax3d.aerial'); return state.file === lookName && state; }, 'the look file loaded');
+    assert.deepEqual([lookState.looks, lookState.regions, lookState.ocean, lookState.on, lookState.requested, lookState.mode], [2, 2, null, true, true, null], JSON.stringify(lookState));
     await until(async () => { const seen = last = await pixels(); return seen.blue > 500 && seen.green < 50 && seen; }, 'the fog region greyed by the pass', 60000)
       .catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
     await evaluate('anax3d.setAerial(false)');
+    assert.deepEqual(await evaluate('[anax3d.aerial.on, anax3d.aerial.requested]'), [false, false]);
     await until(async () => { const seen = last = await pixels(); return seen.green > 500 && seen; }, 'the fog region green again with the pass off', 60000)
+      .catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
+    await evaluate("anax3d.setAerial('sky')");
+    assert.deepEqual(await evaluate('[anax3d.aerial.on, anax3d.aerial.mode]'), [true, 'sky'], 'a diagnostic mode is the pass in a mode');
+    await evaluate('anax3d.setAerial(true)');
+    await goto(base + '/3d?reload=600&aerial=off#x=256256&y=256128&zoom=-0.25', "document.body?.dataset.ready === 'true'");
+    assert.deepEqual(await evaluate('[anax3d.aerial.requested, anax3d.aerial.on]'), [false, false], '?aerial=off is read and the pass is not drawn');
+    await until(async () => { const seen = last = await pixels(); return seen.green > 500 && seen; }, 'the fog region unhazed with ?aerial=off', 60000)
       .catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
     const lookResponse = responses().find(response => response.url.endsWith('/3d/' + lookName));
     assert.equal(lookResponse.status, 200);
     assert.equal(lookResponse.mimeType, 'application/json');
     assert.equal(lookResponse.headers['Cache-Control'] ?? lookResponse.headers['cache-control'], 'public, max-age=31536000, immutable');
+    // With the pass on the same page, with the 24-bit depth buffer of the fallback: it greys the fog region too.
+    await goto(base + '/3d?reload=600&depth=standard#x=256256&y=256128&zoom=-0.25', "document.body?.dataset.ready === 'true'");
+    assert.equal(await evaluate('anax3d.stats.reversedDepth'), false, '?depth=standard forces the 24-bit buffer');
+    await until(async () => { const seen = last = await pixels(); return seen.blue > 500 && seen.green < 50 && seen; }, 'the fog region greyed with standard depth', 60000)
+      .catch(error => { throw new Error(`${error.message}: ${JSON.stringify(last)}`); });
     const later = page.events.slice(eventsBefore);
     assert.equal(later.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
     assert.deepEqual(later.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level))
       .map(event => event.params.entry.text), []);
-    console.log('The 3D page loaded the look file the index names, hazed a fog region with the aerial pass and showed it unhazed with the pass off.');
+    console.log('The 3D page loaded the look file the index names, hazed a fog region with the aerial pass (reversed and 24-bit depth), showed it unhazed with the pass off ' +
+      'or ?aerial=off, took the diagnostic modes, and logged nothing.');
+
+    // The pass against the JS reference (view3d-aerial.js, which the golden vectors pin): for a grid of pixels the drawn colour (the 'sky' mode: no haze), the
+    // ray and the drawn distance (the depth readback) go through pathPieces and apply, and the result must be what the shader drew. The page and the reference
+    // differ only in float32 against double arithmetic and the 8-bit quantisation of the input and the output; the pre-agreed tolerance for that is 1/255 per
+    // channel on average and a few levels at the worst pixel (a tone table's flat stretch turns one input level into several).
+    const COMPARE = `(async () => {
+      const ref = await import('/view3d-aerial.js'), controls = await import('/view3d-controls.js');
+      const parsed = ref.parseLookFile(await (await fetch('/3d/${lookName}')).json(), {ocean: OCEAN});
+      const gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, THREE = anax3d.THREE, camera = anax3d.camera;
+      const grab = mode => { anax3d.setAerial(mode); anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      const base = grab('sky'), on = grab(true);
+      const view = anax3d.getView(), eye = controls.cameraPosition(view), ty = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2), tx = ty * camera.aspect;
+      let n = 0, hazedPixels = 0, drawnPixels = 0, skyPixels = 0, worst = 0, sum = 0, skipped = 0;
+      for (let j = 0; j < 20; j++) for (let i = 0; i < 32; i++) {
+        const cx = (i + 0.5) / 32 * (w - 1), cy = (j + 0.5) / 20 * (h - 1), p = (h - 1 - Math.round(cy)) * w + Math.round(cx), o = p * 4;
+        const ndcX = 2 * (Math.round(cx) + 0.5) / w - 1, ndcY = 1 - 2 * (Math.round(cy) + 0.5) / h;
+        const world = new THREE.Vector3(ndcX, ndcY, 0.5).unproject(camera);
+        const dir = world.sub(camera.position).normalize().toArray();
+        const e = new THREE.Vector3(ndcX * tx, ndcY * ty, -1).normalize().toArray();
+        const hit = anax3d.pick((Math.round(cx) + 0.5) * anax3d.renderer.domElement.clientWidth / w, (Math.round(cy) + 0.5) * anax3d.renderer.domElement.clientHeight / h);
+        const drawn = hit !== null, distance = drawn ? Math.hypot(hit[0] - eye[0], hit[1] - eye[1], hit[2] - eye[2]) : Infinity;
+        const {dist, pieces} = ref.pathPieces(parsed, eye, dir, distance);
+        // A pixel on a depth step (silhouette) may read another sample than the readback did: only pixels whose neighbours agree in depth are compared.
+        const surface = Number.isFinite(dist) ? ref.lookAt(parsed, eye[0] + dir[0] * dist, eye[1] + dir[1] * dist) : parsed.void;
+        const shown = pieces.length === 0 ? [0, 1, 2].map(c => base[o + c] / 255) :
+          ref.apply([0, 1, 2].map(c => base[o + c] / 255), parsed.looks[surface], pieces.map(([look, length]) => [parsed.looks[look], length]), dir, e);
+        // Skip the rare pixel of a silhouette: the readback and the shader sample the same texel, but the colour of an anti-aliased edge blends two surfaces.
+        let edge = false;
+        for (const [dx, dy] of [[-2, 0], [2, 0], [0, -2], [0, 2]]) { const q = ((h - 1 - Math.round(cy) + dy) * w + Math.round(cx) + dx) * 4; if (q >= 0 && q < w * h * 4 && Math.max(Math.abs(base[q] - base[o]), Math.abs(base[q + 1] - base[o + 1]), Math.abs(base[q + 2] - base[o + 2])) > 40) edge = true; }
+        if (edge) { skipped++; continue; }
+        n++;
+        if (drawn) drawnPixels++; else skyPixels++;
+        if (pieces.length) hazedPixels++;
+        let d = 0;
+        for (let c = 0; c < 3; c++) d = Math.max(d, Math.abs(shown[c] * 255 - on[o + c]));
+        worst = Math.max(worst, d);
+        sum += d;
+      }
+      anax3d.setAerial(true);
+      return JSON.stringify({n, skipped, hazedPixels, drawnPixels, skyPixels, worst, mean: sum / Math.max(1, n)});
+    })()`;
+    const compareView = async (camera, label, ocean) => {
+      await goto(base + '/3d?reload=600&camera=' + camera, "document.body?.dataset.preset === 'custom'");
+      await until(async () => (await evaluate('anax3d.aerial')).on && await field('allTilesLoaded') === 'true', 'the view loaded for the reference comparison');
+      await delay(500);
+      const result = JSON.parse(await evaluate(COMPARE.replace('OCEAN', String(ocean))));
+      assert.ok(result.n > 300 && result.hazedPixels > result.n / 10, `${label}: enough pixels went through fog: ${JSON.stringify(result)}`);
+      assert.ok(result.worst <= 1.5 && result.mean <= 0.5, `${label}: the pass matches the JS reference within float32 and 8-bit rounding: ${JSON.stringify(result)}`);
+      return result;
+    };
+    const compared = [];
+    for (const camera of ['1000,1000,128,-600,300,0,25', '1000,1000,256,128,700,0,90']) compared.push(await compareView(camera, camera, null));
+    // The 24-bit depth buffer of the fallback decodes the same distances.
+    await goto(base + '/3d?reload=600&depth=standard&camera=1000,1000,300,-300,2500,0,40', "document.body?.dataset.preset === 'custom'");
+    await until(async () => (await evaluate('anax3d.aerial')).on && await field('allTilesLoaded') === 'true', 'the standard-depth view loaded');
+    await delay(500);
+    const standard = JSON.parse(await evaluate(COMPARE.replace('OCEAN', 'null')));
+    assert.ok(standard.n > 300 && standard.worst <= 1.5 && standard.mean <= 0.5, `standard depth matches the JS reference: ${JSON.stringify(standard)}`);
+    // With the ocean (ADR 0070) the void outside the regions is a fog box with a water plane at the ocean's height; the pass must agree with the
+    // reference for it too.
+    await writeIndexWithLooks(true);
+    const oceanCompared = await compareView('1000,1000,128,-600,300,0,25', 'with the ocean', 20);
+    assert.equal((await evaluate('anax3d.aerial')).ocean, 20);
+    console.log(`The haze pass matched the JS reference on ${compared.map(r => r.n).join(' + ')} + ${standard.n} (24-bit depth) + ${oceanCompared.n} (with the ocean's void box) pixels, ` +
+      `worst ${Math.max(...compared.map(r => r.worst), standard.worst, oceanCompared.worst)} of 255.`);
 
     // From far away (ADR 0064), every pixel where nothing is drawn and whose ray crosses no fog box is exactly the sky the pass
     // draws there (the void has no box and no water), sky seen through a region's box is hazed by it, and moving the camera 3 m changes the
     // haze only near silhouettes and box edges (no blocks jumping as rays cross regions).
+    await writeIndexWithLooks(false);
     const CHECK = `(${(() => {
-      const scene = anax3d.scene, gl = scene.context._gl, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-      const grab = mode => { anax3d.setAerial(mode); scene.requestRender(); scene.render(); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      const gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const grab = mode => { anax3d.setAerial(mode); anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
       const diff = (a, b, i) => Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
       // The mask diagnostic: red 255 where something was drawn, with log2 of its distance (/32, 16 bits) in green and blue; red 128 for sky
       // seen through a fog box, 0 for clear sky.
@@ -827,10 +958,15 @@ with listen(MapSource(root), 0, None) as server:
     }
     console.log('From 1.7 km and 5 km every clear-sky pixel was the sky the pass draws, sky through the fog boxes was hazed, and the haze ' +
       'changed continuously under a 3 m camera move.');
+    // The ocean's index again for the checks that follow (the look file's ocean height is reported).
+    await writeIndexWithLooks(true);
+    await goto(base + '/3d?reload=600#x=256256&y=256128&zoom=-0.25', "document.body?.dataset.ready === 'true'");
+    const oceanState = await until(async () => { const state = await evaluate('anax3d.aerial'); return state.file === lookName && state; }, 'the look file loaded with the ocean');
+    assert.deepEqual([oceanState.looks, oceanState.regions, oceanState.ocean, oceanState.on], [2, 2, 20, true], JSON.stringify(oceanState));
 
-    // View-dependent water (ADR 0068): region 1000 has a bed at 10 m under water at 20 m (depth code 128: 16.1 m, sun share 1),
-    // region 1001 is land. With a schema 3 look file and the normal map named, the water primitive gets the shader: its terms diagnostic
-    // reads the property texture; the land is unchanged; `setWater(false)` shows the baked (blue) water every other client sees.
+    // Water (ADR 0068): region 1000 has a bed at 10 m under water at 20 m, region 1001 is land. The page names the water normal map and
+    // reads its look; the water primitive is drawn as the baked (blue) water every other client sees. The page's water shader is to come (ADR 0076).
+    // PENDING T3: the terms diagnostic, the shaded water against the baked one, `setWater` modes, and the region-edge band check.
     const waterGolden = JSON.parse(await readFile('eng/map-demo/testdata/water-golden.json', 'utf8'));
     const {name: _defaultName, ...defaultLook} = waterGolden.looks.find(look => look.name === 'default');
     const waterLooks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook],
@@ -851,26 +987,24 @@ with listen(MapSource(root), 0, None) as server:
     await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
     const waterEvents = page.events.length;
     await goto(base + '/3d?reload=600&camera=1000,1000,256,128,700,0,90', "document.body?.dataset.preset === 'custom'");
-    await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.values && state.normalMap === normalName && state; }, 'the water shader on');
+    await until(async () => { const state = await evaluate('anax3d.water'); return state.values && state.normalMap === normalName && state; }, 'the water look and normal map loaded');
     await until(async () => await field('allTilesLoaded') === 'true', 'the water view loaded');
-    const SAMPLE = `(${(() => {
-      const scene = anax3d.scene, gl = scene.context._gl, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-      const grab = mode => { anax3d.setWater(mode); scene.requestRender(); scene.render(); scene.requestRender(); scene.render();
-        const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
-      // About 108 m into region 1000 (water) and into region 1001 (land): the camera looks straight down at the boundary between them
-      // from 700 m, so the frame is about 1350 m across.
-      const at = (b, fx) => { const i = (Math.round(h / 2) * w + Math.round(w * fx)) * 4; return [b[i], b[i + 1], b[i + 2]]; };
-      anax3d.setAerial(false);
-      const terms = grab('terms'), on = grab(true), off = grab(false);
-      anax3d.setWater(true); anax3d.setAerial(true);
-      return JSON.stringify({terms: at(terms, 0.42), on: at(on, 0.42), off: at(off, 0.42), landOn: at(on, 0.58), landOff: at(off, 0.58)});
-    }).toString()})()`;
-    const sample = JSON.parse(await evaluate(SAMPLE));
-    // Terms: red the alpha, green depth / 64 (16.06 m: 64), blue the sun share.
-    assert.ok(sample.terms[0] > 0 && Math.abs(sample.terms[1] - 64) <= 3 && sample.terms[2] >= 250, 'the shader reads the property texture: ' + JSON.stringify(sample));
-    assert.ok(sample.off.every((v, i) => Math.abs(v - [0, 0, 255][i]) <= 2), 'with the shader off the baked water shows: ' + JSON.stringify(sample));
-    assert.notDeepEqual(sample.on, sample.off, 'the shader draws the water: ' + JSON.stringify(sample));
-    assert.deepEqual(sample.landOn, sample.landOff, 'the land is not touched: ' + JSON.stringify(sample));
+    assert.equal(await evaluate('anax3d.water.on'), false, 'the water shader is not on this page yet');
+    // About 108 m into region 1000 (water) and into region 1001 (land): the camera looks straight down at the boundary between them from 700 m.
+    const sampled = async fraction => {
+      const shot = await page.call('Page.captureScreenshot', {format: 'png'});
+      return evaluate(`(async () => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob('${shot.data}'), c => c.charCodeAt(0))], {type: 'image/png'}));
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height), context = canvas.getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        const box = anax3d.renderer.domElement.getBoundingClientRect();
+        return [...context.getImageData(Math.round(box.left + box.width * ${fraction}), Math.round(box.top + box.height / 2), 1, 1).data.slice(0, 3)];
+      })()`);
+    };
+    let wet;
+    await until(async () => { wet = await sampled(0.42); return wet[2] > 200 && wet[0] < 30; }, 'the baked water drawn blue').catch(error => { throw new Error(`${error.message}: ${wet}`); });
+    const dry = await sampled(0.58);
+    assert.ok(dry[1] > dry[0] + 60 && dry[1] > dry[2] + 60, 'the land beside it is green: ' + dry);
     const normalResponse = responses().find(response => response.url.endsWith('/3d/' + normalName));
     assert.equal(normalResponse?.status, 200);
     assert.equal(normalResponse.mimeType, 'image/png');
@@ -878,13 +1012,99 @@ with listen(MapSource(root), 0, None) as server:
     assert.equal(waterLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
     assert.deepEqual(waterLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level))
       .map(event => event.params.entry.text), []);
-    console.log(`The 3D page drew view-dependent water on the water primitive only (terms ${sample.terms}, shaded ${sample.on}), read its property ` +
-      'texture and the generated normal map, and showed the baked water with the shader off.');
+    console.log(`The 3D page read the water look and the generated normal map and drew the baked water (${wet}) beside green land (${dry}).`);
+    // The skirts (ADR 0075): region 1002 has a flat top 30 m up, a skirt under its south edge and a solid picture (204, 128, 51). The page draws
+    // the skirt with its own material: the drape read at the edge from a coarse mip, the depth gradient and the strata, and `?strata=off` leaves the strata out. The
+    // drawn pixels on the wall must be what the JS reference (view3d-skirt.js, which the golden vectors pin) gives for the picked point, within float32 and 8 bits.
+    const wall = [0.8, 0.5, 0.2];
+    await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1002, y: 1000, color: wall, height: 30, skirt: true}]);
+    const skirtEvents = page.events.length;
+    const SKIRT_COMPARE = `(async () => {
+      const ref = await import('/view3d-skirt.js');
+      const gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      const out = {};
+      for (const [name, on] of [['strata', true], ['plain', false]]) {
+        anax3d.setStrata(on);
+        const data = grab();
+        let n = 0, worst = 0, sum = 0, lowest = 255, highest = 0;
+        for (let j = 0; j < 40; j++) for (let i = 0; i < 64; i++) {
+          const cx = (i + 0.5) / 64 * (w - 1), cy = (j + 0.5) / 40 * (h - 1), o = ((h - 1 - Math.round(cy)) * w + Math.round(cx)) * 4;
+          const hit = anax3d.pick((Math.round(cx) + 0.5) * anax3d.renderer.domElement.clientWidth / w, (Math.round(cy) + 0.5) * anax3d.renderer.domElement.clientHeight / h);
+          // The wall: on the south edge of region 1002 (y = 256000), under its top (30 m) and above its foot.
+          if (!hit || Math.abs(hit[1] - 256000) > 0.05 || hit[2] < 0.3 || hit[2] > 29.7) continue;
+          const expected = ref.skirtColour([204 / 255, 128 / 255, 51 / 255], 30 - hit[2], hit[0], hit[1], hit[2], on).map(c => c * 255);
+          let d = 0;
+          for (let c = 0; c < 3; c++) d = Math.max(d, Math.abs(expected[c] - data[o + c]));
+          worst = Math.max(worst, d); sum += d; n++;
+          lowest = Math.min(lowest, data[o]); highest = Math.max(highest, data[o]);
+        }
+        out[name] = {n, worst, mean: sum / Math.max(1, n), lowest, highest};
+      }
+      anax3d.setStrata(true);
+      return JSON.stringify(out);
+    })()`;
+    // From the south, level with the wall's middle, looking north.
+    await goto(base + '/3d?reload=600&camera=1002,999,100,100,15,0,5', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the skirt view loaded');
+    await delay(500);
+    const skirtResult = JSON.parse(await evaluate(SKIRT_COMPARE));
+    for (const [name, result] of Object.entries(skirtResult)) {
+      assert.ok(result.n > 300, `${name}: the wall fills enough of the view: ${JSON.stringify(result)}`);
+      assert.ok(result.worst <= 4 && result.mean <= 1.5, `${name}: the skirt is drawn as the JS reference says: ${JSON.stringify(skirtResult)}`);
+    }
+    assert.ok(skirtResult.strata.highest - skirtResult.strata.lowest > skirtResult.plain.highest - skirtResult.plain.lowest, 'the strata add to the spread of the wall\'s lightness');
+    const skirtMeshes = JSON.parse(await evaluate(`JSON.stringify((() => { const found = []; for (const tile of anax3d.tiles.activeTiles) tile.engineData?.scene?.traverse(m => { if (m.isMesh && m.userData.anaxKind === 'skirt') found.push({material: m.material.type, side: m.material.side, map: Boolean(m.material.map), attribute: Boolean(m.geometry.getAttribute('_anaxskirt'))}); }); return found; })())`));
+    assert.deepEqual(skirtMeshes, [{material: 'RawShaderMaterial', side: 0, map: true, attribute: true}], 'one skirt, drawn by the page\'s own single-sided material');
+    const skirtLater = page.events.slice(skirtEvents);
+    assert.equal(skirtLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+    assert.deepEqual(skirtLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+    console.log(`The 3D page drew a skirt as the reference says (strata ${JSON.stringify(skirtResult.strata)}, plain ${JSON.stringify(skirtResult.plain)}).`);
+    // The camera's pose across a reload (owner, 2026-12-16; ADR 0073, amended): the page keeps its pose in this tab's sessionStorage, and a reload brings it back
+    // (target, range, heading and pitch). A fresh visit still starts straight down: a different fragment, or the same link opened as a new navigation.
+    const reloaded = async () => {
+      await until(async () => await evaluate("performance.getEntriesByType('navigation')[0].type === 'reload' && document.body?.dataset.ready === 'true'"), 'the reloaded page', 90000);
+      await until(async () => await field('allTilesLoaded') === 'true', 'the reloaded page to load its tiles', 60000);
+      await delay(1200); // the restored pose is checked against the ground once the tiles are in
+    };
+    const poseUrl = '/3d?reload=600#x=256256&y=256128&zoom=-0.25';
+    await goto(base + poseUrl, "document.body?.dataset.ready === 'true'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the pose page to load its tiles', 60000);
+    await settled();
+    assert.equal((await currentView()).pitch, STRAIGHT_DOWN, 'a fresh visit starts straight down');
+    await drag([575, 400], [675, 430]);
+    await drag([575, 400], [640, 360], 'right', 2);
+    await settled();
+    const departed = await currentView();
+    assert.ok(departed.pitch > STRAIGHT_DOWN + 0.05 && departed.heading !== 0, 'the view was turned and tilted: ' + JSON.stringify(departed));
+    await page.call('Page.reload');
+    await reloaded();
+    const restored = await currentView();
+    const bothAre = (a, b, label) => assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < 0.5 && Math.abs(a.z - b.z) < 2 && Math.abs(a.range / b.range - 1) < 0.01 &&
+      Math.abs(a.heading - b.heading) < 1e-3 && Math.abs(a.pitch - b.pitch) < 1e-3, `${label}: ${JSON.stringify([a, b])}`);
+    bothAre(restored, departed, 'a reload restores the pose');
+    // A page that is not a reload, with the same fragment (the link typed into the tab again), is a fresh visit.
+    await goto(base + '/3d?reload=601#x=256256&y=256128&zoom=-0.25', "document.body?.dataset.ready === 'true'");
+    assert.deepEqual([(await currentView()).pitch, (await currentView()).heading], [STRAIGHT_DOWN, 0], 'a new navigation to the same link starts straight down');
+    // Gesture again, then a reload with another fragment's page: reload the same page but with the fragment changed first (a different link), which is fresh.
+    await drag([575, 400], [640, 360], 'right', 2);
+    await settled();
+    await page.call('Page.navigate', {url: base + '/3d?reload=602#x=256356&y=256128&zoom=-0.25'});
+    await until(async () => await evaluate("location.search === '?reload=602' && document.body?.dataset.ready === 'true'"), 'the page with another fragment', 90000);
+    assert.deepEqual([(await currentView()).pitch, (await currentView()).heading], [STRAIGHT_DOWN, 0], 'another fragment starts straight down');
+    // A stored pose does not outrank a preset: a valid record for this very page is in the tab's storage, and the preset's view is what a reload shows.
+    await goto(base + '/3d?reload=600&preset=water-p30', "document.body?.dataset.preset === 'water-p30'");
+    await evaluate(`sessionStorage.setItem('anaximander.demo.3d.pose', JSON.stringify({schema: 1, arrival: '', link: 'x',
+      pose: {x: 256256, y: 256128, z: 30, heading: 1, pitch: -0.3, range: 300}}))`);
+    await page.call('Page.reload');
+    await until(async () => await evaluate("performance.getEntriesByType('navigation')[0].type === 'reload' && document.body?.dataset.preset === 'water-p30'"), 'the preset page reloaded', 90000);
+    assert.equal(await evaluate('anax3d.getView().pitch'), -Math.PI / 6, 'a preset wins over a stored pose');
+    console.log('A reload of the 3D page restored the camera\'s target, range, heading and pitch; a new navigation, another fragment and a preset all gave the usual first view.');
+
     console.log('The 3D page loaded a tileset with a two-content node (terrain and structures), drew its region tiles in software WebGL, took the Google Maps gestures ' +
       '(grab-pan, right-drag and Ctrl-drag rotate and tilt, the pitch clamp, wheel and pinch zoom toward the cursor, double-click, keys, touch, the compass and tilt buttons, the distance and ground limits), linked positions both ways with the 2D viewers (straight down, the same centre and ground scale, the same zoom on the way back), rebuilt its tileset after the index changed and both superseded ' +
       'contents were removed, drew a coarse parent before its held-back leaves, with a load indicator that showed and then cleared, ' +
-      'and hazed a fog region from a look file, ' +
-      'with no failed request.');
+      'and read a look file, with a strict Content-Security-Policy and no failed request.');
   } finally {
     page?.close();
     await stop(gl);

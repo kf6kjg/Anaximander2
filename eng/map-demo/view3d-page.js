@@ -1,0 +1,516 @@
+// The 3D demo page (ADR 0059, ADR 0073): three.js with 3DTilesRendererJS showing the renderer's 3D Tiles tileset (ADR 0058) in the grid frame.
+// Read-only. The tileset's frame is grid metres (x east, y north, z up, region (0,0)'s south-west corner at the origin), which is also the
+// engine's world frame, shifted by `origin` so numbers stay small. Nothing here is geographic and nothing is written back.
+import {readViewFragment, viewerNavigation} from './destination.js';
+import {parseLookFile} from './view3d-aerial.js';
+import {createEngine} from './view3d-engine.js';
+import {createHaze} from './view3d-haze.js';
+import {bindControls} from './view3d-input.js';
+import {createTileset, skirtUniforms} from './view3d-tiles.js';
+import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, loadSummary, occupiedRegions, poseRecord, restorePose,
+  region, regionExtent, reloadSeconds, toFragmentView} from './view3d-logic.js';
+import {anchorAtDepth, cameraPosition, constrainView, depthOf, groundPoint, maximumRange} from './view3d-controls.js';
+import {presetFromSearch, viewForPreset} from './view3d-presets.js';
+
+const $ = id => document.getElementById(id);
+const TILESET_URL = '/3d/tileset.json';
+const INITIAL_LOAD_TIMEOUT_MS = 30000;
+const QUIET_MS = 300; // the tileset counts as loaded once nothing has been outstanding for this long (the view's next tiles are asked for a frame later)
+const params = new URLSearchParams(location.search);
+const notice = message => { $('notice').textContent = message; $('notice').hidden = !message; };
+const updateLinks = viewerNavigation($('viewer-links'), '/3d');
+
+let engine;
+try {
+  engine = createEngine({stage: $('stage'), depth: params.get('depth') ?? 'auto'});
+} catch (error) {
+  $('load-progress').hidden = true;
+  notice('This browser could not start WebGL, which the 3D map needs.');
+  $('tileset-state').textContent = 'WebGL unavailable';
+  error.handled = true;
+  throw error;
+}
+const {THREE, renderer, scene, camera} = engine;
+engine.renderer.domElement.tabIndex = -1; // the stage around it is the one tab stop
+
+// The index is fetched while the page does the rest of its start-up.
+let earlyIndex = fetchIndex();
+earlyIndex.catch(() => {}); // refreshTileset reports the failure when it awaits this
+const supplied = readViewFragment(location.hash);
+const requested = presetFromSearch(location.search);
+const intervalMs = reloadSeconds(location.search) * 1000;
+const target = supplied?.target ?? null;
+const stats = {loaded: 0, failed: 0, revision: 0, reloads: 0, lastIndex: null, frames: 0};
+const state = {view: null, busy: false, fitted: null, limits: {rangeMin: RANGE_MIN, rangeMax: RANGE_MAX}};
+let origin = {x: 0, y: 0};
+let dirty = true, lastChange = performance.now(), reportPending = false;
+
+function publishStats() {
+  const data = document.body.dataset;
+  data.tilesLoaded = stats.loaded;
+  data.tilesFailed = stats.failed;
+  data.tilesetRevision = stats.revision;
+  data.tilesetReloads = stats.reloads;
+  $('tile-stats').textContent = `${stats.loaded.toLocaleString()} tiles loaded` + (stats.failed ? `, ${stats.failed} failed` : '');
+}
+
+// The tilesets the page holds: the one shown (`current`), and while the index has changed the new one being filled (`building`).
+let current = null, building = null;
+const layers = () => [current, building].filter(Boolean);
+
+// Load progress (ADR 0059): what the tilesets still have to fetch or decode for the current view. The renderer counts requests queued or in
+// flight and tiles being decoded; the page adds the tiles finished since it last went idle, so the bar shows how much of the work seen so far
+// is done (the total grows as a closer view asks for finer tiles). It hides when nothing is left.
+const progress = (() => {
+  const bar = $('load-progress'), fill = $('load-fill'), text = $('load-text'), live = $('load-status');
+  let done = 0, hideTimer = 0, announced = false, idleSince = null;
+  const show = summary => {
+    bar.hidden = false;
+    bar.setAttribute('aria-valuenow', summary.percent);
+    bar.setAttribute('aria-valuetext', summary.text);
+    fill.style.width = summary.percent + '%';
+    text.textContent = summary.text;
+  };
+  function update() {
+    let pending = 0, processing = 0, rooting = false;
+    for (const layer of layers()) { const c = layer.counts(); pending += c.pending; processing += c.processing; rooting ||= !layer.rootLoaded; }
+    const summary = loadSummary({pending, processing, done});
+    const busy = summary.busy || rooting;
+    const now = performance.now(), data = document.body.dataset;
+    if (busy) idleSince = null; else idleSince ??= now;
+    for (const layer of layers()) layer.busy = busy;
+    data.tilesPending = pending;
+    data.tilesProcessing = processing;
+    data.tilesBusy = busy;
+    if (busy) lastChange = now;
+    if (busy && !rooting) {
+      data.allTilesLoaded = 'false';
+      clearTimeout(hideTimer);
+      hideTimer = 0;
+      show(summary);
+      if (!announced) { announced = true; live.textContent = 'Loading 3D tiles'; }
+    } else if (!busy) {
+      if (idleSince !== null && now - idleSince >= QUIET_MS && current) {
+        if (data.allTilesLoaded !== 'true') data.allTilesLoaded = 'true';
+        if (data.initialTilesLoaded !== 'true' && state.view) data.initialTilesLoaded = 'true';
+      }
+      if (!hideTimer && !bar.hidden) {
+        // A view change can ask for more tiles a moment after the last ones arrive: wait before hiding.
+        show(summary);
+        hideTimer = setTimeout(() => {
+          hideTimer = 0;
+          data.allTilesLoaded = 'true'; // quiet for longer than the quiet period by now
+          if (state.view) data.initialTilesLoaded = 'true';
+          bar.hidden = true;
+          done = 0;
+          announced = false;
+          live.textContent = '3D tiles loaded';
+        }, IDLE_HIDE_MS);
+      }
+    }
+  }
+  return {
+    update,
+    // Before any tileset exists the bar has no count to show, only what the page is waiting for.
+    waiting(message) {
+      bar.hidden = false;
+      bar.removeAttribute('aria-valuenow');
+      bar.setAttribute('aria-valuetext', message);
+      fill.style.width = '0%';
+      text.textContent = message;
+    },
+    stop() { clearTimeout(hideTimer); hideTimer = 0; bar.hidden = true; announced = false; },
+    loaded() { done++; },
+  };
+})();
+setInterval(progress.update, 100);
+
+// The look file's parsed values (ADR 0064): read for the camera's water floor and reported in `anax3d.aerial`; the haze and sky pass
+// (view3d-haze.js) draws from them, and the water (T3) will.
+const LOOK_NAME = /^environment-[0-9a-f]{16}\.json$/;
+const WATER_NORMAL_NAME = /^water-normal-[0-9a-f]{16}\.png$/;
+const look = {name: null, parsed: null, ocean: null, normalName: null, normalTexture: null};
+const flags = {water: params.get('water') !== 'off'};
+// The skirts' strata (ADR 0075): on by default, off with /3d?strata=off or `anax3d.setStrata(false)` (the edge colour and the gradient stay).
+skirtUniforms.u_strata.value = params.get('strata') === 'off' ? 0 : 1;
+// The haze and sky pass (ADR 0064): on by default, off with /3d?aerial=off, or one of its diagnostics through `anax3d.setAerial`.
+const haze = createHaze();
+haze.setMode(params.get('aerial') !== 'off');
+// With the pass on, silhouettes blend into the sky's horizon colour, not the page's flat one.
+const syncBackground = () => { engine.background = haze.background; dirty = true; };
+const waterAt = (x, y) => look.parsed?.regions.get(`${Math.floor(x / 256)},${Math.floor(y / 256)}`)?.water ?? null;
+
+const cameraShape = () => ({heightPx: Math.max(1, $('stage').clientHeight), width: Math.max(1, $('stage').clientWidth),
+  height: Math.max(1, $('stage').clientHeight), fovy: THREE.MathUtils.degToRad(camera.fov)});
+const requestRender = () => { dirty = true; };
+
+function applyView() {
+  engine.setView(state.view);
+  dirty = true;
+  if (!reportPending) {
+    reportPending = true;
+    requestAnimationFrame(() => { reportPending = false; report(); });
+  }
+}
+
+function report() {
+  const view = state.view, at = region(view);
+  $('position').textContent = `Region ${at.x}, ${at.y} · local ${at.localX.toFixed(0)}, ${at.localY.toFixed(0)} · ${view.range.toFixed(0)} m away`;
+  if (document.activeElement !== $('goto-x') && document.activeElement !== $('goto-y')) {
+    $('goto-x').value = at.x;
+    $('goto-y').value = at.y;
+  }
+  const degrees = Math.round(view.heading * 180 / Math.PI) % 360;
+  $('compass').firstElementChild.style.transform = `rotate(${-view.heading}rad)`;
+  $('compass').setAttribute('aria-label', degrees === 0 ? 'Compass: north is up. Press to turn the map to north.' :
+    `Compass: the map is turned ${degrees} degrees clockwise from north. Press to turn the map to north.`);
+  $('tilt-toggle').setAttribute('aria-pressed', String(view.pitch > PITCH_MIN + 0.05));
+  document.body.dataset.heading = view.heading.toFixed(4);
+  document.body.dataset.pitch = view.pitch.toFixed(4);
+  updateLinks(toFragmentView(view, cameraShape()), target);
+}
+
+// The ground under the camera, from the tiles themselves, so the camera can be kept above terrain and structures. The sample is reused
+// while the camera stays within a few metres of where it was taken.
+function sampleGround(x, y) { return current?.sampleHeight(x, y) ?? null; }
+
+let floorSample = null;
+function groundFloor(candidate) {
+  const at = cameraPosition(candidate);
+  const now = performance.now();
+  // A sample costs a few ray tests, so a moving camera reuses one for 100 ms whatever its distance (the settle step after the gesture
+  // samples again), and a still one for 2 s within 25 m.
+  if (floorSample && (now - floorSample.at < 100 ||
+      (Math.hypot(at[0] - floorSample.x, at[1] - floorSample.y) < 25 && now - floorSample.at < 2000))) return floorSample.z;
+  let z = sampleGround(at[0], at[1]);
+  // The camera stays above the water: the page's water is drawn as seen from above only.
+  const waterHeight = waterAt(at[0], at[1]);
+  if (waterHeight !== null) z = Math.max(z ?? waterHeight, waterHeight);
+  floorSample = {x: at[0], y: at[1], z, at: now};
+  return z;
+}
+
+// Gestures that change the pitch clamp it themselves (`orbit`, `tiltBy`), so a view looking straight down, as the first view and the presets
+// do, stays exactly so through zooming, panning and settling.
+function changeView(next) {
+  state.view = constrainView(next, {...state.limits, floor: groundFloor(next), clampPitch: false});
+  applyView();
+}
+
+// A view with its pivot on the ground under it, from the tiles, once they are drawn. A 2D position has no height, so the page starts at a
+// nominal one; the camera keeps its distance to the pivot, so the ground keeps the scale of the 2D zoom it came from.
+function onGround(candidate) {
+  const z = sampleGround(candidate.x, candidate.y);
+  return z === null ? candidate : {...candidate, z: Math.max(z, 0)};
+}
+let placed = null; // the view the page took on arrival; while `state.view` is still it, the ground height is adjusted as tiles arrive
+function adjustToGround() {
+  if (!state.view || state.view !== placed) return;
+  const grounded = onGround(state.view);
+  if (Math.abs(grounded.z - state.view.z) < 0.01) return;
+  changeView(grounded);
+  placed = state.view;
+}
+// A restored pose is checked against the ground once the tiles are drawn: a camera that ended up under the terrain is lifted, as after any gesture.
+let liftRestored = false;
+function adjustRestored() {
+  if (!liftRestored || !state.view || document.body.dataset.allTilesLoaded !== 'true') return;
+  liftRestored = false;
+  floorSample = null;
+  changeView(state.view);
+}
+setInterval(() => { adjustToGround(); adjustRestored(); }, 300);
+
+// Drawing: the tiles are brought up to date for the camera, then the scene is drawn. A frame is drawn when something changed, while tiles are
+// outstanding and shortly after, so an idle page costs nothing.
+function drawFrame() {
+  for (const layer of layers()) layer.update(camera, renderer);
+  const view = state.view;
+  haze.update(camera, cameraPosition(view), [view.x, view.y], engine.planes, engine.reversed);
+  engine.render(haze.material);
+  stats.frames++;
+  dirty = false;
+}
+function loop() {
+  requestAnimationFrame(loop);
+  if (!state.view) return;
+  if (dirty || document.body.dataset.tilesBusy === 'true' || performance.now() - lastChange < QUIET_MS) drawFrame();
+}
+
+// Picking reads the last frame's depth, which belongs to the camera only if it has not moved since: draw first if it has.
+/** The tiles' surface under a screen point (CSS pixels from the canvas corner), in grid metres, or null. */
+function pickGround(x, y) {
+  if (!state.view) return null;
+  if (!engine.depthIsCurrent()) drawFrame();
+  return engine.pickGround(x, y);
+}
+const groundAt = (x, y) => groundPoint(state.view, cameraShape(), x, y, pickGround(x, y));
+
+// Move the pivot to the ground at the middle of the screen without moving the camera, so turning and zooming happen about what is in view.
+function reanchor() {
+  const shape = cameraShape();
+  const hit = pickGround(shape.width / 2, shape.height / 2);
+  if (hit) state.view = anchorAtDepth(state.view, depthOf(state.view, hit));
+}
+
+// After a gesture: draw once so the depth is current, then re-anchor and lift a camera that ended up too low.
+// The camera's full pose is kept for this tab (ADR 0073, amended): when the view settles and when the page is hidden or left, so a reload comes back to it.
+const arrival = fragmentKey(supplied?.view ?? null);
+function savePose() {
+  if (!state.view || !poseKept) return;
+  try { sessionStorage.setItem(POSE_KEY, JSON.stringify(poseRecord(arrival, state.view, cameraShape()))); } catch { /* no storage: the view starts fresh next time */ }
+}
+let poseKept = false; // nothing is saved until the camera has been placed, so an early hide never overwrites a pose with the first view
+addEventListener('pagehide', savePose);
+let settleTimer = 0;
+function settle() {
+  settleTimer = 0;
+  if (!state.view || state.busy) return;
+  drawFrame();
+  reanchor();
+  floorSample = null;
+  changeView(state.view);
+  report();
+  savePose();
+}
+function scheduleSettle() { clearTimeout(settleTimer); settleTimer = setTimeout(settle, 250); }
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+bindControls({canvas: renderer.domElement, stage: $('stage'), state, changeView, groundAt, reanchor, scheduleSettle, cameraShape, onGround, reducedMotion});
+
+// The tileset. Names inside it change with content, so the page rebuilds the whole object when the index changes:
+// a long-lived page then never asks for a file that retention has removed (ADR 0058, viewer contract).
+let firstIndex = true, reloading = false, lastCheck = 0;
+
+async function loadLooks(index) {
+  const extras = index.json.root?.extras?.anaximander;
+  const name = typeof extras?.environment === 'string' && LOOK_NAME.test(extras.environment) ? extras.environment : null;
+  // The ocean (ADR 0070): its height (grid metres) when the index lists ocean tiles.
+  const height = extras?.ocean?.height;
+  const ocean = Number.isFinite(height) && Math.abs(height) <= 4096 ? height : null;
+  const normal = typeof extras?.waterNormal === 'string' && WATER_NORMAL_NAME.test(extras.waterNormal) ? extras.waterNormal : null;
+  if (name !== look.name || ocean !== look.ocean) {
+    look.parsed = null;
+    look.name = look.ocean = null;
+    if (name) {
+      try {
+        const response = await fetch(`/3d/${name}`);
+        if (!response.ok) throw new Error(`the server answered ${response.status}`);
+        look.parsed = parseLookFile(await response.json(), {ocean});
+        look.name = name;
+        look.ocean = ocean;
+      } catch (error) {
+        // The tiles still show, as ADR 0059 drew them; the next index change tries again.
+        console.warn('3D look file not loaded', name, error);
+      }
+    }
+    haze.set(look.parsed, look.name, state.view ? [state.view.x, state.view.y] : [0, 0]);
+    syncBackground();
+  }
+  if (normal !== look.normalName) {
+    look.normalName = look.normalTexture = null;
+    if (normal) {
+      try {
+        const texture = await new THREE.TextureLoader().loadAsync(`/3d/${normal}`);
+        texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+        texture.colorSpace = THREE.NoColorSpace;
+        look.normalName = normal;
+        look.normalTexture = texture;
+      } catch (error) {
+        console.warn('3D water normal map not loaded', normal, error);
+      }
+    }
+  }
+}
+
+async function fetchIndex() {
+  const response = await fetch(TILESET_URL, {cache: 'no-cache'});
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`The server answered ${response.status} for the tileset index.`);
+  const text = await response.text();
+  return {text, json: JSON.parse(text)};
+}
+
+// `wait` is false for the first tileset: the page has nothing else to show, so the coarse tiles must draw as they arrive.
+// A rebuild keeps the old tileset on screen until the new one has what the current view needs.
+async function buildTileset(wait) {
+  const layer = createTileset({url: TILESET_URL, origin, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full'});
+  layer.rootLoaded = false;
+  layer.busy = true;
+  layer.tiles.addEventListener('load-root-tileset', () => { layer.rootLoaded = true; dirty = true; });
+  layer.tiles.addEventListener('load-model', () => { stats.loaded++; publishStats(); progress.loaded(); dirty = true; });
+  layer.tiles.addEventListener('needs-update', () => { dirty = true; });
+  layer.tiles.addEventListener('load-error', event => {
+    stats.failed++;
+    publishStats();
+    console.warn('3D tile failed', event.url, event.error?.message);
+  });
+  scene.add(layer.group);
+  building = layer;
+  dirty = true;
+  if (wait) {
+    // The new tileset is drawn too while it fills (so it has a camera and asks for the view's tiles); the old one goes when it is quiet.
+    const deadline = performance.now() + INITIAL_LOAD_TIMEOUT_MS;
+    let quiet = null;
+    while (performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const c = layer.counts();
+      const idle = layer.rootLoaded && c.pending + c.processing === 0;
+      quiet = idle ? quiet ?? performance.now() : null;
+      if (quiet !== null && performance.now() - quiet >= QUIET_MS) break;
+    }
+  }
+  return layer;
+}
+
+async function refreshTileset() {
+  if (reloading) return;
+  reloading = true;
+  lastCheck = performance.now();
+  try {
+    if (!state.view) progress.waiting('Loading the tileset index…');
+    const fetching = earlyIndex ?? fetchIndex();
+    earlyIndex = null;
+    const index = await fetching;
+    if (!index) {
+      progress.stop();
+      $('tileset-state').textContent = 'No 3D tileset in this map folder';
+      notice('There is no 3D tileset here. The renderer writes 3d/tileset.json beside the 2D tiles ([Tiles3D] Enabled), ' +
+        'and the built-in sample has none.');
+      return;
+    }
+    if (stats.lastIndex === index.text) {
+      $('tileset-state').textContent = `Tileset revision ${stats.revision}, checked ${new Date().toLocaleTimeString()}`;
+      return;
+    }
+    const rootBox = index.json.root?.boundingVolume?.box;
+    const box = Array.isArray(rootBox) && rootBox.length === 12 && rootBox.every(Number.isFinite) ?
+      rootBox : [128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 25];
+    if (!state.view) {
+      // The first view is placed from the index alone, before the tileset object exists: a tileset looks at the camera to decide
+      // what to fetch, and with a camera that sees none of the grid it would fetch nothing at all.
+      origin = {x: Math.round(box[0] / 256) * 256, y: Math.round(box[1] / 256) * 256};
+      engine.origin = origin;
+      const regions = occupiedRegions(index.json);
+      if (requested.preset) camera.fov = requested.preset.fov;
+      camera.aspect = cameraShape().width / cameraShape().height;
+      camera.updateProjectionMatrix();
+      const shape = cameraShape();
+      // Like the 2D viewers: with no location in the URL, the bounding box of the grid's regions fitted into the map, straight down and north up.
+      state.fitted = defaultView(regions.length ? regionExtent(regions) : boxExtent(box), shape);
+      state.limits.rangeMax = maximumRange(state.fitted.range);
+      // A reload, or a return to this tab's page, comes back to the camera it left (a preset wins; a fresh visit starts straight down).
+      let stored = null;
+      try { stored = sessionStorage.getItem(POSE_KEY); } catch { /* no storage */ }
+      const restored = restorePose(stored, supplied?.view ?? null, {navigation: performance.getEntriesByType('navigation')[0]?.type, preset: Boolean(requested.preset), limits: state.limits});
+      let view = requested.preset ? viewForPreset(requested.preset) : restored ?? (supplied ? fromFragmentView(supplied.view, shape) : state.fitted);
+      if (supplied && !requested.preset && !restored) view.z = Math.max(view.z, 0);
+      state.view = constrainView(view, {...state.limits, clampPitch: false});
+      placed = requested.preset || restored ? null : state.view; // a recorded camera is taken as it is
+      if (restored) liftRestored = true;
+      poseKept = !requested.preset || Boolean(restored);
+      applyView();
+      report(); // the position readout and the 2D links are right from the first moment, not a frame later
+    }
+    progress.waiting('Loading 3D tiles…');
+    await loadLooks(index);
+    const next = await buildTileset(!firstIndex);
+    const previous = current;
+    current = next;
+    building = null;
+    if (previous) previous.dispose();
+    stats.lastIndex = index.text;
+    stats.revision++;
+    if (!firstIndex) stats.reloads++;
+    notice('');
+    $('tileset-state').textContent = `Tileset revision ${stats.revision}, checked ${new Date().toLocaleTimeString()}`;
+    publishStats();
+    dirty = true;
+    if (firstIndex) {
+      firstIndex = false;
+      document.body.dataset.ready = 'true';
+      window.dispatchEvent(new CustomEvent('anax3d:ready', {detail: window.anax3d}));
+    }
+  } catch (error) {
+    progress.stop();
+    if (building) { building.dispose(); building = null; }
+    notice(`The 3D tileset could not be loaded (${error.message}). It will be tried again.`);
+    $('tileset-state').textContent = 'Tileset unavailable';
+    console.warn('3D tileset load failed', error);
+  } finally {
+    reloading = false;
+  }
+}
+
+$('goto-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const x = Number($('goto-x').value), y = Number($('goto-y').value);
+  if (state.view && Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0) {
+    changeView({...state.view, x: x * 256 + 128, y: y * 256 + 128});
+  }
+});
+
+function resize() {
+  engine.resize();
+  dirty = true;
+}
+new ResizeObserver(resize).observe($('stage'));
+
+// Frame cost for measurements: draws `count` frames and waits for each to finish (a pixel read does; `finish` does not on every driver).
+function bench(count = 12) {
+  const pixel = new Uint8Array(4), times = [];
+  for (let i = 0; i < count + 2; i++) {
+    const started = performance.now();
+    drawFrame();
+    engine.gl.readPixels(0, 0, 1, 1, engine.gl.RGBA, engine.gl.UNSIGNED_BYTE, pixel);
+    if (i >= 2) times.push(performance.now() - started);
+  }
+  times.sort((a, b) => a - b);
+  return {median: times[times.length >> 1], min: times[0], max: times[times.length - 1], n: times.length};
+}
+
+// Extension point (ADR 0059, ADR 0073). The limits-pushing page and the 3D live layer build on this and nothing else here: the engine, the
+// grid-to-world mapping, the current view and an empty panel. Live objects attach to `scene` through `gridToWorld`; nothing here adds objects,
+// sprites or avatars. `anax3d:ready` fires on window after the first tileset is shown.
+window.anax3d = Object.freeze({
+  THREE,
+  renderer,
+  scene,
+  camera,
+  panel: $('extension-panel'),
+  gridToWorld: (x, y, z = 0) => engine.gridToWorld(x, y, z),
+  getView: () => state.view && {...state.view},
+  setView: next => changeView({...state.view, ...next}),
+  /** The grid height of the highest drawn surface at (x, y), or null while none is drawn there. */
+  groundHeight: sampleGround,
+  /** The vertical field of view in degrees (the viewer's default is 60); the presets set it. */
+  setFov: degrees => { camera.fov = degrees; camera.updateProjectionMatrix(); engine.setView(state.view); dirty = true; },
+  get fovy() { return THREE.MathUtils.degToRad(camera.fov); },
+  requestRender,
+  resize,
+  /** The tiles' surface under a canvas pixel (CSS pixels from its top-left corner), in grid metres, or null. */
+  pick: pickGround,
+  bench,
+  get tiles() { return current?.tiles ?? null; },
+  get stats() { const {lastIndex, ...counters} = stats; return {...counters, ...(current?.stats ?? {}), reversedDepth: engine.reversed, planes: [...engine.planes]}; },
+  // ADR 0064: the look file shown and the haze and sky pass. `on` is true while the pass draws; `requested` is whether the page asked for it
+  // (`?aerial=off`, `setAerial`); `mode` names a diagnostic ('sky' no haze, 'mask', 'haze') or is null.
+  get aerial() { return {...haze.state(), on: haze.on, requested: haze.requested, mode: haze.mode}; },
+  /** true or false, or a diagnostic: 'sky' (no haze: the drawn colour, or the sky where nothing was drawn), 'mask' (red 255 where something was drawn with log2 of its distance in green and blue, 128 for sky seen through a fog box, 0 for clear sky), 'haze' (the haze terms: T.r, and the in-scatter in green and blue). */
+  setAerial: on => { haze.setMode(on); syncBackground(); },
+  // The water normal map. The page's water shader is to come (ADR 0076), so `on` is false until then and the baked water shows.
+  get water() { return {normalMap: look.normalName, on: false, requested: flags.water, values: Boolean(look.parsed?.water)}; },
+  setWater: on => { flags.water = Boolean(on); },
+  // ADR 0075: the skirts' procedural strata; the skirt's edge colour and depth gradient always draw.
+  get strata() { return skirtUniforms.u_strata.value > 0.5; },
+  setStrata: on => { skirtUniforms.u_strata.value = on ? 1 : 0; dirty = true; },
+});
+
+setInterval(refreshTileset, intervalMs);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && performance.now() - lastCheck >= intervalMs) refreshTileset();
+});
+requestAnimationFrame(loop);
+refreshTileset();
+publishStats();
+console.info(`3D page reloads the tileset index every ${intervalMs / 1000} s (default ${RELOAD_SECONDS} s).`);

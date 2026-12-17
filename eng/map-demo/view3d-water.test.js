@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {decodeLook, decodeWater, parseLookFile} from './view3d-aerial.js';
-import {BED_REFERENCE, FAR_RIPPLE, FRAGMENT_SHADER, LAYERS, OCEAN_DEPTH, bedTrust, depthOf, flatten, shade, shadeOcean, waterTable, wavePhases} from './view3d-water.js';
+import {BED_REFERENCE, FAR_RIPPLE, LAYERS, OCEAN_DEPTH, bedTrust, depthOf, flatten, shade, shadeOcean, waterTable, wavePhases} from './view3d-water.js';
 
 // Made by the C# reference (UnitTests.Eep.WaterViewTests); the mirror must reproduce it.
 const golden = JSON.parse(readFileSync(new URL('./testdata/water-golden.json', import.meta.url), 'utf8'));
@@ -120,16 +120,4 @@ test('the wave phases keep single-precision arithmetic small and match the absol
     for (let k = 0; k < 2; k++) assert.ok(Math.abs((absolute[k] - relative[k]) - Math.round(absolute[k] - relative[k])) < 1e-6);
   }
   assert.ok(p.warp.every(a => a >= 0 && a < 2 * Math.PI));
-});
-
-test('the custom shader reads only the marker attribute, the property texture and its own uniforms', () => {
-  assert.match(FRAGMENT_SHADER, /fsInput\.attributes\.anaxwater/);
-  for (const property of ['depth', 'lit', 'bed']) assert.match(FRAGMENT_SHADER, new RegExp(`fsInput\\.metadata\\.${property}`));
-  assert.doesNotMatch(FRAGMENT_SHADER, /czm_frameNumber|czm_time|u_time/, 'static: no time');
-  // The ocean branch: marker above 1.5, bottomless, opaque, the ripple strength from the marker.
-  assert.match(FRAGMENT_SHADER, /marker > 1\.5/);
-  // The scene depth behind the surface (owner report 2026-12-16): the one built-in the shader reads.
-  assert.match(FRAGMENT_SHADER, /czm_globeDepthTexture/);
-  assert.match(FRAGMENT_SHADER, new RegExp(`${OCEAN_DEPTH}\\.0`));
-  assert.match(FRAGMENT_SHADER, /if \(ocean\) \{ color = target; alpha = 1\.0; \}/);
 });

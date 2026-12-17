@@ -1,6 +1,6 @@
 # 0064. Aerial perspective, sky and display step on the 3D page from derived environment values
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0073
 - Date: 2026-12-15
 - Recorded: 2026-12-15
 - Kind: Change
@@ -23,7 +23,7 @@
   file the page draws the grid-wide sky and its background is the sky's horizon colour (without one it stays as 0059 says); and in part,
   [0063](0063-textured-lit-structures-and-traced-shadows.md)'s "No haze, no display step and no water fog, as for the drape": the drape and the
   texels now take the display step; haze is now applied on the page, not baked; water fog stays out. Everything else in both stands.
-- Superseded by: in part, [0069](0069-look-jitter-keyed-per-value-under-a-private-salt.md): the jitter is keyed on each value's own quantized code under a private per-installation salt, not on the look's codes (the look file is schema 4). In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): "the void has no fog box" (with the 3D ocean the void has the grid default's look from the ocean's height up, and a water plane)
+- Superseded by: in part, [0069](0069-look-jitter-keyed-per-value-under-a-private-salt.md): the jitter is keyed on each value's own quantized code under a private per-installation salt, not on the look's codes (the look file is schema 4). In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): "the void has no fog box" (with the 3D ocean the void has the grid default's look from the ocean's height up, and a water plane). In part, [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md): the Cesium post-process stage and its `czm_` GLSL (the page pass is rewritten for three.js in a later stage; the arithmetic, look file and fog boxes stand)
 - Extended by: [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md): the look file's schema 3 carries each look's water values, and the page's water shares its tone tables, sky table and region window
 
 ## Context

@@ -29,6 +29,12 @@ namespace Anaximander.Tiles3D {
 		internal float[] PaneTexCoords { get; init; }
 		internal int[] PaneIndices { get; init; }
 		internal byte[] RampImage { get; init; }
+		/// <summary>The skirts' own vertices, their drape coordinates, their depths below the column top (<see cref="SkirtAttribute"/>) and indices (ADR 0075);
+		/// null when the tile has none.</summary>
+		internal float[] SkirtPositions { get; init; }
+		internal float[] SkirtTexCoords { get; init; }
+		internal float[] SkirtDepths { get; init; }
+		internal int[] SkirtIndices { get; init; }
 		internal bool HasWater => WaterIndices != null;
 		internal int VertexCount => Positions.Length / 3;
 		/// <summary>Vertex <paramref name="index"/> in the tile's own frame: (east, north, up) in metres.</summary>
@@ -95,6 +101,9 @@ namespace Anaximander.Tiles3D {
 			bin.Write(png);
 			long imageLength = png.Length;
 			Pad(bin, 0);
+			// The skirts' own primitive (ADR 0075): positions, drape coordinates, depths and indices, after the image.
+			bool skirts = mesh.Skirt.Count > 0;
+			var skirt = skirts ? WriteSkirt(mesh, bin) : default;
 
 			using var json = new MemoryStream();
 			using (var w = new Utf8JsonWriter(json)) {
@@ -111,9 +120,11 @@ namespace Anaximander.Tiles3D {
 					w.WriteNumber("indices", 2 + p); w.WriteNumber("material", p); w.WriteNumber("mode", 4);
 					w.WriteEndObject();
 				}
+				// The skirts (ADR 0075): the last primitive, its own vertices with the drape coordinate of the edge and the marker attribute; its accessors follow the terrain's and the water's.
+				if (skirts) WriteSkirtPrimitive(w, 2 + indexViews.Count, indexViews.Count);
 				w.WriteEndArray(); w.WriteEndObject(); w.WriteEndArray();
-				// The terrain (surface and skirts) is single-sided: a skirt wall faces outward, so a ray from inside the region passes it and reaches
-				// the ocean (ADR 0070). The water quad, when there is one, is seen from below too, so it is double-sided (a second material, same drape).
+				// The terrain is single-sided: a skirt wall faces outward, so a ray from inside the region passes it and reaches the ocean (ADR 0070).
+				// The water quad, when there is one, is seen from below too, so it is double-sided (a second material, same drape).
 				w.WriteStartArray("materials");
 				for (int m = 0; m < indexViews.Count; ++m) {
 					w.WriteStartObject();
@@ -125,6 +136,7 @@ namespace Anaximander.Tiles3D {
 					w.WriteStartObject("extensions"); w.WriteStartObject("KHR_materials_unlit"); w.WriteEndObject(); w.WriteEndObject();
 					w.WriteEndObject();
 				}
+				if (skirts) WriteSkirtMaterial(w);
 				w.WriteEndArray();
 				w.WriteStartArray("textures"); w.WriteStartObject(); w.WriteNumber("sampler", 0); w.WriteNumber("source", 0); w.WriteEndObject(); w.WriteEndArray();
 				// Linear, trilinear minification, clamped: the drape covers exactly the unit square.
@@ -144,6 +156,7 @@ namespace Anaximander.Tiles3D {
 					w.WriteStartObject(); w.WriteNumber("bufferView", 2 + p); w.WriteNumber("componentType", wide ? 5125 : 5123);
 					w.WriteNumber("count", indexViews[p].Count); w.WriteString("type", "SCALAR"); w.WriteEndObject();
 				}
+				if (skirts) WriteSkirtAccessors(w, skirt, imageView + 1);
 				w.WriteEndArray();
 				w.WriteStartArray("bufferViews");
 				void View(long offset, long length, int? target) {
@@ -155,6 +168,12 @@ namespace Anaximander.Tiles3D {
 				View(positionsLength, texLength, 34962);
 				foreach (var view in indexViews) View(view.Offset, view.Length, 34963);
 				View(imageOffset, imageLength, null);
+				if (skirts) {
+					View(skirt.Positions.Offset, skirt.Positions.Length, 34962);
+					View(skirt.TexCoords.Offset, skirt.TexCoords.Length, 34962);
+					View(skirt.Depths.Offset, skirt.Depths.Length, 34962);
+					View(skirt.Indices.Offset, skirt.Indices.Length, 34963);
+				}
 				w.WriteEndArray();
 				w.WriteStartArray("buffers"); w.WriteStartObject(); w.WriteNumber("byteLength", bin.Length); w.WriteEndObject(); w.WriteEndArray();
 				w.WriteEndObject();
@@ -172,6 +191,91 @@ namespace Anaximander.Tiles3D {
 		}
 
 		private static void Pad(Stream stream, byte value) { while (stream.Length % 4 != 0) stream.WriteByte(value); }
+
+		/// <summary>Where <see cref="WriteSkirt"/> put a skirt primitive's data in the BIN chunk.</summary>
+		private readonly record struct SkirtParts(
+			(long Offset, long Length) Positions, (long Offset, long Length) TexCoords, (long Offset, long Length) Depths, (long Offset, long Length) Indices,
+			int Count, int IndexCount, bool Wide, float[] Min, float[] Max);
+
+		/// <summary>The skirt primitive's marker attribute (ADR 0075): one float per vertex, its depth in metres below its column's edge top (0 at the
+		/// top). The page draws the primitive that has it with its own material; readers tell the skirts from the terrain by it.</summary>
+		internal const string SkirtAttribute = "_ANAXSKIRT";
+
+		/// <summary>The skirt primitive (ADR 0075): <paramref name="firstAccessor"/> is its positions, then its drape coordinates, its depths and its indices.</summary>
+		private static void WriteSkirtPrimitive(Utf8JsonWriter w, int firstAccessor, int material) {
+			w.WriteStartObject();
+			w.WriteStartObject("attributes"); w.WriteNumber("POSITION", firstAccessor); w.WriteNumber("TEXCOORD_0", firstAccessor + 1); w.WriteNumber(SkirtAttribute, firstAccessor + 2); w.WriteEndObject();
+			w.WriteNumber("indices", firstAccessor + 3); w.WriteNumber("material", material); w.WriteNumber("mode", 4);
+			w.WriteEndObject();
+		}
+
+		/// <summary>The skirt material (ADR 0075): unlit, single-sided like the terrain, textured with the terrain's own picture (texture 0) at the edge's drape
+		/// coordinate, which is all a client that ignores <see cref="SkirtAttribute"/> shows: the edge texel's colour down the wall.</summary>
+		private static void WriteSkirtMaterial(Utf8JsonWriter w) {
+			w.WriteStartObject();
+			w.WriteStartObject("pbrMetallicRoughness");
+			w.WriteStartObject("baseColorTexture"); w.WriteNumber("index", 0); w.WriteEndObject();
+			w.WriteNumber("metallicFactor", 0); w.WriteNumber("roughnessFactor", 1);
+			w.WriteEndObject();
+			w.WriteBoolean("doubleSided", false);
+			w.WriteStartObject("extensions"); w.WriteStartObject("KHR_materials_unlit"); w.WriteEndObject(); w.WriteEndObject();
+			w.WriteEndObject();
+		}
+
+		/// <summary>The skirt's four accessors, over the views starting at <paramref name="firstView"/> (positions, drape coordinates, depths, indices).</summary>
+		private static void WriteSkirtAccessors(Utf8JsonWriter w, SkirtParts skirt, int firstView) {
+			w.WriteStartObject();
+			w.WriteNumber("bufferView", firstView); w.WriteNumber("componentType", 5126); w.WriteNumber("count", skirt.Count); w.WriteString("type", "VEC3");
+			w.WriteStartArray("min"); foreach (float m in skirt.Min) w.WriteNumberValue(m); w.WriteEndArray();
+			w.WriteStartArray("max"); foreach (float m in skirt.Max) w.WriteNumberValue(m); w.WriteEndArray();
+			w.WriteEndObject();
+			w.WriteStartObject();
+			w.WriteNumber("bufferView", firstView + 1); w.WriteNumber("componentType", 5126); w.WriteNumber("count", skirt.Count); w.WriteString("type", "VEC2");
+			w.WriteEndObject();
+			w.WriteStartObject();
+			w.WriteNumber("bufferView", firstView + 2); w.WriteNumber("componentType", 5126); w.WriteNumber("count", skirt.Count); w.WriteString("type", "SCALAR");
+			w.WriteEndObject();
+			w.WriteStartObject();
+			w.WriteNumber("bufferView", firstView + 3); w.WriteNumber("componentType", skirt.Wide ? 5125 : 5123); w.WriteNumber("count", skirt.IndexCount); w.WriteString("type", "SCALAR");
+			w.WriteEndObject();
+		}
+
+		/// <summary>
+		/// Writes the skirt primitive's data (ADR 0075) to <paramref name="bin"/>: float32 positions (as the terrain's), float32 drape coordinates,
+		/// float32 depths (<see cref="SkirtAttribute"/>), and 16- or 32-bit indices, each 4-byte aligned.
+		/// </summary>
+		private static SkirtParts WriteSkirt(TileMesh mesh, MemoryStream bin) {
+			var four = new byte[4];
+			void Float(float value) { BinaryPrimitives.WriteSingleLittleEndian(four, value); bin.Write(four); }
+			var min = new[] { float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity };
+			var max = new[] { float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity };
+			long offset = bin.Length;
+			foreach (var v in mesh.SkirtVertices) {
+				var p = new[] { (float)v.East, (float)v.Up, (float)-v.North };
+				for (int k = 0; k < 3; ++k) {
+					if (!float.IsFinite(p[k])) throw new InvalidDataException("A skirt vertex is not finite.");
+					min[k] = Math.Min(min[k], p[k]); max[k] = Math.Max(max[k], p[k]);
+					Float(p[k]);
+				}
+			}
+			var positions = (offset, bin.Length - offset);
+			offset = bin.Length;
+			foreach (var v in mesh.SkirtVertices) { Float((float)v.U); Float((float)v.V); }
+			var texCoords = (offset, bin.Length - offset);
+			offset = bin.Length;
+			foreach (var v in mesh.SkirtVertices) Float((float)v.Depth);
+			var depths = (offset, bin.Length - offset);
+			bool wide = mesh.SkirtVertices.Count > ushort.MaxValue;
+			offset = bin.Length;
+			foreach (int i in mesh.Skirt) {
+				if ((uint)i >= (uint)mesh.SkirtVertices.Count) throw new InvalidDataException("A skirt index is out of range.");
+				if (wide) { BinaryPrimitives.WriteUInt32LittleEndian(four, (uint)i); bin.Write(four); }
+				else { BinaryPrimitives.WriteUInt16LittleEndian(four, (ushort)i); bin.Write(four, 0, 2); }
+			}
+			var indices = (offset, bin.Length - offset);
+			Pad(bin, 0);
+			return new SkirtParts(positions, texCoords, depths, indices, mesh.SkirtVertices.Count, mesh.Skirt.Count, wide, min, max);
+		}
 
 		/// <summary>The water primitive's marker attribute (ADR 0068): the page's shader runs only where it is present.</summary>
 		internal const string WaterAttribute = "_ANAXWATER";
@@ -253,6 +357,20 @@ namespace Anaximander.Tiles3D {
 				View(offset, 34963);
 				accessors.Add((views.Count - 1, indices.Count, "SCALAR", wide ? 5125 : 5123, null, null));
 			}
+			// The skirts' own primitive (ADR 0075), after the panes': positions, drape coordinates, depths and indices.
+			bool skirts = mesh.Skirt.Count > 0;
+			int skirtAccessor = accessors.Count;
+			if (skirts) {
+				var skirt = WriteSkirt(mesh, bin);
+				views.Add((skirt.Positions.Offset, skirt.Positions.Length, 34962));
+				views.Add((skirt.TexCoords.Offset, skirt.TexCoords.Length, 34962));
+				views.Add((skirt.Depths.Offset, skirt.Depths.Length, 34962));
+				views.Add((skirt.Indices.Offset, skirt.Indices.Length, 34963));
+				accessors.Add((views.Count - 4, skirt.Count, "VEC3", 5126, skirt.Min, skirt.Max));
+				accessors.Add((views.Count - 3, skirt.Count, "VEC2", 5126, null, null));
+				accessors.Add((views.Count - 2, skirt.Count, "SCALAR", 5126, null, null));
+				accessors.Add((views.Count - 1, skirt.IndexCount, "SCALAR", skirt.Wide ? 5125 : 5123, null, null));
+			}
 			var images = new List<(int View, string Mime)>();
 			var sources = new List<(byte[], string)> { (bed, bedMime), (water, waterMime), (property, "image/png") };
 			if (panes) sources.Add((ramp, "image/png"));
@@ -307,6 +425,7 @@ namespace Anaximander.Tiles3D {
 					w.WriteNumber("indices", 10); w.WriteNumber("material", 2); w.WriteNumber("mode", 4);
 					w.WriteEndObject();
 				}
+				if (skirts) WriteSkirtPrimitive(w, skirtAccessor, panes ? 3 : 2);
 				w.WriteEndArray(); w.WriteEndObject(); w.WriteEndArray();
 				w.WriteStartArray("materials");
 				for (int m = 0; m < (panes ? 3 : 2); ++m) {
@@ -317,11 +436,12 @@ namespace Anaximander.Tiles3D {
 					w.WriteEndObject();
 					// The water blends (alpha 1 in the file: a generic client draws the baked water as it is), so the page's shader can lower its alpha.
 					if (m == 1) w.WriteString("alphaMode", "BLEND");
-					// Only the terrain (surface and skirts) is single-sided (ADR 0070); the water and its panes are seen from both sides.
+					// Only the terrain and the skirts are single-sided (ADR 0070); the water and its panes are seen from both sides.
 					w.WriteBoolean("doubleSided", m != 0);
 					w.WriteStartObject("extensions"); w.WriteStartObject("KHR_materials_unlit"); w.WriteEndObject(); w.WriteEndObject();
 					w.WriteEndObject();
 				}
+				if (skirts) WriteSkirtMaterial(w);
 				w.WriteEndArray();
 				w.WriteStartArray("textures");
 				// 0 bed and 1 water picture, mipmapped; 2 the property image and 3 the bed again for the property texture, and 4 the ramp, unmipmapped.
@@ -954,10 +1074,16 @@ namespace Anaximander.Tiles3D {
 			}
 			// ADR 0068: the water primitive has its own vertices and the marker attribute; every other primitive is terrain.
 			// The panes have their own vertices and marker too.
-			JsonElement? waterPrimitive = null, panePrimitive = null;
+			JsonElement? waterPrimitive = null, panePrimitive = null, skirtPrimitive = null;
 			int? positionAccessor = null, texAccessor = null;
 			foreach (var primitive in primitives.EnumerateArray()) {
 				var attributes = primitive.GetProperty("attributes");
+				// The skirts (ADR 0075) have their own vertices, with the drape coordinate of the edge and the marker attribute.
+				if (attributes.TryGetProperty(SkirtAttribute, out _)) {
+					if (skirtPrimitive != null) throw new InvalidDataException("A tile has one skirt primitive.");
+					skirtPrimitive = primitive;
+					continue;
+				}
 				if (attributes.TryGetProperty(PaneAttribute, out _)) {
 					if (panePrimitive != null) throw new InvalidDataException("A tile has one pane primitive.");
 					panePrimitive = primitive;
@@ -979,12 +1105,27 @@ namespace Anaximander.Tiles3D {
 			if (tex.Length / 2 != positions.Length / 3) throw new InvalidDataException("Attribute counts differ.");
 			var lists = new List<int[]>();
 			foreach (var primitive in primitives.EnumerateArray())
-				if (!primitive.GetProperty("attributes").TryGetProperty(WaterAttribute, out _) && !primitive.GetProperty("attributes").TryGetProperty(PaneAttribute, out _))
+				if (!primitive.GetProperty("attributes").TryGetProperty(WaterAttribute, out _) && !primitive.GetProperty("attributes").TryGetProperty(PaneAttribute, out _)
+						&& !primitive.GetProperty("attributes").TryGetProperty(SkirtAttribute, out _))
 					lists.Add(Indices(primitive, positions.Length / 3));
 			var drape = Image(0);
 			bool unlit = root.GetProperty("materials")[0].TryGetProperty("extensions", out var ext) && ext.TryGetProperty("KHR_materials_unlit", out _);
 			if (panePrimitive != null && waterPrimitive == null) throw new InvalidDataException("Panes come with water.");
-			if (waterPrimitive is not { } wp) return new GlbContent { Positions = positions, TexCoords = tex, Primitives = lists, Image = drape, Unlit = unlit };
+			float[] skirtPositions = null, skirtTex = null, skirtDepths = null;
+			int[] skirtIndices = null;
+			if (skirtPrimitive is { } sp) {
+				var skirtAttributes = sp.GetProperty("attributes");
+				skirtPositions = Floats(skirtAttributes.GetProperty("POSITION").GetInt32(), "VEC3", 3);
+				skirtTex = Floats(skirtAttributes.GetProperty("TEXCOORD_0").GetInt32(), "VEC2", 2);
+				skirtDepths = Floats(skirtAttributes.GetProperty(SkirtAttribute).GetInt32(), "SCALAR", 1);
+				if (skirtTex.Length / 2 != skirtPositions.Length / 3 || skirtDepths.Length != skirtPositions.Length / 3) throw new InvalidDataException("Attribute counts differ.");
+				skirtIndices = Indices(sp, skirtPositions.Length / 3);
+			}
+			if (waterPrimitive is not { } wp)
+				return new GlbContent {
+					Positions = positions, TexCoords = tex, Primitives = lists, Image = drape, Unlit = unlit,
+					SkirtPositions = skirtPositions, SkirtTexCoords = skirtTex, SkirtDepths = skirtDepths, SkirtIndices = skirtIndices,
+				};
 			var waterAttributes = wp.GetProperty("attributes");
 			var waterPositions = Floats(waterAttributes.GetProperty("POSITION").GetInt32(), "VEC3", 3);
 			var waterTex = Floats(waterAttributes.GetProperty("TEXCOORD_0").GetInt32(), "VEC2", 2);
@@ -1007,6 +1148,7 @@ namespace Anaximander.Tiles3D {
 			}
 			return new GlbContent {
 				PanePositions = panePositions, PaneTexCoords = paneTex, PaneIndices = paneIndices, RampImage = rampImage,
+				SkirtPositions = skirtPositions, SkirtTexCoords = skirtTex, SkirtDepths = skirtDepths, SkirtIndices = skirtIndices,
 				Positions = positions, TexCoords = tex, Primitives = lists, Image = drape, Unlit = unlit,
 				WaterPositions = waterPositions, WaterTexCoords = waterTex, WaterIndices = Indices(wp, waterPositions.Length / 3),
 				WaterImage = Image(waterImage), PropertyImage = Image(propertyImage),

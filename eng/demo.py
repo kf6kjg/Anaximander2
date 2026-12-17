@@ -2,11 +2,13 @@
 """Read-only, loopback-only 2D map demos."""
 
 import argparse
+import base64
 import email.utils
 import errno
 import collections
 import functools
 import gzip
+import hashlib
 import json
 import math
 import os
@@ -41,20 +43,25 @@ STATIC.update({"leaflet-view.js", "classic-view.js", "classic.css", "destination
 STATIC.update({"view3d.html", "view3d-app.js", "view3d-logic.js", "view3d.css"})
 STATIC.update({"view3d-presets.js", "view3d-presets-page.js"})  # camera presets
 STATIC.add("view3d-controls.js")  # the 3D page's gesture arithmetic (ADR 0059, Controls)
-STATIC.add("view3d-aerial.js")  # aerial perspective, sky and display step (ADR 0064)
-STATIC.add("view3d-water.js")  # view-dependent water over the baked fallback (ADR 0068)
+STATIC.add("view3d-aerial.js")  # look file decoding and the haze arithmetic (ADR 0064)
+STATIC.update({"view3d-aerial-glsl.js", "view3d-haze.js"})  # the haze and sky pass in GLSL and its three.js plumbing (ADR 0073)
+STATIC.update({"view3d-skirt.js", "view3d-skirt-glsl.js"})  # the skirt material: arithmetic and GLSL (ADR 0075)
+STATIC.add("view3d-water.js")  # water arithmetic (ADR 0068)
+STATIC.update({"view3d-page.js", "view3d-engine.js", "view3d-input.js", "view3d-tiles.js", "view3d-multicontent.js"})  # the three.js page's modules (ADR 0073)
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
     "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
     "images/marker-icon-2x.png", "images/marker-shadow.png"))
-# CesiumJS (ADR 0059): exactly the files of the tracked list, plus the licence kept beside them. The folder is fetched by
-# eng/vendor-cesium.py and git-ignored; when it is missing these requests are plain 404s and every 2D page is unaffected.
-CESIUM_LIST = ROOT / "third-party/CesiumJS/vendored-files.json"
-try:
-    CESIUM_FILES = [entry["file"] for entry in json.loads(CESIUM_LIST.read_text())["files"]]
-except (OSError, ValueError, KeyError, TypeError):
-    CESIUM_FILES = []
-STATIC.update("vendor/cesium/" + name for name in CESIUM_FILES + ["LICENSE.md"])
+# three.js and 3DTilesRendererJS (ADR 0073): exactly the files of the tracked lists, plus each licence kept beside them. The folders are
+# fetched by eng/vendor-three.py and git-ignored; when they are missing these requests are plain 404s and every 2D page is unaffected.
+VENDORED_3D = {"three": ROOT / "third-party/ThreeJS/vendored-files.json",
+               "3d-tiles-renderer": ROOT / "third-party/3DTilesRendererJS/vendored-files.json"}
+for _folder, _list in VENDORED_3D.items():
+    try:
+        STATIC.update(f"vendor/{_folder}/{entry['file']}" for entry in json.loads(_list.read_text())["files"])
+        STATIC.add(f"vendor/{_folder}/LICENSE")
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
 # The 3D Tiles tileset the renderer writes under the map folder (ADR 0058): its index and content-addressed terrain and structure
 # (ADR 0060) tiles, the look file (ADR 0064), the water normal map (ADR 0068) and the ocean tiles (ADR 0070), nothing else.
 TILES3D = re.compile(r"(?P<index>tileset\.json)|(?P<looks>environment-[0-9a-f]{16}\.json)"
@@ -68,7 +75,7 @@ CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 # images are already compressed. The compressed body is kept in memory (bounded) because the file it comes from is replaced,
 # never edited, so its identity (device, inode, mtime, size) is its version. Files outside the size window are sent as they are.
 GZIP_TYPES = frozenset({"text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8",
-                        "application/json", "application/wasm", "model/gltf-binary"})
+                        "application/json", "model/gltf-binary"})
 GZIP_MIN_BYTES = 1024
 GZIP_MAX_FILE_BYTES = 32 * 1024 * 1024
 GZIP_CACHE_BYTES = 128 * 1024 * 1024
@@ -102,7 +109,20 @@ class GzipCache:
 
 GZIP_CACHE = GzipCache(GZIP_CACHE_BYTES)
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-        ".png": "image/png", ".map": "application/json", ".json": "application/json", ".wasm": "application/wasm"}
+        ".png": "image/png", ".map": "application/json", ".json": "application/json"}
+IMPORT_MAP = re.compile(rb'<script type="importmap">(.*?)</script>', re.S)
+
+
+def import_map_hash():
+    """The CSP hash (`sha256-BASE64`, to be quoted in the policy) of the 3D page's inline import map, read from the page itself.
+
+    The import map is the page's only inline script (ADR 0073). Its hash is computed from the served file, so editing the map cannot leave the
+    policy stale; None when the page has no import map (then no inline script is allowed at all)."""
+    try:
+        match = IMPORT_MAP.search((WEB / "view3d.html").read_bytes())
+    except OSError:
+        return None
+    return match and "sha256-" + base64.b64encode(hashlib.sha256(match[1]).digest()).decode()
 
 
 def tile_pattern(pattern):
@@ -445,12 +465,12 @@ class DemoHandler(BaseHTTPRequestHandler):
             if modified:
                 self.send_header("Last-Modified", modified)
         self.send_header("X-Content-Type-Options", "nosniff")
-        # CesiumJS (ADR 0059) needs three things the 2D pages do not: 'unsafe-eval' (its bundled Knockout runs
-        # (0, eval)("this") when the script loads; the same applies to WebAssembly decoders), blob: images from decoded
-        # tile textures, and blob: workers. Inline scripts stay refused, and only same-origin vendored scripts load.
-        wide = urlsplit(self.path).path.startswith(("/3d", "/view3d", "/vendor/cesium/"))
-        scripts = "script-src 'self' 'unsafe-eval'" if wide else "script-src 'self'"
-        images = "img-src 'self' data: blob:; worker-src 'self' blob:" if wide else "img-src 'self' data:"
+        # Every page gets `script-src 'self'`: no eval, no workers, no WebAssembly. The 3D page (ADR 0073) adds the hash of its one inline
+        # script, the import map, and blob: images, because the glTF loader's img-element path reads embedded tile textures through blob: URLs.
+        # The match is the exact page path: `/3d/...` (the tiles) and the scripts get the strict policy.
+        is_3d_page = urlsplit(self.path).path in ("/3d", "/view3d.html")
+        scripts = "script-src 'self'" + (f" '{hash_}'" if is_3d_page and (hash_ := import_map_hash()) else "")
+        images = "img-src 'self' data: blob:" if is_3d_page else "img-src 'self' data:"
         self.send_header("Content-Security-Policy", f"default-src 'self'; {scripts}; style-src 'self' 'unsafe-inline'; "
                          f"{images}; connect-src {self.server.connect_sources}; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()

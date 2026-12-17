@@ -6,13 +6,13 @@
   <meta name="description" content="A local, read-only 3D viewer for Anaximander terrain and water tiles.">
   <title>Anaximander · 3D map</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/vendor/cesium/Widgets/widgets.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/view3d.css">
-  <!-- Deferred, like the module after it and in document order: the 6 MB engine parses after the page's own layout is painted. -->
-  <script defer src="/vendor/cesium/Cesium.js"></script>
+  <!-- The page's one inline script (ADR 0073): the import map that names the vendored three.js and 3DTilesRendererJS modules. Its SHA-256 is in the
+       page's Content-Security-Policy (eng/demo.py computes it from this file), so editing it needs no other change; any other inline script is refused. -->
+  <script type="importmap">{"imports": {"three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/", "3d-tiles-renderer/three": "/vendor/3d-tiles-renderer/build/index.three.js", "3d-tiles-renderer/three/plugins": "/vendor/3d-tiles-renderer/build/index.three-plugins.js"}}</script>
+  <!-- Modules load in document order and do not block the page's own layout, which paints first. -->
   <script type="module" src="/view3d-app.js"></script>
-  <script type="module" src="/view3d-presets-page.js"></script>
   <noscript><style>#load-progress { display: none; }</style></noscript>
 </head>
 <body class="view3d-demo">
@@ -40,11 +40,11 @@
         <button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button>
       </div>
       <div id="notice" role="status" hidden></div>
-      <!-- Load progress (ADR 0059). Visible from the first paint, while the engine itself is still loading; the page's script then
+      <!-- Load progress (ADR 0059). Visible from the first paint, while the engine modules are still loading; the page's script then
            reports tiles. The bar is determinate once tiles are counted (aria-valuenow) and its text is the accessible value;
            the separate visually hidden status announces only that loading began and ended, not every count. -->
       <div id="load-progress" class="load-progress" role="progressbar" aria-label="3D map loading" aria-valuemin="0" aria-valuemax="100"
-           aria-valuetext="Loading the 3D engine (CesiumJS, about 6 MB)"><span class="load-bar"><span id="load-fill" class="load-fill"></span></span><span id="load-text">Loading the 3D engine (CesiumJS, about 6 MB)…</span></div>
+           aria-valuetext="Loading the 3D engine (three.js)"><span class="load-bar"><span id="load-fill" class="load-fill"></span></span><span id="load-text">Loading the 3D engine (three.js)…</span></div>
       <div id="load-status" class="sr-only" role="status"></div>
       <!-- Extension point (ADR 0059): later work fills this panel and listens for "anax3d:ready" on window. Empty and hidden now. -->
       <section id="extension-panel" class="extension-panel" aria-label="3D extension panel" hidden></section>

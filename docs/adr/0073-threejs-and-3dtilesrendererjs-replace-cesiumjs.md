@@ -1,0 +1,127 @@
+# 0073. three.js and 3DTilesRendererJS replace CesiumJS on the 3D page
+
+- Status: Accepted
+- Date: 2026-12-16
+- Recorded: 2026-12-16
+- Kind: Change
+- Historical evidence: Not applicable
+- Implementation: the page port:
+  `eng/map-demo/view3d.html` (import map), `view3d-app.js` (module shell), `view3d-page.js`, `view3d-engine.js`, `view3d-tiles.js`, `view3d-input.js`,
+  `view3d-multicontent.js` (plugin `ANAX_MULTIPLE_CONTENTS`), `view3d-logic.js` (`nearFar`, `viewDepth`), `view3d-presets-page.js`; `eng/vendor-three.py`
+  with `third-party/ThreeJS/` and `third-party/3DTilesRendererJS/`; the Content-Security-Policy and static list of `eng/demo.py`; Cesium code removed from
+  `view3d-aerial.js`, `view3d-water.js` and `view3d-presets.js`; `eng/vendor-cesium.py` and `third-party/CesiumJS/` deleted. Tests: `view3d-multicontent.test.js`,
+  `view3d-logic.test.js`, `eng/test-demo.py` (policy, vendoring, conventions) and the `--only-3d` set of `eng/test-demo-browser.mjs`.
+  The haze and sky amendments below: `view3d-haze.js`, `view3d-aerial-glsl.js`, the pass hook in
+  `view3d-engine.js`, `view3d-page.js` (`aerial`, `setAerial`, the saved pose), `view3d-logic.js` (`restorePose`), `view3d-aerial-glsl.test.js`, and the haze,
+  sky and pose checks of `eng/test-demo-browser.mjs --only-3d`
+- Extends: [0071](0071-best-effort-3d-tiles-compatibility.md) (the page is the reference client and `docs/map-demo.md` documents every convention it relies on)
+- Supersedes: in part, [0059](0059-3d-demo-page-with-cesiumjs.md): CesiumJS as the engine, its fetched vendoring (`eng/vendor-cesium.py`, 10.1 MB) and the wide
+  policy (`unsafe-eval`, `worker-src blob:`), and the extension point's Cesium names; its controls, hand-off, limits and progressive loading stand. In part,
+  [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) and [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md) and
+  [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): the page code written against Cesium's post-process stage and custom materials (rewritten for
+  three.js in the port's later stages); their arithmetic, look file, fog boxes and output stand
+- Superseded by: None
+
+## Context
+
+The 3D page on CesiumJS 1.148 cost 10.1 MB to fetch (1.98 MB of JavaScript gzipped), a wide Content-Security-Policy (`unsafe-eval`, workers, `blob:`), and a
+frame time of 500 to 735 ms with haze on software WebGL. A spike on 2026-12-16 (code and numbers in the ignored `artifacts/threejs-spike/`) drew the
+development grid with three.js 0.187 and 3DTilesRendererJS 0.5.5 nearly as Cesium does, ran under a strict policy, let the water read the true opaque colour
+and depth, and measured 341 to 577 ms with haze, 1.5 GB against 2 GB resident, and a settle time about a third as long. The earlier plan was a Cesium page
+frozen beside the new one until a cut-over stage. The owner decided (2026-12-16) that the two are never kept side by side.
+
+## Decision
+
+**One page, replaced.** The page at `/3d` is now three.js with 3DTilesRendererJS. CesiumJS, its fetch script, its notices and the wide policy are removed in the
+same change. The planned engine-neutral host interface and shared haze shader are dropped: controls and passes are written directly for three.js, and
+the engine-free logic, presets and look-file code are reused.
+
+**Pins.** three.js 0.187.0 (MIT) and 3DTilesRendererJS 0.5.5 (Apache-2.0), exact, with the npm integrity and a SHA-256 list per file in `third-party/`.
+3DTilesRendererJS's package has no NOTICE file. Upgrades are for a needed fix only, one library at a time.
+
+**Vendoring: fetched, not committed.** The npm packages ship unminified ES modules only. The files the page needs total 2.8 MB (two three.js builds, the glTF
+loader and three helpers; two 3DTilesRendererJS entry files and four chunks), over the 2 MB the project commits, so the fallback agreed in advance applies:
+`eng/vendor-three.py` fetches them (as `eng/vendor-cesium.py` did) into the git-ignored `eng/map-demo/vendor/three/` and `vendor/3d-tiles-renderer/`,
+checking the pinned integrity and the recorded hashes and copying each licence beside them. The `demo:vendor` task stays, retargeted.
+
+**Policy.** The 3D page (exactly `/3d` and `/view3d.html`) gets `script-src 'self'` plus the SHA-256 of its one inline `<script type="importmap">`
+(computed from the served page) and `img-src 'self' data: blob:`; every other page keeps `script-src 'self'` and `img-src 'self' data:`. No `unsafe-eval`,
+`worker-src` or `wasm-unsafe-eval`: glTF textures are decoded by an image element from a blob URL (a `GLTFExtensionsPlugin`-supplied `TextureLoader`), and
+no Draco, Basis or KTX2 decoder is used (ADR 0067's JPEG stays).
+
+**Multiple contents.** 3DTilesRendererJS draws one content per tile and the tileset's terrain-and-structures nodes carry `contents` (ADR 0060). The page's
+own plugin `ANAX_MULTIPLE_CONTENTS` (`view3d-multicontent.js`, priority 100) fetches every URI and parses each buffer with the renderer's own `parseTile`.
+It uses `registerPlugin`, `preprocessNode`, `preprocessURL`, `fetchData`, `parseTile` and the node's `contents`; `missingHooks` names a renderer missing one,
+the page refuses to start with that name, and Node tests state the contract.
+
+**Depth.** The renderer uses a **reversed floating-point depth buffer** (`EXT_clip_control` with a float depth texture, three's `reversedDepthBuffer`) when
+the browser has it, and a 24-bit standard buffer otherwise (`?depth=standard` forces it). Both use a per-frame near and far from the camera's range: near
+`clamp(0.002 x range, 0.3, 100)` m, far `max(150 km, 40 x range)`. Reversed depth was verified on SwiftShader (the test browser) and is the default there.
+Screen passes use an `OrthographicCamera`, because a reversed-depth renderer calls `updateProjectionMatrix` on the camera it draws with.
+
+**Picking.** The opaque pass renders into a 4x MSAA target with a depth texture; a one-pixel float readback of that depth (with `EXT_color_buffer_float`)
+gives the point under the cursor, and a vertical raycast over the active tiles gives the camera's ground clearance.
+
+**Loading.** `loadAncestors` stays on and `loadSiblings` off (`?load=lean`, `?load=full`): with ancestors off the coarse parent never draws while its leaves
+load. `errorTarget` is 8. The 60 s index reload builds a second renderer and swaps it once its root is loaded and its queue has been quiet for 300 ms.
+
+**Reduced until later stages (owner).** From this change until the work that rewrites them (ADR 0076), the page has no haze or sky (done: see the amendment below), draws water as the tiles'
+baked picture and the panes opaque as baked, and shows the server's ocean ring and far tiles as the ocean. The page is never half-steerable.
+
+## Amendment 2026-12-16: the haze and sky pass on the page
+
+ADR 0064's derived values, look file, fog boxes and arithmetic are unchanged; this records only how the page does it on three.js.
+
+- **Where it runs.** The page's last pass. The opaque pass (A: 4x MSAA colour and a depth texture) is drawn first and the pass draws the canvas from A's
+  colour (`colorTexture`) and depth (`depthTexture`); with no look file, or `?aerial=off`, the target is shown as it is. Until ADR 0076 adds the water pass
+  the colour it reads is A's, resolved. `view3d-engine.js` takes the pass's material (`render(pass)`) and nothing else about it.
+- **The arithmetic.** `view3d-aerial-glsl.js` is `view3d-aerial.js` in GLSL ES 3.00 line for line (the display step undone through the tone table, the bounded
+  2D DDA over the 256 m region columns for the view ray's exact length in each region's and parcel cell's fog box, the void's box and water plane at the
+  ocean's height, Beer-Lambert stacked from the eye with no cap, the sky table where nothing was drawn, the display step again). The golden vectors of
+  `view3d-aerial.test.js` are unchanged and still pin the JS reference. The browser check compares the pass with that reference on about 2,500 pixels
+  (reversed and 24-bit depth, with and without the ocean's void box): the worst difference was under one level of 255 (below the pre-agreed
+  float32 tolerance, so none was needed). The plumbing is `view3d-haze.js`: the look, sky, region-window and cell-atlas tables as data textures, the camera's
+  position and the eye-to-grid rotation in doubles every frame (positions relative to the camera's region), the window of 64 x 64 regions rebuilt when the pivot
+  leaves its middle half.
+- **Depth.** The pass decodes depth with `viewDepth`'s two formulas (`u_reversed` selects them) and this frame's near and far (`u_nearFar`, from
+  `nearFar(range)`), so reversed floating-point depth and `?depth=standard` give the same distances; "nothing drawn" is the clear value of each buffer (0
+  reversed, 1 standard).
+- **Departure from the Cesium page.** None in output. `u_waterTiles` is 0: region water is still the tiles' opaque baked picture, which writes depth, so no
+  pixel has colour without depth (ADR 0076's translucent water changes that and sets it). The clear colour is the sky's horizon colour while the pass is on, as the
+  Cesium page's background was, so an anti-aliased silhouette blends into the sky it is hazed against.
+- **`anax3d`.** `aerial` reports `on` (the pass is drawing), `requested`, `mode`, `file`, `looks`, `regions`, `dropped` and `ocean`; `setAerial(true | false |
+  'sky' | 'mask' | 'haze')` is as it was on the Cesium page (the diagnostic modes are the tests' read-outs); `?aerial=off` is read.
+- The CSP is unchanged (no eval, no workers); the shader is compiled from a string the page builds from its own module.
+
+## Amendment 2026-12-16: a reload keeps the camera
+
+ADR 0059's "the first view looks straight down" still holds for a **fresh visit**: a new tab, a link pasted into the tab, a 2D viewer's link after the view moved
+there, a preset. The owner asked that a **reload** (and a history step that loads the page again) comes back to the camera it left: pivot and its height,
+range, heading and pitch, which the fragment (a position and a zoom) cannot carry.
+
+- **Where.** `sessionStorage` (per tab, never shared, never sent), key `anaximander.demo.3d.pose`: a schema number, the fragment the page was entered with, the
+  fragment its own links carry for the pose, and the pose. Written when the view settles and on `pagehide`; nothing is written before the camera has been placed,
+  or by a preset page that did not restore one.
+- **When it is restored** (`restorePose`, `view3d-logic.js`): not when a preset or `?camera=` is asked for; and only when the navigation type is a reload or a
+  history step and the fragment the page was entered with is the one saved, or when the fragment equals what the 3D page's own links carry for the saved pose (3D, then
+  a 2D viewer that did not move, then 3D). The navigation type is what tells a reload from a link pasted into the same tab. A page restored whole from the
+  back-forward cache is already live.
+- **Safety.** Malformed, old-schema and out-of-range entries are ignored; the pitch is kept between straight down and the tilt limit, the range inside the page's
+  limits, and a restored camera is lifted off the ground like any other once the tiles are drawn.
+- **Tests.** `view3d-logic.test.js` (match, mismatch, malformed, preset, navigation type) and a browser check: pan, turn and tilt, reload, the pose is back
+  within a hundredth of a radian and half a metre; a new navigation, another fragment and a preset give the first view.
+
+## Consequences
+
+- No CesiumJS code or notice remains in the repository's tracked files. The owner removes the git-ignored `eng/map-demo/vendor/cesium/` from the main checkout.
+- The page needs a first fetch of two npm packages, as before with one.
+- The Content-Security-Policy no longer allows `unsafe-eval` or workers anywhere.
+- The Cesium-specific browser checks of the haze, sky and fog regions were ported with the haze pass; those of the water shader are pending until the water pass (ADR 0076).
+- The loader is pre-1.0 and its internals move; the plugin's contract test and exact pins are the guard.
+- 2D output, the C# renderer and tile output are unchanged by this record.
+
+## Evidence
+
+- `view3d-multicontent.test.js` 7 tests, `view3d-logic.test.js`, `view3d-presets.test.js`, `view3d-aerial.test.js` and `view3d-water.test.js` (Node), and
+  `eng/test-demo.py`, `eng/test-demo-browser.mjs --only-3d`.
+- The five spike views were measured against the spike's Cesium numbers.

@@ -187,15 +187,14 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   files; a client loads `3d/tileset.json`.
 - **Frame.** Grid metres: x east, y north, z up (simulator heights), origin at region (0,0)'s south-west corner at height 0; region (X,Y)
   spans x 256X to 256X+256. The root has an identity transform and each tile a translation to its own south-west corner. It is not
-  geographic: a viewer chooses where to put it (in CesiumJS, a `modelMatrix` such as an east-north-up frame at any point, with the globe off).
+  geographic: a viewer chooses where to put it (in three.js, a group matrix such as an east-north-up frame at any point).
   glTF content is y up, as 3D Tiles expects.
 - **Region tile.** The 256 x 256 height doubles as a 257 x 257 grid reaching the region's edge, simplified by RTIN with every sample within
-  0.25 m of its triangle, skirts whose every vertex hangs to `min(0 m, its edge vertex's terrain height - 1 m)` (0 m everywhere except where the edge terrain is below 1 m, which the server
-  allows; parents follow the same rule; the terrain material is single-sided and the skirts face outward, so a ray from inside a region passes the land edge and reaches
-  the ocean, [ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md), [ADR 0072](adr/0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md)), and an opaque water quad at the region's water height. Both use one unlit
+  0.25 m of its triangle, and an opaque water quad at the region's water height; the skirts are a primitive of their own, described next. The surface and the
+  water quad both use one unlit
   (`KHR_materials_unlit`) material whose texture is the drape (an embedded JPEG), so the water shows the 2D map's water look and hides the terrain under it.
   With environments enabled and water in the region ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)) the tile has two
-  primitives instead: the terrain textured with the **bed** (the same drape with the submerged ground lit but not fogged and no water surface),
+  textured primitives instead: the terrain textured with the **bed** (the same drape with the submerged ground lit but not fogged and no water surface),
   and the water quad with its own material (`alphaMode` `BLEND`, alpha 1: a plain glTF viewer still shows today's baked water), the
   `_ANAXWATER` marker attribute, and `EXT_structural_metadata` (used, not required) with a lossless property texture (PNG: depth code,
   sunlit fraction) and the bed colour read from the bed image (the property texture's entries use a linear sampler without mipmaps).
@@ -204,6 +203,20 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   closes the side from the water down to that level: opaque and unlit, coloured only by the water fog fading with depth (a depth ramp PNG from
   the look file's values), no waves. Where the levels are about the same nothing is added; the opaque ocean (below) covers the void side of such
   an edge. Environments disabled and dry regions keep the single-material tile.
+- **Skirts** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md), after [ADR 0074](adr/0074-outward-skirts-as-a-darkening-cross-section.md),
+  [ADR 0072](adr/0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md) and
+  [ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). Below every boundary edge of the surface
+  (a region's four sides; a parent's too, and the edges of its missing children) hangs a vertical wall, the last primitive of the tile, with its own vertices.
+  Its top is the surface edge and each vertex hangs to `min(0 m, its edge vertex's terrain height - 1 m)` (0 m everywhere except where the
+  edge terrain is below 1 m, which the server allows). Walls face outward, and the material is unlit and single-sided like the terrain's, so the back of a
+  wall is culled and a ray from inside a region passes the land edge and reaches the ocean. A wall is one quad per surface edge, two vertices at each
+  surface vertex on the edge (a top and a bottom, shared by the walls that meet there). Each vertex carries `TEXCOORD_0`, the **drape coordinate of the edge
+  point** it hangs from (the same at its top and its bottom), and `_ANAXSKIRT`, one float32: its **depth in metres below its column's edge top** (0 at the top,
+  the wall's height at the bottom). The material is the terrain's own picture (the bed in a tile with water), so a generic client shows the edge texel's colour
+  down the wall. The look is the page's: it reads the drape at the edge from a coarse mip (a few metres of edge averaged), darkens it by `1 - 0.65 * min(depth,
+  20 m) / 20 m` (35 % of the edge colour from 20 m down; absolute metres, so a 5 m wall is only 16 % darker at its foot) and adds faint strata from grid
+  coordinates alone (docs/map-demo.md, view3d-skirt.js). The tile carries no baked colour and no data beyond the drape already shipped. A tile's height range
+  includes the skirts. Tiles made before this record are drawn again (`BakeVersion` 9).
 - **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). With environments enabled the tileset also has flat ocean water at
   20 m (the default water height) outside every region, as children of the root beside the region tree: `ocean-ring-<x>-<y>-<hash16>.glb`, one
   256 m square for each position the 2D ring draws ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)), textured with

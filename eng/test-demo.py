@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Disposable HTTP and filesystem-boundary checks for the independent map demo."""
+import base64
 import gzip
 import hashlib
 import http.client
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import unittest
 from unittest import mock
+from urllib.parse import urljoin
 from unittest.mock import Mock
 
 import demo
@@ -482,33 +485,71 @@ class DemoTests(unittest.TestCase):
         page = self.request("/3d")
         self.assertEqual(page[0], 200)
         self.assertEqual(page[1]["Content-Type"], "text/html; charset=utf-8")
-        self.assertIn(b"vendor/cesium/Cesium.js", page[2])
         self.assertEqual(page[2], self.request("/view3d.html")[2])
-        # The engine needs eval, blob images and blob workers on its own page; no 2D page gets that, and no page gets inline scripts.
+        # ADR 0073: the page's one inline script is its import map; the policy names it by hash and allows no eval, workers or WebAssembly.
+        match = re.search(rb'<script type="importmap">(.*?)</script>', page[2], re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(len(re.findall(rb"<script(?![^>]*\bsrc=)", page[2])), 1, "the import map is the only inline script")
+        digest = "sha256-" + base64.b64encode(hashlib.sha256(match[1]).digest()).decode()
         policy = page[1]["Content-Security-Policy"]
-        for needed in ("script-src 'self' 'unsafe-eval';", "img-src 'self' data: blob:", "worker-src 'self' blob:"):
-            self.assertIn(needed, policy)
-        for path in ("/", "/classic", "/app.js", "/vendor/leaflet/leaflet.js", "/api/demo"):
-            strict = self.request(path)[1]["Content-Security-Policy"]
+        self.assertIn(f"script-src 'self' '{digest}';", policy)
+        self.assertIn("img-src 'self' data: blob:", policy)
+        for forbidden in ("unsafe-eval", "wasm-unsafe-eval", "worker-src", "script-src 'self' 'unsafe-inline'"):
+            self.assertNotIn(forbidden, policy)
+        imports = json.loads(match[1])["imports"]
+        self.assertEqual(set(imports), {"three", "three/addons/", "3d-tiles-renderer/three", "3d-tiles-renderer/three/plugins"})
+        for target in imports.values():
+            self.assertTrue(target.startswith(("/vendor/three/", "/vendor/3d-tiles-renderer/")), target)
+        # Nothing else gets the hash or blob: images: the 2D pages, the scripts and the tiles keep the strict policy.
+        for path in ("/", "/classic", "/app.js", "/vendor/leaflet/leaflet.js", "/api/demo", "/view3d-page.js", "/view3d.css", "/3d/tileset.json"):
+            strict = self.request(path)[1].get("Content-Security-Policy")
+            if strict is None:
+                continue
             self.assertIn("script-src 'self';", strict, path)
             self.assertNotIn("eval", strict, path)
             self.assertNotIn("blob:", strict, path)
-        for path in ("/view3d-app.js", "/view3d-logic.js", "/view3d-controls.js", "/view3d-aerial.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
+        for path in ("/view3d-app.js", "/view3d-page.js", "/view3d-engine.js", "/view3d-input.js", "/view3d-tiles.js", "/view3d-multicontent.js", "/view3d-logic.js",
+                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
             self.assertEqual(self.request(path)[0], 200, path)
+        for path in ("/vendor/cesium/Cesium.js", "/Workers/x.js"):
+            self.assertEqual(self.request(path)[0], 404, path)
 
-    def require_cesium(self):
-        """The engine is fetched, not committed (ADR 0059): tests that need its files fail loudly, never pass silently without them."""
-        if not (demo.WEB / "vendor/cesium/Cesium.js").is_file():
-            self.fail("CesiumJS is not in eng/map-demo/vendor/cesium. Run python3 eng/vendor-cesium.py (mise run test:demo does it first).")
+    def test_the_policy_hash_follows_the_import_map_it_is_computed_from(self):
+        with tempfile.TemporaryDirectory(prefix="anax-demo-web-") as web:
+            source = (demo.WEB / "view3d.html").read_text()
+            (Path(web) / "view3d.html").write_text(source.replace('"three": "/vendor/three/', '"three": "/vendor/three2/'))
+            with mock.patch.object(demo, "WEB", Path(web)):
+                changed = self.request("/3d")[1]["Content-Security-Policy"]
+            (Path(web) / "view3d.html").write_text("<!doctype html><title>no import map</title>")
+            with mock.patch.object(demo, "WEB", Path(web)):
+                none = self.request("/3d")[1]["Content-Security-Policy"]
+        original = self.request("/3d")[1]["Content-Security-Policy"]
+        self.assertNotEqual(changed, original)
+        self.assertIn("script-src 'self' 'sha256-", changed)
+        self.assertIn("script-src 'self';", none, "a page with no import map gets no inline script at all")
+
+    def require_engine(self):
+        """The engine is fetched, not committed (ADR 0073): tests that need its files fail loudly, never pass silently without them."""
+        if not (demo.WEB / "vendor/three/build/three.module.js").is_file() or not (demo.WEB / "vendor/3d-tiles-renderer/build/index.three.js").is_file():
+            self.fail("three.js and 3DTilesRendererJS are not in eng/map-demo/vendor. Run python3 eng/vendor-three.py (mise run test:demo does it first).")
+
+    def vendor_module(self):
+        spec = importlib.util.spec_from_file_location("vendor_three", Path(demo.__file__).parent / "vendor-three.py")
+        vendor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vendor)
+        return vendor
 
     def test_the_fetched_engine_files_are_served_and_nothing_else_under_the_vendor_folder(self):
-        self.require_cesium()
-        for path in ("/vendor/cesium/Cesium.js", "/vendor/cesium/Widgets/widgets.css", "/vendor/cesium/LICENSE.md"):
+        self.require_engine()
+        for path in ("/vendor/three/build/three.module.js", "/vendor/three/build/three.core.js", "/vendor/three/examples/jsm/loaders/GLTFLoader.js",
+                     "/vendor/three/LICENSE", "/vendor/3d-tiles-renderer/build/index.three.js", "/vendor/3d-tiles-renderer/build/index.three-plugins.js",
+                     "/vendor/3d-tiles-renderer/LICENSE"):
             self.assertEqual(self.request(path)[0], 200, path)
-        self.assertEqual(self.request("/vendor/cesium/ThirdParty/draco_decoder.wasm", "HEAD")[1]["Content-Type"], "application/wasm")
-        # Only the listed files: not the package's other files, no escape.
-        for path in ("/vendor/cesium/ThirdParty.json", "/vendor/cesium/Workers/nothing.js",
-                     "/vendor/cesium/../leaflet/leaflet.js", "/vendor/cesium/%2e%2e/%2e%2e/demo.py", "/vendor/cesium/"):
+        self.assertEqual(self.request("/vendor/three/build/three.module.js", "HEAD")[1]["Content-Type"], "text/javascript; charset=utf-8")
+        # Only the listed files: not the packages' other files, no escape.
+        for path in ("/vendor/three/package.json", "/vendor/three/build/three.webgpu.js", "/vendor/three/examples/jsm/controls/OrbitControls.js",
+                     "/vendor/3d-tiles-renderer/build/index.r3f.js", "/vendor/three/../leaflet/leaflet.js", "/vendor/three/%2e%2e/%2e%2e/demo.py",
+                     "/vendor/three/", "/vendor/3d-tiles-renderer/build/", "/vendor/three/build/three.module.js.map"):
             self.assertEqual(self.request(path)[0], 404, path)
 
     def test_without_the_fetched_engine_every_2d_page_works_and_the_3d_page_still_answers(self):
@@ -518,47 +559,91 @@ class DemoTests(unittest.TestCase):
             with mock.patch.object(demo, "WEB", Path(web)):
                 for path in ("/", "/classic", "/3d", "/api/map"):
                     self.assertEqual(self.request(path)[0], 200, path)
-                for path in ("/vendor/cesium/Cesium.js", "/vendor/cesium/LICENSE.md", "/vendor/cesium/Workers/createGeometry.js"):
+                for path in ("/vendor/three/build/three.module.js", "/vendor/three/LICENSE", "/vendor/3d-tiles-renderer/build/index.three.js"):
                     self.assertEqual(self.request(path)[0], 404, path)  # a plain 404, never a 500
-        self.assertIn(b"vendor-cesium.py", (demo.WEB / "view3d-app.js").read_bytes())  # the page says what to run
+        self.assertIn(b"vendor-three.py", (demo.WEB / "view3d-app.js").read_bytes())  # the page says what to run
 
-    def test_cesium_pin_notices_and_recorded_hashes_are_tracked(self):
-        spec = importlib.util.spec_from_file_location("vendor_cesium", Path(demo.__file__).parent / "vendor-cesium.py")
-        vendor = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(vendor)
-        record = json.loads(vendor.LIST.read_text())
-        self.assertEqual((record["name"], record["version"], record["license"]), ("CesiumJS", "1.148.1", "Apache-2.0"))
-        self.assertEqual((record["version"], record["npmIntegrity"]), (vendor.VERSION, vendor.INTEGRITY))
-        self.assertTrue(vendor.INTEGRITY.startswith("sha512-"))
-        files = [entry["file"] for entry in record["files"]]
-        self.assertEqual(files, sorted(files))
-        self.assertIn("Cesium.js", files)
-        self.assertEqual(len(files), len(set(files)))
-        for entry in record["files"]:
-            self.assertRegex(entry["sha256"], r"[0-9a-f]{64}")
-            self.assertFalse(entry["file"].startswith(("/", "..")) or ".." in entry["file"].split("/"))
-        self.assertEqual(vendor.recorded(), {entry["file"]: entry["sha256"] for entry in record["files"]})
-        self.assertIn("Apache License", (vendor.NOTICES / "LICENSE.md").read_text())
-        for name in ("ThirdParty.json", "NOTICE.md"):
-            self.assertTrue((vendor.NOTICES / name).is_file(), name)
-        # The fetched folder is ignored by git, so it can never be committed by accident.
-        ignored = subprocess.run(["git", "check-ignore", "-q", "eng/map-demo/vendor/cesium/Cesium.js"], cwd=demo.ROOT)
-        self.assertEqual(ignored.returncode, 0)
+    def test_engine_pins_notices_and_recorded_hashes_are_tracked(self):
+        vendor = self.vendor_module()
+        self.assertEqual([package["name"] for package in vendor.PACKAGES], ["three", "3d-tiles-renderer"])
+        for package, (title, version, licence, text) in zip(vendor.PACKAGES, (("three.js", "0.187.0", "MIT", "MIT License"),
+                                                                              ("3DTilesRendererJS", "0.5.5", "Apache-2.0", "Apache License"))):
+            record = json.loads(vendor.list_path(package).read_text())
+            self.assertEqual((record["name"], record["version"], record["license"]), (title, version, licence))
+            self.assertEqual((record["version"], record["npmIntegrity"]), (package["version"], package["integrity"]))
+            self.assertTrue(package["integrity"].startswith("sha512-"))
+            files = [entry["file"] for entry in record["files"]]
+            self.assertEqual(files, sorted(files))
+            self.assertEqual(set(files), set(package["keep"]))
+            for entry in record["files"]:
+                self.assertRegex(entry["sha256"], r"[0-9a-f]{64}")
+                self.assertFalse(entry["file"].startswith(("/", "..")) or ".." in entry["file"].split("/"))
+            self.assertEqual(vendor.recorded(package), {entry["file"]: entry["sha256"] for entry in record["files"]})
+            notices = demo.ROOT / package["notices"]
+            self.assertIn(text, (notices / "LICENSE").read_text())
+            self.assertTrue((notices / "NOTICE.md").is_file())
+            # The static list the server answers from is exactly the tracked list plus the licence.
+            served = {name for name in demo.STATIC if name.startswith(f"vendor/{package['name']}/")}
+            self.assertEqual(served, {f"vendor/{package['name']}/{entry['file']}" for entry in record["files"]} | {f"vendor/{package['name']}/LICENSE"})
+            # The fetched folder is ignored by git, so it can never be committed by accident.
+            ignored = subprocess.run(["git", "check-ignore", "-q", f"{package['target']}/{package['keep'][0]}"], cwd=demo.ROOT)
+            self.assertEqual(ignored.returncode, 0)
+        self.assertFalse((demo.ROOT / "third-party/CesiumJS").exists() or (demo.ROOT / "eng/vendor-cesium.py").exists(), "CesiumJS is gone (ADR 0073)")
 
-    def test_the_fetched_cesium_is_exactly_the_recorded_build_with_its_licence(self):
-        self.require_cesium()
-        spec = importlib.util.spec_from_file_location("vendor_cesium", Path(demo.__file__).parent / "vendor-cesium.py")
-        vendor = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(vendor)
-        root = demo.WEB / "vendor/cesium"
-        record = json.loads(vendor.LIST.read_text())
-        on_disk = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()} - {"LICENSE.md"}
-        self.assertEqual({entry["file"] for entry in record["files"]}, on_disk)  # nothing unrecorded, nothing missing
-        for entry in record["files"]:
-            self.assertEqual(hashlib.sha256((root / entry["file"]).read_bytes()).hexdigest(), entry["sha256"], entry["file"])
-        self.assertIn("Version 1.148.1", (root / "Cesium.js").read_text(errors="replace")[:400])
-        self.assertEqual((root / "LICENSE.md").read_bytes(), (vendor.NOTICES / "LICENSE.md").read_bytes())
-        self.assertTrue(vendor.folder_matches(vendor.recorded()))  # what makes the fetch a no-op
+    def test_the_fetched_engine_is_exactly_the_recorded_build_with_its_licence(self):
+        self.require_engine()
+        vendor = self.vendor_module()
+        for package in vendor.PACKAGES:
+            root = demo.ROOT / package["target"]
+            record = json.loads(vendor.list_path(package).read_text())
+            on_disk = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()} - {"LICENSE"}
+            self.assertEqual({entry["file"] for entry in record["files"]}, on_disk)  # nothing unrecorded, nothing missing
+            for entry in record["files"]:
+                self.assertEqual(hashlib.sha256((root / entry["file"]).read_bytes()).hexdigest(), entry["sha256"], entry["file"])
+            self.assertEqual((root / "LICENSE").read_bytes(), (demo.ROOT / package["notices"] / "LICENSE").read_bytes())
+            self.assertTrue(vendor.folder_matches(package, vendor.recorded(package)))  # what makes the fetch a no-op
+        self.assertIn("REVISION = '187'", (demo.WEB / "vendor/three/build/three.core.js").read_text()[:200000])
+
+    def test_every_import_of_the_page_resolves_to_a_served_file(self):
+        """The import map and each module's relative imports name only files the server will send (a missing entry is a blank page)."""
+        self.require_engine()
+        page = self.request("/3d")[2]
+        imports = json.loads(re.search(rb'<script type="importmap">(.*?)</script>', page, re.S)[1])["imports"]
+        pending = [target for key, target in imports.items() if not key.endswith("/")] + ["/view3d-app.js"]
+        seen = set()
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            status, _, body = self.request(path)
+            self.assertEqual(status, 200, path)
+            for found in re.finditer(r"""(?:^|[;\s}])(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]""", body.decode(), re.M):
+                name = found[1] or found[2]
+                if found[2] and path.startswith("/vendor/"):
+                    continue  # a library's lazy import of an optional part (the vector-tile plugin), never loaded by this page
+                if name.startswith("."):
+                    pending.append(urljoin(path, name))
+                else:
+                    key = next((k for k in sorted(imports, key=len, reverse=True) if name == k or (k.endswith("/") and name.startswith(k))), None)
+                    self.assertIsNotNone(key, f"{path} imports {name}, which the import map does not name")
+                    pending.append(imports[key] + name[len(key):] if key.endswith("/") else imports[key])
+        self.assertGreater(len(seen), 12)
+
+    def test_the_conventions_the_page_relies_on_are_documented_in_map_demo_md(self):
+        """ADR 0071: the demo page is the reference client, so every output convention its code reads is named in docs/map-demo.md."""
+        text = (demo.ROOT / "docs/map-demo.md").read_text()
+        start = text.index("## 3D output conventions")
+        end = text.find("\n## ", start + 5)
+        section = text[start:end if end > 0 else len(text)]
+        sources = "".join((demo.WEB / name).read_text() for name in sorted(demo.STATIC) if name.startswith("view3d") and name.endswith(".js"))
+        markers = {found.upper() for found in re.findall(r"_ANAX[A-Za-z]+", sources, re.I)}
+        keys = set(re.findall(r"extras\??\.(\w+)", sources)) | set(re.findall(r"extras\??\.ocean\??\.(\w+)", sources))
+        self.assertTrue({"_ANAXWATER", "_ANAXPANE"} <= markers and {"environment", "waterNormal", "ocean", "height"} <= keys, (markers, keys))
+        for name in sorted(markers | keys):
+            self.assertIn(name, section, f"{name} is read by the 3D page but not described in docs/map-demo.md, 3D output conventions")
+        for name in ("EXT_structural_metadata", "contents", "tileset.json", "ANAX_MULTIPLE_CONTENTS", "Content-Security-Policy"):
+            self.assertIn(name, section)
 
     def test_database_metadata_is_projected_and_failures_are_unknown(self):
         metadata = Mock()

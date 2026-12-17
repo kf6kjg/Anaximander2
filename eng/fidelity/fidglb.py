@@ -84,7 +84,8 @@ def read_terrain(path):
                               offset=view.get("byteOffset", 0) + spec.get("byteOffset", 0))
         return array.reshape(-1, width) if width > 1 else array
 
-    primitives = document["meshes"][0]["primitives"]
+    # The skirts (ADR 0075) are a primitive of their own with _ANAXSKIRT, last in the tile; they are neither terrain nor water.
+    primitives = [p for p in document["meshes"][0]["primitives"] if "_ANAXSKIRT" not in p["attributes"]]
     positions = accessor(primitives[0]["attributes"]["POSITION"]).astype(np.float32)
     terrain = accessor(primitives[0]["indices"]).astype(np.int64)
     water = accessor(primitives[1]["indices"]).astype(np.int64) if len(primitives) > 1 else None

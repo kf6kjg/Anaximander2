@@ -245,9 +245,9 @@ namespace Anaximander {
 			var aerial = Eep.AerialRegion.From(x, y, environment, terrain.TerrainHeightMin, terrain.WaterHeight,
 				LookSalt ?? (environment == null ? null : throw new InvalidOperationException("Look values need the installation's look salt.")));
 			if (drape != null) {
+				bool waterTile = water is { Bed: not null } && water.Width == drape.Width && water.Height == drape.Height && water.Any;
 				var mesh = TileMesh.ForRegion(terrain, drape.Width, drape.Height);
-				entry = WriteContent(key, mesh, water is { Bed: not null } && water.Width == drape.Width && water.Height == drape.Height && water.Any
-					? WaterTile(mesh, drape, water, terrain, aerial) : Glb.Write(mesh, EncodeDrape(drape)), cancellationToken);
+				entry = WriteContent(key, mesh, waterTile ? WaterTile(mesh, drape, water, terrain, aerial) : Glb.Write(mesh, EncodeDrape(drape)), cancellationToken);
 			}
 			else if (structure is { Reused: true, ReusedTerrain: string terrainName }) {
 				if (Tileset.ParseName(terrainName) != key) throw new IOException($"The reused 3D tile {terrainName} belongs to another node.");
@@ -889,13 +889,14 @@ namespace Anaximander {
 				}
 			}
 			if (present == 0) return null;
+			var presentQuadrants = parent.Children().Select(next.ContainsKey).ToArray();
+			// The water picture was copied before this.
+			ExtendIntoEmptyQuadrants(drape, presentQuadrants);
 			var mesh = new TileMesh(parent.Size);
 			mesh.AddSurface(heights, spacing, TileMesh.MaxError(parent.Zoom));
 			if (mesh.Terrain.Count == 0) return null;
-			var presentQuadrants = parent.Children().Select(next.ContainsKey).ToArray();
 			byte[] bytes;
 			if (pictures.Picture != null && mesh.AddWaterCells(waterCells, cells) > 0) {
-				ExtendIntoEmptyQuadrants(drape, presentQuadrants);
 				// Texels outside the water cells (dry quadrants and dry regions) take the nearest water texel's picture and properties, so neither
 				// filtering nor mipmaps bring land into a child's water edge (review W1-5).
 				var inWater = WaterTexels(waterCells, cells, _drapePixels);
@@ -904,10 +905,7 @@ namespace Anaximander {
 				byte[] ramp = AddParentPanes(parent, mesh, heights, waterCells, cells, next);
 				bytes = Glb.WriteWater(mesh, EncodeDrape(drape), EncodeDrape(picture), EncodePropertyBitmap(property), ramp);
 			}
-			else {
-				ExtendIntoEmptyQuadrants(drape, presentQuadrants);
-				bytes = Glb.Write(mesh, EncodeDrape(drape));
-			}
+			else bytes = Glb.Write(mesh, EncodeDrape(drape));
 			var composedEntry = WriteContent(parent, mesh, bytes, cancellationToken);
 			if (structures.Count == 0) return composedEntry;
 			old.TryGetValue(parent, out var published);

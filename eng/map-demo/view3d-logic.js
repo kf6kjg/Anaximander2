@@ -1,4 +1,4 @@
-// Pure camera and fragment arithmetic for the 3D page (ADR 0059). No Cesium and no DOM, so Node can test it.
+// Pure camera and fragment arithmetic for the 3D page (ADR 0059). No engine and no DOM, so Node can test it.
 // The orbit state is a pivot in grid metres, a heading (clockwise from north), a pitch (negative looks down) and the
 // distance from the pivot. Zoom is the 2D viewers' Leaflet zoom: 2^zoom CSS pixels per metre at the pivot.
 
@@ -56,6 +56,47 @@ export function toFragmentView(view, camera) { return {x: view.x, y: view.y, zoo
 export function fromFragmentView(supplied, camera, heading = 0, pitch = STRAIGHT_DOWN) {
   return {x: supplied.x, y: supplied.y, z: NOMINAL_PIVOT_HEIGHT, heading, pitch,
     range: rangeForZoom(supplied.zoom, camera)};
+}
+
+// The tab's camera pose (owner, 2026-12-16, ADR 0073's amendment): a reload of /3d, or coming back to it by back and forward, restores the full pose,
+// where a fresh visit (a new tab, a pasted or shared link, a 2D viewer's link after the view moved there) still starts straight down (ADR 0059).
+// The page keeps the pose in `sessionStorage` (per tab, never shared). It is restored only (a) on a reload or a history step (the navigation type), when
+// the fragment the page was entered with is the fragment it was saved under, or (b) when the fragment is the one this pose's own links carry, which is
+// a round trip through a 2D viewer that did not move; nothing stored is trusted. A pasted link is a plain navigation, so it starts fresh.
+export const POSE_SCHEMA = 1;
+export const POSE_KEY = 'anaximander.demo.3d.pose';
+const GRID_LIMIT = 16777216 * 256; // the unsigned grid's edge in metres; a view may sit over the ocean up to one grid width outside it
+
+/** A fragment's view ({x, y, zoom}, or null for no fragment) as the page writes it into its links (viewFragment's precision), for comparing. */
+export const fragmentKey = view => view ? `${view.x.toFixed(4)},${view.y.toFixed(4)},${view.zoom.toFixed(6)}` : '';
+
+/** The record to store: the fragment the page was entered with (`arrival`, a `fragmentKey`), what its links carry for this pose, and the pose. */
+export function poseRecord(arrival, view, camera) {
+  const {x, y, z, heading, pitch, range} = view;
+  return {schema: POSE_SCHEMA, arrival, link: fragmentKey(toFragmentView(view, camera)), pose: {x, y, z, heading, pitch, range}};
+}
+
+/**
+ * The view to start from, or null for the page's usual first view: `stored` is the stored text or object, `supplied` the fragment's `{x, y, zoom}`
+ * (null without one), `navigation` the page's navigation type (`performance.getEntriesByType('navigation')[0].type`), `preset` whether a preset or
+ * `?camera=` was asked for (it wins). Anything malformed, of another schema or out of range is
+ * ignored. The pitch is kept within straight down and the tilt limit and the range within `limits`; the ground clearance is the caller's.
+ */
+export function restorePose(stored, supplied, {navigation = 'navigate', preset = false, limits = {}} = {}) {
+  if (preset) return null;
+  let record = stored;
+  if (typeof stored === 'string') { try { record = JSON.parse(stored); } catch { return null; } }
+  if (!record || typeof record !== 'object' || record.schema !== POSE_SCHEMA || typeof record.arrival !== 'string' || typeof record.link !== 'string') return null;
+  const key = fragmentKey(supplied);
+  const again = navigation === 'reload' || navigation === 'back_forward';
+  if (!(again && key === record.arrival) && !(key !== '' && key === record.link)) return null;
+  const p = record.pose;
+  if (!p || typeof p !== 'object') return null;
+  if (!['x', 'y', 'z', 'heading', 'pitch', 'range'].every(name => typeof p[name] === 'number' && Number.isFinite(p[name]))) return null;
+  if (Math.abs(p.x) > 2 * GRID_LIMIT || Math.abs(p.y) > 2 * GRID_LIMIT || Math.abs(p.z) > 1e6 || p.range <= 0) return null;
+  const turn = 2 * Math.PI;
+  return {x: p.x, y: p.y, z: p.z, heading: p.heading >= 0 && p.heading < turn ? p.heading : ((p.heading % turn) + turn) % turn, pitch: clamp(p.pitch, STRAIGHT_DOWN, PITCH_MAX),
+    range: clamp(p.range, limits.rangeMin ?? RANGE_MIN, limits.rangeMax ?? RANGE_MAX)};
 }
 
 // The area the 2D viewers show first: the bounding box of the grid's regions, fitted into the map with the padding the viewers use
@@ -122,3 +163,16 @@ export function loadSummary({pending, processing, done}) {
 
 // The tileset's names change whenever its content does, so identical text means nothing to rebuild.
 export function indexChanged(previousText, nextText) { return previousText !== nextText; }
+
+// The clip planes of a view (ADR 0073, depth strategy): near and far follow the distance to the pivot every frame, so the 24-bit depth buffer of
+// a browser without EXT_clip_control keeps its precision close up (near 0.3 m to 100 m, 0.2 % of the distance) and still reaches the horizon
+// (far at least 150 km, 40 times the distance). The same numbers serve reversed floating-point depth, where they matter much less.
+export const NEAR_MIN = 0.3, NEAR_MAX = 100, NEAR_PER_RANGE = 0.002, FAR_MIN = 150000, FAR_PER_RANGE = 40;
+export const nearFar = range => [clamp(range * NEAR_PER_RANGE, NEAR_MIN, NEAR_MAX), Math.max(FAR_MIN, range * FAR_PER_RANGE)];
+
+/** The distance along the view axis that a depth-buffer value (0 near plane to 1 far plane, or the reverse when `reversed`) stands for. */
+export function viewDepth(depth, near, far, reversed = false) {
+  if (reversed) return near * far / (depth * (far - near) + near);
+  const ndc = 2 * depth - 1;
+  return 2 * near * far / (far + near - ndc * (far - near));
+}

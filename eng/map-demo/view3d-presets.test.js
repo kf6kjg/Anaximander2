@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {DEFAULT_FOV, NAME_PATTERN, PRESETS, eyeGrid, eyeOfView, exportPresets, findPreset, frustumFov, lookDirection, parseCameraParam,
+import {DEFAULT_FOV, NAME_PATTERN, PRESETS, eyeGrid, eyeOfView, exportPresets, findPreset, lookDirection, parseCameraParam,
   presetFromSearch, presetNames, viewForPreset} from './view3d-presets.js';
 import {PITCH_MIN} from './view3d-logic.js';
 
@@ -70,16 +70,6 @@ test('the orbit view puts the camera exactly at the eye, in grid metres, for eve
   assert.deepEqual([eye.x, eye.y], [1010 * 256 + 29.5, 1000 * 256 + 160]);
   // Straight down is allowed here even though dragging never reaches it (view3d-logic.js clamps the controls, not setView).
   assert.ok(viewForPreset(findPreset('land-down-1040-1010')).pitch < PITCH_MIN);
-});
-
-test('CesiumJS fov (horizontal on a wide canvas) gives the viewer vertical field of view at any aspect', () => {
-  const fovy = 60 * Math.PI / 180;
-  near(frustumFov(fovy, 1), fovy);
-  near(frustumFov(fovy, 0.5), fovy);
-  for (const aspect of [1.0001, 4 / 3, 16 / 9, 21 / 9]) {
-    const fov = frustumFov(fovy, aspect);
-    near(2 * Math.atan(Math.tan(fov / 2) / aspect), fovy); // CesiumJS: fovy = 2 atan(tan(fov / 2) / aspect) when aspect > 1
-  }
 });
 
 test('the exported table for the fidelity scripts is current', () => {

@@ -1,6 +1,6 @@
 # 0068. View-dependent water on the 3D page over an unchanged baked fallback
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0073
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -23,7 +23,7 @@
   tile with water (the terrain shows the unfogged lit bed and the water is a second, blended material), and "parents carry no water" (heights
   sampled from the highest of terrain and water). In part, [0060](0060-structure-mesh-in-3d-tiles.md): the water clip ("Ground is every voxel
   under max(terrain, water)" and the visibility test `z >= waterHeight`). Everything else of both stands
-- Superseded by: in part, [0069](0069-look-jitter-keyed-per-value-under-a-private-salt.md): the water values' jitter is keyed per value under a private salt (the look file is schema 4, `BakeVersion` 7). In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): the water's fog by the property texture's depth (now along the view ray to the scene depth where there is one, with the bed picture trusted only where it is what is seen), and the known gap at the void within 0.25 m of 20 m (closed by the opaque ocean). In part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it)
+- Superseded by: in part, [0069](0069-look-jitter-keyed-per-value-under-a-private-salt.md): the water values' jitter is keyed per value under a private salt (the look file is schema 4, `BakeVersion` 7). In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): the water's fog by the property texture's depth (now along the view ray to the scene depth where there is one, with the bed picture trusted only where it is what is seen), and the known gap at the void within 0.25 m of 20 m (closed by the opaque ocean). In part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it). In part, [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md): the Cesium custom-material water shader and its pane material (rewritten for three.js in a later stage; the terms, look file and baked fallback stand)
 
 ## Context
 

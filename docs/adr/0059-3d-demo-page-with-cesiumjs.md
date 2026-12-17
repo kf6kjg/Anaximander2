@@ -1,6 +1,6 @@
 # 0059. A 3D demo page with CesiumJS beside the 2D viewers
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0073
 - Date: 2026-12-07
 - Recorded: 2026-12-07
 - Kind: Change
@@ -15,7 +15,7 @@
 - Supersedes: None
 - Superseded by: [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md), in part: the flat background "(`#25484e`, the demo's ocean)" and
   "no sky" while a look file is published (the page then draws the grid-wide sky, its background the sky's horizon colour, and hazes the
-  view); without one the page stays as written here. Everything else stands
+  view); without one the page stays as written here. Everything else stands. In part, [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md): the engine (CesiumJS), its fetched vendoring and its wide Content-Security-Policy, and the extension point's Cesium names; its controls, hand-off, limits and progressive loading stand
 - Extended by: [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md): a custom shader on the water primitives only, `?water=off`, `anax3d.water` and `setWater`
 
 ## Context

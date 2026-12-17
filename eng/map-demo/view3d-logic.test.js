@@ -3,7 +3,7 @@ import test from 'node:test';
 import {readViewFragment, viewFragment} from './destination.js';
 import {fittedView} from './classic-view.js';
 import {boxExtent, defaultFit, defaultView, fromFragmentView, loadSummary, occupiedRegions, orbit, regionExtent, pan, rangeForZoom, region, reloadSeconds, toFragmentView, zoomForRange,
-  zoomRange, PITCH_MAX, PITCH_MIN, STRAIGHT_DOWN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
+  zoomRange, nearFar, viewDepth, fragmentKey, poseRecord, restorePose, POSE_SCHEMA, PITCH_MAX, PITCH_MIN, STRAIGHT_DOWN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
 
 const camera = {heightPx: 800, fovy: Math.PI / 3};
 const canvas = {width: 1150, height: 800, heightPx: 800, fovy: Math.PI / 3};
@@ -132,4 +132,77 @@ test('region coordinates and the reload interval', () => {
   assert.equal(reloadSeconds('?reload=junk'), RELOAD_SECONDS);
   assert.equal(reloadSeconds('?reload=99999'), RELOAD_MAX_SECONDS);
   assert.ok(RELOAD_MAX_SECONDS * 6 <= 3600, 'at most a sixth of the smallest retention (1 hour)');
+});
+
+test('the clip planes follow the distance and the depth value decodes back to it in both depth modes', () => {
+  assert.deepEqual(nearFar(8), [0.3, 150000]);
+  assert.deepEqual(nearFar(20000), [40, 800000]);
+  assert.deepEqual(nearFar(1e6), [100, 4e7]);
+  for (const range of [8, 275, 5000, 60000]) {
+    const [n, f] = nearFar(range);
+    for (const z of [n * 1.01, range, f * 0.9]) {
+      const standard = (f + n) / (f - n) / 2 + 0.5 - f * n / (f - n) / z; // the depth-buffer value of a point z in front: 0.5 + 0.5 ndc
+      const reversed = f * n / (f - n) / z - n / (f - n);
+      near(viewDepth(standard, n, f) / z, 1, 1e-9);
+      near(viewDepth(reversed, n, f, true) / z, 1, 1e-9);
+    }
+  }
+  near(viewDepth(0, 1, 100), 1);
+  near(viewDepth(1, 1, 100), 100);
+  near(viewDepth(1, 1, 100, true), 1);
+  near(viewDepth(0, 1, 100, true), 100);
+});
+
+test('a stored camera pose comes back on a reload and a 2D round trip that did not move, and only then', () => {
+  const view = {x: 256256.5, y: 256128.25, z: 31, heading: 1.2, pitch: -0.6, range: 420};
+  const fragment = {x: 256256.5, y: 256128.25, zoom: -0.25};
+  const record = poseRecord(fragmentKey(fragment), view, canvas);
+  assert.equal(record.schema, POSE_SCHEMA);
+  // Reload, or a history step: the page is entered with the fragment it was entered with the first time.
+  for (const navigation of ['reload', 'back_forward']) assert.deepEqual(restorePose(JSON.stringify(record), fragment, {navigation}), view);
+  // The same URL typed or pasted into the tab is a plain navigation: fresh.
+  assert.equal(restorePose(record, fragment), null);
+  assert.equal(restorePose(record, fragment, {navigation: 'navigate'}), null);
+  // A round trip through a 2D viewer that did not move: the fragment is the one this pose's own links carry.
+  const own = readViewFragment(viewFragment(toFragmentView(view, canvas))).view;
+  assert.deepEqual(restorePose(record, own), view);
+  // Entered without a fragment, and reloaded without one; a link without a fragment is fresh.
+  const bare = poseRecord('', view, canvas);
+  assert.deepEqual(restorePose(bare, null, {navigation: 'reload'}), view);
+  assert.equal(restorePose(bare, null), null);
+  // A different fragment (a pasted link, or a 2D viewer moved) is a fresh visit even on a reload.
+  for (const navigation of ['reload', 'navigate']) {
+    assert.equal(restorePose(record, {...fragment, x: fragment.x + 1}, {navigation}), null);
+    assert.equal(restorePose(record, {...fragment, zoom: -0.2}, {navigation}), null);
+    assert.equal(restorePose(record, null, {navigation}), null);
+    assert.equal(restorePose(bare, fragment, {navigation}), null);
+  }
+  // Nothing stored: fresh.
+  assert.equal(restorePose(null, fragment, {navigation: 'reload'}), null);
+  assert.equal(restorePose(undefined, fragment, {navigation: 'reload'}), null);
+});
+
+test('a preset or custom camera wins over a stored pose', () => {
+  const view = {x: 10, y: 20, z: 5, heading: 0, pitch: -0.5, range: 100};
+  const record = poseRecord('', view, canvas);
+  assert.deepEqual(restorePose(record, null, {navigation: 'reload'}), view);
+  assert.equal(restorePose(record, null, {navigation: 'reload', preset: true}), null);
+});
+
+test('malformed, old-schema and out-of-range stored poses are ignored or clamped', () => {
+  const view = {x: 10, y: 20, z: 5, heading: 0, pitch: -0.5, range: 100};
+  const good = poseRecord('', view, canvas);
+  for (const bad of ['', 'not json', '[]', '{}', 'null', '7', JSON.stringify({...good, schema: 0}), JSON.stringify({...good, schema: 2}),
+    {...good, arrival: 5}, {...good, link: undefined}, {...good, pose: null}, {...good, pose: {...good.pose, x: 'a'}},
+    {...good, pose: {...good.pose, y: NaN}}, {...good, pose: {...good.pose, heading: Infinity}}, {...good, pose: {...good.pose, range: 0}},
+    {...good, pose: {...good.pose, range: -5}}, {...good, pose: {...good.pose, x: 1e12}}, {...good, pose: {...good.pose, z: 1e9}}, {...good, pose: {x: 1}}]) {
+    assert.equal(restorePose(bad, null, {navigation: 'reload'}), null, JSON.stringify(bad));
+  }
+  // Values that are plausible but outside the page's limits are brought inside them.
+  const wild = restorePose({...good, pose: {...good.pose, pitch: 0.5, range: 1e9, heading: -Math.PI / 2}}, null, {navigation: 'reload', limits: {rangeMin: 8, rangeMax: 5000}});
+  assert.equal(wild.pitch, PITCH_MAX);
+  assert.equal(wild.range, 5000);
+  near(wild.heading, 1.5 * Math.PI);
+  assert.equal(restorePose({...good, pose: {...good.pose, pitch: -3, range: 1}}, null, {navigation: 'reload'}).pitch, STRAIGHT_DOWN);
+  assert.equal(restorePose({...good, pose: {...good.pose, range: 1}}, null, {navigation: 'reload'}).range, 8);
 });

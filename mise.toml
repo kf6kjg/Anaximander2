@@ -116,8 +116,8 @@ description = "Follow the dev container's console logs"
 run = "python3 eng/dev.py logs"
 
 [tasks."demo:vendor"]
-description = "Fetch the pinned CesiumJS for the 3D demo page into the git-ignored eng/map-demo/vendor/cesium (no-op when it is in place)"
-run = "python3 eng/vendor-cesium.py"
+description = "Fetch the pinned three.js and 3DTilesRendererJS for the 3D demo page into the git-ignored eng/map-demo/vendor (no-op when they are in place)"
+run = "python3 eng/vendor-three.py"
 
 [tasks.demo]
 description = "Explore public map tiles in the local Leaflet, Classic World Map and 3D demos"
@@ -125,7 +125,7 @@ depends = ["demo:vendor"]
 run = "python3 eng/demo.py"
 
 [tasks."test:demo"]
-description = "Check demo HTTP isolation, view coordinates, destination links and live protocol (no .NET or Docker; fetches CesiumJS once)"
+description = "Check demo HTTP isolation, view coordinates, destination links and live protocol (no .NET or Docker; fetches three.js and 3DTilesRendererJS once)"
 depends = ["demo:vendor"]
 run = ["python3 eng/test-demo.py", "node --experimental-default-type=module --test eng/map-demo/*.test.js"]
 
@@ -139,6 +139,6 @@ description = "Verify demo labels against an owned disposable MySQL container"
 run = "python3 eng/test-demo-database.py"
 
 [tasks."test:demo:browser"]
-description = "Verify the 2D demos and the 3D page in headless Chrome with an owned live relay (fetches CesiumJS once)"
+description = "Verify the 2D demos and the 3D page in headless Chrome with an owned live relay (fetches three.js and 3DTilesRendererJS once)"
 depends = ["demo:vendor"]
 run = "node --experimental-websocket eng/test-demo-browser.mjs"

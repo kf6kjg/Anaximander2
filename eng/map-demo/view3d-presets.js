@@ -1,5 +1,5 @@
 // Recorded camera presets for the 3D page. Pure data and arithmetic, no
-// Cesium and no DOM, so Node can test it and eng/fidelity can read it. view3d-presets-page.js is the page's only hook into it.
+// engine and no DOM, so Node can test it and eng/fidelity can read it. view3d-presets-page.js is the page's only hook into it.
 //
 // A preset is a camera as the reference viewer (Firestorm) reports it: the eye in a region's local metres (x east, y north, z up),
 // a heading in degrees clockwise from north, a pitch in degrees below the horizon (90 = straight down) and the vertical field of
@@ -122,12 +122,6 @@ export function viewForPreset(spec) {
 // The eye an orbit view puts the camera at (the inverse of viewForPreset), in grid metres.
 export function eyeOfView({x, y, z, heading, pitch, range}) {
   return {x: x - Math.sin(heading) * Math.cos(pitch) * range, y: y - Math.cos(heading) * Math.cos(pitch) * range, z: z - Math.sin(pitch) * range};
-}
-
-// CesiumJS's `fov` is the horizontal angle when the canvas is wider than tall, and the vertical angle otherwise; the viewer's field of
-// view is the vertical one. This is the `fov` that gives the wanted vertical angle at an aspect ratio (width / height).
-export function frustumFov(fovyRadians, aspect) {
-  return aspect <= 1 ? fovyRadians : 2 * Math.atan(Math.tan(fovyRadians / 2) * aspect);
 }
 
 // What the capture guide and the fidelity scripts need of each preset, as plain data (eng/fidelity/presets.json).

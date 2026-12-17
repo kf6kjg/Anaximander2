@@ -12,7 +12,7 @@ viewer limited to Firestorm world-map capabilities represented by the demo's
 data. The links on both pages carry the map center, fractional zoom and
 selected destination in the URL fragment. The **3D** link opens the
 [3D page](#3d-page) at the same position.
-Leaflet 1.9.4 is bundled locally; CesiumJS 1.148.1 for the 3D page is [fetched once](#cesiumjs).
+Leaflet 1.9.4 is bundled locally; three.js 0.187.0 and 3DTilesRendererJS 0.5.5 for the 3D page are [fetched once](#threejs-and-3dtilesrendererjs).
 The sample and image-only mode need Python 3.12+. MySQL labels also use the
 pinned .NET SDK: the launcher builds its small metadata reader automatically
 under ignored `artifacts/demo-metadata`. It references only Configuration and
@@ -173,38 +173,43 @@ sprites, density cells, and feed quality indicators.
 ## 3D page
 
 **3D** (`/3d`) shows the renderer's 3D Tiles tileset ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md): terrain and water, drape baked
-with the map's lighting, unlit) with CesiumJS ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md)). It needs `3d/tileset.json` in the map folder
-(`[Tiles3D] Enabled`, on by default) and a browser with WebGL; the built-in sample has no tileset and says so. It reads the same folder as the 2D
-tiles, read-only, and draws only the terrain and water: no prims, labels, hatching or live activity.
+with the map's lighting, unlit) with three.js and 3DTilesRendererJS ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md);
+it replaces the CesiumJS page of [ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md) in part). It needs `3d/tileset.json` in the map folder
+(`[Tiles3D] Enabled`, on by default) and a browser with WebGL 2; the built-in sample has no tileset and says so. It reads the same folder as the 2D
+tiles, read-only. Besides terrain and water it draws what the tiles carry (structures, panes, the ocean ring and far tile); no labels, hatching or live
+activity yet.
 
-- **Aerial perspective and sky** ([ADR 0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md)). When the index names a look file
-  (`3d/environment-<hash>.json`, written when environments are enabled), each region and parcel cell area is a fog box with its own
-  environment, from its lowest ground to its water plus the haze reach (at most 256 m); with the 3D ocean the void has one too, the grid default's look
-  from the ocean's height up. The page hazes every pixel by
-  the boxes its sightline crosses, by the length inside each, with the 2D map's haze terms, and draws the sky of the grid's default
-  environment where nothing is drawn (hazed by any box in front of it), using the sky's horizon colour as the background. A dense-fog
-  region is a white box from afar and its shapes appear as the camera nears it; straight down it matches the 2D tile. `/3d?aerial=off` leaves the pass out for comparisons; without a look file
-  the page has the flat ocean-coloured background and no haze. `window.anax3d.aerial` says which file is shown and whether the pass is on.
-  The pass walks at most 64 region columns per pixel: on software WebGL it slows each frame noticeably (see the ADR); a hardware GPU has
-  not been timed. `anax3d.setAerial('sky' | 'mask' | 'haze')` shows the pass's diagnostics (no haze; what was drawn and how far; the haze terms).
-- **Water** ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)). When the index names a look file of schema 3 or 4 and a
-  water normal map (`3d/water-normal-<hash>.png`), a custom shader on the water primitives only (marked `_ANAXWATER`) draws the 2D map's
-  water for the actual view: fog by the water depth along the sightline, fresnel sky reflection, sun glint, three static wave layers, the
-  bed showing through. The fog follows the view ray from the surface to what the opaque pass drew behind it (the scene depth, as the viewer
-  does; the property texture's depth only where nothing was drawn behind), and the bed picture's colour under the surface point is used only
-  where that is the bed the ray reaches ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)); the sun's lit share masks only the glint.
-  Straight down it reproduces the 2D water; at a grazing angle the bed
-  fades and the sky's reflection takes over. No refraction displacement or animation, and the camera is kept above the water. The water's
-  side panes, where it stands above a lower neighbour or the void, show the tiles' baked depth fade on the page too.
-  `/3d?water=off` shows the baked fallback; `window.anax3d.water` says which normal map is shown and whether the shader is on, and
-  `anax3d.setWater(true | false | 'terms')` switches it (`'terms'`: alpha, depth and lit as red, green and blue). Classic tiles and
-  regions without water have no page water. A schema 2 look file still drives the aerial pass, without water.
-- **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). When the index lists ocean tiles (`extras.anaximander.ocean`), the
-  page shades them with the same shader: bottomless water under the grid default's look, opaque, its waves flattened by the tile's ripple
-  strength so ripples are strongest at coasts and fade to a faint ripple (35 % of the slope) in open sea, the haze and sky of the default look
-  out to the horizon. `/3d?water=off` shows the ocean tiles' baked pictures (the 2D ring and far tile). The far ocean reaches about 32 km.
+The page is a module shell (`view3d-app.js`) that loads `view3d-page.js`; the engine-free parts (`view3d-logic.js`, `view3d-presets.js`,
+`view3d-aerial.js`, `view3d-water.js`) have Node tests, and `view3d-engine.js` (renderer, depth, picking), `view3d-tiles.js` (tileset and model
+preparation), `view3d-input.js` (gestures), `view3d-haze.js` (the haze and sky pass; its GLSL is the engine-free `view3d-aerial-glsl.js`) and
+`view3d-multicontent.js` (the plugin below) are the three.js side. The skirt material's arithmetic is the engine-free `view3d-skirt.js` (Node tests with golden vectors) and its GLSL `view3d-skirt-glsl.js`.
 
-- **Controls** follow Google Maps ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md), Controls):
+- **Aerial perspective and sky** ([ADR 0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), on three.js by
+  [ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md)). The look file is read, and the page's last pass draws the haze and the sky
+  from it: the display step is undone, the view ray's exact length inside each region's and parcel cell's fog box (and the void's, with its water
+  plane, when the index names an ocean) gives the transmittance and in-scatter, the sky comes from the look file's grid-wide sky table where nothing
+  was drawn, and the result is displayed again. The depth it reads is the opaque target's, decoded with this frame's near and far
+  (reversed or standard buffer alike). The pass is `view3d-haze.js` over the GLSL of `view3d-aerial-glsl.js`, which is `view3d-aerial.js` line for
+  line; the browser checks compare drawn pixels with that reference. `/3d?aerial=off` leaves the pass out (the flat page background shows where nothing is
+  drawn), and `anax3d.setAerial(true | false | mode)` does the same at run time; `anax3d.aerial` reports `file`, `looks`, `regions`, `dropped`, `ocean`,
+  `on` (the pass is drawing), `requested` and `mode`. The diagnostic modes, for tests: `'sky'` (no haze: the drawn colour, or the sky where nothing was
+  drawn), `'mask'` (red 255 where something was drawn with log2 of its distance in green and blue, 128 for sky seen through a fog box, 0 for clear sky)
+  and `'haze'` (the haze terms: transmittance in red, in-scatter in green and blue). Until ADR 0076 region water is still the tiles' baked picture and
+  is hazed like any other surface, and until T4 so is the ocean.
+- **Skirts** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md)). A tile's skirt primitive (it has `_ANAXSKIRT`) is drawn with the page's own unlit, single-sided
+  shader material, in the opaque pass, so the haze pass hazes it like any surface and the depth readback sees it. Per pixel it reads the tile's drape at the edge
+  coordinate from a mip `MIP_BIAS` (4.5) levels coarser than the screen would pick (never coarser than level 6), so a texel is a few metres of the edge, with no
+  per-texel stripes; multiplies it by `1 - 0.65 * min(depth, 20 m) / 20 m` (ADR 0074's rule, in display values); and multiplies that by the **strata**, a
+  lightness factor of the grid position alone (wavy layers from a few tenths of a metre to a few metres thick, plus fine grain, at most plus or minus 12 %;
+  periodic over 1024 m, so continuous across tile and region seams). The strata take nothing from the region but the edge colour. `/3d?strata=off` or
+  `anax3d.setStrata(false)` draws the plain edge colour and gradient (`anax3d.strata` reports it). `view3d-skirt.test.js` pins the arithmetic with golden vectors;
+  `--only-3d` compares drawn pixels with it.
+- **Water** ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)). The water normal map is fetched and reported by
+  `anax3d.water`, but the view-dependent water shader comes with ADR 0076: until then water draws as the tiles' baked picture. The
+  water's side panes are drawn as they are baked (opaque).
+- **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). The ocean ring and far tiles listed in `extras.anaximander.ocean` are
+  drawn as their baked pictures until the page's own ocean. The far ocean reaches about 32 km.
+- **Controls** follow Google Maps ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md), Controls), written directly for three.js:
 
   | Input | Does |
   |---|---|
@@ -222,6 +227,7 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
   times the view that frames the whole tileset (at least 30 km). The **Region** box moves the pivot to a region's centre. The first view is the 2D viewers' first view: the
   grid's regions fitted into the map, straight down and north up. Not like Google Maps: no inertia after a drag, `+` and `-` are half a level, no keyboard sideways move,
   and there is no two-finger-tap zoom-out. Google's help pages do not document right-drag, touch or trackpad gestures or tilt limits; see the ADR.
+  The camera's vertical field of view is 60 degrees.
 - Links to **Leaflet** and **Classic World Map** carry the pivot, a zoom that matches the 2D scale at the pivot (2^zoom CSS pixels per meter) and any
   destination, and the 2D viewers' **3D** link carries theirs; heading and pitch are not part of a location.
   A 2D location always opens in 3D **straight down with north up**, centred on the same point, with the ground at the 2D zoom's scale (2^zoom CSS
@@ -229,23 +235,35 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
   height) and moves to the tileset's ground there once its tiles are drawn. Going back to 2D uses the 3D centre and the zoom for the eye height (the
   distance to the ground at the screen's middle if tilted), so 2D, 3D, 2D with no movement returns the same view. `Home` returns to the first view, and
   `?preset=` and `?camera=` still win over the default view.
+- **A reload keeps the camera** ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md), amended). A fragment carries only a position, so
+  the page also keeps the camera's full pose (pivot with its height, range, heading and pitch) in this tab's `sessionStorage` (never shared, never sent),
+  saved when the view settles and when the page is hidden. A **reload**, or a **back or forward step** that loads the page again, restores it when the
+  fragment the page was entered with is the one it was saved under; so does a link from a 2D viewer whose fragment is exactly the one the 3D page's own
+  links carry for that pose (3D, 2D without moving, 3D). Everything else starts fresh, straight down as above: a new tab, a link pasted into the tab (a
+  plain navigation), a 2D viewer moved to another place, a preset or `?camera=`. A stored pose is never trusted: a malformed or old entry is ignored, and the
+  pitch, range and ground clearance are limited as for any view. A page restored whole from the browser's back-forward cache is already live and keeps
+  what it had.
 - **Loading is progressive.** The first view is placed from the index alone, before any tile is fetched, so the coarse parent tiles draw as soon as they
-  arrive and finer tiles replace them as they load (a parent stays until all of its children are ready). A **progress bar** at the bottom of the
+  arrive and finer tiles replace them as they load (the parent is loaded with its leaves, `?load=lean` drops that and `?load=full` also loads siblings).
+  A **progress bar** at the bottom of the
   map shows what is outstanding ("Loading 3D tiles: 4 done, 3 requested, 1 decoding"; the fill is done over everything asked for so far, so a closer
   view lowers it again) and hides about half a second after the last tile arrives. Before the first tile it says what the page is waiting for: the
-  engine (CesiumJS is 6 MB uncompressed, 1.8 MB gzipped, and loads without blocking the page), then the tileset index, then the tiles. It is a
+  engine, then the tileset index, then the tiles. It is a
   `role="progressbar"` with the same text as its accessible value; a visually hidden status announces only that loading began and ended.
-  `<body>` carries `data-tiles-pending`, `data-tiles-processing`, `data-tiles-busy`, `data-initial-tiles-loaded` and `data-all-tiles-loaded` for tests
-  and measurements.
+  `<body>` carries `data-tiles-pending`, `data-tiles-processing`, `data-tiles-busy`, `data-initial-tiles-loaded`, `data-all-tiles-loaded`,
+  `data-tileset-revision` and `data-tileset-reloads` for tests and measurements.
 - The page rebuilds its tileset from `tileset.json` every 60 seconds (`/3d?reload=SECONDS`, 1 to 600, to try it faster), so a long-lived page never
   asks for a tile that [`[Tiles3D] RetainHours`](configuration-reference.md) has removed. Unchanged indexes cost one conditional request. A rebuild
-  keeps the old tileset on screen until the new one has the tiles the current view needs (at most 30 seconds); the first load never waits like that.
-  The footer counts loaded and failed tiles.
+  keeps the old tileset on screen until the new one has its root loaded and its queue has been quiet for 300 ms (at most 30 seconds); the first load
+  never waits like that. The footer counts loaded and failed tiles.
 - `/3d/` serves only `tileset.json` (`Cache-Control: no-cache`, always revalidated), content-addressed `<zoom>-<x>-<y>-<hash>.glb` tiles and the
   content-addressed look file `environment-<hash>.json`, water normal map `water-normal-<hash>.png` and ocean tiles `ocean-ring-<x>-<y>-<hash>.glb` and `ocean-far-<hash>.glb` (all `public, max-age=31536000, immutable`), read-only, opened without following links; anything else in `3d/`, other directories and methods are
-  refused. The 3D page's Content-Security-Policy additionally allows `unsafe-eval` and `blob:` for CesiumJS (the 2D pages do not get it).
+  refused.
+- **Content-Security-Policy.** Every page has `script-src 'self'`; the 3D page (`/3d` and `/view3d.html`) adds the SHA-256 of its one inline
+  `<script type="importmap">` (computed from the served page, so a change to the map needs no policy edit) and `img-src 'self' data: blob:` (glTF
+  textures are decoded from blob URLs by an image element). There is no `unsafe-eval`, worker or WebAssembly allowance.
 - The server **gzips** the pages, scripts, the tileset index and the `.glb` tiles for a client that sends `Accept-Encoding: gzip` (`Vary:
-  Accept-Encoding`, a validator of its own per representation; images are left alone). The index shrinks about twenty-fold, `Cesium.js` to 29%, and tiles to
+  Accept-Encoding`, a validator of its own per representation; images are left alone). The index shrinks about twenty-fold and tiles to
   about half, the structure meshes most. The compressed body is kept in memory (up to 128 MB, least recently used out), because a file is replaced, never
   edited. On a loopback connection the saving is small; it pays when the map folder is served across a slow link or a tunnel.
 - **Camera presets** (`/3d?preset=NAME`, or `/3d?camera=regionX,regionY,localX,localY,z,heading,pitchDown[,fov]`) put the camera at a recorded eye
@@ -253,23 +271,63 @@ tiles, read-only, and draws only the terrain and water: no prims, labels, hatchi
   placed, so the same views can be shot before and after each change to terrain and water and matched in Firestorm. The table is
   [view3d-presets.js](../eng/map-demo/view3d-presets.js), hooked in by `view3d-presets-page.js` through the extension point below;
   [fidelity-capture.md](fidelity-capture.md) lists the presets and how to take the Firestorm shots, and `eng/fidelity/` measures them.
-- **Extension point:** `window.anax3d` (the `Cesium` namespace, widget and scene, `gridToWorld(x, y, z)`, `getView()`/`setView()`, the current
-  `tileset`, counters, `aerial` and `setAerial(on)`, `water` and `setWater(on)`), an empty hidden `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
+- **Depth.** The page uses a reversed floating-point depth buffer (`EXT_clip_control` and a float depth texture) when the browser has it, and a 24-bit
+  standard buffer otherwise (`/3d?depth=standard` forces it). Either way the near and far planes follow the camera each frame (near is 0.2 % of the
+  distance to the ground, between 0.3 m and 100 m; far is at least 150 km), so a view from 8 m and one of the whole grid both draw without
+  flicker. `anax3d.stats.reversedDepth` says which is in use.
+- **Extension point:** `window.anax3d`: `THREE`, `renderer`, `scene`, `camera`, `gridToWorld(x, y, z)`, `getView()`/`setView()`, `setFov(deg)`,
+  `fovy`, `pick(x, y)` (the ground under a screen point, from a one-pixel depth readback), `groundHeight(x, y)`, `requestRender()`, `resize()`,
+  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on)`), an empty hidden
+  `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
   says). The page that pushes
   the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.
 
-### CesiumJS
+### 3D output conventions
 
-CesiumJS 1.148.1 is Apache-2.0 and is **fetched, not committed** (10.1 MB; the owner declined to commit it). `mise run demo`, `test:demo` and
-`test:demo:browser` run `mise run demo:vendor` (`python3 eng/vendor-cesium.py`) first. It does nothing, offline, when
-[eng/map-demo/vendor/cesium](../eng/map-demo/vendor/cesium/) (git-ignored) already holds the recorded files. Otherwise it runs
-`npm pack cesium@1.148.1` in a temporary folder, checks the tarball against the pinned npm integrity and the files against the SHA-256 list
-tracked in [third-party/CesiumJS](../third-party/CesiumJS/vendored-files.json), and replaces the folder; `--tarball PATH` uses a downloaded
-`cesium-1.148.1.tgz` instead of the network. With neither network nor folder it stops with one message. Only the built files the page needs are
-kept (98 files: `Cesium.js`, the widget stylesheet, the workers, the Draco, Basis and splat wasm decoders and the three assets the widget
-requests at start-up); [NOTICE.md](../third-party/CesiumJS/NOTICE.md) lists what was left out. The licence and notices are tracked in
-`third-party/CesiumJS/` and copied beside the fetched files; keep them with any copy of the demo. The release archive does not include the demo or
-CesiumJS. Starting `python3 eng/demo.py` directly skips the fetch: the 2D viewers work without CesiumJS, and `/3d` then says to run the script.
+[ADR 0071](adr/0071-best-effort-3d-tiles-compatibility.md) shapes the output for this page and records best-effort compatibility with other
+viewers. The page relies on these conventions; a change to any of them changes this table and the tests that read it
+(`eng/test-demo.py`, `eng/test-demo-browser.mjs`).
+
+| Convention | Where | What the page does with it |
+|---|---|---|
+| `tileset.json` | the map's `3d/` folder, `no-cache` | The index. A changed text rebuilds the tileset every minute; `asset` and `root.extras.anaximander` carry the rest below |
+| `extras.anaximander.environment` | index root | The look file `environment-<hash>.json` (schema 2 to 4): one environment per region and parcel area, the grid default |
+| Page-drawn haze and sky | the page, from the look file | Fog boxes per region and parcel cell (the region's `floor` to its `water` plus the look's `reach`), the void's box and water plane at the ocean `height`, the grid-wide `sky` table; a client without them shows the tiles unhazed on a flat background |
+| `extras.anaximander.waterNormal` | index root | The water normal map `water-normal-<hash>.png` |
+| `extras.anaximander.ocean` | index root | The ocean ring and far tile list and the ocean `height` (m) of the void's water |
+| `_ANAXWATER` | glTF vertex attribute (lower-cased by the loader) | 1 on a region's water surface; 2 on the ocean, with the ripple strength as its value. Tags the mesh for the water treatment |
+| `_ANAXPANE` | glTF vertex attribute | Marks a water side pane (water standing above a lower neighbour or the void) |
+| `_ANAXSKIRT` | glTF vertex attribute (lower-cased by the loader) | A terrain **skirt** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md)): one float per vertex, its depth in metres below its column's edge top (0 at the top). The primitive's `TEXCOORD_0` is the drape coordinate of the edge point (the same top and bottom) and its material shows the terrain's own picture. The page replaces the material of a mesh that has the attribute (`view3d-tiles.js` `skirtMaterial`, GLSL in `view3d-skirt-glsl.js`) and tags it `userData.anaxKind = 'skirt'`; nothing is baked into it |
+| `EXT_structural_metadata` | glTF extension | Property texture carrying the water depth, alpha and the sun's lit share; unlit colour is the texture itself |
+| `contents` | tile property in `tileset.json` | A tile may list several contents; the first is the tile's own `content`, the rest (terrain with structures, say) are drawn with it. See the plugin below |
+| `ANAX_MULTIPLE_CONTENTS` | `view3d-multicontent.js` | The page's own plugin (priority 100) that makes the renderer fetch and draw every entry of `contents` as one tile |
+| `Content-Security-Policy` | `eng/demo.py` response header | `script-src 'self'` plus the import map's hash on `/3d` and `/view3d.html`; see above |
+
+The **multi-contents plugin** (`ANAX_MULTIPLE_CONTENTS`, [view3d-multicontent.js](../eng/map-demo/view3d-multicontent.js)) is needed because
+3DTilesRendererJS draws one content per tile. Four hooks: `preprocessNode` notes a tile's `contents`; `preprocessURL` appends `?x=` with the other URIs
+(absolute, encoded) so the renderer's cache key covers all of them; `fetchData` fetches every URI and returns `{multi: [...]}` (or nothing for a
+single-content tile); `parseTile` parses each buffer with the renderer's own `parseTile` and returns one group. The plugin deletes the node's
+`contents` so the base class does not warn. `missingHooks(tiles)` names a renderer that lacks `registerPlugin` or `parseTile`, and the page refuses to
+start (with that name in the message) rather than draw half a tile; 3DTilesRendererJS is pinned for that reason. Contract tests are in
+`eng/map-demo/view3d-multicontent.test.js`.
+
+The **look file** is read by `view3d-aerial.js` and `view3d-water.js` (Node tests alongside). Its schema, fields and the 2D map's haze terms are in
+[ADR 0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md) and [ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md).
+Artist data never appears raw: the file holds derived render values only.
+
+### three.js and 3DTilesRendererJS
+
+three.js 0.187.0 (MIT) and 3DTilesRendererJS 0.5.5 (Apache-2.0) are **fetched, not committed**: the npm packages ship unminified ES modules only, and
+the files the page needs are 2.8 MB, over the 2 MB the project commits. `mise run demo`, `test:demo` and `test:demo:browser` run
+`mise run demo:vendor` (`python3 eng/vendor-three.py`) first. It does nothing, offline, when
+[eng/map-demo/vendor/three](../eng/map-demo/vendor/three/) and [eng/map-demo/vendor/3d-tiles-renderer](../eng/map-demo/vendor/3d-tiles-renderer/)
+(git-ignored) already hold the recorded files. Otherwise it runs `npm pack` for each package in a temporary folder, checks the tarball against the pinned npm
+integrity and the files against the SHA-256 lists tracked in [third-party/ThreeJS](../third-party/ThreeJS/vendored-files.json) and
+[third-party/3DTilesRendererJS](../third-party/3DTilesRendererJS/vendored-files.json), and replaces the folders; `--tarball NAME=PATH` uses a
+downloaded tarball instead of the network. With neither network nor folders it stops with one message. Only the files the import map points to (and
+what they import) are kept; each `NOTICE.md` says what was left out. The licences are tracked in `third-party/` and copied beside the fetched files; keep
+them with any copy of the demo. The release archive does not include the demo or either library. Starting `python3 eng/demo.py` directly skips the fetch:
+the 2D viewers work without them, and `/3d` then says to run the script.
 
 ## Destinations and Firestorm
 
@@ -410,7 +468,7 @@ read-only access, traversal/symlink/FIFO denial, tile discovery, refresh,
 replacement-safe reads, filename overrides, vendor hashes, coordinate edges,
 zoom inversion, north-up fallback composition and magnified cropping, ring/hidden-manifest
 rules, conditional requests, ocean repeats, location URLs, live protocol
-vectors, the read-only `3d/` routes and their headers, the 3D page's gesture arithmetic (grab-pan, zoom about a point, limits, keys, touch), the pinned CesiumJS fetch with its recorded hashes and licences, and the 2D pages without it. The browser task uses an owned Chrome profile and relay to exercise
+vectors, the read-only `3d/` routes and their headers, the 3D page's gesture arithmetic (grab-pan, zoom about a point, limits, keys, touch), the pinned three.js and 3DTilesRendererJS fetch with its recorded hashes and licences, the import-map policy hash, and the 2D pages without it. The browser task uses an owned Chrome profile and relay to exercise
 both 2D viewers and their shared navigation, live activity and location links. A second Chrome with
 software WebGL (SwiftShader) then opens a generated two-region tileset on the 3D page: the Leaflet to 3D to Leaflet location round trip,
 both regions drawn in their colours, no failed request, the cache headers, the Google Maps gestures (real mouse, key and touch events: grab-pan with the point held under the cursor, right- and Ctrl-drag turn and tilt, Ctrl pressed and released mid-drag, held arrow keys turning, sliding and pitching, the tilt limits, wheel, pinch and double-click zoom toward the cursor, the compass and tilt buttons, the distance and terrain-clearance limits), and a one-second reload after the index is replaced and a

@@ -1,0 +1,34 @@
+{
+  "name": "3DTilesRendererJS",
+  "version": "0.5.5",
+  "license": "Apache-2.0",
+  "source": "https://registry.npmjs.org/3d-tiles-renderer/-/3d-tiles-renderer-0.5.5.tgz",
+  "npmIntegrity": "sha512-d6UNwdoZbPAcDatyvuX93RrNEPegLoKl6DbzmrFzREqV4riohpUXj5QSN7Pmfv72jc3Z3x75m/jHLsldR/qpdw==",
+  "obtainedWith": "python3 eng/vendor-three.py",
+  "files": [
+    {
+      "file": "build/index.three-plugins.js",
+      "sha256": "1b8c304ca1b7e2bbe05918f97c99b1241b7b201dae2e05cc4db43a14ba689c00"
+    },
+    {
+      "file": "build/index.three.js",
+      "sha256": "ec55ef9758846d0cd424656c7f0e565d91df364dae618f4e68735e801a19db0b"
+    },
+    {
+      "file": "build/plugins-Ch6kIg5v.js",
+      "sha256": "3ea145aa035bd632bfd4b2b75abbbc401c9cc3029c6b7ccfa96ca47e1d5831be"
+    },
+    {
+      "file": "build/plugins-DA5b54_J.js",
+      "sha256": "16280a08964477ed79d8a6591d4664139a67d796deb2a27276bd5e9c7ce923b0"
+    },
+    {
+      "file": "build/renderer-DeFihliu.js",
+      "sha256": "4f28d6b477119c5a9dbdd354ee135499e9864334b5c9fa0210a330b5d2cb268a"
+    },
+    {
+      "file": "build/renderer-DoMgZse-.js",
+      "sha256": "5d1b9f9661f1a44181bc838446c1b6b909e13df0111492a77f183967c2b71634"
+    }
+  ]
+}
