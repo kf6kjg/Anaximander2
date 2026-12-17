@@ -1,0 +1,242 @@
+# 0076. Water and ocean drawn by the page
+
+- Status: Accepted
+- Date: 2026-12-16
+- Recorded: 2026-12-16
+- Kind: Change
+- Historical evidence: Not applicable
+- Implementation:
+  `eng/map-demo/view3d-water.js` (`shadeOverScene`, `waterPath` and the constants `REFRACTION`, `REFRACTION_CAP`, `REFRACTION_ON`, `WALK_COLUMNS`, `PANE_STEP`),
+  `view3d-water-glsl.js` (new: the surface and pane shaders), `view3d-water-pass.js` (new: the plumbing), `view3d-engine.js` (target B, the depth prime, the
+  water layer, picking the nearer depth), `view3d-aerial-glsl.js` and `view3d-haze.js` (the haze reads B's colour and the water's depth; `u_waterTiles` is
+  filled), `view3d-tiles.js` (`onModel`, `onDispose`), `view3d-page.js` (`?water=off`, `anax3d.water`, `anax3d.setWater`), `eng/demo.py` (the two new modules);
+  `Environment/WaterView.cs` (`SceneInputs`, `ShadeOverScene`, `PathToTop`, with `Fog` and `Surface` factored out of `Shade`, which is unchanged). Tests:
+  `WaterViewTests` (`OverTheSceneTheWaterIsTheBlendsTargetWhereThePathIsTheFlatBeds`, `NothingBehindIsInfinitelyDeepAndAPaneShowsOnlyTheViewPathsFog`, the
+  `scene` and `climbing` golden vectors), `view3d-water.test.js`, `view3d-aerial-glsl.test.js`, `eng/test-demo-browser.mjs --only-3d` (drawn pixels against the reference).
+  Amended by the amendment of 2026-12-16 on one bent ray (below): `view3d-water.js` (`refractedRay`, `refract`, `fresnel`, `surfaceNormal`, `meniscusWeight`, the constants `IOR`,
+  `REFRACT_STEPS`, `MIN_FORWARD`, `PANE_REFLECT_CAP`, `PANE_GLINT`, `MENISCUS`, `MENISCUS_WIDTH`, `MENISCUS_PIXELS`; `REFRACTION` and `REFRACTION_CAP`
+  removed), `view3d-water-glsl.js`, `view3d-logic.js` (`depthTolerance`), `view3d-engine.js`, `view3d-water-pass.js`, `view3d-tiles.js`, `view3d-page.js`;
+  `WaterView.cs` (`Refract`, `Fresnel`, `SurfaceNormal`, `MeniscusWeight`, `RefractedRay`, the pane terms of `ShadeOverScene`). Tests: `WaterViewTests`
+  (the `refraction` and `paneSurface` golden vectors), `view3d-water.test.js`, `view3d-water-pass.test.js`, `view3d-logic.test.js`, `eng/test-demo-browser.mjs`
+  Amended by the ocean amendment of 2026-12-16 (below): `eng/map-demo/view3d-ocean.js` (new: the coast fade, the occupancy table, the ocean-node rule and plugin, the controller),
+  `view3d-water-glsl.js` (the `'ocean'` and `'flat'` kinds of `fragmentShader`, `OCEAN_VERTEX_SHADER`; the tone inverse is a bisection), `view3d-water-pass.js`
+  (`oceanMaterial`, the shared uniforms updated with the pass off), `view3d-tiles.js` (`skipOcean`, `oceanSkipped`), `view3d-page.js` (`?ocean=off`,
+  `anax3d.ocean`, `anax3d.setOcean`, the ocean as the camera's floor), `eng/demo.py`; `OceanRing.cs` is unchanged. Tests: `OceanRingTests`
+  (`TheFarTilesRippleIsZeroAndTheRingsFallsFromOneAtTheCoastToZeroAt256Metres`, `GoldenVectorsForThePageMirrorAreCurrent`, which writes `eng/map-demo/testdata/ocean-golden.json`),
+  `view3d-ocean.test.js`, `eng/test-demo-browser.mjs --only-3d` (the ocean section)
+  Amended by the refraction amendment of 2026-12-17 (below): `view3d-water.js` (`traceBed`, `bedLimit`, `structureFirst`,
+  `exitShare`, `bedRay`, `followWater` with the bed; `REFRACTION_ON` 1, `BED_STEPS`, `BED_REFINE`, `BED_MAX_PATH`, `STRUCTURE_LIFT`, `STRUCTURE_STEPS`,
+  `STRUCTURE_REFINE`, `EXIT_FADE`), `view3d-water-glsl.js`, `view3d-water-pass.js` (`tileFrame`, the bed's textures and frame per tile and pane),
+  `view3d-page.js` (no region planes; `?refractionPlanes` defaults to 0), `view3d-controls.js` (`lerpView` ends exactly); `WaterView.cs` (`Bed`,
+  `BedHit`, `BedLimit`, `TraceBed`, `StructureFirst`, `ExitShare`, `BedRay`, `FollowWater` with the bed; `March` takes its steps). Tests: `WaterViewTests`
+  (`TheBedTraceTakesTheNearerOfTheBedAndAStructureAndFadesAtTheTileEdge`, the `bed` golden vectors), `view3d-water.test.js`, `view3d-controls.test.js`,
+  `eng/test-demo-browser.mjs` (refraction on by default; the compare traces the fixture's bed)
+- Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
+  [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
+  page's skirts)
+- Supersedes: in part, [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md): "no refraction offset", the blend over the bed picture (`bed`) on this
+  page, and the opaque pane ramp on this page (the tiles keep both until [0078](0078-3d-output-trimmed-for-the-reference-page.md) removes them). In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): `bedTrust`
+  and the flat-bed path on this page (the C# reference keeps them until 0078), and the bright band where the view through the water reaches nothing. In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md) again:
+  the baked ocean ring and far tiles as the ocean on this page (the server still writes them until 0078), and the 32 km reach of the far ocean
+- Superseded by: None
+
+## Context
+
+[0068](0068-view-dependent-demo-water-over-a-baked-fallback.md) and [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md) shaded the water on the
+Cesium page as a blend over the bed picture baked into the tile (`bed`), with the fog along the view path where the page could read the scene depth and the
+bed picture trusted only where it is what is seen (`bedTrust`). Where the view through the water reached nothing (sky or void past a region's edge), the
+path was short and the water showed a bright band. Side panes were opaque, coloured by a baked ramp (`PaneRamp`) that darkens with depth to near black.
+[0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) moved the page to three.js with the baked water and opaque panes until this record. The
+owner (2026-12-16) set the pane contract: a pane is an open face of the water, as if an invisible wall held it back.
+
+## Decision
+
+**The page draws region water and panes over the scene it has already drawn.** The opaque pass draws everything else into target A (colour and depth).
+The engine copies A's colour into target B and sets B's depth to A's pushed back by the water's tolerance (`max(2 cm, 2e-4 of the distance)`), so the
+hardware depth test keeps banks and posts in front of the water and drops hidden water before it is shaded. The region water surfaces (`_ANAXWATER` 1)
+and panes (`_ANAXPANE`) are moved to camera layer 1 and drawn into B with the page's shaders, which read A's colour and depth. The haze pass reads B's
+colour and the nearer of A's depth and B's, so the haze ends at the water, and picking returns the water. The ocean's ring and far tiles stayed as baked
+until the ocean amendment below.
+
+- **The path in the water** is measured along the view ray from the fragment: through the 256 m region columns (water heights from the look file's region
+  window), ending at the first of what A drew (seen), **the water's top plane** for a climbing ray (`WaterView.PathToTop`: `(height − z) / dir.z`; the ray
+  leaves into the air there and what lies beyond shows: A's colour, or the sky along the ray where A drew nothing), an open face into air (seen only if A
+  drew something beyond), or 8 columns (not seen). **Nothing seen is infinitely deep**: path 4096 m, transmittance about 0, the water's own deep
+  colour. This retires the bright band at region edges. The exit through the top plane is deliberately simple (owner 2026-12-16): no refraction there and
+  no total internal reflection, which would mirror the water at grazing angles; so a pane seen from below the surface is the fog of the real path over
+  what is beyond, not a deep band "as if the water were held from pouring off by magic".
+- **The surface** keeps 0068's terms (waves from the normal map, Fresnel reflection of the sky, the sun's glint by the property texture's lit share) with
+  the fog of that path over **what A drew behind**, read with a refraction offset: `0.25 × min(path, 6)` metres along the leaned normal's tilt, projected
+  at the depth behind, and not used where the shifted sample lies in front of the surface or shows nothing (`REFRACTION_ON` is the switch of the
+  pre-agreed fallback and is 1). Straight down this is 0068's water over the flat bed: the reference's `ShadeOverScene` equals `Shade`'s blend target there.
+- **The pane** has no surface: no reflection, glint or waves, only the view path's fog over what is behind it. A sliver of water is nearly clear; a long path is
+  the deep colour; seen from below the surface, a climbing ray's path ends at the top plane, so a 2 m layer at 5° is about 23 m of water over the sky
+  (tinted, not opaque) and steeper rays nearly clear; where the ray runs on with nothing behind, the pane is the deep colour, `PaneRamp`'s top row,
+  never darker. The pane's water is the column a
+  step of 5 cm along the ray enters, so a pane seen from outside belongs to the water behind it.
+- **Switches.** `?water=off` and `anax3d.setWater(false)` draw what the tile carries (the baked picture and the opaque pane ramp, as any client sees);
+  `anax3d.setWater('terms')` draws the diagnostic (red the path / 64 m, 1 for nothing behind; green the property depth / 64 m; blue the lit share).
+  `anax3d.water` reports `on`, `requested`, `mode` and the number of meshes held (and, from the first amendment, `materials`: the pass's own materials alive).
+- **Reference.** `WaterView.ShadeOverScene` is the C# reference of the shading (test-facing; the renderer uses only `DepthCode`, so 2D output does not
+  change), with golden vectors (`scene`) that the JavaScript mirror `shadeOverScene` matches to 1e-9. `waterPath` is the walk's mirror; the browser check
+  compares drawn pixels with both.
+
+## Amendment 2026-12-16: one bent ray, and a pane with a flat surface
+
+The owner's feedback on the first shots and the fresh review's findings
+ change this page's water as follows. The reasoning above stands where nothing here
+replaces it; the C# reference changes with the page (test-facing; 2D bytes and the tiles are unchanged).
+
+- **Snell's law at both interfaces** replaces the refraction offset (`REFRACTION`, `REFRACTION_CAP` and their constants are gone). The view
+  ray is bent by `IOR` 1.333 where it enters the water: at the surface about the leaned wave normal (`surfaceNormal`, the normal the sky is reflected
+  about), at a pane about its flat face normal (the drawn face's normal from the screen derivatives, snapped to the region edge's axis and turned to
+  the eye). From air there is no total internal reflection. The top-plane exit of a climbing ray stays as decided above (no refraction there).
+- **One ray for the colour, the path and the darkening (the refracted-sample rule).** The bent ray is found in A's depth by screen-space reprojection
+  (`refractedRay`, `REFRACT_STEPS` 1): the first guess is where the bent ray reaches as far beyond the interface as the unbent ray's scene point,
+  then a Newton step with the depth read held fixed; the last read is the sample. A second, secant step (the owner allowed one or two) converges
+  closer on smooth ground but jumped across the depth step at a pit's rim on the development grid and left islands of the rim inside the pit's
+  image; by the pre-agreed fallback the page takes one step and the fallback rule. The colour behind is
+  A's colour at the sample, and the path in the water is walked along the bent ray to the depth read there. **Where the sample lies in front of the
+  water fragment, the unbent ray is used** (its own pixel and path), as it is where the bent ray gains less than `MIN_FORWARD` (0.05) of view depth
+  per metre. Where the sample shows nothing, the bent ray runs on with nothing behind (infinitely deep unless it climbs to the top plane). Through a
+  pane what is inside looks closer and compressed, and straight lines kink at the face.
+- **A pane is a flat interface** (owner item 3, replacing "The pane has no surface"): over the bent path's fog it reflects the sky by the
+  air-water Fresnel reflectance (`fresnel`, unpolarized: 2 % straight on, rising at grazing; `PANE_REFLECT_CAP` 1, uncapped), adds the sun's specular at
+  `PANE_GLINT` (0.25) of the surface's, and draws a thin meniscus along its top edge: `MENISCUS` (0.6) of the sky reflected about a normal halfway
+  between the face and up, fading over `MENISCUS_WIDTH` (3 cm) or `MENISCUS_PIXELS` (1.5 px), whichever is wider. Still no waves and no streaking
+  (owner). It reads as clear water held by an invisible wall, never an opaque band.
+- **The depth tolerance** is `depthTolerance` (`view3d-logic.js`, one rule for the engine's prime and the shader): the 2 cm or 2e-4 of the distance as
+  before, and on the 24-bit buffer at least two depth steps. A water fragment whose own pixel's opaque depth lies more than the tolerance in front of it
+  passes A's colour through rather than being shaded (no fragment is killed, so early depth testing stays).
+- **Evidence.** Golden vectors `refraction` (30 followed rays over analytic scenes: surface, pane, nothing drawn and fallback cases) and `paneSurface`
+  (24 pane colours with Fresnel, specular and meniscus), matched by the JavaScript mirror to 1e-9. The browser check's fixture has a patterned bed
+  and a tilted normal map and compares drawn pixels with the bent-ray reference (and checks that the unbent ray's shading is clearly worse), adds a
+  far view on the 24-bit buffer, a resource check across tileset rebuilds and a refused-root check.
+
+## Amendment 2026-12-16: the page draws the ocean
+
+The page draws the bottomless ocean itself, through the same water shader as a region's water, so the two are one surface. The server's ring and far
+ocean tiles are no longer fetched by the page. Nothing new is written by the server (the index, the look file and the tiles are unchanged; the ring and far tiles
+stay in the output until 0078 removes them). The reasoning above stands where nothing here replaces it.
+
+- **One shader, one pass.** Outside every region the ocean is a full-screen quad whose fragment shader intersects each pixel's ray with the plane at the
+  ocean's height (`extras.anaximander.ocean.height`, 20 m) and writes `gl_FragDepth`, so it reaches the far plane (the 32 km limit of the far tile is gone).
+  With the water pass on, it is drawn in the water layer into target B, with the water shader's own ocean kind (`fragmentShader('ocean')`): the same
+  E1 and E7 terms, Snell's law at the surface's leaned wave normal, Fresnel reflection, fog along the bent ray, sun glint and haze as region water, under
+  the look the void has (`voidLook`), with nothing but the ocean's own bottomless depth (`OCEAN_DEPTH`) under it, `lit` 1 and the path walked through the
+  region columns to what the opaque pass drew (a coast's terrain and skirts show through it near the shore) or to the deep colour. So there is no seam where a
+  region's water meets the ocean at a grazing angle (the owner's report: pane 6 and the 1000,1000 corner). Fragments in a region's cell are discarded, as are fragments behind
+  what the opaque pass drew (by `depthTolerance`), and the camera at or below the ocean's height or a ray that does not go down draws nothing.
+- **Occupancy.** An R8 texture of 512 by 512 region cells (256 KB) built from the look file's region list (`parseLookFile`), centred on the region the view is
+  over and rebuilt when it drifts a quarter of the side (128 regions) from the middle; past the texture's rim the ocean is drawn everywhere (the depth test
+  puts far tiles over it). No new data: the page already holds the region list for the haze.
+- **The coast fade** is `OceanRing.Weight` and `Distance` of the server's ring: the ripple strength is `1 - smoothstep(0, 256, d)`, with d the exact
+  distance to the nearest occupied square among the nine cells around the fragment's cell (only those can be nearer than 256 m), and the wave
+  layers are flattened to `keep = FAR_RIPPLE + (1 - FAR_RIPPLE) × ripple` (`FAR_RIPPLE` 0.35) of their slope, as the tiles' per-vertex ripple did, so the open sea keeps a faint ripple and
+  the coast waves are the region's. The golden file `ocean-golden.json` is written by `OceanRingTests` (the weight at 12 distances, 6 region layouts, the
+  ripple of every ring vertex of `OceanMesh.Ring` at 64 m spacing, the far tile's 0) and read by `view3d-ocean.test.js`, which also shows the page's
+  `coastDistance` equals the brute-force distance to every region and `waveKeep` equals `flatten`.
+- **Skipping the server's ocean nodes.** A tileset plugin (`ANAX_SKIP_OCEAN`, `oceanSkipPlugin`, registered by `createTileset({skipOcean})`) runs in
+  `preprocessNode` after the renderer's own: for a node it recognises it deletes `content` and clears the node's `internal` content flags, so the node stays in the tree
+  as an empty leaf and nothing is requested. A node is an ocean node when `extras.anaximander.ocean.kind` is a string (`ring` or `far`; 0078's plain tile will
+  carry `plain`) or its content name matches `ocean-(ring-<x>-<y>-|far-)<hash16>.glb`. The page enables it only when it draws the ocean (the index names an ocean
+  height and the look file has the water values); otherwise the baked tiles still load, as the fallback of a client without the look file. `anax3d.ocean.skipped` counts the nodes.
+- **`?water=off`** (and `setWater(false)`, or a look file without water values for the pass): the ocean is drawn flat into the opaque pass (A, layer 0, no
+  scene reads): the water's own deep colour (the fog colour's in-scatter over the bottomless path, no waves, no reflection, no glint), one colour, the page's
+  plain ocean for the baked-water view. `?ocean=off` or `anax3d.setOcean(false)` draws no ocean at all (a debug and measurement switch; the skipped tiles are not
+  fetched either, as the skip is decided when the tileset is built). `setOcean('coast')` draws the fade as a diagnostic (red the ripple strength, green the distance / 256 m,
+  blue 1 where a region is near). `anax3d.ocean` reports `on`, `requested`, `drawn` (`'water'`, `'flat'` or `'none'`), `height`, `origin`, `mode` and `skipped`.
+- **The ocean is the camera's floor** where the server's ocean tiles used to be: `waterAt` returns the ocean's height for a cell with no region.
+- **What the ocean does not do (departures from the region water's contract above).** The side panes read the opaque colour and depth (A), not the water layer (B), so through a pane over
+  the void the page shows nothing behind it (the deep colour), not the ocean beyond; the ocean's own refraction reads A as a region's does. The ocean's cost is
+  per fragment: on software WebGL it adds 33 % to 71 % to a frame (measured); the fallback of a flat-shaded far band beyond a distance was built and
+  measured, saved under 5 % at the horizon view, and was removed as it did not change the answer. Hardware is expected to cost less, since the depth test already drops fragments
+  behind the opaque scene; this is unmeasured.
+- **Evidence.** `--only-3d` draws a fixture with a ring and a far node (real content, never requested), region 1000's deep water beside region 1001, and
+  measures 547 pixel pairs across the region edge at a grazing angle (mean difference 0.19 against 0.45 between neighbours, worst 1; 98.5 with the ocean off), the topmost drawn row at the horizon
+  within a pixel of the middle, the fade at 0, 128 and 256 m (255, 127, 0 of 255) and at 276,318 pixels (worst 0.5), the open sea against `shadeOverScene` with flattened waves, and
+  the flat ocean against its closed form.
+
+## Amendment 2026-12-16: the march, the second bend, the coast line, and refraction shipped off
+
+The page only; the server, its tiles and the look file are unchanged. The reasoning above stands where nothing here replaces it. This replaces the ocean
+amendment's "a pane over the void shows nothing behind it" and the consequence "the water's underside never mirrors the bed".
+
+- **The march.** The bent ray is marched through the depth it reads (`MARCH_STEPS` 8 linear steps over `MARCH_REACH` 3 times the scene distance,
+  `REFINE_STEPS` 4 of binary refinement, a thickness rule, and a read nearer than the fragment never a hit), and the crossing is interpolated between
+  the bracketing steps, so the ray stops at its first true hit, not on whatever lies at a single reprojected texel. Refraction keeps its own gentler
+  wave slope, `REFRACT_SLOPE` 0.5 of the glint's. Mirrored in `view3d-water.js` and `WaterView.cs` with golden vectors.
+- **The second bend** (`leaveWater`, `followWater`; IOR 1.333). A bent ray that reaches the top plane from below is bent again by Snell's law at the
+  surface's normal into the air (and marched through A to what stands above, else the sky along it), or, beyond the critical angle, totally reflected and
+  walked on inside the water to what the march meets under the plane, a side exit, or the deep colour. With refraction on, a pane seen from below the
+  water's surface therefore mirrors the bed and never shows a second, lowered image of the sky.
+- **A pane over the void shows the ocean.** A ray leaving an open face over a column with no region, descending, meets the ocean's plane: shown as the
+  ocean's colour along that ray (`oceanSeen`, flat waves), not the deep colour.
+- **The coast line.** The opaque target A is cleared to the background at alpha 0 (the renderer is not premultiplied) and every opaque material writes
+  alpha 1, so A's resolved alpha is the share of a pixel the opaque pass covered. At a silhouette the ocean takes the uncovered share's place, written at
+  A's depth, instead of the clear colour the resolve blended in. That clear colour was the owner's bright dotted line along the coast.
+- **Refraction ships off (the owner's pre-agreed fallback).** The screen-space bend was rejected or fell back where it met something that stands
+  above the water, and the owner saw object-shaped distortions crawl over the water as the camera moved. The durable fix asked for was a clipped
+  refraction source: the opaque scene drawn again per water height with a clip plane there, read only by the water. It is built
+  (`view3d-planes.js`: `createPlanePasses`, `MAX_PLANES` 4 planes a frame chosen nearest first, a plane's share eased over `PLANE_EASE_MS` 400 ms as it
+  joins or leaves the cap, a fade to the unbent ray over `EDGE_FADE` 0.06 of the screen at its edges, `keep: 'above'` left for the reflections amendment's mirror; the skirts
+  clip themselves by a `u_clip` uniform, as three.js's clipping planes reach only its built-in materials). It did not remove the distortions within
+  that amendment: an object half under the water (the pond's plank) stays in the clipped source as a real underwater occluder, the bent ray from the water
+  behind it is lost, and both the unbent-ray fallback (a hard band) and the edge of the lost ray (a dark copy of the plank) show its shape. So
+  `REFRACTION_ON` is 0: surfaces, panes and the ocean are shaded along the unbent ray (no Snell bend and so no second bend or total reflection; a
+  ray that climbs to the top plane shows what was drawn along it or the sky, the original rule), with the darkening, the fog along the path, Fresnel, the
+  coast line and the ocean beyond a pane over the void unchanged. The bend's code is compiled in only while refraction is on (a `REFRACT` define): the
+  unused march still cost SwiftShader about 15 % of a frame. `?refraction=on` or `anax3d.setRefraction(true)` turns the bend and the clipped sources
+  on (`anax3d.refraction` reports `on`, `candidates`, `drawn`, `shares`; `stats.refractionPlanes` the planes drawn; `?refractionPlanes=N` caps them,
+  a measurement switch). The clipped source, finished, is a stage of its own; the browser check turns refraction on to compare the bent path, the
+  second bend and the clipped source with the references.
+- **Evidence.** The browser check's coastline (no pixel on the coastline lighter than the land and ocean beside it) and its water comparisons with
+  refraction on, before-and-after owner views, camera sweeps over the pond and the pit, frame times and the clipped source's cost per plane.
+
+## Amendment 2026-12-17: refraction back on, by the bed trace
+
+The page only; the server, its tiles and the look file are unchanged. This replaces the earlier amendment's "Refraction ships off" for the regions' water and
+its clipped source as the regions' refraction source. The rest of that amendment stands.
+
+- **The bed trace** (`traceBed`, `bedRay`; `view3d-water.js`, `WaterView.cs`, the GLSL). A region's water bends the view ray by Snell's law at the
+  wave normal (or a pane's face) and traces it against the tile's own bed: the water's top less the depth in the water primitive's property texture
+  (`64 (code / 255)^2` m), which exists where the camera cannot see. `BED_STEPS` 16 steps spaced quadratically to the deepest bed the code holds,
+  `BED_REFINE` 5 bisections, the crossing interpolated; a ray close to level runs at most `BED_MAX_PATH` 512 m. The bed's colour is the tile's drape
+  (the terrain's own picture) at the hit, read with the fragment's footprint grown along the path.
+- **What stands on the bed.** The bent ray is also marched through the opaque depth A (`STRUCTURE_STEPS` 4, `STRUCTURE_REFINE` 2), and its hit is
+  taken only where it is nearer than the bed's and stands more than `STRUCTURE_LIFT` 0.3 m above the bed there (`structureFirst`); a hit above the
+  water's plane for a descending ray is never taken. Where the march is lost behind something the camera cannot see past (the pond's half-drowned
+  plank), the bed's hit stands: no band and no dark copy. Colour, the path in the water and the darkening follow the one chosen hit. The reflected
+  ray of total internal reflection is traced the same way.
+- **The tile's edge.** A neighbour tile's textures would pass the fragment shader's sampler budget (12 of 16 in use), so where the trace leaves the
+  tile before it meets the bed, the bed is read on past the edge at the edge's height and the bend's share falls to the unbent ray where that hit
+  lies `EXIT_FADE` 4 m beyond the edge (`exitShare`): no line where the trace starts to leave. A parent tile is traced over its own, coarser depth
+  texture and drape, as it is drawn.
+- **No clipped source for the regions; the ocean unbent.** With the bed trace the regions need no clipped source, and the ocean's (the only plane
+  left) cost SwiftShader about 60 ms a frame wherever the ocean is in view, past the pre-agreed budget of a quarter of a frame. So by default no
+  plane is drawn (`?refractionPlanes=1` draws the ocean's, which bends the ocean through it), and the bottomless ocean shows the unbent ray: the deep
+  colour, or terrain beyond through the skirts, as before. `view3d-planes.js` stays for that switch and the reflections amendment's mirror.
+- **`REFRACTION_ON` is 1.** `?refraction=off` or `anax3d.setRefraction(false)` draws the unbent ray. The animation helper `lerpView` now ends at its
+  end view exactly (the compass check of the browser suite failed at random: the short turn left about one start heading in ten a rounding error off
+  north).
+- **Evidence.** Golden vectors for the trace (a bed hit, a nearer structure, a hidden one, the edge fade, total internal reflection onto the bed),
+  camera sweeps over the pond and the pit, pane 1 from below, frame times on and off.
+
+## Consequences
+
+- `PaneRamp` is unused by the page while the pass draws (only `?water=off` and generic clients show it). ADR 0078 retires it with the baked
+  water picture and `bed`.
+- Seen from below a raised water body's surface (a slab beside lower ground or the void), the pane shows the sky or what stands above, through the fog of
+  the path to the top plane: clear near the top edge, deeper lower down. Without total internal reflection, the water's underside never mirrors the bed;
+  a later change may add it.
+- The C# reference and the page diverge from the tiles' `bed` and `bedTrust` until 0078 (a known risk). Both sets of golden vectors stay until then.
+- The ocean is drawn by the page since the ocean amendment above; the tiles' ocean ring and far tile stay in the output, unused by the page, until 0078.
+- On software WebGL the pass costs most where water is rasterized, hidden or not (SwiftShader shades a fragment before its depth test fails); on hardware the
+  depth prime lets the GPU skip hidden water.
+
+## Evidence
+
+- Tests above; the browser check draws a fixture tile with a 10 m bed, 20 m water and a west pane and compares drawn pixels with `shadeOverScene` and
+  `waterPath`: straight down, at a region edge (no band) and through the pane (a sliver nearly clear, the sky through the path to the top plane above the
+  eye, not uniform, deep where nothing is behind, never black), in both
+  the shaded and the terms modes.

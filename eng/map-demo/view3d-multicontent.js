@@ -6,7 +6,8 @@
 // It uses the following parts of 3DTilesRendererJS; `missingHooks` names any that a library upgrade removed, and the plugin refuses to
 // start without them (view3d-multicontent.test.js and the browser check of the two-content tile run against the real library):
 //   - the plugin hooks `preprocessNode(tile)`, `preprocessURL(url, tile)`, `fetchData(url, options)` and `parseTile(buffer, tile, extension, url, signal)`;
-//   - `tile.internal.hasContent / hasRenderableContent / hasUnrenderableContent`, set by the base preprocessNode before plugins run;
+//   - `tile.internal.hasContent / hasRenderableContent / hasUnrenderableContent`, set by the base preprocessNode before plugins run (and `tile.internal.anaxContent`,
+//     the index of the content being parsed, which this plugin sets for the page's model hook: 0 is the terrain, ADR 0077);
 //   - the renderer's own `parseTile`, found on its prototype, which leaves the parsed scene in `tile.engineData.scene`.
 // `Group` is passed in (three's), so the module has no import and Node can test it.
 
@@ -76,7 +77,9 @@ export class MultipleContentsPlugin {
     const parse = Object.getPrototypeOf(this.tiles).parseTile;
     const clean = url.slice(0, url.indexOf(QUERY));
     const scenes = [];
-    for (const buffer of buffers) {
+    for (const [index, buffer] of buffers.entries()) {
+      // The renderer's processTileModel hooks see only the scene being parsed: the index of its content tells the page's own hook whether it holds the terrain (0).
+      if (tile.internal) tile.internal.anaxContent = index;
       await parse.call(this.tiles, buffer, tile, 'glb', clean, signal);
       if (signal?.aborted) return; // the tile was dropped while it decoded; the renderer's own parse leaves no scene then either
       scenes.push(tile.engineData.scene);

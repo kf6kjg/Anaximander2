@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {MultipleContentsPlugin} from './view3d-multicontent.js';
+import {createWaterPass, tileFrame} from './view3d-water-pass.js';
+
+// Stand-ins for the parts of three the pass's bookkeeping touches (it is given THREE, so Node can run it), and for the haze controller.
+class Vec { constructor(...v) { this.v = v; } set(...v) { this.v = v; return this; } copy(o) { this.v = [...(o.v ?? [])]; return this; } }
+const disposed = new Set();
+class Material { constructor(params) { Object.assign(this, params); } dispose() { disposed.add(this); } }
+const THREE = {Vector2: Vec, Vector3: Vec, Matrix3: Vec, RawShaderMaterial: Material, DataTexture: class { dispose() {} }, GLSL3: '300 es', DoubleSide: 2,
+  NearestFilter: 0, NoColorSpace: '', RGBAFormat: 0, FloatType: 0};
+const haze = {parsed: () => null, textures: null, onWindow() {}, frame: () => ({})};
+
+class Mesh {
+  constructor(kind) { this.isMesh = true; this.userData = {anaxKind: kind}; this.material = new Material({name: `baked-${kind}`}); this.layers = {set: n => { this.layer = n; }}; }
+  traverse(f) { f(this); }
+}
+class Group { constructor(...children) { this.children = children; } add(c) { this.children.push(c); } traverse(f) { f(this); for (const c of this.children) c.traverse(f); } }
+
+test('the pass adopts a loaded model, makes one material per surface and shares one pane material it never disposes, and leaves the tile\'s own to the tile', () => {
+  const pass = createWaterPass({haze, THREE});
+  const surface = new Mesh('water'), pane = new Mesh('pane'), other = new Mesh('pane');
+  const bakedSurface = surface.material, bakedPane = pane.material;
+  const root = new Group(surface, pane, new Mesh('ocean'), new Group(other));
+  pass.adopt(root);
+  assert.equal(pass.count, 3);
+  assert.equal(pass.materials, 2, 'the shared pane material and one surface material');
+  assert.equal(pane.userData.anaxWaterShader, other.userData.anaxWaterShader, 'the panes share one material');
+  assert.equal(surface.userData.anaxBaked, bakedSurface);
+  pass.adopt(root);
+  assert.equal(pass.count, 3, 'adopting twice holds each mesh once');
+  const surfaceShader = surface.userData.anaxWaterShader, paneShader = pane.userData.anaxWaterShader;
+  pass.release(root);
+  assert.equal(pass.count, 0);
+  assert.equal(pass.materials, 1);
+  assert.ok(disposed.has(surfaceShader), 'the surface material made by the pass goes with its model');
+  assert.ok(!disposed.has(paneShader), 'the shared pane material lives as long as the pass');
+  assert.ok(!disposed.has(bakedSurface) && !disposed.has(bakedPane), 'the tile\'s own materials are the tile renderer\'s to dispose');
+  assert.equal(surface.material, bakedSurface);
+  pass.release(new Group(new Mesh('water')));
+  assert.equal(pass.count, 0, 'a model never adopted releases nothing');
+});
+
+// A renderer that follows 3DTilesRendererJS 0.5.5's order: the parse runs processTileModel and stores the scene unless aborted, and `load-model`
+// fires only for a stored scene of a tile that was not dropped.
+class Renderer {
+  constructor() { this.listeners = {}; this.parsed = 0; }
+  registerPlugin() {}
+  addEventListener(type, f) { (this.listeners[type] ??= []).push(f); }
+  dispatchEvent(event) { for (const f of this.listeners[event.type] ?? []) f(event); }
+  async parseTile(buffer, tile, extension, url, signal) {
+    this.parsed++;
+    const scene = new Group(new Mesh('water'), new Mesh('pane'));
+    if (signal?.aborted) return;
+    tile.engineData.scene = scene;
+  }
+  async load(plugin, tile, signal) {
+    await plugin.parseTile({multi: [new ArrayBuffer(1), new ArrayBuffer(1)]}, tile, 'glb', 'http://h/3d/a.glb?x=b', signal);
+    if (!signal.aborted && tile.engineData.scene) this.dispatchEvent({type: 'load-model', scene: tile.engineData.scene, tile});
+  }
+}
+
+// The same renderer, whose tile is dropped (its signal aborted) once its first content has parsed.
+class Dropping extends Renderer {
+  async parseTile(buffer, tile, extension, url, signal) { await super.parseTile(buffer, tile, extension, url, signal); signal.aborted = true; }
+}
+
+test('a multiple-contents tile dropped between its parses leaves nothing adopted; one that loads is adopted whole', async () => {
+  for (const [Kind, expected] of [[Dropping, 0], [Renderer, 4]]) {
+    const pass = createWaterPass({haze, THREE});
+    const tiles = new Kind();
+    const plugin = new MultipleContentsPlugin({Group});
+    plugin.init(tiles);
+    tiles.addEventListener('load-model', event => pass.adopt(event.scene));
+    await tiles.load(plugin, {engineData: {scene: null}}, {aborted: false});
+    assert.equal(pass.count, expected, Kind === Dropping ? 'nothing of the dropped tile is held' : 'both contents\' water and panes');
+  }
+});
+
+// The bed trace's tile frame from a water quad's positions and drape coordinates (u east, v = 1 - north over the tile), in the glb's frame
+// (east, up, -north) placed in the engine's world (the grid less its origin).
+test('the tile frame of a water mesh is its square in grid metres, from its positions and drape coordinates', () => {
+  const positions = [0, 20, 0, 256, 20, 0, 256, 20, -256, 0, 20, -256], uvs = [0, 1, 1, 1, 1, 0, 0, 0];
+  const origin = {x: 255000, y: 255500};
+  const toWorld = ([x, y, z]) => [256000 + x - origin.x, 256512 - z - origin.y, y];
+  assert.deepEqual(tileFrame(positions, uvs, toWorld, origin), {x0: 256000, y0: 256512, size: 256});
+  // A parent over 1024 m whose water covers only its north-east quarter: the frame is still the parent's square.
+  const quarter = [512, 20, -512, 1024, 20, -512, 1024, 20, -1024, 512, 20, -1024], quv = [0.5, 0.5, 1, 0.5, 1, 0, 0.5, 0];
+  assert.deepEqual(tileFrame(quarter, quv, toWorld, origin), {x0: 256000, y0: 256512, size: 1024});
+  assert.equal(tileFrame([0, 0, 0], [0, 0], toWorld, origin), null);
+  assert.equal(tileFrame([0, 0, 0, 1, 0, 0], [0.5, 0.5, 0.5, 0.5], toWorld, origin), null, 'no spread in the drape coordinates');
+});

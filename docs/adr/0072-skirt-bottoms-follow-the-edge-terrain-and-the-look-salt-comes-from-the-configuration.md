@@ -1,6 +1,6 @@
 # 0072. Skirt bottoms follow the edge terrain, and the look salt comes from the configuration
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0074 and 0077
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -15,7 +15,7 @@
   (`SkirtLevel`) and the double-sided terrain material of [0058](0058-terrain-and-water-3d-tiles.md) as 0070 left it. In part,
   [0069](0069-look-jitter-keyed-per-value-under-a-private-salt.md): "32 bytes from the operating system's CSPRNG ... kept in `.anaximander.look-salt`" as the salt's
   source (the derivation from the connection strings, which 0069 used only with no store, is now the source in every case)
-- Superseded by: in part, [0074](0074-outward-skirts-as-a-darkening-cross-section.md): "The terrain primitive (surface and skirts) is single-sided" (the skirts are now a primitive of their own, still unlit and single-sided) and the open owner question about the streaked wall seen from the void (answered there; the bottoms' rule stands)
+- Superseded by: in part, [0074](0074-outward-skirts-as-a-darkening-cross-section.md): "The terrain primitive (surface and skirts) is single-sided" (the skirts are now a primitive of their own, still unlit and single-sided) and the open owner question about the streaked wall seen from the void (answered there; the bottoms' rule stands) In part, [0077](0077-skirts-built-by-the-page.md): the server's skirt bottoms, `min(0 m, edge terrain - 1 m)` per vertex (the page builds the walls and hangs every one to the ocean's height less the fade depth, or 0 m with no water look, and no wall where the edge is already lower), and the terrain-primitive wording about the server's walls. The single-sided terrain material and outward winding stand, and the look-salt decision is untouched
 
 ## Context
 

@@ -89,11 +89,18 @@ export function createHaze() {
           u_nearFar: U(st.nearFar), u_reversed: U(0), u_tan: U(st.tan), u_eyeToGrid: U(st.mat), u_camLocal: U(st.camLocal), u_camRegion: U(st.camRegion),
           u_window: U(st.window), u_void: U(parsed.void), u_zRange: U(st.zRange), u_rect: U(st.rect), u_voidCol: U(st.voidCol), u_mode: U(0),
           u_background: U(st.background),
-          // Region water is still the tiles' opaque baked picture, which writes depth, so no pixel has colour without depth (ADR 0076 changes this).
-          u_waterTiles: U(0),
+          // While the page's water pass draws, region water writes no opaque depth; the pass reads the water's own depth (`waterDepthTexture`,
+          // which the engine binds) and ends a sightline at it, and a colour without any depth is taken as water ending at its plane (setWater below).
+          u_waterTiles: U(0), u_waterDepth: U(0), waterDepthTexture: U(null),
         },
       });
       buildWindow([Math.floor(pivot[0] / 256), Math.floor(pivot[1] / 256)]);
+    },
+    /** Whether the page's water pass draws this frame: the haze then reads the water's depth and colour without depth is water. */
+    setWater(on) {
+      if (!material) return;
+      material.uniforms.u_waterTiles.value = on ? 1 : 0;
+      material.uniforms.u_waterDepth.value = on ? 1 : 0;
     },
     /** True (the pass), false (off), or one of MODES' names. */
     setMode(next) { mode = next in MODES ? next : Boolean(next); },

@@ -203,6 +203,12 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   closes the side from the water down to that level: opaque and unlit, coloured only by the water fog fading with depth (a depth ramp PNG from
   the look file's values), no waves. Where the levels are about the same nothing is added; the opaque ocean (below) covers the void side of such
   an edge. Environments disabled and dry regions keep the single-material tile.
+- **Skirts (the server's; the page ignores them, and ADR 0078 drops them).** [ADR 0077](adr/0077-skirts-built-by-the-page.md): the demo page no longer
+  draws the skirt primitive described next. As each terrain tile loads it builds its own walls from the border of the terrain mesh, hung to one depth for the whole
+  grid (the ocean's height less the fade depth of the default look's water, 120 m under the sea on the development grid, not these 0 m floors), and leaves out
+  every mesh that has `_ANAXSKIRT`. Until ADR 0078 removes the primitive from the output, a generic client still shows it and the page ignores it; after that a
+  generic client has no skirts, so the cracks between levels of detail and the paper edge of a region beside the void show there (accepted under
+  [ADR 0071](adr/0071-best-effort-3d-tiles-compatibility.md)). What follows is what the server ships today.
 - **Skirts** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md), after [ADR 0074](adr/0074-outward-skirts-as-a-darkening-cross-section.md),
   [ADR 0072](adr/0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md) and
   [ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). Below every boundary edge of the surface

@@ -13,6 +13,8 @@ precision highp int;
 precision highp sampler2D;
 uniform sampler2D colorTexture;
 uniform sampler2D depthTexture;
+uniform sampler2D waterDepthTexture; // the water pass's own depth: the nearest water surface or pane of each pixel
+uniform float u_waterDepth;          // 1 while the water pass draws
 uniform sampler2D u_lookTex;
 uniform sampler2D u_regionTex;
 uniform sampler2D u_cellTex;
@@ -26,7 +28,7 @@ uniform vec2 u_camRegion;
 uniform vec2 u_window;
 uniform float u_void;
 uniform vec3 u_background;  // the clear colour (the sky's horizon colour, as bytes)
-uniform float u_waterTiles; // 1 with a schema 3 look file: the tiles' water is translucent
+uniform float u_waterTiles; // 1 while the page's water pass draws water without writing the opaque depth (on the Cesium page)
 uniform vec2 u_zRange;  // the heights every fog box in the window lies within
 uniform vec4 u_rect;    // the window columns (x0, y0, x1, y1) holding every fog box; empty when x0 > x1
 uniform vec3 u_voidCol; // a column with no region: (-2 nothing, or -3 the ocean's void box and plane; water height; floor)
@@ -40,13 +42,17 @@ uniform float u_mode;   // 0 the pass; diagnostics: 1 no haze (drawn colour or s
 
 // The distance along the view axis of the depth buffer's value (viewDepth in view3d-logic.js): reversed floating-point depth (1 at the near plane,
 // the clear value 0) or the standard buffer (0 at the near plane, the clear value 1), with this frame's near and far.
-float viewDepth(vec2 uv) {
-  float r = texture(depthTexture, uv).r;
+float depthToView(float r) {
   float n = u_nearFar.x, f = u_nearFar.y;
   if (u_reversed > 0.5) return r <= 0.0 ? NODEPTH : n * f / (r * (f - n) + n);
   if (r >= 0.9999999) return NODEPTH;
   float z = r * 2.0 - 1.0;
   return 2.0 * n * f / ((f + n) - z * (f - n));
+}
+// What was drawn nearest at a pixel: the opaque surface, or the water pass's surface or pane in front of it, so the haze ends there.
+float viewDepth(vec2 uv) {
+  float z = depthToView(texture(depthTexture, uv).r);
+  return u_waterDepth > 0.5 ? min(z, depthToView(texture(waterDepthTexture, uv).r)) : z;
 }
 // The region texel of camera-region-local point p: (uniform or common look, water, atlas slot or -1 for one look or -2 for no region,
 // lowest terrain); no region outside the window.

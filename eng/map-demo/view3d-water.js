@@ -3,14 +3,17 @@
 // terrain already drew, the viewer's water for the actual view: E1's fog along the view path in the water (Beer-Lambert, no refraction), the
 // viewer's fresnel from the shipped reflectance table, the grid default's sky reflected about the wave normal, and the glitter. Waves come from
 // the normal map the renderer generates (3d/water-normal-<hash>.png), at time 0. The pure functions mirror
-// Source/Anaximander/Environment/WaterView.cs and are checked against its golden vectors (testdata/water-golden.json); the page's shader, the same
-// arithmetic in GLSL, is to come (ADR 0076). Values come only from the look file's integer codes (schema 3) and the tile's property texture; no environment setting.
+// Source/Anaximander/Environment/WaterView.cs and are checked against its golden vectors (testdata/water-golden.json). On the three.js page
+// (ADR 0076) the water is drawn by its own pass over the colour and depth of the opaque pass: `shadeOverScene` (WaterView.ShadeOverScene)
+// and `waterPath` are what its GLSL (view3d-water-glsl.js) computes; `shade` with its blend and bed trust is the Cesium-era page's, kept with its
+// vectors until the renderer drops `bed`. Values come only from the look file's integer codes (schema 3) and the tile's property texture; no environment setting.
 
 import {ATLAS_SIDE, CELLS, SKY_COLUMNS, SKY_ROWS, WINDOW, linearToSrgb, lookTable, regionWindow, skyTable, srgbToLinear, toneForward,
   toneInverse} from './view3d-aerial.js';
 
 export const MIN_THICKNESS = 0.1, MIN_DOWN = 0.02, MAX_PATH = 4096, DEPTH_RANGE = 64, SLOPE_STEP = 1 / 32, MIN_ALPHA = 1 / 1024;
-const FALLOFF = 0.98, LIGHT_CLAMP = 0.3, IN_SCATTER_EXPONENT = 1 / 1.7, PUNCTUAL_CLAMP = 10;
+export const FALLOFF = 0.98;
+const LIGHT_CLAMP = 0.3, IN_SCATTER_EXPONENT = 1 / 1.7, PUNCTUAL_CLAMP = 10;
 // The viewer's wave layers (big, small, medium; per metre) and sweep warp (WaterSurface.cs).
 export const LAYERS = [[0.04, 0.04], [0.45, 0.9], [0.1, 0.2]];
 export const WARP = [0.08, 0.02, 6];
@@ -135,6 +138,467 @@ export function shade(input, look, water, voidLook, sky) {
   const alpha = 1 - slope;
   if (alpha < MIN_ALPHA) return {target, alpha, color: target};
   return {target, alpha, color: [0, 1, 2].map(i => clamp((target[i] - slope * b0[i]) / alpha, 0, 1))};
+}
+
+// The three.js page's water pass (ADR 0076, amended 2026-12-16) reads the colour and depth the opaque pass
+// drew. The view ray is bent by Snell's law where it enters the water (IOR: the surface at its leaned wave normal, a pane at its face), and the
+// bent ray is marched through the scene depth to its first true hit (`march`: MARCH_STEPS linear steps over MARCH_REACH times the first
+// guess's reach, then REFINE_STEPS bisections, as screen-space reflections do), so the colour behind, the path in the water and its darkening all
+// belong to one ray. A hit above the water's plane (for a descending ray), a march that leaves the screen, or one that finds only what stands in
+// front of the ray falls back to the unbent ray (`refractedRay`). A ray that climbs to the water's top plane is bent again there, water to air,
+// or reflected back into the water beyond the critical angle (`leaveWater`, `followWater`). IOR is a page constant (an owner decision: no shipped
+// value). REFRACTION_ON is the page's default (0 draws the unbent ray). It was first shipped off (the owner's pre-agreed fallback, 2026-12-16):
+// even marched through the clipped refraction source (view3d-planes.js), a bent ray that passes behind something under the water (a plank's drowned
+// half) meets what the camera never saw, and every rule for it left the occluder's outline in the water, crawling as the camera moved. A later
+// amendment (ADR 0076) turns it back on: in a region's water the bent ray is traced against the bed's height, which the tile carries (its property
+// texture's depth) whether or not the camera sees it, and the bed's colour is read from the tile's drape (`traceBed`, `bedRay`); the opaque depth is
+// marched only for what stands on the bed (a submerged structure), and the nearer of the two hits is taken. A march lost behind a hidden occluder
+// leaves the bed's hit standing, so no band and no dark copy of the occluder appear. ?refraction=off or anax3d.setRefraction(false) draws the unbent ray.
+export const IOR = 1.333, REFRACTION_ON = 1;
+// The bed trace: BED_STEPS linear steps, spaced quadratically (fine near the surface, where most beds are met, and reaching the deepest
+// bed the depth code can hold, DEPTH_RANGE under the top), then BED_REFINE bisections and the crossing interpolated in the bracket; a ray close to
+// level is traced at most BED_MAX_PATH metres. A structure hit (the clipped source's march) is taken over the bed's only where it is nearer and
+// stands more than STRUCTURE_LIFT metres above the bed there (else it is the bed as the opaque pass drew it, which the trace already has).
+export const BED_STEPS = 16, BED_REFINE = 5, BED_MAX_PATH = 512, STRUCTURE_LIFT = 0.3;
+// The structure march's own steps and bisections (fewer than the march's: the bed needs none of it, and on software WebGL the bend's cost is per
+// fragment; the pre-agreed fallback of the bed trace reduces these until refraction costs at most a quarter of a frame).
+export const STRUCTURE_STEPS = 4, STRUCTURE_REFINE = 2;
+// The edge fade: where the bed trace leaves the tile before it meets the bed, the tile holds no data for the ray (a neighbour's textures
+// would pass the shader's sampler budget). The bed is read on past the edge at the edge's height, and the bend's share falls from 1 at the edge to
+// 0 (the unbent ray) where that hit lies EXIT_FADE metres beyond it, so there is no line where the trace starts to leave the tile.
+export const EXIT_FADE = 4;
+// The march (owner 2026-12-16): the linear steps, the bisections that refine the first crossing, and the span of the linear steps
+// as a multiple of the first guess (where the bent ray reaches as far beyond the interface as the unbent ray's scene point).
+export const MARCH_STEPS = 8, REFINE_STEPS = 4, MARCH_REACH = 3;
+// A crossing is a true hit when the ray lies behind the depth read by at most max(MARCH_THICKNESS, MARCH_THICKNESS_SHARE x the depth) metres and
+// that depth is no nearer than the ray's start (the ray only gains depth: anything nearer stands in front of all of it, as a plank lying on the
+// water does); else it passes behind something standing in front of it (a pit's rim, a post) and the march goes on.
+export const MARCH_THICKNESS = 0.5, MARCH_THICKNESS_SHARE = 0.03;
+// A hit more than max(PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE x its depth) metres above the water's top plane cannot be what a descending ray in the
+// water meets (an object above the water, farther away): the unbent ray is followed.
+export const PLANE_TOLERANCE = 0.05, PLANE_TOLERANCE_SHARE = 1e-3;
+// The share of the wave normal's slope the refraction bends at: the waves were tuned for the glints, and at their full slope the
+// bed, posts and shadows seen through the water swim and break into jagged copies in the owner's views; half keeps the bend on flat water.
+export const REFRACT_SLOPE = 0.5;
+// The least view-depth gain per metre along the bent ray for which the march is taken (below it the unbent ray is used).
+export const MIN_FORWARD = 0.05;
+// The band along the screen's edges (a share of the screen's width or height) over which the bend fades to the unbent ray (`edgeFade`): the march
+// reads only what is on the screen, and the view slides to the unbent ray there instead of switching to it where a march first leaves the screen.
+export const EDGE_FADE = 0.06;
+// How many 256 m region columns the walk that finds the path in the water crosses before it calls the water infinitely deep.
+export const WALK_COLUMNS = 8;
+// A pane sits on a region's edge: its water is the column a step of this many metres along the view ray enters.
+export const PANE_STEP = 0.05;
+// A pane's flat surface (owner 2026-12-16): the Fresnel reflectance of the interface (capped at PANE_REFLECT_CAP), the sun's specular at
+// PANE_GLINT of the surface's, and the meniscus: a thin line at the top edge, MENISCUS of it the sky reflected about a normal halfway between the
+// face and up, over the top MENISCUS_WIDTH metres or MENISCUS_PIXELS pixels, whichever is more. Design choices, not viewer constants.
+export const PANE_REFLECT_CAP = 1, PANE_GLINT = 0.25, MENISCUS = 0.6, MENISCUS_WIDTH = 0.03, MENISCUS_PIXELS = 1.5;
+
+const reflectAbout = (v, n) => add(v, scale(n, -2 * dot(v, n)));
+
+/** The leaned unit normal of the surface's waves (the normal the sky is reflected about and the view ray is bent at). */
+export function surfaceNormal(w1, w2, w3, water) {
+  const wavef = scale(add(add(w1, scale(w2, 0.4)), scale(w3, 0.6)), 0.5);
+  return unit([wavef[0] * water.lean[0], wavef[1] * water.lean[1], wavef[2]]);
+}
+
+/** Snell's law from the air into the water (IOR) at an interface whose unit normal `n` faces the incoming unit ray `v`: the bent unit ray. */
+export function refract(v, n) {
+  const eta = 1 / IOR, c = -dot(v, n);
+  const k = 1 - eta * eta * (1 - c * c);
+  return add(scale(v, eta), scale(n, eta * c - Math.sqrt(Math.max(k, 0))));
+}
+
+/** The unpolarized Fresnel reflectance of the air-water interface (IOR) at the cosine between the ray and the normal facing it. */
+export function fresnel(cosine) {
+  const ci = clamp(Number.isNaN(cosine) ? 0 : cosine, 0, 1), eta = 1 / IOR;
+  const ct = Math.sqrt(Math.max(1 - eta * eta * (1 - ci * ci), 0));
+  const rs = (ci - IOR * ct) / (ci + IOR * ct), rp = (IOR * ci - ct) / (IOR * ci + ct);
+  return (rs * rs + rp * rp) / 2;
+}
+
+/** The meniscus's share at a pane point `below` metres under the water's top, where a pixel spans `footprint` metres (0..MENISCUS). */
+export const meniscusWeight = (below, footprint) => MENISCUS * (1 - smoothstep(0, Math.max(MENISCUS_WIDTH, MENISCUS_PIXELS * footprint), below));
+
+/** The leaned wave normal the view ray is bent at: `surfaceNormal` with its slope scaled by REFRACT_SLOPE. */
+export function refractionNormal(w1, w2, w3, water) {
+  const n = surfaceNormal(w1, w2, w3, water);
+  return unit([n[0] * REFRACT_SLOPE, n[1] * REFRACT_SLOPE, n[2]]);
+}
+
+/** How far behind a depth read a ray may lie and still be taken as hitting it (metres, at view depth `z`). */
+export const marchThickness = z => Math.max(MARCH_THICKNESS, MARCH_THICKNESS_SHARE * z);
+/** How far above the water's top plane a hit at view depth `z` may lie and still be under the water (metres). */
+export const planeTolerance = z => Math.max(PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE * z);
+
+/**
+ * The march of a ray through the opaque depth: from `origin` (eye-relative grid metres, at view depth `originZ`) along the unit
+ * `dir`, which gains `rate` of view depth per metre, MARCH_STEPS linear steps to `span` metres. `sceneAlong(dir)` is the view depth the opaque
+ * pass drew at the pixel of the camera ray `dir` (Infinity for nothing, NaN off the screen). The first step at which the ray lies behind the depth
+ * read is refined by REFINE_STEPS bisections against the last step in front of it (an off-screen read counts as in front there); it is a true hit
+ * when the ray lies at most `marchThickness` behind the depth read there and that depth is no nearer than `originZ`, else the ray passes behind
+ * something standing in front of it and
+ * the march goes on (a later step within the thickness is a hit as it is). Returns {kind: 'hit', s, sample, z, cross, crossSample} (metres along
+ * `dir`, the camera ray of the hit's step and the depth read there; the crossing, interpolated linearly in the ray's gap to the depth between the
+ * bracket's last read in front and the hit's (the hit's step where the read in front was nothing), and the camera ray through it, the pixel shown), {kind: 'offscreen'} (a step left the screen), or {kind: 'nothing' | 'lost', sample} (no hit: the
+ * last step read nothing, or something the ray did not reach or lies behind).
+ */
+export function march(origin, originZ, dir, rate, span, sceneAlong, steps = MARCH_STEPS, refine = REFINE_STEPS) {
+  let front = 0, frontGap = Infinity, wasFront = true, last = Infinity, lastSample = unit(origin);
+  const gap = (z, s) => Number.isFinite(z) ? z - (originZ + s * rate) : Infinity;
+  for (let k = 1; k <= steps; k++) {
+    const s = span * k / steps;
+    const sample = unit(add(origin, scale(dir, s)));
+    const z = sceneAlong(sample);
+    if (Number.isNaN(z)) return {kind: 'offscreen'};
+    last = z;
+    lastSample = sample;
+    if (!(z <= originZ + s * rate)) { front = s; frontGap = gap(z, s); wasFront = true; continue; }
+    let hit = s, hitSample = sample, hitZ = z, lo = front, loGap = wasFront ? frontGap : Infinity;
+    if (wasFront) {
+      for (let j = 0; j < refine; j++) {
+        const mid = (lo + hit) / 2, m = unit(add(origin, scale(dir, mid))), zm = sceneAlong(m);
+        if (!(zm <= originZ + mid * rate)) { lo = mid; loGap = gap(zm, mid); } else { hit = mid; hitSample = m; hitZ = zm; }
+      }
+    }
+    const hitGap = originZ + hit * rate - hitZ;
+    if (hitZ >= originZ && hitGap <= marchThickness(hitZ)) {
+      const cross = Number.isFinite(loGap) && loGap + hitGap > 0 ? lo + (hit - lo) * loGap / (loGap + hitGap) : hit;
+      return {kind: 'hit', s: hit, sample: hitSample, z: hitZ, cross, crossSample: unit(add(origin, scale(dir, cross)))};
+    }
+    wasFront = false;
+  }
+  return {kind: Number.isFinite(last) ? 'lost' : 'nothing', sample: lastSample};
+}
+
+/**
+ * The ray the water pass follows behind a fragment (owner 2026-12-16): the view ray bent at the interface and marched through the
+ * scene depth. `input` {view (unit, eye to fragment, grid axes), distance, forward (the camera's unit view axis), normal (the interface's unit normal
+ * facing the eye: the leaned wave normal, or a pane's face), pane, sceneZ (the view depth the opaque pass drew at the fragment's pixel, Infinity for
+ * nothing), top (the height of the water's top plane above the eye, metres; when absent the fragment's own height for the above-plane rule and no
+ * limit for a climbing ray), on (REFRACTION_ON), share (the plane's eased share of the bend, 0..1; 1 when absent) and fade(sample) (the screen-edge
+ * fade at the camera ray `sample`, `edgeFade`; 1 when absent): the bent ray is mixed with the unbent one by share x fade (direction, scene distance
+ * and the camera ray shown)};
+ * `sceneAlong(dir)` as for `march`. The march spans MARCH_REACH times the first guess (where the bent ray reaches as far beyond the interface as the
+ * unbent ray's scene point; the fragment's own distance where nothing was drawn), and a climbing ray only up to the top plane. Returns {dir, scene
+ * (metres along `dir` from the fragment to what is drawn, Infinity for nothing within the water), sample (the camera ray whose pixel shows),
+ * refracted, reason}: the bent ray to its hit ('hit'), with nothing behind ('nothing'), or climbing to the top plane past what it did not hit
+ * ('top'); the unbent ray with its own pixel where the hit lies above the water's top plane for a descending ray ('above'), the march left the
+ * screen ('offscreen') or found no true hit for a descending ray ('lost'), where the bent ray gains too little view depth or with refraction off ('off').
+ */
+export function refractedRay(input, sceneAlong) {
+  const v = input.view, d = input.distance, forward = input.forward;
+  const fragZ = d * dot(v, forward);
+  const scene0 = Number.isFinite(input.sceneZ) ? Math.max(d * (input.sceneZ / Math.max(fragZ, 1e-6) - 1), 0) : Infinity;
+  const straight = reason => ({dir: v, scene: scene0, sample: v, refracted: false, reason});
+  if (input.on === false || input.on === 0) return straight('off');
+  let n = input.normal;
+  if (!n || !(dot(v, n) < -1e-3)) n = input.pane ? scale(v, -1) : UP;
+  const t = refract(v, n), rate = dot(t, forward);
+  if (!(rate >= MIN_FORWARD)) return straight('off');
+  const p = scale(v, d), top = Number.isFinite(input.top) ? input.top : p[2];
+  // The first guess keeps the unbent ray's reach beyond the interface (exact for a bed parallel to the surface, or a wall parallel to the pane).
+  let span = MARCH_REACH * (Number.isFinite(scene0) ? scene0 * dot(v, n) / dot(t, n) : d);
+  if (t[2] > 0 && Number.isFinite(input.top)) span = Math.min(span, Math.max((top - p[2]) / t[2], 0));
+  const m = march(p, fragZ, t, rate, span, sceneAlong);
+  const share = Number.isFinite(input.share) ? clamp(input.share, 0, 1) : 1;
+  const mixed = (a, b, w) => w >= 1 ? b : unit(add(scale(a, 1 - w), scale(b, w)));
+  if (m.kind === 'hit') {
+    const q = scale(m.sample, m.z / dot(m.sample, forward));
+    if (t[2] < 0 && q[2] > top + planeTolerance(m.z)) return straight('above');
+    // The bend's share: the plane's eased share times the screen-edge fade at the shown pixel (1 for both when absent).
+    const w = share * (input.fade ? clamp(input.fade(m.crossSample), 0, 1) : 1);
+    if (w >= 1) return {dir: t, scene: m.cross, sample: m.crossSample, refracted: true, reason: 'hit'};
+    return {dir: mixed(v, t, w), scene: Number.isFinite(scene0) ? scene0 + (m.cross - scene0) * w : m.cross, sample: mixed(v, m.crossSample, w),
+      refracted: w > 0, reason: 'hit'};
+  }
+  if (m.kind === 'nothing') return {dir: mixed(v, t, share), scene: Infinity, sample: mixed(v, m.sample, share), refracted: share > 0, reason: 'nothing'};
+  if (m.kind === 'lost' && t[2] > 0) return {dir: mixed(v, t, share), scene: Infinity, sample: mixed(v, m.sample, share), refracted: share > 0, reason: 'top'};
+  return straight(m.kind);
+}
+
+/**
+ * The bed trace: a ray in the water from `start` (grid metres) along the unit `dir`, against the bed of one tile. `bed` {x0, y0, size,
+ * heightAt(x, y)}: the tile's south-west corner and side (grid metres) and the bed's grid height at a point of it (the page: the water's top less the
+ * property texture's depth; a point outside the square is read at the square's nearest point). `limit` is how far the ray may run in the water (to
+ * the deepest bed under the top for a descending ray, to the top plane for a climbing one). BED_STEPS steps at limit x (k / BED_STEPS)^2 (and never
+ * past where the ray leaves the tile's square, nor BED_MAX_PATH); the first under the bed is refined by BED_REFINE bisections and the crossing
+ * interpolated between the bracket's two gaps. Returns {kind: 'hit' | 'exit' | 'none', s, point}: the hit (s metres along, the grid point), the ray
+ * leaving the tile's square first ('exit', s there), or running its limit ('none'). With `bounded` false the square does not stop the ray: the bed
+ * beyond it is read at its edge (the edge fade of `bedRay`).
+ */
+export function traceBed(start, dir, bed, limit, bounded = true) {
+  const leave = (o, d, lo, hi) => d > 0 ? (hi - o) / d : d < 0 ? (lo - o) / d : Infinity;
+  const out = bounded ? Math.max(0, Math.min(leave(start[0], dir[0], bed.x0, bed.x0 + bed.size), leave(start[1], dir[1], bed.y0, bed.y0 + bed.size))) : Infinity;
+  const reach = Math.min(Number.isFinite(limit) ? Math.max(limit, 0) : Infinity, BED_MAX_PATH);
+  const end = Math.min(reach, out);
+  const point = s => add(start, scale(dir, s));
+  const gap = s => {
+    const q = point(s);
+    return q[2] - bed.heightAt(clamp(q[0], bed.x0, bed.x0 + bed.size), clamp(q[1], bed.y0, bed.y0 + bed.size));
+  };
+  let lo = 0, gLo = gap(0);
+  for (let k = 1; k <= BED_STEPS; k++) {
+    const s = end * (k / BED_STEPS) * (k / BED_STEPS), g = gap(s);
+    if (g > 0) { lo = s; gLo = g; continue; }
+    let hi = s, gHi = g;
+    for (let j = 0; j < BED_REFINE; j++) {
+      const mid = (lo + hi) / 2, gm = gap(mid);
+      if (gm > 0) { lo = mid; gLo = gm; } else { hi = mid; gHi = gm; }
+    }
+    const cross = gLo > 0 && gLo - gHi > 0 ? lo + (hi - lo) * gLo / (gLo - gHi) : hi;
+    return {kind: 'hit', s: cross, point: point(cross)};
+  }
+  return {kind: out < reach ? 'exit' : 'none', s: end, point: point(end)};
+}
+
+/** How far a ray from `start` (grid metres) along the unit `dir` may run in water whose top plane is at `top`: to DEPTH_RANGE under the top going down
+ * (the deepest bed the depth code holds, with a centimetre to spare), to the top plane going up, unbounded when level. */
+export const bedLimit = (start, dir, top) => dir[2] < 0 ? (start[2] - (top - DEPTH_RANGE) + 0.01) / -dir[2] : dir[2] > 0 ? Math.max((top - start[2]) / dir[2], 0) : Infinity;
+
+/** The bend's share at a bed hit `point` past the tile's edge (the edge fade): 1 at the edge, 0 from EXIT_FADE metres beyond it (the larger of the
+ * distances outside the square along x and y). */
+export const exitShare = (point, bed) => 1 - smoothstep(0, EXIT_FADE, Math.max(bed.x0 - point[0], point[0] - bed.x0 - bed.size,
+  bed.y0 - point[1], point[1] - bed.y0 - bed.size, 0));
+
+/** Whether a structure hit at grid point `q`, `cross` metres along the ray, is taken over the bed trace `b`: it is nearer than the bed's
+ * hit (or the trace met no bed) and, inside the tile, stands more than STRUCTURE_LIFT above the bed there. */
+export function structureFirst(cross, q, b, bed) {
+  const inside = q[0] >= bed.x0 && q[0] <= bed.x0 + bed.size && q[1] >= bed.y0 && q[1] <= bed.y0 + bed.size;
+  if (inside && !(q[2] > bed.heightAt(q[0], q[1]) + STRUCTURE_LIFT)) return false;
+  return b.kind !== 'hit' || cross < b.s;
+}
+
+/**
+ * The ray a region's water follows behind a fragment with the bed trace (ADR 0076 amended): the view ray bent at the interface (as
+ * `refractedRay`), traced against the tile's bed (`traceBed`), and marched through `sceneAlong` (the opaque depth) only for a structure standing
+ * on the bed. `input` as for `refractedRay`, with `eye` (grid metres) and `top` (the grid height of the water's top plane); `bed` as for `traceBed`.
+ * Returns refractedRay's shape, with the reason 'bed' (and `bed`, the grid point of the hit; `sample` the camera ray to it), 'structure' (the march's
+ * hit, nearer and standing on the bed: `structureFirst`) or 'top' / 'nothing' (no bed within the ray's limit: climbing to the top plane, or no bed at
+ * all). Where the bed trace leaves the tile's square before it meets the bed (`traced` 'exit'), the edge fade: the reason 'edge', the bent ray to
+ * the bed read on past the edge at its height, mixed with the unbent ray by `share` (`exitShare`): `dir` and `scene` mixed, `sample` the unbent
+ * camera ray (its pixel) and `bed` the hit's nearest point of the tile, whose colours the shown colour mixes by the share; a share of 0 is the
+ * unbent ray alone.
+ */
+export function bedRay(input, sceneAlong, bed) {
+  const v = input.view, d = input.distance, forward = input.forward, eye = input.eye;
+  const relative = {...input, top: input.top - eye[2]};
+  if (input.on === false || input.on === 0) return refractedRay(relative, sceneAlong);
+  const fragZ = d * dot(v, forward);
+  const scene0 = Number.isFinite(input.sceneZ) ? Math.max(d * (input.sceneZ / Math.max(fragZ, 1e-6) - 1), 0) : Infinity;
+  let n = input.normal;
+  if (!n || !(dot(v, n) < -1e-3)) n = input.pane ? scale(v, -1) : UP;
+  const t = refract(v, n), p = scale(v, d), start = add(eye, p);
+  const b = traceBed(start, t, bed, bedLimit(start, t, input.top));
+  if (b.kind === 'exit') {
+    const far = traceBed(start, t, bed, bedLimit(start, t, input.top), false);
+    const share = far.kind === 'hit' ? exitShare(far.point, bed) : 0;
+    if (!(share > 0)) return {dir: v, scene: scene0, sample: v, refracted: false, reason: 'edge', traced: 'exit', share: 0};
+    const dir = share >= 1 ? t : unit(add(scale(v, 1 - share), scale(t, share)));
+    const scene = Number.isFinite(scene0) ? scene0 + (far.s - scene0) * share : far.s;
+    const edge = [clamp(far.point[0], bed.x0, bed.x0 + bed.size), clamp(far.point[1], bed.y0, bed.y0 + bed.size), far.point[2]];
+    return {dir, scene, sample: v, bed: edge, share, refracted: true, reason: 'edge', traced: 'exit'};
+  }
+  const rate = dot(t, forward);
+  if (rate >= MIN_FORWARD) {
+    let span = MARCH_REACH * (Number.isFinite(scene0) ? scene0 * dot(v, n) / dot(t, n) : d);
+    if (t[2] > 0) span = Math.min(span, Math.max((input.top - start[2]) / t[2], 0));
+    const m = march(p, fragZ, t, rate, span, sceneAlong, STRUCTURE_STEPS, STRUCTURE_REFINE);
+    if (m.kind === 'hit') {
+      const q = add(eye, scale(m.sample, m.z / dot(m.sample, forward)));
+      const above = t[2] < 0 && q[2] > input.top + planeTolerance(m.z);
+      if (!above && structureFirst(m.cross, q, b, bed)) return {dir: t, scene: m.cross, sample: m.crossSample, refracted: true, reason: 'structure', traced: b.kind};
+    }
+  }
+  if (b.kind === 'hit') return {dir: t, scene: b.s, sample: unit(add(b.point, scale(eye, -1))), bed: b.point, refracted: true, reason: 'bed', traced: 'hit'};
+  return {dir: t, scene: Infinity, sample: unit(add(b.point, scale(eye, -1))), refracted: true, reason: t[2] > 0 ? 'top' : 'nothing', traced: 'none'};
+}
+
+/** The share of the bend a pixel at screen position (u, v) (0..1 across the screen) keeps: 0 at the screen's edge, 1 from EDGE_FADE inwards. */
+export const edgeFade = (u, v) => smoothstep(0, EDGE_FADE, Math.min(u, 1 - u, v, 1 - v));
+
+/**
+ * The second bend (owner 2026-12-16): a ray `t` climbing in the water leaves through the top plane, where the surface's unit normal is `n` (upward:
+ * the leaned wave normal, or up where that does not face the ray). Snell's law from the water into the air (n = 1 / IOR) gives the ray in the air;
+ * beyond the critical angle it is totally reflected back into the water (about `n`; mirrored in the flat plane where that would not descend).
+ * Returns {dir, reflected}.
+ */
+export function leaveWater(t, n) {
+  let c = dot(t, n);
+  if (!(c > 1e-3)) { n = UP; c = t[2]; }
+  const k = 1 - IOR * IOR * (1 - c * c);
+  if (k < 0) {
+    const r = add(t, scale(n, -2 * c));
+    return {dir: r[2] < 0 ? r : [t[0], t[1], -t[2]], reflected: true};
+  }
+  return {dir: add(scale(t, IOR), scale(n, Math.sqrt(k) - IOR * c)), reflected: false};
+}
+
+/**
+ * The displayed colour of the page's ocean where a ray in the air meets it beyond an open face over the void (item 4): the ocean's own
+ * shading with flat waves, bottomless (`shadeOverScene` under the void's look, lit), seen along `dir` from `distance` metres.
+ */
+export const oceanSeen = (dir, distance, voidLook, sky) =>
+  shadeOverScene({view: dir, distance, path: null, lit: 1, behind: [0, 0, 0], w1: UP, w2: UP, w3: UP}, voidLook, voidLook.water, voidLook, sky);
+
+/**
+ * The whole followed path behind a water fragment (the water pass's GLSL `main`): the bent ray (`refractedRay`), its walk through
+ * the water (`waterPath`), the second bend where it leaves through the top plane (`leaveWater`: the ray in the air marched to its hit, else the sky
+ * along it; or, totally reflected, marched and walked on inside the water to what it meets, a side exit, or the deep colour), and what lies beyond
+ * an open face (no bend there: what was drawn, or over the void the ocean where the ray descends onto it, else the sky; without an ocean, nothing).
+ * `input` as for `refractedRay` with `eye` (grid metres), `top` (the grid height of the fragment column's water) and `ocean` (the ocean's height, or
+ * null); `scene` {sceneAlong, sceneBelow (as sceneAlong, for the scene clipped at the water's plane, which the ray in the water reads: the page's
+ * refraction source; sceneAlong when absent), waterIn (as for `waterPath`), exitNormal(point) (the surface's upward unit normal at a grid point on the
+ * top plane), voidAt(cx, cy) (true where a column holds no region)}; `input.sceneZ` is then sceneBelow's at the fragment. Returns {path (Infinity: infinitely deep), seen, behind: {sample} (the camera ray whose
+ * pixel shows), {sky} (the direction of the sky shown) or {ocean: {dir, distance}} or null, ray (refractedRay's), bend (leaveWater's or null), and
+ * after a second bend `march` (the kind of the march in the air or of the reflected ray) and, totally reflected, `inside` (where its walk ended)}.
+ */
+export function followWater(input, scene) {
+  const {sceneAlong, waterIn, exitNormal, voidAt} = scene;
+  // In the water the ray reads the refraction source (the scene clipped at the water's plane, view3d-planes.js); in the air, the whole scene.
+  const sceneBelow = scene.sceneBelow ?? sceneAlong;
+  // A region's water traces its bent ray against the tile's bed (`bedRay`); the ocean and a client without the bed march the scene.
+  const bed = scene.bed ?? null;
+  const eye = input.eye, forward = input.forward, ocean = Number.isFinite(input.ocean) ? input.ocean : null;
+  const ray = bed ? bedRay(input, sceneBelow, bed) : refractedRay({...input, top: input.top - eye[2]}, sceneBelow);
+  const start = add(eye, scale(input.view, input.distance));
+  // What a ray shows where it leaves through an open face (or ends with nothing behind): `from` the point it was walked from, `before` the
+  // distance from the eye to there, `walk` its walk, `along` and `what` what was found along it ({sample}: a camera ray's pixel, or {bed}: the
+  // grid point of the bed, whose colour is the tile's drape there; with `share` too, the edge fade: the bed's colour mixed with the sample's).
+  const beyond = (from, before, dir, walk, along, what) => {
+    if (walk.exit === 'scene') return {seen: true, behind: what};
+    if (walk.exit !== 'face') return {seen: false, behind: null};
+    if (ocean !== null && dir[2] < 0) {
+      const h = (ocean - from[2]) / dir[2], x = add(from, scale(dir, h));
+      if (h >= walk.path && !(along <= h) && voidAt(Math.floor(x[0] / 256), Math.floor(x[1] / 256))) return {seen: true, behind: {ocean: {dir, distance: before + h}}};
+    }
+    if (Number.isFinite(along)) return {seen: true, behind: what};
+    if (ocean !== null && dir[2] >= 0) return {seen: true, behind: {sky: dir}};
+    return {seen: false, behind: null};
+  };
+  // The edge fade (bedRay's 'edge'): the bed's colour mixed with the unbent ray's pixel by the share.
+  const edgeOr = what => ray.reason === 'edge' ? {...what, sample: ray.sample, share: ray.share} : what;
+  const walk = waterPath(start, ray.dir, input.top, ray.scene, waterIn);
+  const off = input.on === false || input.on === 0;
+  if (walk.exit !== 'top') {
+    const shown = beyond(start, input.distance, ray.dir, walk, ray.scene, ray.bed ? edgeOr({bed: ray.bed}) : {sample: ray.sample});
+    return {path: shown.seen ? walk.path : Infinity, ...shown, ray, bend: null};
+  }
+  // Refraction off: the T3 rule, the ray leaves unbent (what was drawn along it, or the sky).
+  if (off) return {path: walk.path, seen: true, behind: Number.isFinite(ray.scene) ? {sample: ray.sample} : {sky: ray.dir}, ray, bend: null};
+  const e = add(start, scale(ray.dir, walk.path)), er = add(e, scale(eye, -1));
+  const bend = leaveWater(ray.dir, exitNormal(e));
+  const along2 = bend.reflected ? sceneBelow : sceneAlong;
+  const ez = dot(er, forward), rate = dot(bend.dir, forward), eZ = along2(unit(er));
+  const reach = MARCH_REACH * (Number.isFinite(eZ) && eZ > ez && rate > 0 ? (eZ - ez) / rate : Math.hypot(...er));
+  const m = rate >= MIN_FORWARD ? march(er, ez, bend.dir, rate, reach, along2) : {kind: 'off'};
+  const q = m.kind === 'hit' ? scale(m.sample, m.z / dot(m.sample, forward)) : null;
+  if (!bend.reflected) {
+    // Into the air: what the bent ray meets above the water, else the sky along it.
+    const hit = q && !(q[2] < er[2] - planeTolerance(m.z));
+    return {path: walk.path, seen: true, behind: hit ? {sample: m.crossSample} : {sky: bend.dir}, ray, bend, march: m.kind};
+  }
+  // Totally reflected: on inside the water from the top plane, to what the march meets under the plane, a side exit, or the deep colour.
+  const hit = q && !(q[2] > er[2] + planeTolerance(m.z));
+  let along = hit ? m.cross : Infinity, what = {sample: hit ? m.crossSample : null};
+  // With the bed, the reflected ray is traced against it too: the bed's hit unless a structure stands nearer; the march alone where the
+  // trace leaves the tile.
+  const b2 = bed ? traceBed(e, bend.dir, bed, bedLimit(e, bend.dir, input.top)) : null;
+  if (b2 && b2.kind !== 'exit') {
+    if (!(hit && structureFirst(m.cross, add(eye, q), b2, bed))) {
+      along = b2.kind === 'hit' ? b2.s : Infinity;
+      what = b2.kind === 'hit' ? {bed: b2.point} : {sample: null};
+    }
+  }
+  const walk2 = waterPath(e, bend.dir, e[2], along, waterIn);
+  const shown = beyond(e, input.distance + walk.path, bend.dir, walk2, along, what);
+  return {path: shown.seen ? walk.path + walk2.path : Infinity, ...shown, ray, bend, march: m.kind, inside: walk2.exit, ...(b2 ? {traced: b2.kind} : {})};
+}
+
+/**
+ * The page's water over the scene behind it (WaterView.ShadeOverScene): `input` {view (unit, eye to fragment, grid axes), distance,
+ * path (metres of water along the followed ray to what is seen behind it, or null, NaN or Infinity where nothing lies behind within the water:
+ * infinitely deep), lit, behind (the displayed colour the opaque pass drew at the sample, or the sky along the ray), w1, w2, w3, pane (a side
+ * pane: an open face of the water with a flat surface: no waves, only the Fresnel reflection of the sky, a faint sun specular and the meniscus),
+ * normal (a pane's face normal facing the eye; the view's reverse when absent), meniscus (the meniscus's share, `meniscusWeight`)}. Returns the
+ * displayed colour, written over the scene as it is.
+ */
+export function shadeOverScene(input, look, water, voidLook, sky) {
+  const v = input.view;
+  const l = input.path !== null && Number.isFinite(input.path) ? clamp(input.path, MIN_THICKNESS, MAX_PATH) : MAX_PATH;
+  const kd = water.thick, ks = 1 / Math.max(water.light[0], LIGHT_CLAMP);
+  const inScatter = Math.pow(Math.min(kd / (kd + ks) * (1 - Math.pow(FALLOFF, (kd + ks) * l)), 1), IN_SCATTER_EXPONENT);
+  const transmittance = Math.pow(FALLOFF, l * kd);
+  const fog = water.fog.map(srgbToLinear);
+  const radianceOf = dir => skyAt(sky, voidLook.light, dir).map(c => srgbToLinear(toneInverse(voidLook, c)));
+  let extra, through;
+  if (input.pane) {
+    const given = input.normal && Math.hypot(...input.normal) > 1e-12 ? input.normal : null;
+    const n = given ? unit(given) : scale(v, -1);
+    const f = Math.min(fresnel(-dot(v, n)), PANE_REFLECT_CAP);
+    const radiance = radianceOf(reflectAbout(v, n));
+    const lit = clamp(Number.isNaN(input.lit) ? 0 : input.lit, 0, 1);
+    const glint = punctual(n, scale(v, -1), water.light, water).map((c, i) => c * water.sunlit[i] * lit * PANE_GLINT);
+    extra = [0, 1, 2].map(i => fog[i] * inScatter * (1 - f) + radiance[i] * f + glint[i]);
+    through = transmittance * (1 - f);
+    const m = clamp(Number.isFinite(input.meniscus) ? input.meniscus : 0, 0, 1);
+    if (m > 0) {
+      const curve = radianceOf(reflectAbout(v, unit(add(n, UP))));
+      extra = extra.map((c, i) => c * (1 - m) + curve[i] * m);
+      through *= 1 - m;
+    }
+  } else {
+    const {w1, w2, w3} = input;
+    const wavef = scale(add(add(w1, scale(w2, 0.4)), scale(w3, 0.6)), 0.5);
+    const g1 = reflectAt(water, dot(v, w1)), g2 = reflectAt(water, dot(v, scale(add(w2, w3), 0.5))), g3 = reflectAt(water, dot(v, w3));
+    const dx = g1 * g1 + g2 * g2 + g3 * g3, dy = reflectAt(water, dot(v, wavef));
+    const k = Math.min(1, dx);
+    const n = surfaceNormal(w1, w2, w3, water);
+    const radiance = radianceOf(reflectAbout(v, n));
+    const vdu = clamp(-2 * v[2], 0, 1);
+    const glintNormal = unit(add(unit(wavef), scale(UP, Math.max(input.distance, 32) / 32 * (1 - vdu))));
+    const lit = clamp(input.lit, 0, 1);
+    const glint = punctual(glintNormal, scale(v, -1), water.light, water).map((c, i) => c * water.sunlit[i] * lit);
+    extra = [0, 1, 2].map(i => fog[i] * inScatter * (1 - k) + radiance[i] * k * dy + glint[i]);
+    through = transmittance * (1 - k);
+  }
+  return [0, 1, 2].map(i => {
+    const linear = through * srgbToLinear(toneInverse(look, clamp(input.behind[i], 0, 1))) + extra[i];
+    return toneForward(look, linearToSrgb(clamp(Number.isNaN(linear) ? 0 : linear, 0, 1)));
+  });
+}
+
+/**
+ * The path of a view ray in the water (the walk the water pass's GLSL does): from the fragment at `start` (grid metres) along `v` (unit), the
+ * water standing in each 256 m column at `waterIn(cx, cy)` metres (null for a column with none), `top` the water height of the fragment's own
+ * column, and `scene` the distance from the fragment to what the opaque pass drew behind it (Infinity for nothing). Returns {path, seen, sky}:
+ * `seen` is true when the path ends at something to show through the water: what was drawn (in the water, or beyond an open face it leaves
+ * through), or the water's top plane, which a climbing ray leaves through into the air (no refraction there and no total internal reflection:
+ * what lies beyond shows, and `sky` is true when nothing was drawn there, so the sky along the ray is what shows). `seen` is false when nothing lies
+ * behind (it leaves through an open face into the void, or runs WALK_COLUMNS columns): infinitely deep. `exit` says where the path ends: 'scene'
+ * (what was drawn), 'top' (the top plane), 'face' (an open face into the air) or 'deep' (nothing: infinitely deep). Since the bed trace the page
+ * bends a ray again where it leaves through the top plane (`followWater`); this walk only finds where it does.
+ */
+export function waterPath(start, v, top, scene, waterIn) {
+  const big = 1e30;
+  let cx = Math.floor((start[0] + v[0] * PANE_STEP) / 256), cy = Math.floor((start[1] + v[1] * PANE_STEP) / 256);
+  const delta = [v[0] !== 0 ? 256 / Math.abs(v[0]) : big, v[1] !== 0 ? 256 / Math.abs(v[1]) : big];
+  const next = [v[0] > 0 ? ((cx + 1) * 256 - start[0]) / v[0] : v[0] < 0 ? (cx * 256 - start[0]) / v[0] : big,
+    v[1] > 0 ? ((cy + 1) * 256 - start[1]) / v[1] : v[1] < 0 ? (cy * 256 - start[1]) / v[1] : big];
+  const seen = Number.isFinite(scene);
+  let h = top;
+  for (let i = 0; i < WALK_COLUMNS; i++) {
+    const out = Math.min(next[0], next[1]);
+    const up = v[2] > 0 ? Math.max((h - start[2]) / v[2], 0) : big;
+    if (scene <= out && scene <= up) return {path: scene, seen, sky: false, exit: 'scene'};
+    if (v[2] > 0 && up <= out) return {path: up, seen: true, sky: !seen, exit: 'top'};
+    if (out >= big) break;
+    if (next[0] < next[1]) { cx += Math.sign(v[0]); next[0] += delta[0]; } else { cy += Math.sign(v[1]); next[1] += delta[1]; }
+    const height = waterIn(cx, cy);
+    if (height === null || start[2] + v[2] * out >= height) return {path: out, seen, sky: false, exit: 'face'};
+    h = height;
+  }
+  return {path: Infinity, seen: false, sky: false, exit: 'deep'};
 }
 
 /**

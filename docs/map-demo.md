@@ -176,13 +176,15 @@ sprites, density cells, and feed quality indicators.
 with the map's lighting, unlit) with three.js and 3DTilesRendererJS ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md);
 it replaces the CesiumJS page of [ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md) in part). It needs `3d/tileset.json` in the map folder
 (`[Tiles3D] Enabled`, on by default) and a browser with WebGL 2; the built-in sample has no tileset and says so. It reads the same folder as the 2D
-tiles, read-only. Besides terrain and water it draws what the tiles carry (structures, panes, the ocean ring and far tile); no labels, hatching or live
+tiles, read-only. Besides terrain and water it draws what the tiles carry (structures and panes; the ocean it draws itself); no labels, hatching or live
 activity yet.
 
 The page is a module shell (`view3d-app.js`) that loads `view3d-page.js`; the engine-free parts (`view3d-logic.js`, `view3d-presets.js`,
 `view3d-aerial.js`, `view3d-water.js`) have Node tests, and `view3d-engine.js` (renderer, depth, picking), `view3d-tiles.js` (tileset and model
 preparation), `view3d-input.js` (gestures), `view3d-haze.js` (the haze and sky pass; its GLSL is the engine-free `view3d-aerial-glsl.js`) and
-`view3d-multicontent.js` (the plugin below) are the three.js side. The skirt material's arithmetic is the engine-free `view3d-skirt.js` (Node tests with golden vectors) and its GLSL `view3d-skirt-glsl.js`.
+`view3d-multicontent.js` (the plugin below) are the three.js side, with `view3d-water-pass.js` (the water pass; its GLSL is the engine-free
+`view3d-water-glsl.js`). The ocean's arithmetic, node rule and controller are `view3d-ocean.js` (Node tests with golden vectors). The skirt material's arithmetic is the engine-free `view3d-skirt.js` (Node tests with golden vectors) and its GLSL `view3d-skirt-glsl.js`; the geometry of the walls
+the page builds under every terrain tile (border detection, wall building, the fade-depth rule) is the engine-free `view3d-wall.js` (Node tests with golden vectors).
 
 - **Aerial perspective and sky** ([ADR 0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), on three.js by
   [ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md)). The look file is read, and the page's last pass draws the haze and the sky
@@ -194,21 +196,73 @@ preparation), `view3d-input.js` (gestures), `view3d-haze.js` (the haze and sky p
   drawn), and `anax3d.setAerial(true | false | mode)` does the same at run time; `anax3d.aerial` reports `file`, `looks`, `regions`, `dropped`, `ocean`,
   `on` (the pass is drawing), `requested` and `mode`. The diagnostic modes, for tests: `'sky'` (no haze: the drawn colour, or the sky where nothing was
   drawn), `'mask'` (red 255 where something was drawn with log2 of its distance in green and blue, 128 for sky seen through a fog box, 0 for clear sky)
-  and `'haze'` (the haze terms: transmittance in red, in-scatter in green and blue). Until ADR 0076 region water is still the tiles' baked picture and
-  is hazed like any other surface, and until T4 so is the ocean.
-- **Skirts** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md)). A tile's skirt primitive (it has `_ANAXSKIRT`) is drawn with the page's own unlit, single-sided
-  shader material, in the opaque pass, so the haze pass hazes it like any surface and the depth readback sees it. Per pixel it reads the tile's drape at the edge
-  coordinate from a mip `MIP_BIAS` (4.5) levels coarser than the screen would pick (never coarser than level 6), so a texel is a few metres of the edge, with no
-  per-texel stripes; multiplies it by `1 - 0.65 * min(depth, 20 m) / 20 m` (ADR 0074's rule, in display values); and multiplies that by the **strata**, a
+  and `'haze'` (the haze terms: transmittance in red, in-scatter in green and blue). With the water pass on, the haze reads the water pass's colour and
+  ends at the nearer of the opaque depth and the water's; the ocean the page draws is part of that water (see **Ocean**).
+- **Skirts** ([ADR 0077](adr/0077-skirts-built-by-the-page.md): built by the page; [ADR 0075](adr/0075-skirts-drawn-by-the-page.md): their material). As each tile's
+  terrain is parsed the page finds the **border of the terrain mesh** (`view3d-wall.js` `borderLoops`: every edge that one triangle uses, so the tile's own edge, region
+  or parent, plus the edge of any hole a parent has where a child region is missing) and drops a wall from every border vertex, in order along each loop, with one
+  top and one bottom vertex per border vertex (shared by the two walls that meet there, so walls close at corners), wound outward and drawn single-sided. The walls hide
+  the cracks between levels of detail and the paper edge beside the void. **One depth for every wall:** the bottom is the ocean's `height` less the **fade depth**, the
+  vertical depth at which the water's transmittance straight down, `0.98 ** (l * kd)`, falls below 1/255, rounded up to the next 10 m (and capped at 1000 m for a look
+  with almost no absorption); `kd` is `2 ** (thick / 128 - 24)` from the `thick` of the grid default look's water in the look file (the void's look). On the development
+  grid `thick` is 3200, `kd` 2, `l` 137.1 m, the fade depth 140 m and every wall hangs to -120 m. With no water look or no ocean height the bottom is 0 m. Where a border
+  vertex is already at or below the bottom it has no wall, and an edge that climbs through the bottom gets a triangle that ends where it crosses it. The vertices
+  carry the border vertex's own terrain UV and, per vertex, `_anaxskirt`, the depth in metres below the column's top (0 at the top; computed on the page). The
+  **terrain** is the first mesh (the glb's first primitive) of a tile's first content, when nothing marks it as water, a pane or the ocean; structures and the
+  ocean's nodes get no walls. **The server's skirt primitive is ignored:** the page recognises it by the vertex attribute `_ANAXSKIRT` (lower-cased by the loader),
+  removes that mesh from the tile's scene before the renderer records the tile's resources (it is never uploaded or drawn) and counts it in `anax3d.skirts.dropped`;
+  ADR 0078 stops shipping it. The walls' geometry and material belong to the tile (they are made in the renderer's model hook, so the renderer disposes them with the
+  tile). The material is [ADR 0075](adr/0075-skirts-drawn-by-the-page.md)'s, unchanged, with the page's own unlit, single-sided shader, in the opaque pass, so the haze pass hazes it like any surface, the water pass sees it,
+  the per-plane passes clip it (`u_clip`) and the depth readback behind picking sees it. Per pixel it reads the tile's drape at the edge coordinate from a mip
+  `MIP_BIAS` (4.5) levels coarser than the screen would pick (never coarser than level 6), so a texel is a few metres of the edge, with no
+  per-texel stripes; multiplies it by `1 - 0.65 * min(depth, 20 m) / 20 m` (the rule of ADR 0074, in display values); and multiplies that by the **strata**, a
   lightness factor of the grid position alone (wavy layers from a few tenths of a metre to a few metres thick, plus fine grain, at most plus or minus 12 %;
-  periodic over 1024 m, so continuous across tile and region seams). The strata take nothing from the region but the edge colour. `/3d?strata=off` or
-  `anax3d.setStrata(false)` draws the plain edge colour and gradient (`anax3d.strata` reports it). `view3d-skirt.test.js` pins the arithmetic with golden vectors;
-  `--only-3d` compares drawn pixels with it.
-- **Water** ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)). The water normal map is fetched and reported by
-  `anax3d.water`, but the view-dependent water shader comes with ADR 0076: until then water draws as the tiles' baked picture. The
-  water's side panes are drawn as they are baked (opaque).
-- **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). The ocean ring and far tiles listed in `extras.anaximander.ocean` are
-  drawn as their baked pictures until the page's own ocean. The far ocean reaches about 32 km.
+  periodic over 1024 m, so continuous across tile and region seams). `/3d?strata=off` or
+  `anax3d.setStrata(false)` draws the plain edge colour and gradient (`anax3d.strata` reports it). `anax3d.skirts` reports `bottom` (the wall bottom, metres), `built`
+  (walls made), `triangles` and `dropped` (server skirts left out). A terrain whose material has no picture (a test fixture) gets a single-sided copy of its own
+  material for its walls. `view3d-skirt.test.js` and `view3d-wall.test.js` pin the arithmetic and the geometry with golden vectors; `--only-3d` compares drawn
+  pixels with the reference, checks the walls' geometry on a fixture (on the border, at the bottom and nowhere deeper, outward, one parent and its leaves), draws a
+  cliff between two levels with no crack, and that the GL memory returns to its baseline after the tileset is rebuilt.
+- **Water** ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md), drawn by the page as
+  [ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md) says). Region water surfaces (`_ANAXWATER` 1) and side panes (`_ANAXPANE`) leave the opaque
+  pass for a pass of their own (`view3d-water-pass.js`, GLSL in `view3d-water-glsl.js`): it draws over a copy of the opaque colour, with the opaque depth
+  (pushed back by 2 cm or 2e-4 of the distance, and on the 24-bit buffer at least two of its depth steps) as its depth, and reads what was drawn behind. The fog runs along the view ray through the region columns to
+  what was drawn or, for a climbing ray (a pane seen from below the surface), to the water's top plane, where it leaves into the air and what is beyond (or
+  the sky along the ray) shows (with refraction off; on, the second bend below); a ray that reaches nothing (the void through the water) is infinitely
+  deep and shows the water's own colour. **Refraction is on by default** (`?refraction=off` or `anax3d.setRefraction(false)` draws the unbent
+  ray): the view ray is **bent by Snell's law** (`IOR` 1.333) at the surface's leaned wave normal (half the glint's slope) or at a pane's face and
+  **traced against the tile's bed** (the water's top less the property texture's depth; 16 quadratically spaced steps and 5 bisections), whose colour is
+  read from the tile's drape at the hit, so the bed shows even where the camera cannot see it. The opaque depth is marched (4 steps, 2 bisections) only
+  for something standing on the bed, taken where it is nearer; a march lost behind an occluder leaves the bed standing. Where the trace leaves the tile,
+  the bend fades to the unbent ray over 4 m. Where the ray reaches the top plane from below it is bent again into the air or totally reflected back into
+  the water. The ocean is bottomless and stays unbent by default: `?refractionPlanes=1` draws its clipped refraction source (`view3d-planes.js`, the
+  opaque scene drawn again with a clip plane at its height) and bends it through that (`anax3d.refraction`, `stats.refractionPlanes`). A pane over the
+  void shows the ocean beyond it. The surface
+  keeps 0068's waves, sky reflection and glint. A pane is a flat interface with no waves: the bent path's fog over what is behind (nearly clear for a sliver,
+  the deep colour for a long path or nothing behind; never black), the air-water Fresnel reflection of the sky (2 % straight on, rising at grazing), a faint
+  sun specular and a thin meniscus line along its top edge. `view3d-water.js` holds the arithmetic (`refractedRay`, `shadeOverScene`, `waterPath`) with
+  golden vectors from `WaterView`; `--only-3d` compares drawn pixels with it. `/3d?water=off` or
+  `anax3d.setWater(false)` draws the tiles' own baked water picture and opaque pane ramp; `anax3d.setWater('terms')` draws the diagnostic (red the path / 64 m,
+  1 for nothing behind; green the property depth / 64 m; blue the lit share). `anax3d.water` reports `normalMap`, `on` (the pass is drawing: it needs the
+  look file's water values and the normal map), `requested`, `mode`, `values` and `meshes`.
+- **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md), drawn by the page as [ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md)).
+  Outside every region the page draws bottomless water at the ocean's `height` itself (`view3d-ocean.js`, GLSL in `view3d-water-glsl.js`): a full-screen
+  quad whose fragment shader intersects each pixel's ray with the plane at that height and writes the depth, out to the far plane. With the water pass on, it is drawn in the
+  water pass with the water shader's ocean kind, so it has the same waves, Snell's law, Fresnel reflection, fog and glint as a region's water and the same haze,
+  and there is no seam where a region's water meets it; the path in the water is walked through the region columns to what the opaque pass drew (a coast's
+  terrain and skirts show through near the shore) or to the water's deep colour. It is not drawn inside a region's cell, behind what the opaque pass drew, or with the
+  camera at or below the ocean's height. The look is the void's (the grid default's). **Occupancy:** an R8 texture of 512 by 512 region cells built from the look file's
+  `regions`, centred on the region under the view and rebuilt when the view drifts 128 regions from its middle (past its rim the ocean is drawn everywhere).
+  **Coast fade:** the waves fade from a region's coast to the open sea: ripple strength `1 - smoothstep(0, 256, d)`, d the distance in metres to the nearest region
+  square among the nine cells around the fragment, and each wave layer keeps `0.35 + 0.65 × ripple` of its slope (`OceanRing.Weight` and `Distance`, the C# reference, with golden vectors in
+  `eng/map-demo/testdata/ocean-golden.json`, which `OceanRingTests` writes with `ANAX_WRITE_GOLDEN=1`). **The server's ring and far ocean nodes are skipped:** the page's
+  `ANAX_SKIP_OCEAN` plugin (`oceanSkipPlugin`) drops the content of every node whose `extras.anaximander.ocean.kind` is a string (`ring` or `far`, and later `plain`) or whose
+  content name is `ocean-ring-<x>-<y>-<hash>.glb` or `ocean-far-<hash>.glb`, so they are never requested; it is on only when the index names an ocean `height` and
+  the look file has water values (otherwise the baked tiles load as before, for a client without them). `/3d?water=off` or `anax3d.setWater(false)` draws the ocean flat into the
+  opaque pass: the water's own deep colour, no waves, reflection or glint. `/3d?ocean=off` or `anax3d.setOcean(false)` draws no ocean (debugging and measurement; the
+  skipped tiles stay skipped), `setOcean(true)` restores it and `setOcean('coast')` draws the fade (red the ripple strength, green the distance / 256 m, blue 1 where a region is
+  near). `anax3d.ocean` reports `on`, `requested`, `drawn` (`'water'`, `'flat'` or `'none'`), `height`, `origin` (the occupancy texture's first region), `mode` and `skipped`.
+  The ocean is also the camera's floor over the void. The side panes read the opaque layer only, so through a pane over the void the page shows the deep colour, not the ocean beyond.
 - **Controls** follow Google Maps ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md), Controls), written directly for three.js:
 
   | Input | Does |
@@ -276,8 +330,8 @@ preparation), `view3d-input.js` (gestures), `view3d-haze.js` (the haze and sky p
   distance to the ground, between 0.3 m and 100 m; far is at least 150 km), so a view from 8 m and one of the whole grid both draw without
   flicker. `anax3d.stats.reversedDepth` says which is in use.
 - **Extension point:** `window.anax3d`: `THREE`, `renderer`, `scene`, `camera`, `gridToWorld(x, y, z)`, `getView()`/`setView()`, `setFov(deg)`,
-  `fovy`, `pick(x, y)` (the ground under a screen point, from a one-pixel depth readback), `groundHeight(x, y)`, `requestRender()`, `resize()`,
-  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on)`), an empty hidden
+  `fovy`, `pick(x, y)` (the nearest surface under a screen point, water included, from a one-pixel depth readback), `groundHeight(x, y)`, `requestRender()`, `resize()`,
+  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on | 'terms')`, `ocean` and `setOcean(on | 'coast')`), an empty hidden
   `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
   says). The page that pushes
   the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.
@@ -291,14 +345,19 @@ viewers. The page relies on these conventions; a change to any of them changes t
 | Convention | Where | What the page does with it |
 |---|---|---|
 | `tileset.json` | the map's `3d/` folder, `no-cache` | The index. A changed text rebuilds the tileset every minute; `asset` and `root.extras.anaximander` carry the rest below |
+| Grid-metre frame | the index's root and every tile | Tiles are in grid metres (x east, y north, z up, region (0,0)'s south-west corner at the origin) with an identity root transform; the loader's y-up glTF turn gives z up. The root `boundingVolume.box` gives the engine origin and the first view's fallback extent |
+| `1-<x>-<y>-<hash>.glb` | region leaf names in `tileset.json` (`content.uri`, or the first of `contents`) | Zoom-1 region terrain: `occupiedRegions` (`view3d-logic.js`) frames the first view on these regions |
 | `extras.anaximander.environment` | index root | The look file `environment-<hash>.json` (schema 2 to 4): one environment per region and parcel area, the grid default |
+| Look file fields | `environment-<hash>.json` | Read by `parseLookFile` (`view3d-aerial.js`), integer codes only: `format`, `version`, `void`, `sky`, `looks` (`ext`, `scatter`, `reach`, `light`, `tone`, `hdr`, and from schema 3 `water`: `fog`, `thick`, `reflect`, `lean`, `sun`, `glint`) and `regions` (`x`, `y`, `floor`, `water`, `cells`); anything else is refused |
 | Page-drawn haze and sky | the page, from the look file | Fog boxes per region and parcel cell (the region's `floor` to its `water` plus the look's `reach`), the void's box and water plane at the ocean `height`, the grid-wide `sky` table; a client without them shows the tiles unhazed on a flat background |
-| `extras.anaximander.waterNormal` | index root | The water normal map `water-normal-<hash>.png` |
-| `extras.anaximander.ocean` | index root | The ocean ring and far tile list and the ocean `height` (m) of the void's water |
-| `_ANAXWATER` | glTF vertex attribute (lower-cased by the loader) | 1 on a region's water surface; 2 on the ocean, with the ripple strength as its value. Tags the mesh for the water treatment |
-| `_ANAXPANE` | glTF vertex attribute | Marks a water side pane (water standing above a lower neighbour or the void) |
-| `_ANAXSKIRT` | glTF vertex attribute (lower-cased by the loader) | A terrain **skirt** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md)): one float per vertex, its depth in metres below its column's edge top (0 at the top). The primitive's `TEXCOORD_0` is the drape coordinate of the edge point (the same top and bottom) and its material shows the terrain's own picture. The page replaces the material of a mesh that has the attribute (`view3d-tiles.js` `skirtMaterial`, GLSL in `view3d-skirt-glsl.js`) and tags it `userData.anaxKind = 'skirt'`; nothing is baked into it |
-| `EXT_structural_metadata` | glTF extension | Property texture carrying the water depth, alpha and the sun's lit share; unlit colour is the texture itself |
+| `extras.anaximander.waterNormal` | index root | The water normal map `water-normal-<hash>.png`: 256 px square, tangent-space normals (`rgb * 2 - 1`), row 0 north, repeating; read raw and sampled with repeat wrapping |
+| Unlit display values | every tile material | Materials are unlit and their textures hold display values: the page turns `ColorManagement` off, reads every texture with `NoColorSpace` and draws them raw (ADR 0073) |
+| `extras.anaximander.ocean` | index root, and on each ocean node | On the root: the ocean `height` (m), which the page draws its own ocean at and the void's water plane at. On an ocean child of the root: `kind` (`ring` or `far`, and `plain` from ADR 0078), and for a ring `x` and `y`: the page skips these nodes (their content `ocean-ring-<x>-<y>-<hash>.glb` or `ocean-far-<hash>.glb` is never requested) |
+| `_ANAXWATER` | glTF vertex attribute (lower-cased by the loader) | 1 on a region's water surface: drawn by the water pass ([ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md)) with the page's shader, the tile's material kept for `?water=off`. 2 on the ocean tiles' surface, with the ripple strength as its value: unused by the page, which skips those nodes ([ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md)) |
+| `_ANAXPANE` | glTF vertex attribute | A water side pane (water standing above a lower neighbour or the void), a vertical quad on a region edge: drawn by the water pass as an open face of the water with a flat surface (the bent view path's fog over what is behind, the Fresnel reflection of the sky, the meniscus); its baked ramp picture shows only with `?water=off` |
+| `_ANAXSKIRT` | glTF vertex attribute (lower-cased by the loader) | Marks the **server's skirt primitive** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md)): one float per vertex, its depth in metres below its column's edge top. **The page ignores it** ([ADR 0077](adr/0077-skirts-built-by-the-page.md)): a mesh that has the attribute is removed from the tile's scene as it is parsed and never drawn; ADR 0078 stops shipping it. The page gives the walls it builds the same attribute name for their own per-vertex depth |
+| Terrain mesh and its border | the first primitive of a tile's first content | The page builds its skirt walls from the border of this mesh (every edge one triangle uses) and its terrain UVs, to one bottom height: the index's ocean `height` less the fade depth of the grid default look's water `thick`, or 0 m without a water look or an ocean height ([ADR 0077](adr/0077-skirts-built-by-the-page.md)). A tile whose first primitive carries `_ANAXWATER` or `_ANAXPANE` (the ocean's) gets none. Triangles must wind counter-clockwise seen from above, as the server writes them |
+| `EXT_structural_metadata` | glTF extension | Property texture of a water surface: the water pass reads the texture its `depth` property names (depth `64 × r²` m in red, the sun's lit share in green); the `bed` property is unused by the page (ADR 0078 drops it); unlit colour is the texture itself |
 | `contents` | tile property in `tileset.json` | A tile may list several contents; the first is the tile's own `content`, the rest (terrain with structures, say) are drawn with it. See the plugin below |
 | `ANAX_MULTIPLE_CONTENTS` | `view3d-multicontent.js` | The page's own plugin (priority 100) that makes the renderer fetch and draw every entry of `contents` as one tile |
 | `Content-Security-Policy` | `eng/demo.py` response header | `script-src 'self'` plus the import map's hash on `/3d` and `/view3d.html`; see above |

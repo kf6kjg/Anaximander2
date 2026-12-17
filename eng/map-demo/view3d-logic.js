@@ -176,3 +176,18 @@ export function viewDepth(depth, near, far, reversed = false) {
   const ndc = 2 * depth - 1;
   return 2 * near * far / (far + near - ndc * (far - near));
 }
+
+/**
+ * How far behind the opaque depth a water fragment may lie and still be drawn (ADR 0076): max(2 cm, 2e-4 of the distance), and with
+ * the 24-bit standard buffer at least two of its depth steps at that distance (one step is about z² (f - n) / (f n 2^24)), so the engine's
+ * pushed-back depth survives re-quantisation. The engine's depth prime and the water shader use the same rule (DEPTH_TOLERANCE_GLSL).
+ */
+export function depthTolerance(z, near, far, reversed = false) {
+  const base = Math.max(0.02, 2e-4 * z);
+  return reversed ? base : Math.max(base, 2 * z * z * (far - near) / (far * near * 16777216));
+}
+/** depthTolerance in GLSL: `float depthTolerance(float z, vec2 nearFar, float reversed)`. */
+export const DEPTH_TOLERANCE_GLSL = `float depthTolerance(float z, vec2 nearFar, float reversed) {
+  float base = max(0.02, 2.0e-4 * z);
+  return reversed > 0.5 ? base : max(base, 2.0 * z * z * (nearFar.y - nearFar.x) / (nearFar.y * nearFar.x * 16777216.0));
+}`;

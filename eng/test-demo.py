@@ -509,7 +509,7 @@ class DemoTests(unittest.TestCase):
             self.assertNotIn("eval", strict, path)
             self.assertNotIn("blob:", strict, path)
         for path in ("/view3d-app.js", "/view3d-page.js", "/view3d-engine.js", "/view3d-input.js", "/view3d-tiles.js", "/view3d-multicontent.js", "/view3d-logic.js",
-                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
+                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-wall.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js"):
             self.assertEqual(self.request(path)[0], 200, path)
         for path in ("/vendor/cesium/Cesium.js", "/Workers/x.js"):
             self.assertEqual(self.request(path)[0], 404, path)
@@ -633,17 +633,28 @@ class DemoTests(unittest.TestCase):
     def test_the_conventions_the_page_relies_on_are_documented_in_map_demo_md(self):
         """ADR 0071: the demo page is the reference client, so every output convention its code reads is named in docs/map-demo.md."""
         text = (demo.ROOT / "docs/map-demo.md").read_text()
-        start = text.index("## 3D output conventions")
-        end = text.find("\n## ", start + 5)
-        section = text[start:end if end > 0 else len(text)]
+        start = text.index("\n### 3D output conventions\n")
+        ends = [at for at in (text.find("\n### ", start + 5), text.find("\n## ", start + 5)) if at > 0]
+        section = text[start:min(ends) if ends else len(text)]
         sources = "".join((demo.WEB / name).read_text() for name in sorted(demo.STATIC) if name.startswith("view3d") and name.endswith(".js"))
         markers = {found.upper() for found in re.findall(r"_ANAX[A-Za-z]+", sources, re.I)}
         keys = set(re.findall(r"extras\??\.(\w+)", sources)) | set(re.findall(r"extras\??\.ocean\??\.(\w+)", sources))
         self.assertTrue({"_ANAXWATER", "_ANAXPANE"} <= markers and {"environment", "waterNormal", "ocean", "height"} <= keys, (markers, keys))
         for name in sorted(markers | keys):
             self.assertIn(name, section, f"{name} is read by the 3D page but not described in docs/map-demo.md, 3D output conventions")
-        for name in ("EXT_structural_metadata", "contents", "tileset.json", "ANAX_MULTIPLE_CONTENTS", "Content-Security-Policy"):
+        for name in ("EXT_structural_metadata", "contents", "tileset.json", "ANAX_MULTIPLE_CONTENTS", "Content-Security-Policy",
+                     "Grid-metre frame", "boundingVolume.box", "Unlit display values", "NoColorSpace", "row 0 north"):
             self.assertIn(name, section)
+        # The region leaf names the first view is fitted from, and every look-file field parseLookFile accepts.
+        self.assertIn(r"/^1-([0-9]+)-([0-9]+)-[0-9a-f]{16}\.glb$/", (demo.WEB / "view3d-logic.js").read_text())
+        self.assertIn("`1-<x>-<y>-<hash>.glb`", section)
+        aerial = (demo.WEB / "view3d-aerial.js").read_text()
+        lists = re.findall(r"keysAre\(\w+, \[([^\]]*)\]", aerial)
+        fields = {field for found in lists for field in re.findall(r"'(\w+)'", found)} | set(re.findall(r"withWater \? \['(\w+)'\]", aerial))
+        self.assertTrue({"format", "regions", "ext", "water", "fog", "glint", "cells"} <= fields, fields)
+        row = next(line for line in section.splitlines() if line.startswith("| Look file fields"))
+        for field in sorted(fields):
+            self.assertIn(f"`{field}`", row, f"the look file field {field} is read by parseLookFile but not named in docs/map-demo.md")
 
     def test_database_metadata_is_projected_and_failures_are_unknown(self):
         metadata = Mock()

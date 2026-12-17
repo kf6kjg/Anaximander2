@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {PITCH_MAX, PITCH_MIN} from './view3d-logic.js';
 import {DOUBLE_CLICK_ZOOM, GROUND_CLEARANCE, KEY_RAMP_SECONDS, anchorAtDepth, basis, cameraPosition, constrainView, depthOf, dragKind, grabPan,
-  easedSpeed, groundPoint, keyAction, lerpView, rampSpeed, slideForward, maximumRange, normalizeHeading, pixelRay, rayPlane, tiltBy, toggleTilt, turnBy, twoFingers, wheelExponent,
+  easeOut, easedSpeed, groundPoint, keyAction, lerpView, northUp, rampSpeed, slideForward, maximumRange, normalizeHeading, pixelRay, rayPlane, tiltBy, toggleTilt, turnBy, twoFingers, wheelExponent,
   zoomAbout} from './view3d-controls.js';
 
 const shape = {width: 1000, height: 800, fovy: Math.PI / 3};
@@ -188,6 +188,14 @@ test('the compass, tilt toggle and animation helpers', () => {
   // The heading takes the short way round: from 350 to 10 degrees passes north.
   near(lerpView({...view, heading: 6.1}, {...view, heading: 0.2}, 0.5).heading, normalizeHeading((6.1 + 0.2 + 2 * Math.PI) / 2));
   assert.deepEqual(lerpView(view, {...view, x: 5}, 0), {...view, heading: normalizeHeading(view.heading)});
+  // The end of an animation is the end view exactly, whatever the start: the compass gives heading 0 and the tilt button exactly straight down (the
+  // short turn's arithmetic alone left about one start heading in ten a rounding error off north).
+  for (let i = 0; i < 2000; i++) {
+    const start = {...view, heading: i * 0.0031415, pitch: -0.2 - (i % 13) * 0.1, range: 100 + i};
+    const north = lerpView(start, northUp(start), easeOut(1));
+    assert.deepEqual([north.heading, north.pitch, north.range], [0, start.pitch, start.range]);
+    assert.equal(lerpView(start, toggleTilt(start), easeOut(1)).pitch, toggleTilt(start).pitch);
+  }
 });
 
 test('a mouse press pans, except the right or middle button or Ctrl or Cmd, which rotate; touch and pen always pan', () => {

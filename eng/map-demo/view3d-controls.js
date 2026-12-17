@@ -158,8 +158,11 @@ export function twoFingers(before, after) {
   return {scale: span(before) > 0 ? span(after) / span(before) : 1, twist, midpoint: to, dx: to.x - from.x, dy: to.y - from.y};
 }
 
-/** A view part of the way between two, turning the short way round for the heading and halving distances geometrically. */
+/** A view part of the way between two, turning the short way round for the heading and halving distances geometrically. At t = 1 it is the end
+ * view exactly: the short turn's arithmetic can leave the heading a rounding error off (about one start heading in ten), and the compass, the tilt
+ * button and the browser suite expect exactly north and exactly straight down (the compass check once failed at random). */
 export function lerpView(from, to, t) {
+  if (t >= 1) return {x: to.x, y: to.y, z: to.z, heading: normalizeHeading(to.heading), pitch: to.pitch, range: to.range};
   const mix = (a, b) => a + (b - a) * t;
   const turn = ((to.heading - from.heading + Math.PI) % TAU + TAU) % TAU - Math.PI;
   return {x: mix(from.x, to.x), y: mix(from.y, to.y), z: mix(from.z, to.z), heading: normalizeHeading(from.heading + turn * t),

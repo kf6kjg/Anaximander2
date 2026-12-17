@@ -6,7 +6,11 @@ import {parseLookFile} from './view3d-aerial.js';
 import {createEngine} from './view3d-engine.js';
 import {createHaze} from './view3d-haze.js';
 import {bindControls} from './view3d-input.js';
+import {createOcean} from './view3d-ocean.js';
 import {createTileset, skirtUniforms} from './view3d-tiles.js';
+import {wallBottom} from './view3d-wall.js';
+import {createWaterPass} from './view3d-water-pass.js';
+import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
 import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, loadSummary, occupiedRegions, poseRecord, restorePose,
   region, regionExtent, reloadSeconds, toFragmentView} from './view3d-logic.js';
 import {anchorAtDepth, cameraPosition, constrainView, depthOf, groundPoint, maximumRange} from './view3d-controls.js';
@@ -126,7 +130,7 @@ const progress = (() => {
 setInterval(progress.update, 100);
 
 // The look file's parsed values (ADR 0064): read for the camera's water floor and reported in `anax3d.aerial`; the haze and sky pass
-// (view3d-haze.js) draws from them, and the water (T3) will.
+// (view3d-haze.js) and the water pass (view3d-water-pass.js) draw from them.
 const LOOK_NAME = /^environment-[0-9a-f]{16}\.json$/;
 const WATER_NORMAL_NAME = /^water-normal-[0-9a-f]{16}\.png$/;
 const look = {name: null, parsed: null, ocean: null, normalName: null, normalTexture: null};
@@ -138,7 +142,30 @@ const haze = createHaze();
 haze.setMode(params.get('aerial') !== 'off');
 // With the pass on, silhouettes blend into the sky's horizon colour, not the page's flat one.
 const syncBackground = () => { engine.background = haze.background; dirty = true; };
-const waterAt = (x, y) => look.parsed?.regions.get(`${Math.floor(x / 256)},${Math.floor(y / 256)}`)?.water ?? null;
+// The water pass (ADR 0076): region water and its side panes drawn over the opaque pass's colour and depth. On by default, off with
+// /3d?water=off or `anax3d.setWater(false)` (the tiles' own baked water and opaque panes show); it needs a schema 3 look file and the normal map.
+const water = createWaterPass({haze, THREE});
+water.setMode(flags.water);
+// Refraction (ADR 0076 amended): on by default (REFRACTION_ON); off with /3d?refraction=off or
+// `anax3d.setRefraction(false)`. The regions' water bends by the bed trace; the ocean bends only with its clipped source (below), not drawn by default.
+if (params.has('refraction')) water.setRefraction(params.get('refraction') !== 'off');
+// The ocean (ADR 0076): bottomless water at the index's ocean height outside every region, drawn by the page with the water pass's shader (over the
+// scene while the pass draws, flat into the opaque pass while it is off). On by default, off with /3d?ocean=off or `anax3d.setOcean(false)`, or a diagnostic
+// ('coast'). The server's ocean nodes are skipped whenever the index names an ocean and the look file has the water values (`createTileset({skipOcean})`).
+const ocean = createOcean({THREE, haze, water, makeMaterial: water.oceanMaterial});
+ocean.setMode(params.get('ocean') !== 'off');
+scene.add(ocean.mesh);
+// The refraction sources (ADR 0076 amended): the opaque scene drawn again under a water plane in view, which the water's shaders march
+// the bent ray through. Since the bed trace the regions trace their beds instead and only the ocean's plane is a candidate; its pass cost SwiftShader
+// about 60 ms a frame wherever the ocean is in view, past the quarter-frame budget, so by default none is drawn and the bottomless ocean shows the
+// unbent ray (the deep colour, or terrain beyond through the skirts, as before). The skirts' raw shader clips itself.
+let lastCandidates = [];
+// `?refractionPlanes=N` draws up to N planes a frame (default 0; at most MAX_PLANES): 1 bends the ocean through its clipped source.
+const planeCap = params.has('refractionPlanes') ? Math.min(MAX_PLANES, Math.max(0, Math.floor(Number(params.get('refractionPlanes')) || 0))) : 0;
+const refraction = createPlanePasses({THREE, engine, keep: 'below', cap: planeCap,
+  onClip: (height, keep) => skirtUniforms.u_clip.value.set(height ?? 0, height === null ? 0 : keep === 'below' ? 1 : -1)});
+// The water the camera must stay above: a region's, or the ocean's over the void (the camera floor; the server's ocean tiles gave it).
+const waterAt = (x, y) => look.parsed?.regions.get(`${Math.floor(x / 256)},${Math.floor(y / 256)}`)?.water ?? ocean.height;
 
 const cameraShape = () => ({heightPx: Math.max(1, $('stage').clientHeight), width: Math.max(1, $('stage').clientWidth),
   height: Math.max(1, $('stage').clientHeight), fovy: THREE.MathUtils.degToRad(camera.fov)});
@@ -227,9 +254,32 @@ function drawFrame() {
   for (const layer of layers()) layer.update(camera, renderer);
   const view = state.view;
   haze.update(camera, cameraPosition(view), [view.x, view.y], engine.planes, engine.reversed);
-  engine.render(haze.material);
+  water.update(engine);
+  const drawWater = water.active;
+  ocean.update([view.x, view.y], drawWater);
+  haze.setWater(drawWater);
+  let easing = false;
+  lastCandidates = [];
+  if (!drawWater || !water.refraction) {
+    water.bindRefraction(engine.target, () => null);
+    ocean.bindRefraction(engine.target, null);
+  } else {
+    // The planes in view: only the ocean's, while it draws over the scene. A region surface traces its bent ray to its own bed and
+    // marches A for what stands on it, so it needs no clipped source of its own (`water.candidates` still finds each surface's height); one at the
+    // ocean's height shares the ocean's source.
+    water.candidates(camera);
+    const candidates = [];
+    if (ocean.drawn === 'water') candidates.push({key: planeKey(ocean.height), height: ocean.height, distance: Math.abs(camera.position.z - ocean.height)});
+    lastCandidates = candidates;
+    refraction.frame(candidates);
+    water.bindRefraction(engine.target, refraction.sourceFor);
+    ocean.bindRefraction(engine.target, ocean.drawn === 'water' ? refraction.sourceFor(ocean.height) : null);
+    easing = refraction.easing;
+  }
+  engine.render(haze.material, drawWater ? water : null);
   stats.frames++;
-  dirty = false;
+  stats.refractionPlanes = drawWater && water.refraction ? refraction.count : 0;
+  dirty = easing;
 }
 function loop() {
   requestAnimationFrame(loop);
@@ -280,35 +330,39 @@ bindControls({canvas: renderer.domElement, stage: $('stage'), state, changeView,
 
 // The tileset. Names inside it change with content, so the page rebuilds the whole object when the index changes:
 // a long-lived page then never asks for a file that retention has removed (ADR 0058, viewer contract).
-let firstIndex = true, reloading = false, lastCheck = 0;
+let firstIndex = true, reloading = false, lastCheck = 0, retries = 0, retryTimer = 0;
+const RETRY_FIRST_MS = 2000;
 
 async function loadLooks(index) {
   const extras = index.json.root?.extras?.anaximander;
   const name = typeof extras?.environment === 'string' && LOOK_NAME.test(extras.environment) ? extras.environment : null;
   // The ocean (ADR 0070): its height (grid metres) when the index lists ocean tiles.
   const height = extras?.ocean?.height;
-  const ocean = Number.isFinite(height) && Math.abs(height) <= 4096 ? height : null;
+  const oceanHeight = Number.isFinite(height) && Math.abs(height) <= 4096 ? height : null;
   const normal = typeof extras?.waterNormal === 'string' && WATER_NORMAL_NAME.test(extras.waterNormal) ? extras.waterNormal : null;
-  if (name !== look.name || ocean !== look.ocean) {
+  if (name !== look.name || oceanHeight !== look.ocean) {
     look.parsed = null;
     look.name = look.ocean = null;
     if (name) {
       try {
         const response = await fetch(`/3d/${name}`);
         if (!response.ok) throw new Error(`the server answered ${response.status}`);
-        look.parsed = parseLookFile(await response.json(), {ocean});
+        look.parsed = parseLookFile(await response.json(), {ocean: oceanHeight});
         look.name = name;
-        look.ocean = ocean;
+        look.ocean = oceanHeight;
       } catch (error) {
         // The tiles still show, as ADR 0059 drew them; the next index change tries again.
         console.warn('3D look file not loaded', name, error);
       }
     }
     haze.set(look.parsed, look.name, state.view ? [state.view.x, state.view.y] : [0, 0]);
+    water.sync();
+    ocean.sync();
     syncBackground();
   }
   if (normal !== look.normalName) {
     look.normalName = look.normalTexture = null;
+    water.setNormal(null);
     if (normal) {
       try {
         const texture = await new THREE.TextureLoader().loadAsync(`/3d/${normal}`);
@@ -316,6 +370,7 @@ async function loadLooks(index) {
         texture.colorSpace = THREE.NoColorSpace;
         look.normalName = normal;
         look.normalTexture = texture;
+        water.setNormal(texture);
       } catch (error) {
         console.warn('3D water normal map not loaded', normal, error);
       }
@@ -331,16 +386,24 @@ async function fetchIndex() {
   return {text, json: JSON.parse(text)};
 }
 
-// `wait` is false for the first tileset: the page has nothing else to show, so the coarse tiles must draw as they arrive.
-// A rebuild keeps the old tileset on screen until the new one has what the current view needs.
-async function buildTileset(wait) {
-  const layer = createTileset({url: TILESET_URL, origin, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full'});
+// `wait` is false for the first tileset: the page has nothing else to show, so the coarse tiles must draw as they arrive (it waits only for the root).
+// A rebuild keeps the old tileset on screen until the new one has what the current view needs. The renderer reads the index text the page fetched
+// (`rootText`), so the tiles, the look file and the revision belong to one index. A root the renderer refuses makes the layer
+// `failed`, and the caller keeps what it had.
+async function buildTileset(wait, rootText) {
+  // The server's ocean nodes (ring and far tiles) are not fetched when the page draws the ocean: the index names an ocean height and the look file has water values.
+  const skipOcean = Boolean(look.parsed?.water && look.parsed.ocean !== null);
+  const layer = createTileset({url: TILESET_URL, origin, rootText, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full', skipOcean,
+    wallBottom: wallBottom(look.parsed),
+    onModel: root => water.adopt(root), onDispose: root => water.release(root)});
   layer.rootLoaded = false;
+  layer.failed = null;
   layer.busy = true;
   layer.tiles.addEventListener('load-root-tileset', () => { layer.rootLoaded = true; dirty = true; });
   layer.tiles.addEventListener('load-model', () => { stats.loaded++; publishStats(); progress.loaded(); dirty = true; });
   layer.tiles.addEventListener('needs-update', () => { dirty = true; });
   layer.tiles.addEventListener('load-error', event => {
+    if (event.tile === null) { layer.failed = event.error ?? new Error('the tileset root did not load'); return; }
     stats.failed++;
     publishStats();
     console.warn('3D tile failed', event.url, event.error?.message);
@@ -348,18 +411,18 @@ async function buildTileset(wait) {
   scene.add(layer.group);
   building = layer;
   dirty = true;
-  if (wait) {
-    // The new tileset is drawn too while it fills (so it has a camera and asks for the view's tiles); the old one goes when it is quiet.
-    const deadline = performance.now() + INITIAL_LOAD_TIMEOUT_MS;
-    let quiet = null;
-    while (performance.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 100));
-      const c = layer.counts();
-      const idle = layer.rootLoaded && c.pending + c.processing === 0;
-      quiet = idle ? quiet ?? performance.now() : null;
-      if (quiet !== null && performance.now() - quiet >= QUIET_MS) break;
-    }
+  // The new tileset is drawn too while it fills (so it has a camera and asks for the view's tiles); the old one goes when it is quiet.
+  const deadline = performance.now() + INITIAL_LOAD_TIMEOUT_MS;
+  let quiet = null;
+  while (performance.now() < deadline && !layer.failed) {
+    if (!wait && layer.rootLoaded) break;
+    await new Promise(resolve => setTimeout(resolve, wait ? 100 : 20));
+    const c = layer.counts();
+    const idle = layer.rootLoaded && c.pending + c.processing === 0;
+    quiet = idle ? quiet ?? performance.now() : null;
+    if (quiet !== null && performance.now() - quiet >= QUIET_MS) break;
   }
+  if (layer.failed || !layer.rootLoaded) throw new Error(`the renderer did not load the tileset root (${layer.failed?.message ?? 'timed out'})`);
   return layer;
 }
 
@@ -380,6 +443,9 @@ async function refreshTileset() {
       return;
     }
     if (stats.lastIndex === index.text) {
+      // The index shown is back (a failed new one was replaced by the old text): nothing to rebuild, and no failure to report.
+      retries = 0;
+      notice('');
       $('tileset-state').textContent = `Tileset revision ${stats.revision}, checked ${new Date().toLocaleTimeString()}`;
       return;
     }
@@ -414,12 +480,13 @@ async function refreshTileset() {
     }
     progress.waiting('Loading 3D tiles…');
     await loadLooks(index);
-    const next = await buildTileset(!firstIndex);
+    const next = await buildTileset(!firstIndex, index.text);
     const previous = current;
     current = next;
     building = null;
     if (previous) previous.dispose();
     stats.lastIndex = index.text;
+    retries = 0;
     stats.revision++;
     if (!firstIndex) stats.reloads++;
     notice('');
@@ -434,9 +501,15 @@ async function refreshTileset() {
   } catch (error) {
     progress.stop();
     if (building) { building.dispose(); building = null; }
-    notice(`The 3D tileset could not be loaded (${error.message}). It will be tried again.`);
-    $('tileset-state').textContent = 'Tileset unavailable';
-    console.warn('3D tileset load failed', error);
+    // The tileset shown stays (or the page stays empty on a first load), `lastIndex` is not recorded, and the index is read again soon: after 2 s,
+    // doubling to the reload interval.
+    const delay = Math.min(intervalMs, RETRY_FIRST_MS * 2 ** retries);
+    retries++;
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(refreshTileset, delay);
+    notice(`The 3D tileset could not be loaded (${error.message}). It will be tried again in ${Math.round(delay / 1000)} s.`);
+    $('tileset-state').textContent = current ? `Tileset revision ${stats.revision}; the new index did not load` : 'Tileset unavailable';
+    console.warn('3D tileset load failed', error.message);
   } finally {
     reloading = false;
   }
@@ -498,12 +571,27 @@ window.anax3d = Object.freeze({
   get aerial() { return {...haze.state(), on: haze.on, requested: haze.requested, mode: haze.mode}; },
   /** true or false, or a diagnostic: 'sky' (no haze: the drawn colour, or the sky where nothing was drawn), 'mask' (red 255 where something was drawn with log2 of its distance in green and blue, 128 for sky seen through a fog box, 0 for clear sky), 'haze' (the haze terms: T.r, and the in-scatter in green and blue). */
   setAerial: on => { haze.setMode(on); syncBackground(); },
-  // The water normal map. The page's water shader is to come (ADR 0076), so `on` is false until then and the baked water shows.
-  get water() { return {normalMap: look.normalName, on: false, requested: flags.water, values: Boolean(look.parsed?.water)}; },
-  setWater: on => { flags.water = Boolean(on); },
+  // ADR 0076: the water pass. `on` is true while it draws (it needs `requested`, a schema 3 look file's water `values` and the `normalMap`);
+  // `mode` is 'terms' for the diagnostic; `meshes` counts the region water surfaces and panes it holds, `materials` the shader materials it made that are alive.
+  get water() { return {normalMap: look.normalName, on: water.active, requested: water.requested, mode: water.mode, values: Boolean(look.parsed?.water), meshes: water.count, materials: water.materials}; },
+  /** true, false (the tiles' own baked water and opaque panes), or 'terms' (red the path in the water / 64 m, 1 for none behind; green the property depth / 64 m; blue the lit share). */
+  setWater: on => { flags.water = Boolean(on); water.setMode(on); dirty = true; },
+  // ADR 0076: the page-drawn ocean. `on` is true while it draws; `drawn` is 'water' (over the scene, in the water pass), 'flat' (the deep colour in
+  // the opaque pass, with the water pass off) or 'none'; `height` is the index's ocean height; `origin` is the first region of the occupancy square;
+  // `skipped` counts the server's ocean nodes the tileset dropped; `mode` is 'coast' for the diagnostic.
+  get ocean() { return {on: ocean.on, requested: ocean.requested, drawn: ocean.drawn, height: ocean.height, origin: ocean.origin, mode: ocean.mode, skipped: current?.oceanSkipped ?? 0}; },
+  /** true, false, or 'coast' (red the ripple strength, green the distance to the nearest region / 256 m, blue 1 where a region is near). */
+  setOcean: on => { ocean.setMode(on); dirty = true; },
+  /** The refraction sources of the last frame: whether refraction is on, the planes in view [{key, height, distance}], how many were drawn and their shares. */
+  get refraction() { return {on: water.refraction, candidates: lastCandidates.map(c => ({...c})), drawn: refraction.count, shares: [...refraction.shares]}; },
+  /** Bend the view ray at the water (the default), or not. */
+  setRefraction: on => { water.setRefraction(on); dirty = true; },
   // ADR 0075: the skirts' procedural strata; the skirt's edge colour and depth gradient always draw.
   get strata() { return skirtUniforms.u_strata.value > 0.5; },
   setStrata: on => { skirtUniforms.u_strata.value = on ? 1 : 0; dirty = true; },
+  // ADR 0077: the skirt walls the page builds under every terrain tile's border. `bottom` is the height they hang to (the ocean's height less the
+  // fade depth, or 0 with no water look or ocean), `built` the walls made, `triangles` their triangles and `dropped` the server's skirt primitives it left out.
+  get skirts() { return (current ?? building)?.walls ?? {bottom: wallBottom(look.parsed), built: 0, dropped: 0, triangles: 0}; },
 });
 
 setInterval(refreshTileset, intervalMs);

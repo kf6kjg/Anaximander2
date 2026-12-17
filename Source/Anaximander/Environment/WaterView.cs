@@ -96,6 +96,510 @@ internal static class WaterView {
         return (1 - Smoothstep(TrustLength[0], TrustLength[1], mismatch)) * (1 - Smoothstep(TrustLateral[0], TrustLateral[1], lateral));
     }
 
+    /// <summary>
+    /// One fragment of the three.js page's water pass (ADR 0076), which reads the colour and depth the opaque pass drew instead of a bed
+    /// picture under the surface point.
+    /// </summary>
+    /// <param name="View">Unit, from the eye to the fragment, grid axes.</param>
+    /// <param name="Distance">Metres from the eye.</param>
+    /// <param name="Path">Metres of water along the view ray from the fragment to where it ends: what is drawn behind it, or the water's top plane for a
+    /// climbing ray (<see cref="PathToTop"/>: it leaves into the air there, with no refraction and no total internal reflection). Not finite where
+    /// nothing lies behind within the water (it leaves through an open face into the void, or the water runs on): the water is then infinitely deep
+    /// (<see cref="MaxPath"/>) and shows its own deep colour.</param>
+    /// <param name="Lit">The sun's unshadowed share at the surface (0..1); a pane has none.</param>
+    /// <param name="Behind">The displayed colour the opaque pass drew at the sample of the followed ray (<see cref="RefractedRay"/>), or the sky along the
+    /// ray where a climbing ray leaves through the top plane with nothing drawn beyond.</param>
+    /// <param name="Pane">An open side face of the water volume (a side pane, ADR 0068's geometry): as if an invisible wall held the water back, a flat
+    /// interface with no waves: the Fresnel reflection of the sky, a faint sun specular and the meniscus over the view path's fog (owner
+    /// 2026-12-16).</param>
+    /// <param name="Normal">A pane's unit face normal, turned to the eye; the view's reverse when zero.</param>
+    /// <param name="Meniscus">The meniscus's share at a pane point (<see cref="MeniscusWeight"/>).</param>
+    internal readonly record struct SceneInputs(Vec3 View, double Distance, double Path, double Lit, Vec3 Behind, Vec3 W1, Vec3 W2, Vec3 W3, bool Pane = false,
+        Vec3 Normal = default, double Meniscus = 0);
+
+    /// <summary>The refractive index of the water against air (owner 2026-12-16): Snell's law at the surface and at the panes. A page constant: no
+    /// shipped value.</summary>
+    internal const double Ior = 1.333;
+    /// <summary>The march that finds the bent ray's first true hit in the opaque depth (<see cref="March"/>): its linear steps, the
+    /// bisections that refine the first crossing, and the span of the linear steps as a multiple of the first guess.</summary>
+    internal const int MarchSteps = 8, RefineSteps = 4;
+    internal const double MarchReach = 3;
+    /// <summary>A crossing is a true hit when the ray lies at most <c>max(MarchThickness, MarchThicknessShare depth)</c> metres behind the depth read
+    /// there and that depth is no nearer than the ray's start (the ray only gains depth, so anything nearer stands in front of all of it); else it
+    /// passes behind something standing in front of it.</summary>
+    internal const double MarchThickness = 0.5, MarchThicknessShare = 0.03;
+    /// <summary>A hit more than <c>max(PlaneTolerance, PlaneToleranceShare depth)</c> metres above the water's top plane is not what a descending ray in
+    /// the water meets.</summary>
+    internal const double PlaneTolerance = 0.05, PlaneToleranceShare = 1e-3;
+    /// <summary>The share of the wave normal's slope the refraction bends at: the waves were tuned for the glints, and at their full
+    /// slope the bed, posts and shadows seen through the water swim and break into jagged copies in the owner's views; half the slope keeps the
+    /// bend's direction and its strength on flat water.</summary>
+    internal const double RefractSlope = 0.5;
+    /// <summary>The least view depth the bent ray gains per metre for the march to be taken; below it the unbent ray is followed.</summary>
+    internal const double MinForward = 0.05;
+    /// <summary>The pane's surface (owner 2026-12-16): its Fresnel reflectance's cap, the sun's specular share, and the meniscus (its strength, and its
+    /// width: metres or pixels, whichever is more). Design choices, not viewer constants.</summary>
+    internal const double PaneReflectCap = 1, PaneGlint = 0.25, MeniscusStrength = 0.6, MeniscusWidth = 0.03, MeniscusPixels = 1.5;
+
+    /// <summary>The leaned unit normal of the waves: the normal the sky is reflected about and the view ray is bent at.</summary>
+    internal static Vec3 SurfaceNormal(Vec3 w1, Vec3 w2, Vec3 w3, WaterValues water) {
+        var wavef = WaterSurface.Combine(w1, w2, w3);
+        return Unit(new Vec3(wavef.X * water.Lean.X, wavef.Y * water.Lean.Y, wavef.Z));
+    }
+
+    /// <summary>Snell's law from the air into the water (<see cref="Ior"/>) at an interface whose unit normal faces the incoming unit ray.</summary>
+    internal static Vec3 Refract(Vec3 view, Vec3 normal) {
+        double eta = 1 / Ior, c = -view.Dot(normal);
+        double k = 1 - eta * eta * (1 - c * c);
+        return view * eta + normal * (eta * c - Math.Sqrt(Math.Max(k, 0)));
+    }
+
+    /// <summary>The unpolarized Fresnel reflectance of the air-water interface at the cosine between the ray and the normal facing it.</summary>
+    internal static double Fresnel(double cosine) {
+        double ci = Math.Clamp(double.IsNaN(cosine) ? 0 : cosine, 0, 1), eta = 1 / Ior;
+        double ct = Math.Sqrt(Math.Max(1 - eta * eta * (1 - ci * ci), 0));
+        double rs = (ci - Ior * ct) / (ci + Ior * ct), rp = (Ior * ci - ct) / (Ior * ci + ct);
+        return (rs * rs + rp * rp) / 2;
+    }
+
+    /// <summary>The meniscus's share at a pane point <paramref name="below"/> metres under the water's top where a pixel spans
+    /// <paramref name="footprint"/> metres: <see cref="MeniscusStrength"/> at the top edge, none from the meniscus's width down.</summary>
+    internal static double MeniscusWeight(double below, double footprint) =>
+        MeniscusStrength * (1 - Smoothstep(0, Math.Max(MeniscusWidth, MeniscusPixels * footprint), below));
+
+    /// <param name="Dir">The followed ray (unit, grid axes): bent, or the view itself.</param>
+    /// <param name="Scene">Metres along it from the fragment to what the opaque pass drew; infinite for nothing within the water.</param>
+    /// <param name="Sample">The camera ray (unit) whose pixel shows behind the water.</param>
+    /// <param name="Refracted">False where the unbent ray is followed.</param>
+    /// <param name="Reason">Why: <c>hit</c>, <c>nothing</c> or <c>top</c> (bent); <c>above</c>, <c>offscreen</c>, <c>lost</c> or <c>off</c> (unbent).</param>
+    /// <param name="Share">With <see cref="Reason"/> <c>edge</c> (the edge fade): the bend's share, by which the bed's colour is mixed with the
+    /// pixel of <see cref="Sample"/> (the unbent camera ray).</param>
+    internal readonly record struct Followed(Vec3 Dir, double Scene, Vec3 Sample, bool Refracted, string Reason = "hit", double Share = 1);
+
+    /// <summary>The leaned wave normal the view ray is bent at: <see cref="SurfaceNormal"/> with its slope scaled by <see cref="RefractSlope"/>.</summary>
+    internal static Vec3 RefractionNormal(Vec3 w1, Vec3 w2, Vec3 w3, WaterValues water) {
+        var n = SurfaceNormal(w1, w2, w3, water);
+        return Unit(new Vec3(n.X * RefractSlope, n.Y * RefractSlope, n.Z));
+    }
+
+    internal static double MarchThicknessAt(double z) => Math.Max(MarchThickness, MarchThicknessShare * z);
+    internal static double PlaneToleranceAt(double z) => Math.Max(PlaneTolerance, PlaneToleranceShare * z);
+
+    /// <param name="Kind"><c>hit</c>, <c>offscreen</c>, <c>nothing</c> (the last step read nothing) or <c>lost</c> (no true hit).</param>
+    /// <param name="S">Metres along the ray to the hit's refined step (behind the depth read there).</param>
+    /// <param name="Sample">The camera ray of the hit's step (for no hit, of the last step).</param>
+    /// <param name="Z">The depth read at the hit's step.</param>
+    /// <param name="Cross">Metres along the ray to where it meets what was drawn: the crossing between the last read in front and the hit's, by
+    /// linear interpolation of the ray's gap to the depth (the hit's step where the read in front was nothing).</param>
+    /// <param name="CrossSample">The camera ray through the crossing: the pixel that shows behind the water.</param>
+    internal readonly record struct Marched(string Kind, double S, Vec3 Sample, double Z, double Cross = 0, Vec3 CrossSample = default);
+
+    /// <summary>
+    /// The march of a ray through the opaque depth (owner 2026-12-16; the page's <c>march</c> and its GLSL are this): from
+    /// <paramref name="origin"/> (eye-relative grid metres, at view depth <paramref name="originZ"/>) along the unit <paramref name="dir"/>, which gains
+    /// <paramref name="rate"/> of view depth per metre, <see cref="MarchSteps"/> linear steps to <paramref name="span"/> metres. <paramref name="sceneAlong"/>
+    /// gives the view depth drawn at the pixel of a camera ray (infinite for nothing, NaN off the screen). The first step at which the ray lies behind the
+    /// depth read is refined by <see cref="RefineSteps"/> bisections against the last step in front of it; it is a true hit when the ray lies at most
+    /// <see cref="MarchThicknessAt"/> behind the read there and the read is no nearer than <paramref name="originZ"/>, else the ray passes behind
+    /// something standing in front of it and the march goes on. A hit's crossing is interpolated between the bracket's two reads, so the distance and
+    /// the pixel shown do not hang on which side of a near tie the last bisections fall.
+    /// </summary>
+    internal static Marched March(Vec3 origin, double originZ, Vec3 dir, double rate, double span, Func<Vec3, double> sceneAlong, int steps = MarchSteps,
+        int refine = RefineSteps) {
+        double front = 0, frontGap = double.PositiveInfinity, last = double.PositiveInfinity;
+        bool wasFront = true;
+        double Gap(double z, double s) => double.IsFinite(z) ? z - (originZ + s * rate) : double.PositiveInfinity;
+        var lastSample = Unit(origin);
+        for (int k = 1; k <= steps; ++k) {
+            double s = span * k / steps;
+            var sample = Unit(origin + dir * s);
+            double z = sceneAlong(sample);
+            if (double.IsNaN(z)) return new Marched("offscreen", 0, sample, z);
+            last = z;
+            lastSample = sample;
+            if (!(z <= originZ + s * rate)) { front = s; frontGap = Gap(z, s); wasFront = true; continue; }
+            double hit = s, hitZ = z, lo = front, loGap = wasFront ? frontGap : double.PositiveInfinity;
+            var hitSample = sample;
+            if (wasFront) {
+                for (int j = 0; j < refine; ++j) {
+                    double mid = (lo + hit) / 2;
+                    var m = Unit(origin + dir * mid);
+                    double zm = sceneAlong(m);
+                    if (!(zm <= originZ + mid * rate)) { lo = mid; loGap = Gap(zm, mid); } else { hit = mid; hitSample = m; hitZ = zm; }
+                }
+            }
+            double hitGap = originZ + hit * rate - hitZ;
+            if (hitZ >= originZ && hitGap <= MarchThicknessAt(hitZ)) {
+                double cross = double.IsFinite(loGap) && loGap + hitGap > 0 ? lo + (hit - lo) * loGap / (loGap + hitGap) : hit;
+                return new Marched("hit", hit, hitSample, hitZ, cross, Unit(origin + dir * cross));
+            }
+            wasFront = false;
+        }
+        return new Marched(double.IsFinite(last) ? "lost" : "nothing", 0, lastSample, last);
+    }
+
+    /// <summary>
+    /// The ray the page's water follows behind a fragment (owner 2026-12-16; the page's <c>refractedRay</c> and its GLSL are this): the view
+    /// ray <paramref name="view"/> from the eye, meeting the water <paramref name="distance"/> metres out, bent by Snell's law at <paramref name="normal"/>
+    /// (unit, facing the eye: the leaned wave normal, or a pane's face), and marched through the scene (<see cref="March"/>) over <see cref="MarchReach"/>
+    /// times the first guess (as far beyond the interface as the unbent ray's scene point; the fragment's own distance where nothing was drawn), a climbing
+    /// ray only up to the top plane <paramref name="top"/> (metres above the eye; when NaN, the fragment's own height for the above-plane rule and
+    /// no limit for a climbing ray). <paramref name="sceneAlong"/> gives the
+    /// view depth (along <paramref name="forward"/>) drawn at the pixel of a camera ray. The unbent ray with its own pixel is followed where the hit lies
+    /// above the top plane for a descending ray, where the march leaves the screen or finds no true hit for a descending ray, where the bent ray gains
+    /// under <see cref="MinForward"/> of view depth per metre, or with <paramref name="on"/> false. The bent ray is mixed with the unbent one by
+    /// <paramref name="share"/> (the plane's eased share of the bend on the page) times <paramref name="fade"/> at the shown camera ray (the page's
+    /// screen-edge fade; 1 when null): its direction, scene distance and the camera ray shown (the clipped refraction source).
+    /// </summary>
+    internal static Followed RefractedRay(Vec3 view, double distance, Vec3 forward, Vec3 normal, bool pane, Func<Vec3, double> sceneAlong, bool on = true,
+        double top = double.NaN, double share = 1, Func<Vec3, double> fade = null) {
+        double fragZ = distance * view.Dot(forward);
+        double sceneZ = sceneAlong(view);
+        double scene0 = double.IsFinite(sceneZ) ? Math.Max(distance * (sceneZ / Math.Max(fragZ, 1e-6) - 1), 0) : double.PositiveInfinity;
+        Followed Straight(string reason) => new(view, scene0, view, false, reason);
+        if (!on) return Straight("off");
+        var n = view.Dot(normal) < -1e-3 ? normal : pane ? view * -1 : Up;
+        var t = Refract(view, n);
+        double rate = t.Dot(forward);
+        if (!(rate >= MinForward)) return Straight("off");
+        var p = view * distance;
+        double plane = double.IsFinite(top) ? top : p.Z;
+        double span = MarchReach * (double.IsFinite(scene0) ? scene0 * view.Dot(n) / t.Dot(n) : distance);
+        if (t.Z > 0 && double.IsFinite(top)) span = Math.Min(span, Math.Max((top - p.Z) / t.Z, 0));
+        var m = March(p, fragZ, t, rate, span, sceneAlong);
+        share = double.IsFinite(share) ? Math.Clamp(share, 0, 1) : 1;
+        static Vec3 Mixed(Vec3 a, Vec3 b, double w) => w >= 1 ? b : Unit(a * (1 - w) + b * w);
+        if (m.Kind == "hit") {
+            var q = m.Sample * (m.Z / m.Sample.Dot(forward));
+            if (t.Z < 0 && q.Z > plane + PlaneToleranceAt(m.Z)) return Straight("above");
+            double w = share * (fade == null ? 1 : Math.Clamp(fade(m.CrossSample), 0, 1));
+            if (w >= 1) return new Followed(t, m.Cross, m.CrossSample, true, "hit");
+            return new Followed(Mixed(view, t, w), double.IsFinite(scene0) ? scene0 + (m.Cross - scene0) * w : m.Cross, Mixed(view, m.CrossSample, w), w > 0, "hit");
+        }
+        if (m.Kind == "nothing") return new Followed(Mixed(view, t, share), double.PositiveInfinity, Mixed(view, m.Sample, share), share > 0, "nothing");
+        if (m.Kind == "lost" && t.Z > 0) return new Followed(Mixed(view, t, share), double.PositiveInfinity, Mixed(view, m.Sample, share), share > 0, "top");
+        return Straight(m.Kind);
+    }
+
+    /// <summary>
+    /// The second bend (owner 2026-12-16): a ray <paramref name="t"/> climbing in the water leaves through the top plane, where the surface's upward unit
+    /// normal is <paramref name="n"/> (up where it does not face the ray). Snell's law from the water into the air gives the ray in the air; beyond the
+    /// critical angle it is totally reflected back into the water (about the normal; mirrored in the flat plane where that would not descend).
+    /// </summary>
+    internal static (Vec3 Dir, bool Reflected) LeaveWater(Vec3 t, Vec3 n) {
+        double c = t.Dot(n);
+        if (!(c > 1e-3)) { n = Up; c = t.Z; }
+        double k = 1 - Ior * Ior * (1 - c * c);
+        if (k < 0) {
+            var r = t + n * (-2 * c);
+            return (r.Z < 0 ? r : new Vec3(t.X, t.Y, -t.Z), true);
+        }
+        return (t * Ior + n * (Math.Sqrt(k) - Ior * c), false);
+    }
+
+    /// <summary>The bed trace (ADR 0076 amended; the page's <c>traceBed</c> and its GLSL are this): its linear steps (spaced quadratically), its
+    /// bisections, the longest a ray close to level is traced, and how far above the bed a structure hit must stand to be taken over the bed's.</summary>
+    internal const int BedSteps = 16, BedRefine = 5;
+    internal const double BedMaxPath = 512, StructureLift = 0.3;
+    /// <summary>The structure march beside the bed trace: its linear steps and bisections (<see cref="March"/>'s <c>steps</c> and
+    /// <c>refine</c>). Fewer than the march alone needs: the bed trace answers where it is lost.</summary>
+    internal const int StructureSteps = 4, StructureRefine = 2;
+    /// <summary>The edge fade: where the bed trace leaves the tile before it meets the bed, the bed is read on past the edge at the edge's
+    /// height and the bend's share falls from 1 at the edge to 0 (the unbent ray) where that hit lies this many metres beyond it.</summary>
+    internal const double ExitFade = 4;
+
+    /// <summary>The bend's share at a bed hit past the tile's edge (<see cref="ExitFade"/>): 1 at the edge, 0 from ExitFade metres beyond it (the larger
+    /// of the distances outside the square along x and y).</summary>
+    internal static double ExitShare(Vec3 point, Bed bed) =>
+        1 - Smoothstep(0, ExitFade, Math.Max(Math.Max(Math.Max(bed.X0 - point.X, point.X - bed.X0 - bed.Size), Math.Max(bed.Y0 - point.Y, point.Y - bed.Y0 - bed.Size)), 0));
+
+    /// <summary>One tile's bed: its south-west corner and side (grid metres) and the bed's grid height at a point of it (the page: the water's
+    /// top less the property texture's depth). A point outside the square is read at the square's nearest point.</summary>
+    internal sealed record Bed(double X0, double Y0, double Size, Func<double, double, double> HeightAt) {
+        internal bool Inside(Vec3 q) => q.X >= X0 && q.X <= X0 + Size && q.Y >= Y0 && q.Y <= Y0 + Size;
+        internal double At(double x, double y) => HeightAt(Math.Clamp(x, X0, X0 + Size), Math.Clamp(y, Y0, Y0 + Size));
+    }
+
+    /// <param name="Kind"><c>hit</c>, <c>exit</c> (the ray left the tile's square first) or <c>none</c> (it ran its limit).</param>
+    internal readonly record struct BedHit(string Kind, double S, Vec3 Point);
+
+    /// <summary>How far a ray may run in water whose top plane is at <paramref name="top"/>: to <see cref="DepthRange"/> under the top going down (a
+    /// centimetre to spare), to the top plane going up, unbounded when level.</summary>
+    internal static double BedLimit(Vec3 start, Vec3 dir, double top) =>
+        dir.Z < 0 ? (start.Z - (top - DepthRange) + 0.01) / -dir.Z : dir.Z > 0 ? Math.Max((top - start.Z) / dir.Z, 0) : double.PositiveInfinity;
+
+    /// <summary>
+    /// The bed trace: a ray in the water from <paramref name="start"/> (grid metres) along the unit <paramref name="dir"/> against the tile's
+    /// bed. <see cref="BedSteps"/> steps at <c>end (k / BedSteps)^2</c>, where <c>end</c> is the least of <paramref name="limit"/>, <see cref="BedMaxPath"/>
+    /// and where the ray leaves the tile's square; the first step under the bed is refined by <see cref="BedRefine"/> bisections and the crossing
+    /// interpolated between the bracket's two gaps. With <paramref name="bounded"/> false the square does not stop the ray: the bed beyond it is read at
+    /// its edge (the edge fade).
+    /// </summary>
+    internal static BedHit TraceBed(Vec3 start, Vec3 dir, Bed bed, double limit, bool bounded = true) {
+        static double Leave(double o, double d, double lo, double hi) => d > 0 ? (hi - o) / d : d < 0 ? (lo - o) / d : double.PositiveInfinity;
+        double outside = bounded ? Math.Max(0, Math.Min(Leave(start.X, dir.X, bed.X0, bed.X0 + bed.Size), Leave(start.Y, dir.Y, bed.Y0, bed.Y0 + bed.Size)))
+            : double.PositiveInfinity;
+        double reach = Math.Min(double.IsFinite(limit) ? Math.Max(limit, 0) : double.PositiveInfinity, BedMaxPath);
+        double end = Math.Min(reach, outside);
+        Vec3 Point(double s) => start + dir * s;
+        double Gap(double s) { var q = Point(s); return q.Z - bed.At(q.X, q.Y); }
+        double lo = 0, gLo = Gap(0);
+        for (int k = 1; k <= BedSteps; ++k) {
+            double s = end * ((double)k / BedSteps) * ((double)k / BedSteps), g = Gap(s);
+            if (g > 0) { lo = s; gLo = g; continue; }
+            double hi = s, gHi = g;
+            for (int j = 0; j < BedRefine; ++j) {
+                double mid = (lo + hi) / 2, gm = Gap(mid);
+                if (gm > 0) { lo = mid; gLo = gm; } else { hi = mid; gHi = gm; }
+            }
+            double cross = gLo > 0 && gLo - gHi > 0 ? lo + (hi - lo) * gLo / (gLo - gHi) : hi;
+            return new BedHit("hit", cross, Point(cross));
+        }
+        return new BedHit(outside < reach ? "exit" : "none", end, Point(end));
+    }
+
+    /// <summary>Whether a structure hit at grid point <paramref name="q"/>, <paramref name="cross"/> metres along the ray, is taken over the bed trace: it is
+    /// nearer than the bed's hit (or the trace met no bed) and, inside the tile, stands more than <see cref="StructureLift"/> above the bed.</summary>
+    internal static bool StructureFirst(double cross, Vec3 q, BedHit b, Bed bed) {
+        if (bed.Inside(q) && !(q.Z > bed.HeightAt(q.X, q.Y) + StructureLift)) return false;
+        return b.Kind != "hit" || cross < b.S;
+    }
+
+    /// <summary>
+    /// The ray a region's water follows with the bed trace (the page's <c>bedRay</c>): the view ray bent at the interface, traced against the
+    /// tile's bed (<see cref="TraceBed"/>), and marched through <paramref name="sceneAlong"/> (the opaque depth) only for a structure standing on the bed;
+    /// the nearer is taken (<see cref="StructureFirst"/>). A march lost behind an occluder the camera cannot see past leaves the bed's hit standing.
+    /// Where the trace leaves the tile's square before it meets the bed, the edge fade: reason <c>edge</c>, the bent ray to the bed read on past the edge
+    /// (<see cref="ExitShare"/>) mixed with the unbent ray by its share, with <paramref name="bedPoint"/> the hit's nearest point of the tile and the
+    /// unbent camera ray as the sample (a share of 0: the unbent ray alone). <paramref name="eye"/> and <paramref name="top"/> are grid metres. Other
+    /// reasons: <c>bed</c> (with <paramref name="bedPoint"/> the grid point of the hit), <c>structure</c>, <c>top</c> / <c>nothing</c> (no bed within the
+    /// ray's limit); <paramref name="traced"/> is the trace's kind.
+    /// </summary>
+    internal static Followed BedRay(Vec3 view, double distance, Vec3 forward, Vec3 normal, bool pane, Vec3 eye, double top, Func<Vec3, double> sceneAlong,
+        Bed bed, out Vec3? bedPoint, out string traced, bool on = true) {
+        bedPoint = null;
+        traced = "off";
+        if (!on) return RefractedRay(view, distance, forward, normal, pane, sceneAlong, false, top - eye.Z);
+        double fragZ = distance * view.Dot(forward);
+        double sceneZ = sceneAlong(view);
+        double scene0 = double.IsFinite(sceneZ) ? Math.Max(distance * (sceneZ / Math.Max(fragZ, 1e-6) - 1), 0) : double.PositiveInfinity;
+        var n = view.Dot(normal) < -1e-3 ? normal : pane ? view * -1 : Up;
+        var t = Refract(view, n);
+        var p = view * distance;
+        var start = eye + p;
+        var b = TraceBed(start, t, bed, BedLimit(start, t, top));
+        traced = b.Kind;
+        if (b.Kind == "exit") {
+            var far = TraceBed(start, t, bed, BedLimit(start, t, top), false);
+            double share = far.Kind == "hit" ? ExitShare(far.Point, bed) : 0;
+            if (!(share > 0)) return new Followed(view, scene0, view, false, "edge", 0);
+            var mixed = share >= 1 ? t : Unit(view * (1 - share) + t * share);
+            bedPoint = new Vec3(Math.Clamp(far.Point.X, bed.X0, bed.X0 + bed.Size), Math.Clamp(far.Point.Y, bed.Y0, bed.Y0 + bed.Size), far.Point.Z);
+            return new Followed(mixed, double.IsFinite(scene0) ? scene0 + (far.S - scene0) * share : far.S, view, true, "edge", share);
+        }
+        double rate = t.Dot(forward);
+        if (rate >= MinForward) {
+            double span = MarchReach * (double.IsFinite(scene0) ? scene0 * view.Dot(n) / t.Dot(n) : distance);
+            if (t.Z > 0) span = Math.Min(span, Math.Max((top - start.Z) / t.Z, 0));
+            var m = March(p, fragZ, t, rate, span, sceneAlong, StructureSteps, StructureRefine);
+            if (m.Kind == "hit") {
+                var q = eye + m.Sample * (m.Z / m.Sample.Dot(forward));
+                bool above = t.Z < 0 && q.Z > top + PlaneToleranceAt(m.Z);
+                if (!above && StructureFirst(m.Cross, q, b, bed)) return new Followed(t, m.Cross, m.CrossSample, true, "structure");
+            }
+        }
+        if (b.Kind == "hit") { bedPoint = b.Point; return new Followed(t, b.S, Unit(b.Point - eye), true, "bed"); }
+        return new Followed(t, double.PositiveInfinity, Unit(b.Point - eye), true, t.Z > 0 ? "top" : "nothing");
+    }
+
+    /// <param name="Exit"><c>scene</c> (what was drawn), <c>top</c> (the top plane), <c>face</c> (an open face into the air) or <c>deep</c>.</param>
+    internal readonly record struct Walk(double Path, bool Seen, bool Sky, string Exit);
+
+    /// <summary>The walk that finds a ray's path in the water (the page's <c>waterPath</c> and its GLSL <c>pathInWater</c>): from <paramref name="start"/>
+    /// (grid metres) along the unit <paramref name="v"/>, through 256 m columns whose water stands at <paramref name="waterIn"/> (null for none), the start's
+    /// column at <paramref name="top"/>, to the first of what was drawn (<paramref name="scene"/> metres along, infinite for nothing), the column's top plane
+    /// for a climbing ray, an open face into the air, or <see cref="WalkColumns"/> columns (infinitely deep).</summary>
+    internal static Walk WaterPath(Vec3 start, Vec3 v, double top, double scene, Func<int, int, double?> waterIn) {
+        const double big = 1e30;
+        int cx = (int)Math.Floor((start.X + v.X * PaneStep) / 256), cy = (int)Math.Floor((start.Y + v.Y * PaneStep) / 256);
+        double dx = v.X != 0 ? 256 / Math.Abs(v.X) : big, dy = v.Y != 0 ? 256 / Math.Abs(v.Y) : big;
+        double nx = v.X > 0 ? ((cx + 1) * 256 - start.X) / v.X : v.X < 0 ? (cx * 256 - start.X) / v.X : big;
+        double ny = v.Y > 0 ? ((cy + 1) * 256 - start.Y) / v.Y : v.Y < 0 ? (cy * 256 - start.Y) / v.Y : big;
+        bool seen = double.IsFinite(scene);
+        double h = top;
+        for (int i = 0; i < WalkColumns; ++i) {
+            double leave = Math.Min(nx, ny);
+            double up = v.Z > 0 ? Math.Max((h - start.Z) / v.Z, 0) : big;
+            if (scene <= leave && scene <= up) return new Walk(scene, seen, false, "scene");
+            if (v.Z > 0 && up <= leave) return new Walk(up, true, !seen, "top");
+            if (leave >= big) break;
+            if (nx < ny) { cx += Math.Sign(v.X); nx += dx; } else { cy += Math.Sign(v.Y); ny += dy; }
+            double? height = waterIn(cx, cy);
+            if (height is not double hh || start.Z + v.Z * leave >= hh) return new Walk(leave, seen, false, "face");
+            h = hh;
+        }
+        return new Walk(double.PositiveInfinity, false, false, "deep");
+    }
+
+    /// <summary>How many 256 m columns the walk crosses before the water is infinitely deep, and the step that picks a pane's column.</summary>
+    internal const int WalkColumns = 8;
+    internal const double PaneStep = 0.05;
+
+    /// <param name="Length">Metres of water along the whole followed path (infinite: the deep colour).</param>
+    /// <param name="Behind">What shows: <c>sample</c> (the pixel of <see cref="Sample"/>), <c>sky</c> (the sky along <see cref="Dir"/>), <c>ocean</c> (the
+    /// ocean seen along <see cref="Dir"/> from <see cref="OceanDistance"/> metres, <see cref="OceanSeen"/>) or <c>none</c>.</param>
+    /// <param name="BedPoint">With <see cref="Behind"/> <c>bed</c>: the grid point of the bed seen, whose colour is the tile's drape there.</param>
+    /// <param name="Share">With <see cref="Behind"/> <c>bed</c>: the bed colour's share, mixed with the pixel of <see cref="Sample"/> (the edge fade; else 1).</param>
+    internal readonly record struct Traced(double Length, bool Seen, string Behind, Vec3 Sample, Vec3 Dir, double OceanDistance, Followed Ray, bool Bent, bool Reflected,
+        Vec3 BedPoint = default, double Share = 1);
+
+    /// <summary>The ocean's displayed colour where a ray in the air meets it beyond an open face over the void: the ocean's own shading
+    /// with flat waves, bottomless, under the void's look, lit.</summary>
+    internal static Vec3 OceanSeen(Vec3 dir, double distance, AerialValues voidLook, WaterValues voidWater, byte[] sky) =>
+        ShadeOverScene(new SceneInputs(dir, distance, double.PositiveInfinity, 1, new Vec3(0, 0, 0), Up, Up, Up), voidLook, voidWater, voidLook, sky);
+
+    /// <summary>
+    /// The whole followed path behind a water fragment (the page's <c>followWater</c> and the GLSL's <c>main</c> are this): the bent ray
+    /// (<see cref="RefractedRay"/>), its walk (<see cref="WaterPath"/>), the second bend where it leaves through the top plane (<see cref="LeaveWater"/>:
+    /// the ray in the air marched to its hit above the plane, else the sky along it; or, totally reflected, marched and walked on inside the water to what
+    /// it meets under the plane, a side exit, or the deep colour), and what lies beyond an open face (no bend there: over the void the ocean where the ray
+    /// descends onto it before what was drawn, else what was drawn, else the sky with an ocean or nothing without). <paramref name="eye"/> and
+    /// <paramref name="top"/> are grid metres; <paramref name="ocean"/> is the ocean's height or NaN; <paramref name="exitNormal"/> gives the surface's
+    /// upward unit normal at a point of the top plane; <paramref name="voidAt"/> says whether a column holds no region.
+    /// </summary>
+    /// <remarks><paramref name="sceneBelow"/> is the scene clipped at the water's plane, which the ray reads in the water (the page's
+    /// refraction source); <paramref name="sceneAlong"/>, the whole scene, is read in the air. When null the ray reads <paramref name="sceneAlong"/> in both.</remarks>
+    internal static Traced FollowWater(Vec3 view, double distance, Vec3 forward, Vec3 normal, bool pane, Vec3 eye, double top, double ocean,
+        Func<Vec3, double> sceneAlong, Func<int, int, double?> waterIn, Func<Vec3, Vec3> exitNormal, Func<int, int, bool> voidAt, bool on = true,
+        Func<Vec3, double> sceneBelow = null, Bed bed = null) {
+        sceneBelow ??= sceneAlong;
+        Vec3? firstBed = null;
+        var ray = bed != null ? BedRay(view, distance, forward, normal, pane, eye, top, sceneBelow, bed, out firstBed, out _, on)
+            : RefractedRay(view, distance, forward, normal, pane, sceneBelow, on, top - eye.Z);
+        var start = eye + view * distance;
+        Traced Beyond(Vec3 from, double before, Vec3 dir, Walk walk, double along, Vec3 sample, double path, bool reflected, bool bent, Vec3? bedPoint = null,
+            double share = 1) {
+            string what = bedPoint.HasValue ? "bed" : "sample";
+            var at = bedPoint ?? default;
+            if (walk.Exit == "scene") return new Traced(path, true, what, sample, dir, 0, ray, bent, reflected, at, share);
+            if (walk.Exit == "face") {
+                if (double.IsFinite(ocean) && dir.Z < 0) {
+                    double h = (ocean - from.Z) / dir.Z;
+                    var x = from + dir * h;
+                    if (h >= walk.Path && !(along <= h) && voidAt((int)Math.Floor(x.X / 256), (int)Math.Floor(x.Y / 256)))
+                        return new Traced(path, true, "ocean", sample, dir, before + h, ray, bent, reflected);
+                }
+                if (double.IsFinite(along)) return new Traced(path, true, what, sample, dir, 0, ray, bent, reflected, at, share);
+                if (double.IsFinite(ocean) && dir.Z >= 0) return new Traced(path, true, "sky", sample, dir, 0, ray, bent, reflected);
+            }
+            return new Traced(double.PositiveInfinity, false, "none", sample, dir, 0, ray, bent, reflected);
+        }
+        var walk = WaterPath(start, ray.Dir, top, ray.Scene, waterIn);
+        if (walk.Exit != "top") return Beyond(start, distance, ray.Dir, walk, ray.Scene, ray.Sample, walk.Path, false, false, firstBed, ray.Reason == "edge" ? ray.Share : 1);
+        if (!on) return new Traced(walk.Path, true, double.IsFinite(ray.Scene) ? "sample" : "sky", ray.Sample, ray.Dir, 0, ray, false, false);
+        var e = start + ray.Dir * walk.Path;
+        var er = e - eye;
+        var (dir, reflected) = LeaveWater(ray.Dir, exitNormal(e));
+        var along2 = reflected ? sceneBelow : sceneAlong;
+        double ez = er.Dot(forward), rate = dir.Dot(forward), eZ = along2(Unit(er));
+        double reach = MarchReach * (double.IsFinite(eZ) && eZ > ez && rate > 0 ? (eZ - ez) / rate : er.Length);
+        var m = rate >= MinForward ? March(er, ez, dir, rate, reach, along2) : new Marched("off", 0, default, double.NaN);
+        Vec3? q = m.Kind == "hit" ? m.Sample * (m.Z / m.Sample.Dot(forward)) : null;
+        if (!reflected) {
+            bool seenAbove = q is Vec3 qa && !(qa.Z < er.Z - PlaneToleranceAt(m.Z));
+            return new Traced(walk.Path, true, seenAbove ? "sample" : "sky", seenAbove ? m.CrossSample : m.Sample, dir, 0, ray, true, false);
+        }
+        bool hit = q is Vec3 qb && !(qb.Z > er.Z + PlaneToleranceAt(m.Z));
+        double along = hit ? m.Cross : double.PositiveInfinity;
+        var sample = hit ? m.CrossSample : default;
+        Vec3? reflectedBed = null;
+        // With the bed the reflected ray is traced against it too: the bed's hit unless a structure stands nearer.
+        if (bed != null) {
+            var b2 = TraceBed(e, dir, bed, BedLimit(e, dir, top));
+            if (b2.Kind != "exit" && !(hit && StructureFirst(m.Cross, eye + q.Value, b2, bed))) {
+                along = b2.Kind == "hit" ? b2.S : double.PositiveInfinity;
+                sample = default;
+                if (b2.Kind == "hit") reflectedBed = b2.Point;
+            }
+        }
+        var walk2 = WaterPath(e, dir, e.Z, along, waterIn);
+        return Beyond(e, distance + walk.Path, dir, walk2, along, sample, walk.Path + walk2.Path, true, true, reflectedBed);
+    }
+
+    /// <summary>
+    /// The page's water over the scene behind it (ADR 0076; the page's <c>shadeOverScene</c> and its GLSL are this): E1 along the followed
+    /// ray's path to what is drawn behind, and for a surface E7's fresnel, reflected sky and glitter as <see cref="Shade"/>; for a pane a flat interface:
+    /// the Fresnel reflection of the sky (<see cref="Fresnel"/>, capped at <see cref="PaneReflectCap"/>), the sun's specular at <see cref="PaneGlint"/>
+    /// and the meniscus (the sky reflected about a normal halfway between the face and up). The result is the displayed colour itself, written over the
+    /// scene (no blend, so no bed picture and no <see cref="BedTrust"/>). Straight down onto the bed, with the flat-bed path and the bed's colour behind,
+    /// it is <see cref="Shade"/>'s target, the 2D water. Test-facing: nothing in the renderer calls it.
+    /// </summary>
+    internal static Vec3 ShadeOverScene(SceneInputs input, AerialValues look, WaterValues water, AerialValues voidLook, byte[] sky) {
+        double l = double.IsFinite(input.Path) ? Math.Clamp(input.Path, MinThickness, MaxPath) : MaxPath;
+        Vec3 add;
+        double through;
+        if (input.Pane) {
+            var v = input.View;
+            var n = input.Normal.Length > 1e-12 ? Unit(input.Normal) : v * -1;
+            var (inScatter, transmittance) = Fog(l, water);
+            double f = Math.Min(Fresnel(-v.Dot(n)), PaneReflectCap);
+            var radiance = Radiance(sky, voidLook, v - n * (2 * v.Dot(n)));
+            var glint = Punctual(n, v * -1, water.Light, water) * water.Sunlit * (Math.Clamp(double.IsNaN(input.Lit) ? 0 : input.Lit, 0, 1) * PaneGlint);
+            add = water.Fog.Map(WaterFog.SrgbToLinear) * (inScatter * (1 - f)) + radiance * f + glint;
+            through = transmittance * (1 - f);
+            double m = Math.Clamp(double.IsFinite(input.Meniscus) ? input.Meniscus : 0, 0, 1);
+            if (m > 0) {
+                var curve = Unit(n + Up);
+                add = add * (1 - m) + Radiance(sky, voidLook, v - curve * (2 * v.Dot(curve))) * m;
+                through *= 1 - m;
+            }
+        } else (add, through) = Surface(input.View, input.Distance, l, input.Lit, input.W1, input.W2, input.W3, water, voidLook, sky);
+        double Displayed(double behind, double extra) {
+            double linear = through * WaterFog.SrgbToLinear(look.ToneInverse(Math.Clamp(behind, 0, 1))) + extra;
+            return look.ToneForward(WaterFog.LinearToSrgb(Math.Clamp(double.IsNaN(linear) ? 0 : linear, 0, 1)));
+        }
+        return new Vec3(Displayed(input.Behind.X, add.X), Displayed(input.Behind.Y, add.Y), Displayed(input.Behind.Z, add.Z));
+    }
+
+    /// <summary>
+    /// The metres of water a ray climbs from a point at <paramref name="height"/> before it reaches the water's top plane at <paramref name="top"/>
+    /// (owner 2026-12-16: a pane seen from below the surface shows what lies beyond the top, tinted by this path, not the deep colour);
+    /// infinite for a ray that does not climb. The page's walk ends there unless what is drawn is nearer or the ray leaves the water's column first.
+    /// </summary>
+    internal static double PathToTop(double height, double top, Vec3 view) =>
+        view.Z > 0 ? Math.Max(top - height, 0) / view.Z : double.PositiveInfinity;
+
+    /// <summary>E1 over a path of <paramref name="l"/> metres: the in-scatter's share of the fog colour and the transmittance.</summary>
+    private static (double InScatter, double Transmittance) Fog(double l, WaterValues water) {
+        double kd = water.Thick, ks = 1 / Math.Max(water.Light.X, WaterFog.LightClamp);
+        double inScatter = Math.Pow(Math.Min(kd / (kd + ks) * (1 - Math.Pow(WaterFog.Falloff, (kd + ks) * l)), 1), WaterFog.InScatterExponent);
+        double transmittance = Math.Pow(WaterFog.Falloff, l * kd);
+        return (inScatter, transmittance);
+    }
+
+    /// <summary>Steps 1 to 5 of <see cref="Shade"/> for a path of <paramref name="l"/> metres: the linear light the surface adds (fog in-scatter,
+    /// reflected sky, glitter) and the share of what is behind that comes through.</summary>
+    private static (Vec3 Add, double Through) Surface(Vec3 v, double distance, double l, double lit, Vec3 w1, Vec3 w2, Vec3 w3, WaterValues water,
+        AerialValues voidLook, byte[] sky) {
+        // 1. E1 along the view path.
+        var (inScatter, transmittance) = Fog(l, water);
+        var fog = water.Fog.Map(WaterFog.SrgbToLinear);
+        // 2. Fresnel.
+        var wavef = WaterSurface.Combine(w1, w2, w3);
+        double g1 = water.ReflectAt(v.Dot(w1)), g2 = water.ReflectAt(v.Dot((w2 + w3) * 0.5)), g3 = water.ReflectAt(v.Dot(w3));
+        double dx = g1 * g1 + g2 * g2 + g3 * g3, dy = water.ReflectAt(v.Dot(wavef));
+        double k = Math.Min(1, dx);
+        // 3. The reflected sky.
+        var n = SurfaceNormal(w1, w2, w3, water);
+        var radiance = Radiance(sky, voidLook, v - n * (2 * v.Dot(n)));
+        // 4. The glitter.
+        double vdu = Math.Clamp(-2 * v.Z, 0, 1);
+        var glintNormal = Unit(Unit(wavef) + Up * (Math.Max(distance, 32) / 32 * (1 - vdu)));
+        var glint = Punctual(glintNormal, v * -1, water.Light, water) * water.Sunlit * Math.Clamp(lit, 0, 1);
+        // 5. What the surface adds, and what comes through it.
+        return (fog * (inScatter * (1 - k)) + radiance * (k * dy) + glint, transmittance * (1 - k));
+    }
+
     /// <param name="Target">The displayed colour of the water at the bed colour <c>b0</c>.</param>
     /// <param name="Alpha">The water's alpha for the page's blend.</param>
     /// <param name="Color">The water's displayed colour for the page's blend.</param>
@@ -112,28 +616,8 @@ internal static class WaterView {
         double flat = Math.Clamp(Math.Max(input.Depth, MinThickness) / Math.Max(-v.Z, MinDown), MinThickness, MaxPath);
         double l = double.IsFinite(input.Path) ? Math.Clamp(input.Path, MinThickness, MaxPath) : flat;
         double trust = double.IsFinite(input.Path) ? BedTrust(l, flat, v) : 1;
-        double kd = water.Thick, ks = 1 / Math.Max(water.Light.X, WaterFog.LightClamp);
-        double inScatter = Math.Pow(Math.Min(kd / (kd + ks) * (1 - Math.Pow(WaterFog.Falloff, (kd + ks) * l)), 1), WaterFog.InScatterExponent);
-        double transmittance = Math.Pow(WaterFog.Falloff, l * kd);
-        var fog = water.Fog.Map(WaterFog.SrgbToLinear);
-        // 2. Fresnel.
-        var wavef = WaterSurface.Combine(input.W1, input.W2, input.W3);
-        double g1 = water.ReflectAt(v.Dot(input.W1)), g2 = water.ReflectAt(v.Dot((input.W2 + input.W3) * 0.5)), g3 = water.ReflectAt(v.Dot(input.W3));
-        double dx = g1 * g1 + g2 * g2 + g3 * g3, dy = water.ReflectAt(v.Dot(wavef));
-        double k = Math.Min(1, dx);
-        // 3. The reflected sky.
-        var lean = new Vec3(wavef.X * water.Lean.X, wavef.Y * water.Lean.Y, wavef.Z);
-        var n = Unit(lean);
-        var r = v - n * (2 * v.Dot(n));
-        var shown = Sky(sky, voidLook.Light, r);
-        var radiance = shown.Map(c => WaterFog.SrgbToLinear(voidLook.ToneInverse(c)));
-        // 4. The glitter.
-        double vdu = Math.Clamp(-2 * v.Z, 0, 1);
-        var glintNormal = Unit(Unit(wavef) + Up * (Math.Max(input.Distance, 32) / 32 * (1 - vdu)));
-        var glint = Punctual(glintNormal, v * -1, water.Light, water) * water.Sunlit * Math.Clamp(input.Lit, 0, 1);
-        // 5. Linear, then displayed.
-        var add = fog * (inScatter * (1 - k)) + radiance * (k * dy) + glint;
-        double through = transmittance * (1 - k);
+        // 2 to 4: fresnel, the reflected sky and the glitter; 5. linear, then displayed.
+        var (add, through) = Surface(v, input.Distance, l, input.Lit, input.W1, input.W2, input.W3, water, voidLook, sky);
         double Displayed(double bed, double extra) {
             double linear = through * WaterFog.SrgbToLinear(look.ToneInverse(Math.Clamp(bed, 0, 1))) + extra;
             return look.ToneForward(WaterFog.LinearToSrgb(Math.Clamp(double.IsNaN(linear) ? 0 : linear, 0, 1)));
@@ -151,6 +635,10 @@ internal static class WaterView {
         var color = new Vec3((target.X - slope * b0.X) / alpha, (target.Y - slope * b0.Y) / alpha, (target.Z - slope * b0.Z) / alpha).Clamp(0, 1);
         return new Result(target, alpha, color);
     }
+
+    /// <summary>The sky table along a direction as linear light: its display step undone through the void look's tone table.</summary>
+    private static Vec3 Radiance(byte[] sky, AerialValues voidLook, Vec3 dir) =>
+        Sky(sky, voidLook.Light, dir).Map(c => WaterFog.SrgbToLinear(voidLook.ToneInverse(c)));
 
     private static Vec3 Unit(Vec3 v) {
         double length = v.Length;

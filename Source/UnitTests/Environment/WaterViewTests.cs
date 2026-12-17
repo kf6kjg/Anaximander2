@@ -241,6 +241,78 @@ public class WaterViewTests {
         Assert.That(AerialLookTests.DeltaE76(trusted.Color * trusted.Alpha + footprint * (1 - trusted.Alpha), trusted.Target), Is.LessThan(0.01));
     }
 
+    /// <summary>ADR 0076: over the scene the opaque pass drew, with the path to it and its colour, the water is <see cref="WaterView.Shade"/>'s
+    /// target wherever that path is the flat bed's and the colour behind is the bed's (so straight down it is the 2D water), with no blend.</summary>
+    [Test]
+    public void OverTheSceneTheWaterIsTheBlendsTargetWhereThePathIsTheFlatBeds() {
+        var random = new Random(17);
+        foreach (var (name, frame) in AerialLookTests.Frames()) {
+            var look = AerialLook.Derive(frame, TestSalt.Value).Decode();
+            var water = WaterLook.Derive(frame, TestSalt.Value).Decode();
+            var sky = AerialSky.Table(frame, TestSalt.Value);
+            for (int i = 0; i < 50; ++i) {
+                var view = i % 5 == 0 ? Down : new Vec3(random.NextDouble() - 0.5, random.NextDouble() - 0.5, -0.05 - random.NextDouble()).Normalized();
+                double depth = random.NextDouble() * 30, distance = 10 + random.NextDouble() * 2000, lit = random.NextDouble();
+                var bed = new Vec3(random.NextDouble(), random.NextDouble(), random.NextDouble());
+                var w1 = RandomNormal(random, 0.3); var w2 = RandomNormal(random, 0.3); var w3 = RandomNormal(random, 0.3);
+                double flat = Math.Clamp(Math.Max(depth, WaterView.MinThickness) / Math.Max(-view.Z, WaterView.MinDown), WaterView.MinThickness, WaterView.MaxPath);
+                var target = WaterView.Shade(new WaterView.Inputs(view, distance, depth, lit, bed, w1, w2, w3), look, water, look, sky).Target;
+                var over = WaterView.ShadeOverScene(new WaterView.SceneInputs(view, distance, flat, lit, bed, w1, w2, w3), look, water, look, sky);
+                Assert.That((over - target).Length, Is.LessThan(1e-12), $"{name} case {i}");
+            }
+        }
+    }
+
+    /// <summary>ADR 0076 (the owner's pane contract of 2026-12-16): nothing behind is infinitely deep water, never a band or black; a pane is an
+    /// open face of the water with a flat interface and no waves, nearly clear over a sliver and the water's own deep colour over a long path.</summary>
+    [Test]
+    public void NothingBehindIsInfinitelyDeepAndAPaneShowsOnlyTheViewPathsFog() {
+        var random = new Random(23);
+        foreach (var (name, frame) in AerialLookTests.Frames()) {
+            var codes = AerialLook.Derive(frame, TestSalt.Value);
+            var look = codes.Decode();
+            var water = codes.Water.Decode();
+            var sky = AerialSky.Table(frame, TestSalt.Value);
+            var side = new Vec3(1, 0.2, -0.1).Normalized();
+            var w1 = RandomNormal(random, 0.3); var w2 = RandomNormal(random, 0.3); var w3 = RandomNormal(random, 0.3);
+            var behind = new Vec3(0.55, 0.45, 0.3);
+            Vec3 Pane(double path, Vec3 seen, double lit = 1, Vec3? w = null) =>
+                WaterView.ShadeOverScene(new WaterView.SceneInputs(side, 80, path, lit, seen, w ?? w1, w ?? w2, w ?? w3, Pane: true), look, water, look, sky);
+            // Infinitely deep: whatever is behind, the deep colour, which is the baked ramp's colour at the surface (the bottomless water colour) under the
+            // pane's own reflection of the sky (a flat interface reflects 2 % straight on), and not black.
+            var deep = Pane(double.PositiveInfinity, behind);
+            Assert.That((deep - Pane(double.NaN, new Vec3(1, 1, 1))).Length, Is.LessThan(1e-12), name);
+            var ramp = Anaximander.Tiles3D.PaneRamp.Displayed(codes, 0);
+            Assert.That((Pane(double.PositiveInfinity, behind, 0) - ramp).Length, Is.LessThan(0.2), $"{name}: the ramp's colour under a faint reflection");
+            Assert.That((Pane(WaterView.MaxPath, new Vec3(0, 0, 0)) - deep).Length, Is.LessThan(1e-6), name);
+            var fog = water.Fog;
+            if (fog.X + fog.Y + fog.Z > 0.05) Assert.That(deep.X + deep.Y + deep.Z, Is.GreaterThan(0.01), $"{name}: the deep colour is the water's, not black");
+            // A pane has no waves: the wave normals change nothing.
+            Assert.That((Pane(3, behind) - Pane(3, behind, 1, WaterSurface.Up)).Length, Is.LessThan(1e-12), name);
+            // A sliver is nearly clear and a long path (150 thicknesses: 0.98^150 of what is behind comes through) nearly the deep colour.
+            Assert.That((Pane(0.1, behind, 0) - behind).Length, Is.LessThan(Math.Max(0.05, 0.25 * (deep - behind).Length)),
+                $"{name}: a sliver of water is nearly clear (the face reflects 2 % of the sky; the sun left out)");
+            double far = Math.Min(WaterView.MaxPath, 150 / Math.Max(water.Thick, 1e-3));
+            Assert.That((Pane(far, behind) - deep).Length, Is.LessThan((behind - deep).Length * 0.2 + 1e-6), $"{name}: a long path is the deep colour");
+            // A surface over nothing is the same deep water under its reflection and glitter: what is behind does not show.
+            var surface = WaterView.ShadeOverScene(new WaterView.SceneInputs(Down, 120, double.PositiveInfinity, 1, behind, w1, w2, w3), look, water, look, sky);
+            var surfaceBlack = WaterView.ShadeOverScene(new WaterView.SceneInputs(Down, 120, double.PositiveInfinity, 1, new Vec3(0, 0, 0), w1, w2, w3), look, water, look, sky);
+            Assert.That((surface - surfaceBlack).Length, Is.LessThan(1e-9), name);
+            // Seen from below the surface (owner 2026-12-16): a 2 m layer climbing at 5 degrees is about 23 m of water to the top plane, where the ray
+            // leaves into the air: tinted, not the deep colour; steeper, nearly clear.
+            double slope = 5 * Math.PI / 180;
+            var climb = new Vec3(Math.Cos(slope), 0, Math.Sin(slope));
+            double layer = WaterView.PathToTop(18, 20, climb);
+            Assert.That(layer, Is.EqualTo(2 / Math.Sin(slope)).Within(1e-9));
+            Assert.That(WaterView.PathToTop(18, 20, side), Is.EqualTo(double.PositiveInfinity), "a ray that does not climb never reaches the top");
+            var sky1 = new Vec3(0.55, 0.7, 0.9);
+            var tinted = Pane(layer, sky1);
+            if (water.Thick < 3) Assert.That((tinted - deep).Length, Is.GreaterThan(0.02), $"{name}: 23 m of water is not the deep colour");
+            var steep = Pane(WaterView.PathToTop(19.5, 20, new Vec3(0, 0.5, Math.Sqrt(0.75))), sky1);
+            Assert.That((steep - sky1).Length, Is.LessThan((tinted - sky1).Length + 1e-12), $"{name}: steeper, clearer");
+        }
+    }
+
     [Test]
     public void DepthCodesRoundTripWithinHalfACode() {
         for (double d = 0; d <= 64; d += 0.37) {
@@ -250,6 +322,244 @@ public class WaterViewTests {
         }
         Assert.That(WaterView.DepthCode(1000), Is.EqualTo(255));
         Assert.That(WaterView.DepthCode(-3), Is.EqualTo(0));
+    }
+
+    // Owner 2026-12-16: Snell's law at the surface and the panes, the followed ray and the pane's surface ----------------------------
+
+    /// <summary>A rectangle of the analytic scene the followed ray is found in, in eye-relative grid metres: the points <c>x</c> with
+    /// <c>normal . x = offset</c> inside the box <c>[min, max]</c>. A camera ray from the eye meets the nearest; its view depth is along the camera's axis.</summary>
+    internal readonly record struct Rect(Vec3 Normal, double Offset, Vec3 Min, Vec3 Max) {
+        internal double Hit(Vec3 dir) {
+            double dn = dir.Dot(Normal);
+            if (dn == 0) return double.PositiveInfinity;
+            double t = Offset / dn;
+            if (!(t > 0)) return double.PositiveInfinity;
+            var x = dir * t;
+            const double e = 1e-9;
+            return x.X >= Min.X - e && x.X <= Max.X + e && x.Y >= Min.Y - e && x.Y <= Max.Y + e && x.Z >= Min.Z - e && x.Z <= Max.Z + e ? t : double.PositiveInfinity;
+        }
+    }
+
+    internal static Func<Vec3, double> SceneOf(IReadOnlyList<Rect> rects, Vec3 forward) => dir => {
+        double t = double.PositiveInfinity;
+        foreach (var rect in rects) t = Math.Min(t, rect.Hit(dir));
+        return double.IsFinite(t) ? t * dir.Dot(forward) : double.PositiveInfinity;
+    };
+
+    private static readonly Vec3 Far = new(1e6, 1e6, 1e6);
+
+    /// <summary>Snell's law: the bent ray keeps <c>sin i = n sin t</c> in the plane of incidence, a ray along the normal goes straight on, and seen through
+    /// a pane the inside is compressed: a wall parallel to the pane is met nearer the perpendicular than the unbent ray would meet it (1 / n for small
+    /// angles), so what is inside looks closer, and lines kink at the face.</summary>
+    [Test]
+    public void SnellBendsTheViewRayTowardTheNormalAtTheSurfaceAndThePanes() {
+        var random = new Random(41);
+        for (int i = 0; i < 200; ++i) {
+            var normal = RandomNormal(random, 0.6);
+            var v = new Vec3(random.NextDouble() * 2 - 1, random.NextDouble() * 2 - 1, -0.05 - random.NextDouble()).Normalized();
+            if (v.Dot(normal) >= -1e-3) continue;
+            var t = WaterView.Refract(v, normal);
+            Assert.That(t.Length, Is.EqualTo(1).Within(1e-12));
+            double sinI = Cross(v, normal).Length, sinT = Cross(t, normal).Length;
+            Assert.That(sinI, Is.EqualTo(WaterView.Ior * sinT).Within(1e-12), "Snell");
+            Assert.That(Cross(v, normal).Dot(t), Is.EqualTo(0).Within(1e-12), "in the plane of incidence");
+            Assert.That(-t.Dot(normal), Is.GreaterThanOrEqualTo(-v.Dot(normal) - 1e-12), "toward the normal");
+        }
+        Assert.That((WaterView.Refract(Down, WaterSurface.Up) - Down).Length, Is.LessThan(1e-15));
+        // Through a pane facing west (normal -x), at incidence a, a wall 50 m behind it is met at a lateral offset of 50 tan(t) instead of 50 tan(a).
+        foreach (double degrees in new[] { 2.0, 20, 45, 70 }) {
+            double a = degrees * Math.PI / 180;
+            var t = WaterView.Refract(new Vec3(Math.Cos(a), Math.Sin(a), 0), new Vec3(-1, 0, 0));
+            double ratio = (t.Y / t.X) / Math.Tan(a);
+            Assert.That(ratio, Is.LessThan(1), $"{degrees} degrees: compressed");
+            if (degrees < 5) Assert.That(ratio, Is.EqualTo(1 / WaterView.Ior).Within(2e-3), "1 / n for small angles");
+        }
+    }
+
+    private static Vec3 Cross(Vec3 a, Vec3 b) => new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+
+    /// <summary>The followed ray (<see cref="WaterView.RefractedRay"/>): the bent ray marched to its first true hit. Over a flat or sloped bed
+    /// the hit is the bent ray's own point within the last bisection; a shelf standing in front of the bent ray (a pit's rim) is passed behind, never taken
+    /// for the hit; a hit above the water's plane, a march that leaves the screen, refraction off and a normal that faces away follow the page's rules.</summary>
+    [Test]
+    public void TheFollowedRayIsTheBentRayMarchedToItsFirstTrueHit() {
+        var forward = new Vec3(0, Math.Cos(0.5), -Math.Sin(0.5));
+        var v = new Vec3(0.1, Math.Cos(0.55), -Math.Sin(0.55)).Normalized();
+        double h = 30, d = 12, distance = h / -v.Z;
+        var bed = new Rect(WaterSurface.Up, -(h + d), Far * -1, Far);
+        var followed = WaterView.RefractedRay(v, distance, forward, WaterSurface.Up, false, SceneOf(new[] { bed }, forward));
+        var t = WaterView.Refract(v, WaterSurface.Up);
+        Assert.That((followed.Refracted, followed.Reason), Is.EqualTo((true, "hit")));
+        Assert.That((followed.Dir - t).Length, Is.LessThan(1e-12));
+        double exact = d / -t.Z;
+        var hit = v * distance + t * exact;
+        // The last bisection brackets the crossing to MarchReach / (MarchSteps 2^RefineSteps) of the first guess (about 2 %).
+        double bracket = WaterView.MarchReach / (WaterView.MarchSteps * Math.Pow(2, WaterView.RefineSteps));
+        Assert.That((followed.Sample * bed.Hit(followed.Sample) - hit).Length, Is.LessThan(bracket * exact), "the sample is the bent ray's point on the bed");
+        Assert.That(followed.Scene, Is.EqualTo(exact).Within(bracket * exact), "the bent ray's path to the bed");
+        Assert.That(followed.Scene, Is.LessThan(d / -v.Z), "steeper in the water than in the air: a shorter path than the unbent ray's");
+        // A bed sloping 25 degrees.
+        double slope = 25 * Math.PI / 180;
+        var tilted = new Vec3(0, -Math.Sin(slope), Math.Cos(slope));
+        var point = v * distance + new Vec3(0, 0, -d);
+        var sloped = new Rect(tilted, tilted.Dot(point), Far * -1, Far);
+        double onSlope = (tilted.Dot(point) - tilted.Dot(v * distance)) / tilted.Dot(t);
+        var slopeRay = WaterView.RefractedRay(v, distance, forward, WaterSurface.Up, false, SceneOf(new[] { sloped }, forward));
+        Assert.That(slopeRay.Reason, Is.EqualTo("hit"));
+        Assert.That((slopeRay.Sample * sloped.Hit(slopeRay.Sample) - (v * distance + t * onSlope)).Length, Is.LessThan(2 * bracket * onSlope), "over a sloped bed");
+        // A pit: a shelf 1 m under the water up to 3 m short of the fragment, the pit's floor 25 m down beyond it. The bent ray runs down into the pit, behind
+        // the shelf as the eye sees it: the shelf is never its hit (the owner's islands of rim pavement inside the pit's image).
+        var p0 = v * distance;
+        var shelf = new Rect(WaterSurface.Up, -(h + 1), new Vec3(-1e6, -1e6, -1e6), new Vec3(1e6, p0.Y - 3, 1e6));
+        var floor = new Rect(WaterSurface.Up, -(h + 25), new Vec3(-1e6, p0.Y - 3, -1e6), Far);
+        var wall = new Rect(new Vec3(0, -1, 0), -(p0.Y - 3), new Vec3(-1e6, -1e6, -(h + 25)), new Vec3(1e6, 1e6, -(h + 1)));
+        var pit = WaterView.RefractedRay(v, distance, forward, WaterSurface.Up, false, SceneOf(new[] { shelf, floor, wall }, forward));
+        if (pit.Refracted && double.IsFinite(pit.Scene)) {
+            var seen = pit.Sample * new[] { shelf, floor, wall }.Min(r => r.Hit(pit.Sample));
+            Assert.That(seen.Z, Is.LessThan(-(h + 1) - 0.5), $"the pit's image shows the pit, not the shelf's rim: {pit}");
+        }
+        Assert.That(pit.Reason, Is.Not.EqualTo("above"));
+        // Off, or with a normal that faces away, the rules of the page: unbent, or bent at the flat water.
+        var off = WaterView.RefractedRay(v, distance, forward, WaterSurface.Up, false, SceneOf(new[] { bed }, forward), on: false);
+        Assert.That((off.Refracted, off.Reason), Is.EqualTo((false, "off")));
+        Assert.That((off.Dir - v).Length, Is.EqualTo(0));
+        Assert.That(off.Scene, Is.EqualTo(d / -v.Z).Within(1e-9));
+        var away = WaterView.RefractedRay(v, distance, forward, new Vec3(0, 0.99, 0.141).Normalized(), false, SceneOf(new[] { bed }, forward));
+        Assert.That((away.Dir - t).Length, Is.LessThan(1e-12), "a wave normal facing away bends at the flat water");
+        // The bend's share (the page's eased plane share and screen-edge fade): none is the unbent ray, half lies between.
+        var none = WaterView.RefractedRay(v, distance, forward, WaterSurface.Up, false, SceneOf(new[] { bed }, forward), share: 0);
+        Assert.That((none.Dir - v).Length + (none.Sample - v).Length, Is.LessThan(1e-12));
+        Assert.That(none.Scene, Is.EqualTo(d / -v.Z).Within(1e-9));
+        var half = WaterView.RefractedRay(v, distance, forward, WaterSurface.Up, false, SceneOf(new[] { bed }, forward), fade: _ => 0.5);
+        Assert.That(half.Scene, Is.GreaterThan(followed.Scene).And.LessThan(none.Scene));
+        Assert.That((half.Dir - (v + t).Normalized()).Length, Is.LessThan(1e-12));
+        // A march that leaves the screen: the unbent ray.
+        var narrow = WaterView.RefractedRay(v, distance, forward, WaterSurface.Up, false, Screen(SceneOf(new[] { bed }, forward), v, Math.Cos(1e-3)));
+        Assert.That((narrow.Refracted, narrow.Reason), Is.EqualTo((false, "offscreen")));
+        // A pane facing west seen from 20 m: the back wall 60 m behind it is met nearer the perpendicular (the inside looks closer, compressed).
+        var east = new Vec3(Math.Cos(0.4), Math.Sin(0.4), 0);
+        var pane = WaterView.RefractedRay(east, 20 / east.X, new Vec3(1, 0, 0), new Vec3(-1, 0, 0), true,
+            SceneOf(new[] { new Rect(new Vec3(1, 0, 0), 80, Far * -1, Far) }, new Vec3(1, 0, 0)));
+        var back = pane.Sample * (80 / pane.Sample.X);
+        Assert.That(pane.Refracted, Is.True);
+        Assert.That(back.Y - 20 * Math.Tan(0.4), Is.LessThan(60 * Math.Tan(0.4) * 0.8), "the inside is compressed toward the perpendicular");
+        Assert.That(pane.Scene, Is.EqualTo(60 / pane.Dir.X).Within(60 * bracket / pane.Dir.X));
+        // Nothing drawn along the bent ray: the bent ray with nothing behind.
+        var empty = WaterView.RefractedRay(east, 20 / east.X, new Vec3(1, 0, 0), new Vec3(-1, 0, 0), true, _ => double.PositiveInfinity);
+        Assert.That((empty.Refracted, empty.Reason, double.IsPositiveInfinity(empty.Scene)), Is.EqualTo((true, "nothing", true)));
+        foreach (var c in AboveCases()) {
+            var f = WaterView.RefractedRay(c.View, c.Distance, c.Forward, c.Normal, false, SceneOf(c.Rects, c.Forward));
+            Assert.That((f.Refracted, f.Reason), Is.EqualTo((false, "above")), "a hit above the water's plane: the unbent ray");
+            Assert.That((f.Dir - c.View).Length, Is.EqualTo(0));
+        }
+    }
+
+    /// <summary>The second bend (<see cref="WaterView.LeaveWater"/>, owner 2026-12-16): Snell's law from the water into the air, the reverse of the first
+    /// (a ray bent in and bent out again is the ray it was), and total internal reflection beyond the critical angle, mirrored about the normal.</summary>
+    [Test]
+    public void ARayLeavingThroughTheTopIsBentAgainOrTotallyReflected() {
+        var random = new Random(43);
+        double critical = Math.Asin(1 / WaterView.Ior);
+        for (int i = 0; i < 200; ++i) {
+            var n = RandomNormal(random, 0.3);
+            var air = new Vec3(random.NextDouble() * 2 - 1, random.NextDouble() * 2 - 1, -0.1 - random.NextDouble()).Normalized();
+            if (air.Dot(n) >= -1e-3) continue;
+            // Into the water through the surface (pointing down), then out again upward: reverse the bent ray and leave.
+            var inWater = WaterView.Refract(air, n);
+            var (back, reflected) = WaterView.LeaveWater(inWater * -1, n);
+            Assert.That(reflected, Is.False, "a ray that came in goes out");
+            Assert.That((back + air).Length, Is.LessThan(1e-9), "the second bend undoes the first");
+        }
+        foreach (double degrees in new[] { 10.0, 30, 45, 48, 49, 60, 80 }) {
+            double fromNormal = degrees * Math.PI / 180;
+            var t = new Vec3(Math.Sin(fromNormal), 0, Math.Cos(fromNormal));
+            var (dir, reflected) = WaterView.LeaveWater(t, WaterSurface.Up);
+            Assert.That(reflected, Is.EqualTo(fromNormal > critical), $"{degrees} degrees from the normal (critical {critical * 180 / Math.PI:F2})");
+            Assert.That(dir.Length, Is.EqualTo(1).Within(1e-12));
+            if (reflected) Assert.That((dir - new Vec3(t.X, t.Y, -t.Z)).Length, Is.LessThan(1e-12), "mirrored in the plane");
+            else Assert.That(Math.Sqrt(dir.X * dir.X + dir.Y * dir.Y), Is.EqualTo(WaterView.Ior * Math.Sin(fromNormal)).Within(1e-12), "sin t = n sin i");
+        }
+    }
+
+    private static Vec3 Round9(Vec3 x) => new(Math.Round(x.X, 9), Math.Round(x.Y, 9), Math.Round(x.Z, 9));
+
+    internal readonly record struct RayCase(Vec3 View, double Distance, Vec3 Forward, Vec3 Normal, bool Pane, Rect[] Rects, double Cone = -1);
+
+    /// <summary>A screen: the view depth is read only for camera rays within the cone of cosine <paramref name="cone"/> about the camera's axis (NaN off it).</summary>
+    internal static Func<Vec3, double> Screen(Func<Vec3, double> scene, Vec3 forward, double cone) => dir => dir.Dot(forward) < cone ? double.NaN : scene(dir);
+
+    /// <summary>Low views onto water 200 m below the eye whose wave normal leans toward the eye so steeply that the bent ray runs flatter than the view
+    /// (its march climbs the screen to farther pixels), with a plank floating just more than the plane's tolerance above the water beyond the fragment
+    /// (it does not cover the fragment's own pixel): far off, the march's thickness lets the bent ray, still under the water, take the plank for its hit;
+    /// the hit lies above the water's plane, so the unbent ray is followed. (A plank nearer than the fragment is never a hit: the ray only gains depth.)
+    /// The plank's place is searched for each view.</summary>
+    internal static IEnumerable<RayCase> AboveCases() {
+        double h = 200;
+        foreach (var (pitch, heading, lean) in new[] { (0.28, 0.0, 9.0), (0.3, 0.4, 8.0), (0.33, 1.2, 7.0), (0.3, -0.3, 9.0) }) {
+            var forward = Round9(new Vec3(Math.Sin(heading) * Math.Cos(pitch), Math.Cos(heading) * Math.Cos(pitch), -Math.Sin(pitch)));
+            var v = forward;
+            double distance = Math.Round(h / -v.Z, 9), fragZ = distance * v.Dot(forward);
+            var across = Round9(new Vec3(Math.Sin(heading), Math.Cos(heading), 0));
+            var normal = Round9(new Vec3(-across.X * lean, -across.Y * lean, 1).Normalized());
+            var p0 = v * distance;
+            var bed = new Rect(WaterSurface.Up, -h - 6, Far * -1, Far);
+            double lift = Math.Round(WaterView.PlaneToleranceAt(fragZ) + 0.05, 9);
+            RayCase? found = null;
+            for (int k = 0; k <= 200 && found is null; ++k) {
+                double near = Math.Round(across.Dot(p0) + 0.5 + k * 0.05, 9);
+                // The plank: `lift` above the water, from `near` to 3 m beyond it along the heading, 4 m wide.
+                var side = new Vec3(across.Y, -across.X, 0);
+                var plank = new PlankRect(across, side, near, near + 3, side.Dot(p0) - 2, side.Dot(p0) + 2, -h + lift);
+                var rects = new[] { bed, plank.Rect };
+                var scene = SceneOf(rects, forward);
+                if (!(scene(v) > fragZ + 0.01)) continue;
+                var c = new RayCase(v, distance, forward, normal, false, rects);
+                if (WaterView.RefractedRay(v, distance, forward, normal, false, scene).Reason == "above") found = c;
+            }
+            if (found is not RayCase above) throw new InvalidOperationException($"no plank place gives an above-plane hit at pitch {pitch}");
+            yield return above;
+        }
+    }
+
+    /// <summary>A horizontal plank as an axis-aligned rectangle: only headings of 0 (along y) are boxes, so the plank is built in the heading's own
+    /// frame and given as the box that holds it, which for these cases is the plank itself (its long side is along y or x).</summary>
+    private readonly record struct PlankRect(Vec3 Along, Vec3 Side, double From, double To, double Left, double Right, double Height) {
+        internal Rect Rect {
+            get {
+                var corners = new[] { Along * From + Side * Left, Along * From + Side * Right, Along * To + Side * Left, Along * To + Side * Right };
+                return new Rect(WaterSurface.Up, Height, new Vec3(Math.Round(corners.Min(c => c.X), 9), Math.Round(corners.Min(c => c.Y), 9), -1e6),
+                    new Vec3(Math.Round(corners.Max(c => c.X), 9), Math.Round(corners.Max(c => c.Y), 9), 1e6));
+            }
+        }
+    }
+
+    /// <summary>The pane's surface: the air-water Fresnel reflectance (2 % straight on, all of it at grazing), the sky it reflects stronger toward grazing,
+    /// no waves, a faint sun specular, and the meniscus along the top edge; still clear water straight on.</summary>
+    [Test]
+    public void APaneIsAFlatInterfaceWithFresnelReflectionAndAMeniscus() {
+        double r0 = (WaterView.Ior - 1) / (WaterView.Ior + 1);
+        Assert.That(WaterView.Fresnel(1), Is.EqualTo(r0 * r0).Within(1e-12));
+        Assert.That(WaterView.Fresnel(0), Is.EqualTo(1).Within(1e-12));
+        for (double c = 0.05; c <= 1; c += 0.05) Assert.That(WaterView.Fresnel(c), Is.LessThan(WaterView.Fresnel(c - 0.05)));
+        Assert.That(WaterView.MeniscusWeight(0, 0.001), Is.EqualTo(WaterView.MeniscusStrength));
+        Assert.That(WaterView.MeniscusWeight(WaterView.MeniscusWidth, 0.001), Is.EqualTo(0));
+        Assert.That(WaterView.MeniscusWeight(0.2, 1), Is.GreaterThan(0), "at least a pixel and a half wide");
+        var frame = EnvironmentFrame.Default;
+        var codes = AerialLook.Derive(frame, TestSalt.Value);
+        var look = codes.Decode(); var water = codes.Water.Decode(); var sky = AerialSky.Table(frame, TestSalt.Value);
+        var behind = new Vec3(0.55, 0.45, 0.3);
+        var face = new Vec3(-1, 0, 0);
+        Vec3 Pane(Vec3 view, double path, double meniscus = 0, double lit = 1) =>
+            WaterView.ShadeOverScene(new WaterView.SceneInputs(view, 30, path, lit, behind, WaterSurface.Up, WaterSurface.Up, WaterSurface.Up, true, face, meniscus), look, water, look, sky);
+        var straight = new Vec3(1, 0, 0);
+        Assert.That((Pane(straight, 0.1) - behind).Length, Is.LessThan(0.05), "straight on, a sliver of water is nearly clear (2 % of the sky reflected)");
+        double Toward(Vec3 c) => (c - behind).Length;
+        var grazing = new Vec3(Math.Cos(1.45), Math.Sin(1.45), 0);
+        Assert.That(Toward(Pane(grazing, 0.1)), Is.GreaterThan(Toward(Pane(straight, 0.1)) + 0.05), "at grazing the sky's reflection shows");
+        Assert.That(Pane(straight, 3, 0.6), Is.Not.EqualTo(Pane(straight, 3, 0)), "the meniscus");
+        // No waves: the wave inputs change nothing on a pane.
+        var tilted = WaterView.ShadeOverScene(new WaterView.SceneInputs(straight, 30, 3, 1, behind, RandomNormal(new Random(5), 0.4), WaterSurface.Up, WaterSurface.Up, true, face), look, water, look, sky);
+        Assert.That((tilted - Pane(straight, 3)).Length, Is.LessThan(1e-12));
     }
 
     // Golden vectors for the page's JavaScript mirror ------------------------------------------------------------------------------------
@@ -345,9 +655,419 @@ public class WaterViewTests {
                 w.WriteEndObject();
             }
             w.WriteEndArray();
+            // ADR 0076: the three.js page's water over the scene it reads (ShadeOverScene): the path to what is drawn behind, or null for nothing
+            // behind (infinitely deep), the colour behind, and side panes (every fourth case).
+            w.WriteStartArray("scene");
+            for (int c = 0; c < 64; ++c) {
+                int index = c % looks.Count;
+                bool pane = c % 4 == 3;
+                double pitch = pane ? -0.6 + random.NextDouble() * 1.2 : c % 8 == 0 ? Math.PI / 2 : 0.02 + random.NextDouble() * (Math.PI / 2 - 0.02);
+                double heading = random.NextDouble() * 2 * Math.PI;
+                var view = new Vec3(Math.Round(Math.Sin(heading) * Math.Cos(pitch), 9), Math.Round(Math.Cos(heading) * Math.Cos(pitch), 9), Math.Round(-Math.Sin(pitch), 9));
+                double distance = Math.Round(Math.Pow(10, 1 + random.NextDouble() * 3), 6), lit = Math.Round(random.NextDouble(), 6);
+                double? path = c % 5 == 2 ? null : Math.Round(Math.Pow(10, -1.2 + random.NextDouble() * 4), 6);
+                var behind = new Vec3(random.Next(256) / 255d, random.Next(256) / 255d, random.Next(256) / 255d);
+                Vec3 Normal() { var n = RandomNormal(random, 0.3); return new Vec3(Math.Round(n.X, 9), Math.Round(n.Y, 9), Math.Round(n.Z, 9)); }
+                var w1 = Normal(); var w2 = Normal(); var w3 = Normal();
+                var target = WaterView.ShadeOverScene(new WaterView.SceneInputs(view, distance, path ?? double.PositiveInfinity, lit, behind, w1, w2, w3, pane),
+                    looks[index].Decode(), looks[index].Water.Decode(), voidLook, sky);
+                w.WriteStartObject();
+                w.WriteNumber("look", index);
+                Vec("view", view); w.WriteNumber("distance", distance); w.WriteNumber("lit", lit);
+                if (path is double p) w.WriteNumber("path", p); else w.WriteNull("path");
+                Vec("behind", behind); w.WriteBoolean("pane", pane);
+                Vec("w1", w1); Vec("w2", w2); Vec("w3", w3);
+                Vec("target", target);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            // Owner 2026-12-16: a pane seen from below the surface. The ray climbs from where it enters the pane (`height`) to the water's top
+            // plane (`top`) and leaves into the air there: the path is PathToTop and what shows is what lies beyond (here a colour, as the sky would be).
+            w.WriteStartArray("climbing");
+            for (int c = 0; c < 16; ++c) {
+                int index = c % looks.Count;
+                double pitch = (1 + random.NextDouble() * 59) * Math.PI / 180, heading = random.NextDouble() * 2 * Math.PI;
+                var view = new Vec3(Math.Round(Math.Sin(heading) * Math.Cos(pitch), 9), Math.Round(Math.Cos(heading) * Math.Cos(pitch), 9), Math.Round(Math.Sin(pitch), 9));
+                double top = Math.Round(20 + random.NextDouble() * 40, 6), height = Math.Round(top - Math.Pow(10, -1 + random.NextDouble() * 2), 6);
+                double distance = Math.Round(Math.Pow(10, 1 + random.NextDouble() * 2), 6);
+                var behind = new Vec3(random.Next(256) / 255d, random.Next(256) / 255d, random.Next(256) / 255d);
+                double path = WaterView.PathToTop(height, top, view);
+                var target = WaterView.ShadeOverScene(new WaterView.SceneInputs(view, distance, path, 0, behind, WaterSurface.Up, WaterSurface.Up, WaterSurface.Up, true),
+                    looks[index].Decode(), looks[index].Water.Decode(), voidLook, sky);
+                w.WriteStartObject();
+                w.WriteNumber("look", index);
+                Vec("view", view); w.WriteNumber("distance", distance); w.WriteNumber("height", height); w.WriteNumber("top", top); w.WriteNumber("path", path);
+                Vec("behind", behind);
+                Vec("target", target);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            // Owner 2026-12-16: the followed ray (RefractedRay) in analytic scenes of rectangles (eye-relative grid metres): `surface` views
+            // through a wave normal onto a bed (some sloped, some with a wall), `pane` views through a pane's face onto a back wall and a bed (some onto
+            // nothing), and `fallback` views whose refracted sample lies in front of the water.
+            w.WriteStartArray("refraction");
+            double R(double x, int digits = 9) => Math.Round(x, digits);
+            Vec3 RV(Vec3 x) => new(R(x.X), R(x.Y), R(x.Z));
+            void Rects(IEnumerable<Rect> rects) {
+                w.WriteStartArray("rects");
+                foreach (var r in rects) { w.WriteStartObject(); Vec("normal", r.Normal); w.WriteNumber("offset", r.Offset); Vec("min", r.Min); Vec("max", r.Max); w.WriteEndObject(); }
+                w.WriteEndArray();
+            }
+            void Ray(string kind, RayCase c) {
+                var scene = SceneOf(c.Rects, c.Forward);
+                var followed = WaterView.RefractedRay(c.View, c.Distance, c.Forward, c.Normal, c.Pane, c.Cone > -1 ? Screen(scene, c.View, c.Cone) : scene);
+                w.WriteStartObject();
+                w.WriteString("kind", kind);
+                Vec("view", c.View); w.WriteNumber("distance", c.Distance); Vec("forward", c.Forward); Vec("normal", c.Normal); w.WriteBoolean("pane", c.Pane);
+                Rects(c.Rects);
+                if (c.Cone > -1) w.WriteNumber("cone", c.Cone); else w.WriteNull("cone");
+                Vec("dir", followed.Dir);
+                if (double.IsFinite(followed.Scene)) w.WriteNumber("scene", Math.Round(followed.Scene, 9)); else w.WriteNull("scene");
+                Vec("sample", followed.Sample); w.WriteBoolean("refracted", followed.Refracted); w.WriteString("reason", followed.Reason);
+                w.WriteEndObject();
+            }
+            for (int c = 0; c < 16; ++c) {
+                double pitch = (5 + random.NextDouble() * 75) * Math.PI / 180, heading = random.NextDouble() * 2 * Math.PI;
+                var forward = RV(new Vec3(Math.Sin(heading) * Math.Cos(pitch), Math.Cos(heading) * Math.Cos(pitch), -Math.Sin(pitch)));
+                var view = RV(new Vec3(forward.X + (random.NextDouble() - 0.5) * 0.4, forward.Y + (random.NextDouble() - 0.5) * 0.4, forward.Z + (random.NextDouble() - 0.5) * 0.2).Normalized());
+                if (view.Z > -0.03) view = RV(new Vec3(view.X, view.Y, -0.03).Normalized());
+                double h = R(2 + random.NextDouble() * 98, 6), depth = R(0.5 + random.NextDouble() * 30, 6), distance = R(h / -view.Z, 9);
+                var normal = RV(WaterView.SurfaceNormal(RandomNormal(random, 0.3), RandomNormal(random, 0.3), RandomNormal(random, 0.3), looks[c % looks.Count].Water.Decode()));
+                double slope = c % 3 == 0 ? 0 : (random.NextDouble() - 0.5) * 0.8, turn = random.NextDouble() * 2 * Math.PI;
+                var bedNormal = RV(new Vec3(Math.Sin(slope) * Math.Cos(turn), Math.Sin(slope) * Math.Sin(turn), Math.Cos(slope)));
+                var rects = new List<Rect> { new(bedNormal, R(bedNormal.Dot(view * distance + new Vec3(0, 0, -depth))), Far * -1, Far) };
+                if (c % 4 == 1) {
+                    // A wall across the view a little beyond the fragment, from the bed up to the water.
+                    var across = RV(new Vec3(view.X, view.Y, 0).Normalized());
+                    double at = R(across.Dot(view * distance) + 2 + random.NextDouble() * 20);
+                    rects.Add(new Rect(across, at, new Vec3(-1e6, -1e6, R(-h - depth - 5)), new Vec3(1e6, 1e6, R(-h))));
+                }
+                Ray("surface", new RayCase(view, distance, forward, normal, false, rects.ToArray()));
+            }
+            for (int c = 0; c < 10; ++c) {
+                // A pane facing west (its face at x = along), seen from the eye at the origin; a back wall `width` metres behind it and the bed `bed` metres down.
+                double yaw = (random.NextDouble() - 0.5) * 2.4, pitch = (random.NextDouble() - 0.5) * 0.6;
+                var forward = RV(new Vec3(Math.Cos(yaw) * Math.Cos(pitch), Math.Sin(yaw) * Math.Cos(pitch), Math.Sin(pitch)));
+                var view = RV(new Vec3(forward.X + (random.NextDouble() - 0.5) * 0.3, forward.Y + (random.NextDouble() - 0.5) * 0.3, forward.Z + (random.NextDouble() - 0.5) * 0.3).Normalized());
+                if (view.X < 0.2) view = RV(new Vec3(0.2, view.Y, view.Z).Normalized());
+                double along = R(5 + random.NextDouble() * 60, 6), width = R(10 + random.NextDouble() * 250, 6), bed = R(-1 - random.NextDouble() * 15, 6);
+                double distance = R(along / view.X, 9);
+                var rects = c % 5 == 4 ? new Rect[0] : new[] { new Rect(new Vec3(1, 0, 0), along + width, Far * -1, Far), new Rect(WaterSurface.Up, bed, new Vec3(along, -1e6, -1e6), Far) };
+                Ray("pane", new RayCase(view, distance, forward, new Vec3(-1, 0, 0), true, rects));
+            }
+            // Owner 2026-12-16: hits above the water's plane (the unbent ray), marches that leave the screen (a screen of one direction:
+            // the unbent ray), and pits whose rim stands in front of the bent ray (passed behind, never taken for the hit).
+            foreach (var c in AboveCases()) Ray("above", c);
+            foreach (var c in OffscreenCases()) Ray("offscreen", c);
+            foreach (var c in PitCases()) Ray("pit", c);
+            w.WriteEndArray();
+            // The pane's surface: the Fresnel reflection of the sky, the faint sun specular and the meniscus, at face normals turned to the eye.
+            w.WriteStartArray("paneSurface");
+            for (int c = 0; c < 24; ++c) {
+                int index = c % looks.Count;
+                double pitch = (random.NextDouble() - 0.5) * 1.2, heading = random.NextDouble() * 2 * Math.PI;
+                var view = RV(new Vec3(Math.Sin(heading) * Math.Cos(pitch), Math.Cos(heading) * Math.Cos(pitch), Math.Sin(pitch)));
+                var axes = new[] { new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 1, 0), new Vec3(0, -1, 0) };
+                var normal = axes.OrderBy(a => a.Dot(view)).First();
+                double distance = R(Math.Pow(10, 0.5 + random.NextDouble() * 2.5), 6), lit = R(random.NextDouble(), 6);
+                double? path = c % 6 == 5 ? null : R(Math.Pow(10, -1 + random.NextDouble() * 3), 6);
+                double meniscus = c % 3 == 0 ? 0 : c % 3 == 1 ? WaterView.MeniscusStrength : R(random.NextDouble() * WaterView.MeniscusStrength, 6);
+                var behind = new Vec3(random.Next(256) / 255d, random.Next(256) / 255d, random.Next(256) / 255d);
+                var target = WaterView.ShadeOverScene(new WaterView.SceneInputs(view, distance, path ?? double.PositiveInfinity, lit, behind, WaterSurface.Up, WaterSurface.Up,
+                    WaterSurface.Up, true, normal, meniscus), looks[index].Decode(), looks[index].Water.Decode(), voidLook, sky);
+                w.WriteStartObject();
+                w.WriteNumber("look", index);
+                Vec("view", view); Vec("normal", normal); w.WriteNumber("distance", distance); w.WriteNumber("lit", lit);
+                if (path is double p) w.WriteNumber("path", p); else w.WriteNull("path");
+                w.WriteNumber("meniscus", meniscus); Vec("behind", behind);
+                Vec("target", target);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            // Owner 2026-12-16: the second bend (LeaveWater) at climbing rays and upward normals, some beyond the critical angle.
+            var leaveRandom = new Random(11);
+            w.WriteStartArray("leave");
+            for (int c = 0; c < 24; ++c) {
+                double fromNormal = (c % 2 == 0 ? 5 + leaveRandom.NextDouble() * 40 : 50 + leaveRandom.NextDouble() * 38) * Math.PI / 180, turn = leaveRandom.NextDouble() * 2 * Math.PI;
+                var n = RV(c % 3 == 0 ? WaterSurface.Up : RandomNormal(leaveRandom, 0.25));
+                var t = RV(new Vec3(Math.Sin(fromNormal) * Math.Cos(turn), Math.Sin(fromNormal) * Math.Sin(turn), Math.Cos(fromNormal)).Normalized());
+                var (dir, reflected) = WaterView.LeaveWater(t, n);
+                w.WriteStartObject();
+                Vec("t", t); Vec("normal", n); Vec("dir", dir); w.WriteBoolean("reflected", reflected);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            // The whole followed path (FollowWater): a march hit through the surface, the second bend into the air from below a pane (to what stands above,
+            // or the sky), total internal reflection from below a pane (on to the bed), and a ray leaving a raised water's open face over the void onto the ocean.
+            w.WriteStartArray("followed");
+            foreach (var (kind, c) in FollowCases()) {
+                var scene = SceneOf(c.Rects, c.Forward);
+                var traced = WaterView.FollowWater(c.View, c.Distance, c.Forward, c.Normal, c.Pane, c.Eye, c.Top, c.Ocean, scene, c.WaterIn, _ => c.ExitNormal, c.VoidAt);
+                w.WriteStartObject();
+                w.WriteString("kind", kind);
+                Vec("view", c.View); w.WriteNumber("distance", c.Distance); Vec("forward", c.Forward); Vec("normal", c.Normal); w.WriteBoolean("pane", c.Pane);
+                Vec("eye", c.Eye); w.WriteNumber("top", c.Top);
+                if (double.IsFinite(c.Ocean)) w.WriteNumber("ocean", c.Ocean); else w.WriteNull("ocean");
+                Rects(c.Rects);
+                w.WriteStartArray("columns");
+                foreach (var (x, y, water) in c.Columns) { w.WriteStartObject(); w.WriteNumber("x", x); w.WriteNumber("y", y); w.WriteNumber("water", water); w.WriteEndObject(); }
+                w.WriteEndArray();
+                Vec("exitNormal", c.ExitNormal);
+                if (double.IsFinite(traced.Length)) w.WriteNumber("path", Math.Round(traced.Length, 9)); else w.WriteNull("path");
+                w.WriteBoolean("seen", traced.Seen); w.WriteString("behind", traced.Behind);
+                Vec("sample", traced.Sample); Vec("dir", traced.Dir); w.WriteNumber("oceanDistance", Math.Round(traced.OceanDistance, 9));
+                w.WriteString("reason", traced.Ray.Reason); w.WriteBoolean("bent", traced.Bent); w.WriteBoolean("reflected", traced.Reflected);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            // The bed trace (BedRay, and FollowWater with the bed) over a tile's analytic bed (a base height with raised boxes, grid metres):
+            // a bed hit, a structure nearer than the bed, a structure hidden behind an occluder above the water (the bed's hit stands), the edge fade
+            // where the trace leaves the tile, and total internal reflection onto the bed.
+            w.WriteStartArray("bed");
+            foreach (var (kind, c) in BedCases()) {
+                var f = c.Follow;
+                var scene = SceneOf(f.Rects, f.Forward);
+                var bed = c.Bed();
+                var ray = WaterView.BedRay(f.View, f.Distance, f.Forward, f.Normal, f.Pane, f.Eye, f.Top, scene, bed, out var bedPoint, out string tracedKind);
+                var traced = WaterView.FollowWater(f.View, f.Distance, f.Forward, f.Normal, f.Pane, f.Eye, f.Top, f.Ocean, scene, f.WaterIn, _ => f.ExitNormal, f.VoidAt,
+                    bed: bed);
+                w.WriteStartObject();
+                w.WriteString("kind", kind);
+                Vec("view", f.View); w.WriteNumber("distance", f.Distance); Vec("forward", f.Forward); Vec("normal", f.Normal); w.WriteBoolean("pane", f.Pane);
+                Vec("eye", f.Eye); w.WriteNumber("top", f.Top);
+                Rects(f.Rects);
+                w.WriteStartObject("bed");
+                w.WriteNumber("x0", c.X0); w.WriteNumber("y0", c.Y0); w.WriteNumber("size", c.Size); w.WriteNumber("base", c.Base);
+                w.WriteStartArray("boxes");
+                foreach (var (bx0, by0, bx1, by1, height) in c.Boxes) {
+                    w.WriteStartObject(); w.WriteNumber("x0", bx0); w.WriteNumber("y0", by0); w.WriteNumber("x1", bx1); w.WriteNumber("y1", by1); w.WriteNumber("height", height);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+                w.WriteStartArray("columns");
+                foreach (var (x, y, water) in f.Columns) { w.WriteStartObject(); w.WriteNumber("x", x); w.WriteNumber("y", y); w.WriteNumber("water", water); w.WriteEndObject(); }
+                w.WriteEndArray();
+                Vec("exitNormal", f.ExitNormal);
+                w.WriteString("reason", ray.Reason); w.WriteString("traced", tracedKind); Vec("dir", ray.Dir);
+                if (double.IsFinite(ray.Scene)) w.WriteNumber("scene", Math.Round(ray.Scene, 9)); else w.WriteNull("scene");
+                Vec("sample", ray.Sample); w.WriteBoolean("refracted", ray.Refracted); w.WriteNumber("share", Math.Round(ray.Share, 12));
+                if (bedPoint is Vec3 bp) Vec("bedPoint", bp); else w.WriteNull("bedPoint");
+                w.WriteStartObject("followed");
+                if (double.IsFinite(traced.Length)) w.WriteNumber("path", Math.Round(traced.Length, 9)); else w.WriteNull("path");
+                w.WriteBoolean("seen", traced.Seen); w.WriteString("behind", traced.Behind); w.WriteBoolean("reflected", traced.Reflected);
+                Vec("sample", traced.Sample); Vec("dir", traced.Dir); Vec("bedPoint", traced.BedPoint); w.WriteNumber("share", Math.Round(traced.Share, 12));
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
             w.WriteEndObject();
         }
         return stream.ToArray();
+    }
+
+    /// <summary>A case of the whole followed path: the view, the eye and the water's top plane in grid metres, the ocean's height (NaN for none), the
+    /// analytic scene (eye-relative rectangles), the columns that hold a region (with their water's height; the others are the void, with the ocean's
+    /// water where there is one) and the surface's normal where a ray leaves through the top plane.</summary>
+    internal readonly record struct FollowCase(Vec3 View, double Distance, Vec3 Forward, Vec3 Normal, bool Pane, Vec3 Eye, double Top, double Ocean, Rect[] Rects,
+        (int X, int Y, double Water)[] Columns, Vec3 ExitNormal) {
+        internal double? WaterIn(int cx, int cy) {
+            foreach (var (x, y, water) in Columns) if (x == cx && y == cy) return water;
+            return double.IsFinite(Ocean) ? Ocean : null;
+        }
+        internal bool VoidAt(int cx, int cy) => !Columns.Any(c => c.X == cx && c.Y == cy);
+    }
+
+    internal static IEnumerable<(string Kind, FollowCase Case)> FollowCases() {
+        double x0 = 1000 * 256, y0 = 1000 * 256;
+        var region = new[] { (1000, 1000, 20.0) };
+        // The region's bed (a rectangle over the region, eye-relative).
+        Rect Bed(Vec3 eye, double height) => new(WaterSurface.Up, height - eye.Z, new Vec3(x0 - eye.X, y0 - eye.Y, -1e6), new Vec3(x0 + 256 - eye.X, y0 + 256 - eye.Y, 1e6));
+        // A march hit: from 50 m over region 1000, looking north 40 degrees down through a tilted wave onto the bed at 10 m.
+        foreach (var (dx, tilt) in new[] { (0.0, 0.2), (0.15, -0.1), (-0.1, 0.05) }) {
+            var eye = new Vec3(x0 + 100, y0 + 20, 50);
+            var forward = Round9(new Vec3(0, Math.Cos(0.7), -Math.Sin(0.7)));
+            var v = Round9(new Vec3(dx, Math.Cos(0.7), -Math.Sin(0.7)).Normalized());
+            yield return ("hit", new FollowCase(v, Math.Round((20 - eye.Z) / v.Z, 9), forward, Round9(new Vec3(tilt, 0.1, 1).Normalized()), false, eye, 20, double.NaN,
+                new[] { Bed(eye, 10) }, region, WaterSurface.Up));
+        }
+        // The second bend into the air: 1 m west of region 1000's pane at 15 m, looking east and steeply up through it; above the water a ceiling at 40 m
+        // (what stands above) or nothing (the sky).
+        foreach (var (climb, ceiling, exitTilt) in new[] { (70.0, true, 0.0), (74.0, false, 0.0), (72.0, true, 0.1) }) {
+            var eye = new Vec3(x0 - 1, y0 + 128, 15);
+            double a = climb * Math.PI / 180;
+            var v = Round9(new Vec3(Math.Cos(a), 0.05, Math.Sin(a)).Normalized());
+            var rects = new List<Rect> { Bed(eye, 10) };
+            if (ceiling) rects.Add(new Rect(new Vec3(0, 0, -1), -(40 - eye.Z), new Vec3(x0 - eye.X, y0 - eye.Y, -1e6), new Vec3(x0 + 256 - eye.X, y0 + 256 - eye.Y, 1e6)));
+            yield return ("exit", new FollowCase(v, Math.Round((x0 - eye.X) / v.X, 9), v, new Vec3(-1, 0, 0), true, eye, 20, double.NaN, rects.ToArray(), region,
+                Round9(new Vec3(exitTilt, 0, 1).Normalized())));
+        }
+        // Total internal reflection: 20 m west of the pane at 15 m, looking east and a little up: the ray climbs in the water past the critical angle at the
+        // top plane and is reflected down onto the bed.
+        foreach (var (climb, side, exitTilt) in new[] { (8.0, 0.0, 0.0), (6.0, 0.1, 0.05), (10.0, -0.05, 0.0) }) {
+            var eye = new Vec3(x0 - 20, y0 + 128, 15);
+            double a = climb * Math.PI / 180;
+            var v = Round9(new Vec3(Math.Cos(a), side, Math.Sin(a)).Normalized());
+            var forward = Round9(new Vec3(1, 0, -0.05).Normalized());
+            yield return ("tir", new FollowCase(v, Math.Round((x0 - eye.X) / v.X, 9), forward, new Vec3(-1, 0, 0), true, eye, 20, double.NaN, new[] { Bed(eye, 10) },
+                region, Round9(new Vec3(exitTilt, 0, 1).Normalized())));
+        }
+        // Over the void with the ocean at 20 m: region 1000's water stands at 40 m on a bed at 36 m; from above it, looking west at the water a metre or
+        // three inside its west edge, the bent ray leaves through the open face into the air and descends onto the ocean.
+        foreach (var (inside, height) in new[] { (2.0, 60.0), (1.0, 55.0), (3.0, 70.0) }) {
+            var eye = new Vec3(x0 + 30, y0 + 128, height);
+            var v = Round9((new Vec3(x0 + inside, y0 + 128.5, 40) - eye).Normalized());
+            yield return ("ocean", new FollowCase(v, Math.Round((40 - eye.Z) / v.Z, 9), v, WaterSurface.Up, false, eye, 40, 20, new[] { Bed(eye, 36) },
+                new[] { (1000, 1000, 40.0) }, WaterSurface.Up));
+        }
+    }
+
+    /// <summary>A case of the bed trace: a followed-path case and its tile's analytic bed: the square's south-west corner and side, the base
+    /// height and raised boxes (grid metres; the highest box holding a point wins).</summary>
+    internal readonly record struct BedCase(FollowCase Follow, double X0, double Y0, double Size, double Base, (double X0, double Y0, double X1, double Y1, double Height)[] Boxes) {
+        internal WaterView.Bed Bed() {
+            var (bottom, boxes) = (Base, Boxes);
+            return new WaterView.Bed(X0, Y0, Size, (x, y) => {
+                double h = bottom;
+                foreach (var b in boxes) if (x >= b.X0 && x <= b.X1 && y >= b.Y0 && y <= b.Y1) h = Math.Max(h, b.Height);
+                return h;
+            });
+        }
+    }
+
+    internal static IEnumerable<(string Kind, BedCase Case)> BedCases() {
+        double x0 = 1000 * 256, y0 = 1000 * 256;
+        var region = new[] { (1000, 1000, 20.0) };
+        var none = Array.Empty<(double, double, double, double, double)>();
+        Rect Plane(Vec3 eye, double height) => new(WaterSurface.Up, height - eye.Z, new Vec3(x0 - eye.X, y0 - eye.Y, -1e6), new Vec3(x0 + 256 - eye.X, y0 + 256 - eye.Y, 1e6));
+        // From 50 m over region 1000 (water at 20 m), looking north 40 degrees down through a tilted wave.
+        IEnumerable<(Vec3 Eye, Vec3 View, Vec3 Forward, double Distance, Vec3 Normal)> Views() {
+            foreach (var (dx, tilt) in new[] { (0.0, 0.2), (0.12, -0.1), (-0.08, 0.05) }) {
+                var eye = new Vec3(x0 + 100, y0 + 20, 50);
+                var forward = Round9(new Vec3(0, Math.Cos(0.7), -Math.Sin(0.7)));
+                var v = Round9(new Vec3(dx, Math.Cos(0.7), -Math.Sin(0.7)).Normalized());
+                yield return (eye, v, forward, Math.Round((20 - eye.Z) / v.Z, 9), Round9(new Vec3(tilt, 0.1, 1).Normalized()));
+            }
+        }
+        // A bed hit: the bed at 10 m with a ledge at 13 m across the bent ray's way (the scene draws the plain bed; the march meets nothing standing on it).
+        foreach (var (eye, v, forward, distance, normal) in Views())
+            yield return ("bed", new BedCase(new FollowCase(v, distance, forward, normal, false, eye, 20, double.NaN, new[] { Plane(eye, 10) }, region, WaterSurface.Up),
+                x0, y0, 256, 10, new[] { (x0, y0 + 58, x0 + 256, y0 + 64, 13.0) }));
+        // A structure nearer than the bed: a wall across the view 2 to 6 m beyond the fragment, from the bed up to 18 m (under the water's top).
+        int n = 0;
+        foreach (var (eye, v, forward, distance, normal) in Views()) {
+            var p = v * distance;
+            double at = Math.Round(p.Y + 2 + 2 * n++, 6);
+            var wall = new Rect(new Vec3(0, 1, 0), at, new Vec3(-1e6, -1e6, 10 - eye.Z), new Vec3(1e6, 1e6, 18 - eye.Z));
+            yield return ("structure", new BedCase(new FollowCase(v, distance, forward, normal, false, eye, 20, double.NaN, new[] { Plane(eye, 10), wall }, region,
+                WaterSurface.Up), x0, y0, 256, 10, none));
+        }
+        // The same walls hidden: a plank 2 m above the water covers every camera ray steeper than the fragment's, so the march is lost behind it and the
+        // bed's hit stands.
+        n = 0;
+        foreach (var (eye, v, forward, distance, normal) in Views()) {
+            var p = v * distance;
+            double at = Math.Round(p.Y + 2 + 2 * n++, 6);
+            var wall = new Rect(new Vec3(0, 1, 0), at, new Vec3(-1e6, -1e6, 10 - eye.Z), new Vec3(1e6, 1e6, 18 - eye.Z));
+            double edge = Math.Round(p.Y * (22 - eye.Z) / p.Z - 0.05, 6);
+            var plank = new Rect(WaterSurface.Up, 22 - eye.Z, new Vec3(-1e6, -1e6, -1e6), new Vec3(1e6, edge, 1e6));
+            yield return ("hidden", new BedCase(new FollowCase(v, distance, forward, normal, false, eye, 20, double.NaN, new[] { Plane(eye, 10), wall, plank }, region,
+                WaterSurface.Up), x0, y0, 256, 10, none));
+        }
+        // The edge fade: 6 m inside the tile's north edge, looking north 45 degrees down onto beds 10.5, 12 and 20 m under the water: the bent ray leaves
+        // the tile and meets the bed read on past the edge about 0.6, 1.5 and 6.5 m beyond it (shares near 1, between, and 0).
+        foreach (var depth in new[] { 10.5, 12.0, 20.0 }) {
+            var eye = new Vec3(x0 + 128, y0 + 230, 40);
+            var v = Round9(new Vec3(0, 1, -1).Normalized());
+            double distance = Math.Round((20 - eye.Z) / v.Z, 9);
+            yield return ("exit", new BedCase(new FollowCase(v, distance, v, WaterSurface.Up, false, eye, 20, double.NaN, new[] { Plane(eye, 20 - depth) }, region,
+                WaterSurface.Up), x0, y0, 256, 20 - depth, none));
+        }
+        // Total internal reflection from below the pane at the region's west face (as FollowCases' "tir"), the reflected ray traced onto the bed.
+        foreach (var (climb, side) in new[] { (8.0, 0.0), (6.0, 0.1) }) {
+            var eye = new Vec3(x0 - 20, y0 + 128, 15);
+            double a = climb * Math.PI / 180;
+            var v = Round9(new Vec3(Math.Cos(a), side, Math.Sin(a)).Normalized());
+            var forward = Round9(new Vec3(1, 0, -0.05).Normalized());
+            yield return ("tir", new BedCase(new FollowCase(v, Math.Round((x0 - eye.X) / v.X, 9), forward, new Vec3(-1, 0, 0), true, eye, 20, double.NaN,
+                new[] { Plane(eye, 10) }, region, WaterSurface.Up), x0, y0, 256, 10, none));
+        }
+    }
+
+    /// <summary>The bed trace: a bed hit, a structure standing nearer, a structure lost behind an occluder above the water (the bed stands where
+    /// the march alone would fall back to the unbent ray), the edge fade where the trace leaves the tile, and total internal reflection onto the bed.</summary>
+    [Test]
+    public void TheBedTraceTakesTheNearerOfTheBedAndAStructureAndFadesAtTheTileEdge() {
+        var cases = BedCases().ToList();
+        var shares = new List<double>();
+        foreach (var (kind, c) in cases) {
+            var f = c.Follow;
+            var scene = SceneOf(f.Rects, f.Forward);
+            var bed = c.Bed();
+            var ray = WaterView.BedRay(f.View, f.Distance, f.Forward, f.Normal, f.Pane, f.Eye, f.Top, scene, bed, out var bedPoint, out string traced);
+            switch (kind) {
+                case "bed":
+                    Assert.That((ray.Reason, traced), Is.EqualTo(("bed", "hit")));
+                    Assert.That(bedPoint.Value.Z, Is.EqualTo(bed.HeightAt(bedPoint.Value.X, bedPoint.Value.Y)).Within(0.05), "on the bed (the ledge or the floor)");
+                    Assert.That(ray.Scene, Is.EqualTo((bedPoint.Value - (f.Eye + f.View * f.Distance)).Length).Within(1e-6));
+                    break;
+                case "structure":
+                    Assert.That((ray.Reason, traced), Is.EqualTo(("structure", "hit")));
+                    break;
+                case "hidden":
+                    Assert.That((ray.Reason, traced), Is.EqualTo(("bed", "hit")), "the hidden wall's march is lost: the bed stands");
+                    Assert.That(WaterView.RefractedRay(f.View, f.Distance, f.Forward, f.Normal, f.Pane, scene, top: f.Top - f.Eye.Z).Reason, Is.EqualTo("lost"),
+                        "the march alone falls back to the unbent ray");
+                    break;
+                case "exit":
+                    Assert.That((ray.Reason, traced), Is.EqualTo(("edge", "exit")));
+                    Assert.That(ray.Sample, Is.EqualTo(f.View), "the unbent pixel");
+                    if (ray.Share > 0) Assert.That(bedPoint.Value.Y, Is.EqualTo(c.Y0 + c.Size), "the bed is read at the edge");
+                    else Assert.That((ray.Refracted, ray.Dir, bedPoint.HasValue), Is.EqualTo((false, f.View, false)));
+                    shares.Add(ray.Share);
+                    break;
+                case "tir":
+                    var t = WaterView.FollowWater(f.View, f.Distance, f.Forward, f.Normal, f.Pane, f.Eye, f.Top, f.Ocean, scene, f.WaterIn, _ => f.ExitNormal, f.VoidAt, bed: bed);
+                    Assert.That((t.Reflected, t.Behind), Is.EqualTo((true, "bed")));
+                    Assert.That(t.BedPoint.Z, Is.EqualTo(10).Within(1e-6));
+                    break;
+            }
+        }
+        Assert.That(shares, Has.Count.EqualTo(3));
+        Assert.That(shares[0], Is.GreaterThan(0.9));
+        Assert.That(shares[1], Is.GreaterThan(0.2).And.LessThan(0.9));
+        Assert.That(shares[2], Is.EqualTo(0));
+        // The fade is continuous at the edge: a hit on the edge has the whole bend.
+        var square = new WaterView.Bed(0, 0, 10, (_, _) => 0);
+        Assert.That(WaterView.ExitShare(new Vec3(10, 5, 0), square), Is.EqualTo(1));
+        Assert.That(WaterView.ExitShare(new Vec3(5, -WaterView.ExitFade, 0), square), Is.EqualTo(0));
+    }
+
+    /// <summary>Views whose march leaves the screen at once: the screen is the fragment's own direction only.</summary>
+    internal static IEnumerable<RayCase> OffscreenCases() {
+        foreach (var (pitch, dx) in new[] { (0.55, 0.1), (0.8, -0.05), (0.3, 0.2) }) {
+            var forward = new Vec3(0, Math.Round(Math.Cos(pitch - 0.05), 9), Math.Round(-Math.Sin(pitch - 0.05), 9));
+            var v = Round9(new Vec3(dx, Math.Cos(pitch), -Math.Sin(pitch)).Normalized());
+            double h = 30, distance = Math.Round(h / -v.Z, 9);
+            yield return new RayCase(v, distance, forward, WaterSurface.Up, false, new[] { new Rect(WaterSurface.Up, -(h + 12), Far * -1, Far) }, Math.Round(Math.Cos(1e-3), 12));
+        }
+    }
+
+    /// <summary>Views over a pit: a shelf 1 m under the water up to `rim` metres short of the fragment, the pit's floor 25 m down beyond it.</summary>
+    internal static IEnumerable<RayCase> PitCases() {
+        foreach (var (pitch, rim, nx) in new[] { (0.35, 3.0, 0.0), (0.5, 2.0, 0.1), (0.25, 5.0, -0.1), (0.45, 1.0, 0.2) }) {
+            var forward = Round9(new Vec3(0, Math.Cos(pitch), -Math.Sin(pitch)));
+            var v = forward;
+            double h = 6, distance = Math.Round(h / -v.Z, 9);
+            var p0 = v * distance;
+            double edge = Math.Round(p0.Y - rim, 9);
+            var rects = new[] {
+                new Rect(WaterSurface.Up, -(h + 1), new Vec3(-1e6, -1e6, -1e6), new Vec3(1e6, edge, 1e6)),
+                new Rect(WaterSurface.Up, -(h + 25), new Vec3(-1e6, edge, -1e6), Far),
+                new Rect(new Vec3(0, -1, 0), -edge, new Vec3(-1e6, -1e6, -(h + 25)), new Vec3(1e6, 1e6, -(h + 1))),
+            };
+            yield return new RayCase(v, distance, forward, Round9(new Vec3(nx, 0.15, 1).Normalized()), false, rects);
+        }
     }
 
     [Test]

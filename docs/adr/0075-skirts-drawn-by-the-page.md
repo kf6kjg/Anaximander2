@@ -1,6 +1,6 @@
 # 0075. Skirts drawn by the page
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0077
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -20,7 +20,7 @@
 - Supersedes: in part, [0074](0074-outward-skirts-as-a-darkening-cross-section.md): the baked `COLOR_0` (the mean of the drape along the edge in 8 m columns,
   stored in linear light), the four rows per column (the rows at 10 m and 20 m), `DrapeEdge`, the page's `skirtColorsToDisplay`, and `BakeVersion` 8. Its gradient
   rule, the skirt as a primitive of its own, the unlit single-sided material, the outward winding, the bottoms and "no new data" stand
-- Superseded by: None
+- Superseded by: in part, [0077](0077-skirts-built-by-the-page.md): the server's skirt primitive and its `_ANAXSKIRT` attribute, `TEXCOORD_0` at the edge and the tile's own wall vertices (the page builds the walls, with the border vertex's terrain UV and a depth computed per vertex, and ignores the server's primitive until [0078](0078-3d-output-trimmed-for-the-reference-page.md) stops shipping it). The page's skirt material (the edge colour at a coarse mip, the gradient, the strata, the skirt module and its GLSL) is unchanged and stands
 
 ## Context
 

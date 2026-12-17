@@ -16,7 +16,7 @@ test('the shader takes its walk limits and table sizes from the reference module
 
 test('the shader declares every uniform the pass sets and writes a fragment colour', () => {
   for (const name of ['colorTexture', 'depthTexture', 'u_lookTex', 'u_regionTex', 'u_cellTex', 'u_skyTex', 'u_nearFar', 'u_reversed', 'u_tan', 'u_eyeToGrid', 'u_camLocal',
-    'u_camRegion', 'u_window', 'u_void', 'u_zRange', 'u_rect', 'u_voidCol', 'u_mode', 'u_background', 'u_waterTiles']) {
+    'u_camRegion', 'u_window', 'u_void', 'u_zRange', 'u_rect', 'u_voidCol', 'u_mode', 'u_background', 'u_waterTiles', 'waterDepthTexture', 'u_waterDepth']) {
     assert.match(FRAGMENT_SHADER, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);
   }
   assert.ok(FRAGMENT_SHADER.includes('out vec4 fragColor;') && !FRAGMENT_SHADER.includes('out_FragColor') && !FRAGMENT_SHADER.includes('czm_'), 'no engine names left over');

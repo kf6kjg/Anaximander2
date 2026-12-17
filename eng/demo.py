@@ -46,7 +46,11 @@ STATIC.add("view3d-controls.js")  # the 3D page's gesture arithmetic (ADR 0059, 
 STATIC.add("view3d-aerial.js")  # look file decoding and the haze arithmetic (ADR 0064)
 STATIC.update({"view3d-aerial-glsl.js", "view3d-haze.js"})  # the haze and sky pass in GLSL and its three.js plumbing (ADR 0073)
 STATIC.update({"view3d-skirt.js", "view3d-skirt-glsl.js"})  # the skirt material: arithmetic and GLSL (ADR 0075)
+STATIC.add("view3d-wall.js")  # the skirt walls the page builds under each terrain tile's border: geometry and the fade depth (ADR 0077)
 STATIC.add("view3d-water.js")  # water arithmetic (ADR 0068)
+STATIC.update({"view3d-water-glsl.js", "view3d-water-pass.js"})  # the water pass in GLSL and its three.js plumbing (ADR 0076)
+STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy and the skipped server nodes (ADR 0076)
+STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
 STATIC.update({"view3d-page.js", "view3d-engine.js", "view3d-input.js", "view3d-tiles.js", "view3d-multicontent.js"})  # the three.js page's modules (ADR 0073)
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",

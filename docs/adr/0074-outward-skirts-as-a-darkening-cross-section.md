@@ -1,6 +1,6 @@
 # 0074. Outward skirts as a darkening cross-section
 
-- Status: Accepted; partly superseded by 0075
+- Status: Accepted; partly superseded by 0075 and 0077
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -24,6 +24,7 @@
 - Superseded by: in part, [0075](0075-skirts-drawn-by-the-page.md): the baked `COLOR_0` and the colour columns, the rows at 10 m and 20 m, `DrapeEdge`, the page's
   `skirtColorsToDisplay` and `BakeVersion` 8 (the skirts are now drawn by the page from the drape at the edge, the depth and the strata); the gradient rule, the
   bottoms, the primitive of its own, single-sidedness and the outward winding stand
+  In part, [0077](0077-skirts-built-by-the-page.md): the server's skirt primitive and its bottoms (the page builds its own walls from the terrain mesh's border, to one depth, and ignores the server's until [0078](0078-3d-output-trimmed-for-the-reference-page.md) stops shipping it); the gradient rule, the outward winding and single-sidedness stand
 
 ## Context
 

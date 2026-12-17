@@ -169,7 +169,9 @@ function png(width, height, rgba) {
 // A region tile with a skirt in the renderer's shape (ADR 0075): a flat top at `height` showing a solid-colour picture and, under its south edge,
 // the skirt primitive: its own vertices with POSITION, TEXCOORD_0 (the edge's drape coordinate at the top and the bottom) and `_ANAXSKIRT` (the depth
 // below the top, metres: 0 at the top, `height` at the bottom, which hangs to 0), unlit and single-sided, textured with the same picture.
-function skirtTile({color, height}) {
+// The picture is a 16 x 16 checker of 4-texel blocks whose mean is `color`: mip levels 0 to 2 show the checker and levels 3 and 4 the mean, so
+// only a read from the coarse mip gives the reference's colour.
+function skirtTile({color, height, checker = [0, 0, 0]}) {
   const parts = [], views = [], accessors = [];
   let offset = 0;
   const add = (data, target) => { const padded = Buffer.concat([data, Buffer.alloc((4 - data.length % 4) % 4)]); views.push({buffer: 0, byteOffset: offset, byteLength: data.length, ...(target ? {target} : {})}); parts.push(padded); offset += padded.length; return views.length - 1; };
@@ -184,7 +186,7 @@ function skirtTile({color, height}) {
   const skirt = [accessor(add(floats(wall.flat()), 34962), 4, 'VEC3', 5126, {min: [0, 0, 0], max: [256, height, 0]}),
     accessor(add(floats([0, 1, 0, 1, 1, 1, 1, 1]), 34962), 4, 'VEC2', 5126), accessor(add(floats([0, height, 0, height]), 34962), 4, 'SCALAR', 5126),
     accessor(add(shorts([2, 0, 1, 2, 1, 3]), 34963), 6, 'SCALAR', 5123)];
-  const image = add(png(4, 4, () => [...color.map(c => Math.round(c * 255)), 255]));
+  const image = add(png(16, 16, (x, y) => [...color.map((c, k) => Math.round(c * 255) + (((x >> 2) + (y >> 2)) % 2 ? -checker[k] : checker[k])), 255]));
   const material = {pbrMetallicRoughness: {baseColorTexture: {index: 0}, metallicFactor: 0, roughnessFactor: 1}, doubleSided: false, extensions: {KHR_materials_unlit: {}}};
   const json = Buffer.from(JSON.stringify({
     asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit'], scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
@@ -206,9 +208,11 @@ function skirtTile({color, height}) {
 
 // A region tile with view-dependent water in the renderer's shape (ADR 0068): a flat bed at `bedHeight` showing the bed picture, and
 // the water primitive at `waterHeight` with its own vertices, the marker attribute, the baked water picture (blended, alpha 1) and the
-// EXT_structural_metadata property texture (depth and sun share in a PNG, the bed from the bed texture).
-function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit}) {
-  const images = [png(4, 4, () => [...bed, 255]), png(4, 4, () => [...baked, 255]), png(4, 4, () => [depthCode, lit, 0, 255])];
+// EXT_structural_metadata property texture (depth and sun share in a PNG, the bed from the bed texture). With `pane` the west edge has a
+// side pane from the bed to the water: its own primitive with the `_ANAXPANE` marker and an opaque dark picture, as the renderer's baked pane ramp.
+// `bed` is a colour, or a function of the 64 x 64 bed picture's texel (a pattern, so where the water's ray reads the bed shows).
+function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, pane = null}) {
+  const images = [typeof bed === 'function' ? png(64, 64, bed) : png(4, 4, () => [...bed, 255]),png(4, 4, () => [...baked, 255]), png(4, 4, () => [depthCode, lit, 0, 255]), png(4, 4, () => [...(pane ?? [0, 0, 0]), 255])];
   const parts = [];
   let offset = 0;
   const views = [];
@@ -223,6 +227,11 @@ function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit}) {
   const tp = accessor(add(quad(bedHeight), 34962), 4, 'VEC3', 5126, bounds(bedHeight)), tt = accessor(add(uv(), 34962), 4, 'VEC2', 5126), ti = accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
   const wp = accessor(add(quad(waterHeight), 34962), 4, 'VEC3', 5126, bounds(waterHeight)), wt = accessor(add(uv(), 34962), 4, 'VEC2', 5126);
   const wm = accessor(add(marker(), 34962), 4, 'SCALAR', 5126), wi = accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
+  // The pane: east 0, north 0 to 256, from the bed up to the water (y up: east, up, -north).
+  const paneQuad = () => { const b = Buffer.alloc(48); [[0, bedHeight], [256, bedHeight], [256, waterHeight], [0, waterHeight]].forEach(([n, up], i) => [0, up, -n].forEach((v, j) => b.writeFloatLE(v, i * 12 + j * 4))); return b; };
+  const pp = pane && accessor(add(paneQuad(), 34962), 4, 'VEC3', 5126, {min: [0, bedHeight, -256], max: [0, waterHeight, 0]});
+  const pt = pane && accessor(add(uv(), 34962), 4, 'VEC2', 5126), pm = pane && accessor(add(marker(), 34962), 4, 'SCALAR', 5126);
+  const pi = pane && accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
   const imageViews = images.map(image => add(image));
   const material = (texture, blend) => ({pbrMetallicRoughness: {baseColorTexture: {index: texture}, metallicFactor: 0, roughnessFactor: 1},
     ...(blend ? {alphaMode: 'BLEND'} : {}), doubleSided: true, extensions: {KHR_materials_unlit: {}}});
@@ -233,9 +242,10 @@ function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit}) {
       propertyTextures: [{class: 'water', properties: {depth: {index: 2, texCoord: 0, channels: [0]}, lit: {index: 2, texCoord: 0, channels: [1]}, bed: {index: 0, texCoord: 0, channels: [0, 1, 2]}}}]}},
     scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
     meshes: [{primitives: [{attributes: {POSITION: tp, TEXCOORD_0: tt}, indices: ti, material: 0},
-      {attributes: {POSITION: wp, TEXCOORD_0: wt, _ANAXWATER: wm}, indices: wi, material: 1, extensions: {EXT_structural_metadata: {propertyTextures: [0]}}}]}],
-    materials: [material(0, false), material(1, true)],
-    textures: [0, 1, 2].map(source => ({sampler: 0, source})),
+      {attributes: {POSITION: wp, TEXCOORD_0: wt, _ANAXWATER: wm}, indices: wi, material: 1, extensions: {EXT_structural_metadata: {propertyTextures: [0]}}},
+      ...(pane ? [{attributes: {POSITION: pp, TEXCOORD_0: pt, _ANAXPANE: pm}, indices: pi, material: 2}] : [])]}],
+    materials: [material(0, false), material(1, true), material(3, false)],
+    textures: [0, 1, 2, 3].map(source => ({sampler: 0, source})),
     samplers: [{magFilter: 9729, minFilter: 9729, wrapS: 33071, wrapT: 33071}],
     images: imageViews.map(bufferView => ({bufferView, mimeType: 'image/png'})),
     accessors, bufferViews: views, buffers: [{byteLength: offset}],
@@ -254,7 +264,7 @@ async function writeTileset(folder, regions) {
   await mkdir(folder, {recursive: true});
   const tiles = [];
   for (const {x, y, color, height, structure, skirt} of regions) {
-    const bytes = skirt ? skirtTile({color, height}) : ramp(color, height);
+    const bytes = skirt ? skirtTile({color, height, ...(typeof skirt === 'object' ? skirt : {})}) : ramp(color, height);
     const name = `1-${x}-${y}-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
     await writeFile(join(folder, name), bytes);
     const top = structure ? 60 : height;
@@ -964,47 +974,362 @@ with listen(MapSource(root), 0, None) as server:
     const oceanState = await until(async () => { const state = await evaluate('anax3d.aerial'); return state.file === lookName && state; }, 'the look file loaded with the ocean');
     assert.deepEqual([oceanState.looks, oceanState.regions, oceanState.ocean, oceanState.on], [2, 2, 20, true], JSON.stringify(oceanState));
 
-    // Water (ADR 0068): region 1000 has a bed at 10 m under water at 20 m, region 1001 is land. The page names the water normal map and
-    // reads its look; the water primitive is drawn as the baked (blue) water every other client sees. The page's water shader is to come (ADR 0076).
-    // PENDING T3: the terms diagnostic, the shaded water against the baked one, `setWater` modes, and the region-edge band check.
+    // Water (ADRs 0068 and 0076): region 1000 has a patterned bed at 10 m under water at 20 m and a side pane on
+    // its west edge (over the void), region 1001 is land. The water normal map is one tilted normal, so the surface bends the view ray by a known amount,
+    // and the bed's pattern shows where the bent ray reads it. The page names the normal map and reads its look, and draws the water and the
+    // pane with its own pass over the scene.
     const waterGolden = JSON.parse(await readFile('eng/map-demo/testdata/water-golden.json', 'utf8'));
     const {name: _defaultName, ...defaultLook} = waterGolden.looks.find(look => look.name === 'default');
     const waterLooks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook],
       regions: [{x: 1000, y: 1000, floor: 10 * 256, water: 20 * 256, cells: [0, 4096]}, {x: 1001, y: 1000, floor: 40 * 256, water: 20 * 256, cells: [0, 4096]}]}));
     const waterLookName = `environment-${createHash('sha256').update(waterLooks).digest('hex').slice(0, 16)}.json`;
     await writeFile(join(folder, waterLookName), waterLooks);
-    const normal = png(4, 4, () => [128, 128, 255, 255]);
+    const tilted = [160, 128, 250];
+    const normal = png(4, 4, () => [...tilted, 255]);
     const normalName = `water-normal-${createHash('sha256').update(normal).digest('hex').slice(0, 16)}.png`;
     await writeFile(join(folder, normalName), normal);
     await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: green, height: 40}]);
-    const waterGlb = waterTile({bed: [160, 90, 40], baked: [0, 0, 255], bedHeight: 10, waterHeight: 20, depthCode: 128, lit: 255});
+    // The bed: triangle waves in red across (a 32 m period) and in green along (48 m), smooth, so a texel's error moves the colour by little.
+    const wave = (k, period) => Math.abs(((k % period) + period) % period - period / 2) / (period / 2);
+    const bedPattern = (x, y) => [110 + Math.round(120 * wave(x, 8)), 50 + Math.round(80 * wave(y, 12)), 40, 255];
+    // The depth code is the bed's depth, 10 m (64 m x (101 / 255)^2 = 10.04 m): the bed trace reads the bed's height from it.
+    const DEPTH_CODE = 101;
+    const waterGlb = waterTile({bed: bedPattern, baked: [0, 0, 255], bedHeight: 10, waterHeight: 20, depthCode: DEPTH_CODE, lit: 255, pane: [5, 30, 50]});
     const tileName = `1-1000-1000-${createHash('sha256').update(waterGlb).digest('hex').slice(0, 16)}.glb`;
     await writeFile(join(folder, tileName), waterGlb);
     const waterIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
     waterIndex.root.children[0].content = {uri: tileName};
     waterIndex.root.extras = {anaximander: {environment: waterLookName, waterNormal: normalName}};
-    await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(waterIndex));
-    await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
+    const writeIndex = async index => {
+      await writeFile(join(folder, 'tileset.json.tmp'), typeof index === 'string' ? index : JSON.stringify(index));
+      await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
+    };
+    await writeIndex(waterIndex);
     const waterEvents = page.events.length;
     await goto(base + '/3d?reload=600&camera=1000,1000,256,128,700,0,90', "document.body?.dataset.preset === 'custom'");
     await until(async () => { const state = await evaluate('anax3d.water'); return state.values && state.normalMap === normalName && state; }, 'the water look and normal map loaded');
     await until(async () => await field('allTilesLoaded') === 'true', 'the water view loaded');
-    assert.equal(await evaluate('anax3d.water.on'), false, 'the water shader is not on this page yet');
-    // About 108 m into region 1000 (water) and into region 1001 (land): the camera looks straight down at the boundary between them from 700 m.
-    const sampled = async fraction => {
+    const waterState = await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.meshes === 2 && state; }, 'the water pass on');
+    assert.deepEqual([waterState.requested, waterState.mode, waterState.materials], [true, null, 2]);
+    // The renderer reads the index text the page fetched: one request for tileset.json per page load.
+    const indexRequests = page.events.slice(waterEvents).filter(event => event.method === 'Network.responseReceived' && event.params.response.url.endsWith('/3d/tileset.json'));
+    assert.equal(indexRequests.length, 1, 'the tileset index is fetched once, by the page, and handed to the renderer');
+    // The drawn water against the JS reference (view3d-water.js: followWater, with bedRay, traceBed, march, waterPath, leaveWater and shadeOverScene, which
+    // the golden vectors pin to WaterView), at a grid of pixels. The reference follows the shader's ray: the view ray through the pixel's centre, bent at the
+    // surface's tilted wave normal or the pane's face, traced to the tile's bed and marched through the opaque depth for anything standing nearer
+    //, walked through the water, and bent again (or totally reflected) where it leaves through the top plane. The depth it
+    // reads is the scene's, worked out for the texel a direction falls in (region 1000's bed at 10 m, region 1001's ramp), and the colour behind is what
+    // the opaque pass drew at the sample's texel, or at the bed point's place for the bed (a frame drawn with the water's meshes hidden). A pixel whose reads land beside a silhouette may show either side and is left out. The same pixels are also
+    // shaded with the unbent ray (`straight`): refraction must matter in these views. With `terms` the pixels are the diagnostic instead: the path / 64 m
+    // (1 for nothing behind), the property depth / 64 m and the lit share. The haze is off while it reads.
+    // `land`: region 1001's ramp with region 1000's water behind it, farther than the depth tolerance: it shows what the opaque pass drew.
+    const WATER_COMPARE = terms => `(async () => {
+      const [water, aerial, logic] = await Promise.all([import('/view3d-water.js'), import('/view3d-aerial.js'), import('/view3d-logic.js')]);
+      const parsed = aerial.parseLookFile(await (await fetch('/3d/${waterLookName}')).json());
+      const look = parsed.looks[0], voidLook = parsed.looks[parsed.void];
+      const {renderer, camera, scene} = anax3d;
+      const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, canvas = renderer.domElement;
+      const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      anax3d.setAerial(false);
+      anax3d.setWater(true);
+      const hidden = [];
+      scene.traverse(m => { if (m.isMesh && m.visible && (m.userData.anaxKind === 'water' || m.userData.anaxKind === 'pane')) { m.visible = false; hidden.push(m); } });
+      const opaque = grab();
+      for (const m of hidden) m.visible = true;
+      anax3d.setWater(${terms ? "'terms'" : 'true'});
+      const data = grab();
+      const [near, far] = anax3d.stats.planes, reversed = anax3d.stats.reversedDepth;
+      // The camera in grid metres (the engine's world is the grid less its origin) and the frame the shader projects with.
+      camera.updateMatrixWorld();
+      const shift = anax3d.gridToWorld(0, 0, 0), m = camera.matrixWorld.elements;
+      const eye = [m[12] - shift.x, m[13] - shift.y, m[14] - shift.z];
+      const unit = a => { const l = Math.hypot(...a); return a.map(c => c / l); };
+      const right = unit([m[0], m[1], m[2]]), up = unit([m[4], m[5], m[6]]), forward = unit([-m[8], -m[9], -m[10]]);
+      const tanY = Math.tan(camera.fov * Math.PI / 360), tanX = tanY * camera.aspect;
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const clampTo = (k, n) => Math.min(Math.max(k, 0), n - 1);
+      // The camera ray through a texel's centre (j from the bottom, as GL reads), and the texel a direction falls in (the shader's uv, read nearest).
+      const rayOf = (i, j, dx = 0, dy = 0) => { const x = (2 * (i + 0.5 + dx) / w - 1) * tanX, y = (2 * (j + 0.5 + dy) / h - 1) * tanY; return unit([0, 1, 2].map(k => right[k] * x + up[k] * y + forward[k])); };
+      const texelAt = dir => { const fz = Math.max(dot(dir, forward), 1e-6); return [(0.5 + 0.5 * dot(dir, right) / (fz * tanX)) * w, (0.5 + 0.5 * dot(dir, up) / (fz * tanY)) * h]; };
+      const texelOf = dir => { const [x, y] = texelAt(dir); return [clampTo(Math.floor(x), w), clampTo(Math.floor(y), h)]; };
+      // Off the screen (the shader's screenOf): behind the eye, or outside the drawing buffer.
+      const offScreen = dir => { const [x, y] = texelAt(dir); return !(dot(dir, forward) > 0) || x < 0 || y < 0 || x > w || y > h; };
+      // A sample within a tenth of a texel of a texel's side may be read on either side in float32: the pixel is left out (\`tie\`).
+      const onSide = dir => texelAt(dir).some(c => Math.abs(c - Math.round(c)) < 0.1);
+      // What the opaque pass drew along a camera ray: region 1000's bed (10 m) or region 1001's ramp (0 m at its south edge to 40 m at its north).
+      const hitOf = d => {
+        let t = Infinity, what = 'none';
+        if (d[2] < 0) {
+          const s = (10 - eye[2]) / d[2], x = eye[0] + d[0] * s, y = eye[1] + d[1] * s;
+          if (x >= 256000 && x <= 256256 && y >= 256000 && y <= 256256) { t = s; what = 'bed'; }
+        }
+        const slope = 40 / 256, across = d[2] - slope * d[1];
+        if (Math.abs(across) > 1e-12) {
+          const s = (slope * (eye[1] - 256000) - eye[2]) / across, x = eye[0] + d[0] * s, y = eye[1] + d[1] * s;
+          if (s > 0 && s < t && x >= 256256 && x <= 256512 && y >= 256000 && y <= 256256) { t = s; what = 'ramp'; }
+        }
+        // The ramp's skirt (ADR 0075): its west edge hangs from the ramp's height to the floor; above region 1000's bed it faces the water.
+        if (d[0] > 0) {
+          const s = (256256 - eye[0]) / d[0], y = eye[1] + d[1] * s, z = eye[2] + d[2] * s;
+          if (s > 0 && s < t && y >= 256000 && y <= 256256 && z >= 10 && z <= slope * (y - 256000)) { t = s; what = 'skirt'; }
+        }
+        return {t, what};
+      };
+      // The 24-bit buffer holds the window depth in steps of 1 / (2^24 - 1): the depth the shader reads is the step's (reversed float depth is kept as it is).
+      const stepped = z => {
+        if (reversed || !Number.isFinite(z)) return z;
+        const r = Math.round((0.5 * ((far + near) / (far - near) - 2 * far * near / ((far - near) * z)) + 0.5) * 16777215) / 16777215;
+        return 2 * near * far / ((far + near) - (2 * r - 1) * (far - near));
+      };
+      const depthAt = (i, j, dx = 0, dy = 0) => { const d = rayOf(i, j, dx, dy), hit = hitOf(d); return {z: stepped(hit.t * dot(d, forward)), what: hit.what, t: hit.t}; };
+      // The bend fades out toward the screen's edge (the shader's edgeFade at the shown texel).
+      const fade = dir => { const [x, y] = texelAt(dir); return water.edgeFade(x / w, y / h); };
+      // The depth as one of the four samples of a multisampled pixel would hold it (the resolve keeps one sample, not the pixel's centre).
+      const sampledAlong = (dx, dy) => dir => offScreen(dir) ? NaN : (([i, j]) => depthAt(i, j, dx, dy).z)(texelOf(dir));
+      let unsure = false;
+      const sceneAlong = dir => {
+        if (offScreen(dir)) return NaN;
+        const [i, j] = texelOf(dir), here = depthAt(i, j);
+        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (depthAt(clampTo(i + a, w), clampTo(j + b, h)).what !== here.what) unsure = true;
+        return here.z;
+      };
+      const wave = [${tilted.join(', ')}].map(c => c / 255 * 2 - 1);
+      const surfaceNormal = water.refractionNormal(wave, wave, wave, look.water), face = [-1, 0, 0];
+      const waterIn = (cx, cy) => cy === 1000 && (cx === 1000 || cx === 1001) ? 20 : null;
+      const colourAt = (buffer, [i, j]) => [0, 1, 2].map(k => buffer[(j * w + i) * 4 + k]);
+      // The bed trace: the tile's bed, the water's top less the property texture's depth. The drape the shader reads at a bed point is
+      // what the opaque pass drew there: the opaque frame read between its texel centres at the point's place, where the camera sees that point.
+      const bed = {x0: 256000, y0: 256000, size: 256, heightAt: () => 20 - water.depthOf(${DEPTH_CODE} / 255)};
+      const colourBetween = (buffer, dir) => {
+        const [x, y] = texelAt(dir), x0 = clampTo(Math.floor(x - 0.5), w), y0 = clampTo(Math.floor(y - 0.5), h), x1 = clampTo(x0 + 1, w), y1 = clampTo(y0 + 1, h);
+        const fx = Math.min(Math.max(x - 0.5 - x0, 0), 1), fy = Math.min(Math.max(y - 0.5 - y0, 0), 1);
+        const [a, b, c, d] = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(t => colourAt(buffer, t));
+        return [0, 1, 2].map(k => (a[k] * (1 - fx) + b[k] * fx) * (1 - fy) + (c[k] * (1 - fx) + d[k] * fx) * fy);
+      };
+      const toBed = point => unit([0, 1, 2].map(k => point[k] - eye[k]));
+      // A bed point the camera does not see (something nearer along its camera ray), or off the screen: its colour is unknown to the reference.
+      // So is one whose texels (those read between and one round them, which the multisampled resolve may blend) are not all the bed.
+      const bedHidden = point => {
+        const d = toBed(point), seen = hitOf(d);
+        if (offScreen(d) || seen.what !== 'bed' || Math.abs(seen.t - Math.hypot(...point.map((c, k) => c - eye[k]))) > 0.5) return true;
+        const [x, y] = texelAt(d), i0 = Math.floor(x - 0.5), j0 = Math.floor(y - 0.5);
+        for (let i = i0 - 1; i <= i0 + 2; i++) for (let j = j0 - 1; j <= j0 + 2; j++) if (depthAt(clampTo(i, w), clampTo(j, h)).what !== 'bed') return true;
+        return false;
+      };
+      const blank = () => ({n: 0, worst: 0, sum: 0, straight: 0, seen: 0, deep: 0, unsure: 0, tie: 0, refracted: 0, fellBack: 0});
+      const out = {surface: {...blank(), brightestDeep: 0}, pane: {...blank(), sliver: [], far: [], below: [], mirror: []}, land: {n: 0, worst: 0, sum: 0, ramp: 0, unsure: 0, close: 0}};
+      for (let j = 0; j < 48; j++) for (let i = 0; i < 64; i++) {
+        const cx = Math.round((i + 0.5) / 64 * (w - 1)), cy = Math.round((j + 0.5) / 48 * (h - 1)), row = h - 1 - cy, o = (row * w + cx) * 4;
+        const hit = anax3d.pick((cx + 0.5) * canvas.clientWidth / w, (cy + 0.5) * canvas.clientHeight / h);
+        if (!hit) continue;
+        const v = rayOf(cx, row), drawn = [...data.slice(o, o + 3)];
+        unsure = false;
+        const sceneZ = sceneAlong(v);
+        // What the pixel shows, from the scene's planes along its ray, confirmed by the pick's distance (within its depth precision far away).
+        const picked = Math.hypot(...hit.map((c, k) => c - eye[k])), near_ = t => Math.abs(picked - t) < Math.max(0.05, 5e-4 * t);
+        const ramp = hitOf(v);
+        if (ramp.what === 'ramp') out.land.ramp++;
+        if (ramp.what === 'ramp' && near_(ramp.t)) {
+          // Land: the ramp, with region 1000's water surface behind it along the ray by more than the tolerance the engine pushes the opaque depth back by.
+          const tWater = v[2] < 0 ? (20 - eye[2]) / v[2] : Infinity, wx = eye[0] + v[0] * tWater, wy = eye[1] + v[1] * tWater;
+          if (unsure) { out.land.unsure++; continue; }
+          if (!(tWater > ramp.t) || wx < 256000 || wx > 256256 || wy < 256000 || wy > 256256) continue;
+          const zRamp = ramp.t * dot(v, forward), zWater = tWater * dot(v, forward);
+          if (zWater - zRamp <= 1.05 * logic.depthTolerance(zWater, near, far, reversed) + 0.01) { out.land.close++; continue; }
+          const d = Math.max(...colourAt(opaque, [cx, row]).map((c, k) => Math.abs(c - drawn[k])));
+          out.land.n++; out.land.worst = Math.max(out.land.worst, d); out.land.sum += d;
+          continue;
+        }
+        const tSurface = v[2] < 0 ? (20 - eye[2]) / v[2] : Infinity, tPane = v[0] > 0 ? (256000 - eye[0]) / v[0] : Infinity;
+        const at = t => [0, 1, 2].map(k => eye[k] + v[k] * t), s_ = at(tSurface), q_ = at(tPane);
+        const surface = s_[0] > 256000.5 && s_[0] < 256255.5 && s_[1] > 256000.5 && s_[1] < 256255.5 && near_(tSurface);
+        const pane = !surface && q_[1] > 256000.5 && q_[1] < 256255.5 && q_[2] > 10.1 && q_[2] < 19.7 && near_(tPane);
+        if (!surface && !pane) continue;
+        const distance = surface ? (20 - eye[2]) / v[2] : (256000 - eye[0]) / v[0];
+        const p = [0, 1, 2].map(k => eye[k] + v[k] * distance), fragZ = distance * dot(v, forward);
+        const normal = pane ? face : surfaceNormal;
+        // A region's water traces its bent ray to the tile's bed and marches A (sceneAlong) for what stands on it, in and out of the
+        // water; no clipped source is drawn for it. (A surface's reads in the water are the drawn depth at the texel centre in the variants below.)
+        const follow = (on, along = sceneAlong, below = pane ? along : sceneAlong) => water.followWater({view: v, distance, forward, normal, pane,
+          sceneZ: below(v), on, fade, eye, top: 20, ocean: null},
+          {sceneAlong: along, sceneBelow: below, bed, waterIn, exitNormal: () => surfaceNormal, voidAt: (cx, cy) => waterIn(cx, cy) === null});
+        const followed = follow(true), ray = followed.ray;
+        const r = out[pane ? 'pane' : 'surface'];
+        // The reference holds only A's colours: a bed point the camera does not see, or the edge fade's mix (made in the shader's linear light, not in
+        // the frame's bytes), is unknown to it.
+        if (followed.behind?.bed && (bedHidden(followed.behind.bed) || followed.behind.share !== undefined)) unsure = true;
+        if (unsure) { r.unsure++; continue; }
+        if ((ray.refracted && !followed.behind?.bed && onSide(ray.sample)) || (followed.behind?.sample && onSide(followed.behind.sample))) { r.tie++; continue; }
+        // A close call (\`tie\`): the march's thickness and plane tests decide on margins the GPU's resolved depth (one sample of four, not the pixel's
+        // centre) can cross where the depth changes fast across a pixel (a bed seen at a grazing angle): what the pixel shows (the kind of thing, the
+        // reason, a total reflection) must not change with the depth read 0.2 % nearer or farther, nor, with its path in the water (within 1 m),
+        // with the depth read at a sample's place instead of the centre.
+        // (Where the last bisections fall moves the sample by a texel or so; the smooth bed keeps that within the tolerance.)
+        // A structure hit on the bed as the opaque pass drew it (within the depth's 0.2 % of the bed's height) is the bed: the drawn bed stands 4 cm
+        // over the depth code's, and which of the two a perturbed read takes changes neither the colour nor the path by more than that.
+        const onBed = f => { if (f.ray.reason !== 'structure') return false; const z = p[2] + f.ray.dir[2] * f.ray.scene;
+          return Math.abs(z - bed.heightAt()) < water.STRUCTURE_LIFT + 0.002 * (distance + f.ray.scene); };
+        const outcome = f => JSON.stringify([f.seen, f.behind ? (onBed(f) ? 'bed' : Object.keys(f.behind)[0]) : null, onBed(f) ? 'bed' : f.ray.reason,
+          f.bend?.reflected ?? null]);
+        const settled = outcome(followed);
+        const scaled = [0.998, 1.002].map(k => [dir => sceneAlong(dir) * k, dir => sceneAlong(dir) * k]);
+        // Both at once, too: a bisection's read can fall within centimetres of the ray at a sample's place, and which side it falls on picks the
+        // bracket the march refines (measured on SwiftShader: a pane's reflected march read 3 cm behind the ray at the resolved sample, took it as in
+        // front, and ended past the thickness where the reference hits).
+        const sampled = [[-0.375, -0.125], [0.125, -0.375], [-0.125, 0.375], [0.375, 0.125]].flatMap(([dx, dy]) => [1, 0.998, 1.002]
+          .map(k => k === 1 ? sampledAlong(dx, dy) : dir => sampledAlong(dx, dy)(dir) * k));
+        const scaledTie = scaled.find(([along, below]) => outcome(follow(true, along, below)) !== settled);
+        const sampledTie = !scaledTie && sampled.find(along => { const f = follow(true, along); return outcome(f) !== settled || Math.abs(f.path - followed.path) > 1; });
+        if (scaledTie || sampledTie) {
+          r.tie++;
+          if (!r.tieAt) { const f = follow(true, ...(scaledTie ?? [sampledTie])); r.tieAt = {settled, other: outcome(f), path: [followed.path, f.path], cx, cy}; }
+          continue;
+        }
+        const expect = f => {
+          const seen = f.seen, path = f.path, sky = Boolean(f.behind?.sky);
+          const shown = sky ? water.skyAt(parsed.sky, voidLook.light, f.behind.sky) : f.behind?.bed ? colourBetween(opaque, toBed(f.behind.bed)).map(c => c / 255)
+            : colourAt(opaque, texelOf(f.behind?.sample ?? f.ray.sample)).map(c => c / 255);
+          const colour = ${terms} ? [seen ? Math.min(Math.max(path, water.MIN_THICKNESS) / 64, 1) : 1, pane ? 0 : (${DEPTH_CODE} / 255) ** 2, pane ? 0 : 1]
+            : water.shadeOverScene({view: v, distance, path: seen ? path : null, lit: 1, behind: shown, w1: wave, w2: wave, w3: wave, pane,
+              normal: pane ? face : undefined, meniscus: pane ? water.meniscusWeight(20 - p[2], 2 * fragZ * tanY / h) : 0}, look, look.water, voidLook, parsed.sky);
+          return {colour: colour.map(c => c * 255), path, seen, sky, shown};
+        };
+        const e = expect(followed);
+        const d = Math.max(...e.colour.map((c, k) => Math.abs(c - drawn[k])));
+        if (!${terms}) r.straight += Math.max(...expect(follow(false)).colour.map((c, k) => Math.abs(c - drawn[k])));
+        if (d > r.worst) r.worstAt = {hit: hit.map(c => +c.toFixed(2)), cx, cy, seen: e.seen, sky: e.sky, refracted: ray.refracted, reason: ray.reason,
+          reflected: followed.bend?.reflected ?? null, march: followed.march ?? null, inside: followed.inside ?? null, path: +e.path.toFixed(2), expected: e.colour.map(Math.round), drawn,
+          shownTexel: followed.behind?.sample ? texelAt(followed.behind.sample).map(c => +c.toFixed(2)) : null, rayTexel: texelAt(ray.sample).map(c => +c.toFixed(2)),
+          bendDir: followed.bend?.dir?.map(c => +c.toFixed(4)) ?? null, rayDir: ray.dir.map(c => +c.toFixed(4)), size: [w, h]};
+        r.n++; r.worst = Math.max(r.worst, d); r.sum += d; r[e.seen ? 'seen' : 'deep']++; r[ray.refracted ? 'refracted' : 'fellBack']++;
+        if (followed.bend) r[followed.bend.reflected ? 'reflected' : 'leftTop'] = (r[followed.bend.reflected ? 'reflected' : 'leftTop'] ?? 0) + 1;
+        if (surface && !e.seen) r.brightestDeep = Math.max(r.brightestDeep, ...drawn);
+        if (pane && e.seen && !e.sky && e.path < 4) r.sliver.push([drawn, e.shown.map(c => Math.round(c * 255)), +e.path.toFixed(2)]);
+        if (pane && !e.seen) r.far.push(drawn);
+        if (pane && e.sky) r.below.push(drawn);
+        if (pane && followed.bend?.reflected) r.mirror.push(drawn);
+      }
+      anax3d.setWater(true);
+      anax3d.setAerial(true);
+      for (const r of Object.values(out)) { r.mean = r.sum / Math.max(1, r.n); if ('straight' in r) r.straight /= Math.max(1, r.n); }
+      return JSON.stringify(out);
+    })()`;
+    // `needs`: the kinds the caller relies on, which must have pixels (no check passes with nothing to compare).
+    // `ties`: how many pixels left out as close calls or beside silhouettes the view may have per pixel compared.
+    // Refraction is on by default (the bed trace): the compare checks the bent path, the bed trace and the second bend against the JS
+    // reference.
+    const compareWater = async (terms, label, needs, worst = 4, ties = 1, mean = 1.5) => {
+      const result = JSON.parse(await evaluate(WATER_COMPARE(terms)));
+      const brief = () => JSON.stringify(result, (key, value) => ['sliver', 'far', 'below', 'mirror'].includes(key) ? value.length : value);
+      for (const kind of needs) assert.ok(result[kind].n > 0, `${label}${terms ? ' (terms)' : ''}: the view has ${kind} pixels to compare: ${brief()}`);
+      for (const kind of ['surface', 'pane']) {
+        const r = result[kind];
+        if (r.n === 0) continue;
+        assert.ok(r.worst <= worst && r.mean <= mean, `${label}${terms ? ' (terms)' : ''}: the ${kind} is drawn as the JS reference says: ${brief()}`);
+        assert.ok(r.unsure + r.tie <= ties * r.n, `${label}: most of the ${kind} is compared: ${brief()}`);
+      }
+      if (result.land.n) assert.ok(result.land.worst <= 2, `${label}: land in front of the water shows what the opaque pass drew: ${brief()}`);
+      return result;
+    };
+    // Refraction must matter where it is checked: the unbent ray's shading misses the drawn pixels by far more than the bent ray's.
+    const bends = (r, label) => assert.ok(r.straight > 3 * r.mean && r.straight > 2 && r.refracted > r.n / 2,
+      `${label}: the drawn water follows the bent ray, not the straight one: ${JSON.stringify({n: r.n, mean: r.mean, straight: r.straight, refracted: r.refracted, fellBack: r.fellBack})}`);
+    const counts = r => ({n: r.n, worst: +r.worst.toFixed(2), mean: +r.mean.toFixed(2), straight: +(r.straight ?? 0).toFixed(2), unsure: r.unsure, tie: r.tie, refracted: r.refracted,
+      ...(r.reflected ? {reflected: r.reflected} : {})});
+    // Straight down from 700 m over the boundary between region 1000 (water) and region 1001 (land): the water over the bed, the terms, and the tile's own
+    // water with the pass off.
+    // Refraction is on by default, and the region's water draws no clipped source: it traces its bed.
+    const byDefault = JSON.parse(await evaluate('JSON.stringify({on: anax3d.refraction.on, planes: anax3d.stats.refractionPlanes ?? 0})'));
+    assert.deepEqual(byDefault, {on: true, planes: 0}, 'refraction is on by default and draws no refraction source');
+    const down = await compareWater(false, 'straight down', ['surface']);
+    // (About a quarter of the 192 water samples land within a tenth of a texel of a texel's side and are left out as ties; how many moves with where the
+    // bent rays land: 142 at REFRACT_SLOPE 0.5.)
+    assert.ok(down.surface.n > 120 && down.surface.seen === down.surface.n, 'straight down, the bed is behind all the water: ' + JSON.stringify(down.surface));
+    const downTerms = await compareWater(true, 'straight down', ['surface']);
+    assert.ok(downTerms.surface.n > 120, JSON.stringify(downTerms.surface));
+    // About 108 m into region 1000 (water) and into region 1001 (land).
+    const sampled = async (fraction, row = 0.5) => {
       const shot = await page.call('Page.captureScreenshot', {format: 'png'});
       return evaluate(`(async () => {
         const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob('${shot.data}'), c => c.charCodeAt(0))], {type: 'image/png'}));
         const canvas = new OffscreenCanvas(bitmap.width, bitmap.height), context = canvas.getContext('2d');
         context.drawImage(bitmap, 0, 0);
         const box = anax3d.renderer.domElement.getBoundingClientRect();
-        return [...context.getImageData(Math.round(box.left + box.width * ${fraction}), Math.round(box.top + box.height / 2), 1, 1).data.slice(0, 3)];
+        return [...context.getImageData(Math.round(box.left + box.width * ${fraction}), Math.round(box.top + box.height * ${row}), 1, 1).data.slice(0, 3)];
       })()`);
     };
+    const shaded = await sampled(0.42);
+    assert.ok(!(shaded[2] > 200 && shaded[0] < 30) && shaded[0] > shaded[2], 'the pass shows the bed through the water, not the baked picture: ' + shaded);
+    await evaluate('anax3d.setWater(false)');
+    assert.deepEqual(await evaluate('[anax3d.water.on, anax3d.water.requested]'), [false, false]);
     let wet;
-    await until(async () => { wet = await sampled(0.42); return wet[2] > 200 && wet[0] < 30; }, 'the baked water drawn blue').catch(error => { throw new Error(`${error.message}: ${wet}`); });
+    await until(async () => { wet = await sampled(0.42); return wet[2] > 200 && wet[0] < 30; }, 'the baked water drawn blue with the pass off').catch(error => { throw new Error(`${error.message}: ${wet}`); });
+    await evaluate('anax3d.setWater(true)');
     const dry = await sampled(0.58);
     assert.ok(dry[1] > dry[0] + 60 && dry[1] > dry[2] + 60, 'the land beside it is green: ' + dry);
+    // A region edge (the band check, ADR 0076): from 40 m over region 1000, 60 m in from its west edge, looking west 30 degrees down. Near the edge the
+    // bent ray leaves the water through the open west face into the void before it reaches the bed: nothing lies behind, so the water is infinitely deep
+    // (its own colour), not a bright band of what lies past the edge.
+    await goto(base + '/3d?reload=600&camera=1000,1000,60,128,40,270,30', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the edge view loaded');
+    const edge = await compareWater(false, 'region edge', ['surface']);
+    assert.ok(edge.surface.deep > 20 && edge.surface.seen > 100, 'the edge view has water over the bed and water with nothing behind: ' + JSON.stringify(edge.surface));
+    assert.ok(edge.surface.brightestDeep < 140, 'no bright band at the region edge: ' + JSON.stringify(edge.surface));
+    bends(edge.surface, 'region edge');
+    await compareWater(true, 'region edge', ['surface']);
+    // The pane (the pane contract): from the void 20 m west of region 1000, level with the pane's middle (15 m), looking east. The
+    // pane is an open face of the water with a flat surface: the bed seen through it below the eye along the bent ray (closer and compressed), nearly clear
+    // for a sliver of water, with the sky's Fresnel reflection and the meniscus; above the eye (below the water's surface) the ray climbs to the top plane
+    // beyond the critical angle and is totally reflected (no second, lowered image of the sky through the top), down to the bed or on with
+    // nothing behind; the water's own deep colour only where the ray runs on with nothing behind; never black. The bent rays meet the bed at grazing
+    // angles here, where the march's close calls are many: up to two pixels left out for each compared.
+    await goto(base + '/3d?reload=600&camera=999,1000,236,128,15,90,0', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the pane view loaded');
+    await compareWater(true, 'pane', ['pane'], 4, 2);
+    // Shaded, within 6 levels: a totally reflected ray's crossing, refined at the sample the resolve kept, can show the bed's next row
+    // (5.4 at a 70 m path); the terms above keep 4.
+    const side = await compareWater(false, 'pane', ['pane'], 6, 2);
+    assert.ok(side.pane.n > 200 && side.pane.seen > 20, 'the pane fills the view: ' + JSON.stringify({...side.pane, sliver: side.pane.sliver.length, far: side.pane.far.length, below: side.pane.below.length}));
+    bends(side.pane, 'pane');
+    // Nearly clear: the bed's red and green show through within 18 levels (the traced bed: 16 of red at 3.8 m); blue (40 in the bed) is lifted
+    // by the face's Fresnel reflection of the sky.
+    assert.ok(side.pane.sliver.length > 0 && side.pane.sliver.every(([drawn, behind]) => drawn.every((c, k) => Math.abs(c - behind[k]) <= (k === 2 ? 40 : 18))),
+      `a sliver of water (under 4 m along the bent ray) is nearly clear: ${JSON.stringify(side.pane.sliver.slice(0, 6))} ${JSON.stringify(counts(side.pane))}`);
+    assert.ok(side.pane.reflected > 20 && side.pane.below.length === 0,
+      'seen from below the surface the pane shows the top plane totally reflecting, not the sky through it: ' + JSON.stringify(counts(side.pane)) + ' ' + side.pane.below.length);
+    assert.ok([...side.pane.far, ...side.pane.mirror].every(c => Math.max(...c) >= 30), 'the pane is never black: ' + JSON.stringify(side.pane.far.slice(0, 4)));
+    // The haze reads the water pass: with no haze ('sky') the canvas shows what the water drew, and its mask counts the pane as drawn where the opaque
+    // pass drew nothing behind it (the canvas middle: the level ray crosses the region and leaves into the void).
+    await evaluate("anax3d.setAerial(false)");
+    await delay(300);
+    const plainMiddle = await sampled(0.5);
+    await evaluate("anax3d.setAerial('sky')");
+    await delay(300);
+    const skyMiddle = await sampled(0.5);
+    assert.ok(plainMiddle.every((c, k) => Math.abs(c - skyMiddle[k]) <= 1), `the haze pass shows the water's colour: ${plainMiddle} ${skyMiddle}`);
+    await evaluate("anax3d.setAerial('mask')");
+    await delay(300);
+    const maskMiddle = await sampled(0.5);
+    assert.equal(maskMiddle[0], 255, 'the haze takes the pane\'s depth where nothing else was drawn: ' + maskMiddle);
+    await evaluate('anax3d.setAerial(true)');
+    // The 24-bit depth buffer: from 2 km east of region 1000's water and 1 km up, 30 degrees down, through a 10 degree field of view, region 1001's ramp
+    // stands in front of region 1000's water. Where the water lies behind the land by more than the engine's depth tolerance (at least two 24-bit steps),
+    // the land shows as the opaque pass drew it, and the far water is drawn as the reference says: within 10 levels at worst, as a pixel here spans about
+    // a metre of the bed, whose pattern changes by up to 7.5 levels a metre, and the reference cannot follow the hardware's 24-bit rounding exactly.
+    await goto(base + '/3d?reload=600&depth=standard&camera=1008,1000,0,180,1030,270,30,10', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the far view on the 24-bit buffer loaded');
+    assert.equal(await evaluate('anax3d.stats.reversedDepth'), false);
+    // The mean within 2 levels: the 24-bit depth's steps move the march's interpolated crossing on the bed by up to a texel.
+    const farView = await compareWater(false, 'far, 24-bit depth', ['surface', 'land'], 10, 1, 2);
+    // `?water=off`: the tile's own water and its opaque baked pane (the fixture's dark picture).
+    await goto(base + '/3d?reload=600&water=off&camera=999,1000,236,128,15,90,0', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the pane view without the pass loaded');
+    assert.deepEqual(await evaluate('[anax3d.water.on, anax3d.water.requested, anax3d.water.meshes]'), [false, false, 2]);
+    await evaluate('anax3d.setAerial(false)');
+    let bakedPane;
+    await until(async () => { bakedPane = await sampled(0.5); return bakedPane.every((c, k) => Math.abs(c - [5, 30, 50][k]) <= 2); }, 'the baked pane drawn')
+      .catch(error => { throw new Error(`${error.message}: ${bakedPane}`); });
+    await evaluate('anax3d.setAerial(true)');
     const normalResponse = responses().find(response => response.url.endsWith('/3d/' + normalName));
     assert.equal(normalResponse?.status, 200);
     assert.equal(normalResponse.mimeType, 'image/png');
@@ -1012,12 +1337,295 @@ with listen(MapSource(root), 0, None) as server:
     assert.equal(waterLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
     assert.deepEqual(waterLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level))
       .map(event => event.params.entry.text), []);
-    console.log(`The 3D page read the water look and the generated normal map and drew the baked water (${wet}) beside green land (${dry}).`);
-    // The skirts (ADR 0075): region 1002 has a flat top 30 m up, a skirt under its south edge and a solid picture (204, 128, 51). The page draws
+    console.log(`The 3D page drew the water and its pane along the bent ray as the reference says (straight down ${JSON.stringify(counts(down.surface))}, ` +
+      `edge ${JSON.stringify(counts(edge.surface))}, pane ${JSON.stringify(counts(side.pane))}, far on the 24-bit buffer ${JSON.stringify({surface: counts(farView.surface), land: farView.land.n})}), ` +
+      `the baked water with the pass off (${wet}) and green land (${dry}).`);
+    // What the water pass owns: the tile renderer disposes each tile's own baked water and pane materials and their pictures with the tile,
+    // whether or not they were drawn; the pass disposes the surface materials it made; the pane material is shared and stays. From the pane view, with an
+    // index polled every second: the baked materials drawn once (the pass off for a frame), then the tileset rebuilt twice (the index changed). The GL
+    // textures and geometries come back to what they were, and the pass holds the meshes the scene has.
+    await goto(base + '/3d?reload=1&camera=999,1000,236,128,15,90,0', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the churn view loaded');
+    const memory = async () => JSON.parse(await evaluate(`(() => { anax3d.bench(1); const m = anax3d.renderer.info.memory; let held = 0;
+      anax3d.scene.traverse(o => { if (o.isMesh && (o.userData.anaxKind === 'water' || o.userData.anaxKind === 'pane')) held++; });
+      return JSON.stringify({textures: m.textures, geometries: m.geometries, meshes: anax3d.water.meshes, materials: anax3d.water.materials, held}); })()`));
+    const revision = async () => Number(await field('tilesetRevision'));
+    const rebuild = async (index, label) => {
+      const before = await revision();
+      await writeIndex(index);
+      await until(async () => await revision() > before && await field('allTilesLoaded') === 'true', label, 60000);
+      await delay(500);
+    };
+    await delay(500);
+    const baseline = await memory();
+    assert.deepEqual([baseline.meshes, baseline.materials, baseline.held], [2, 2, 2], JSON.stringify(baseline));
+    for (const turn of [1, 2]) {
+      await evaluate('anax3d.setWater(false)');
+      await delay(300);
+      await evaluate('anax3d.bench(2)');
+      await evaluate('anax3d.setWater(true)');
+      await rebuild({...waterIndex, root: {...waterIndex.root, geometricError: 512 + turn}}, `the tileset rebuilt (${turn})`);
+      const now = await memory();
+      assert.deepEqual(now, baseline, `after the baked water was drawn and the tileset rebuilt (${turn}), the GL resources and the pass's meshes are as before`);
+    }
+    // A root the renderer refuses: an index without `asset`. The tileset shown stays, the revision and the recorded index do not change, a
+    // notice says it will be tried again, and the page polls on; once the index is readable again (a new one) it is built.
+    const shownRevision = await revision();
+    const failedEvents = page.events.length;
+    const broken = {...waterIndex, root: {...waterIndex.root, geometricError: 600}};
+    delete broken.asset;
+    await writeIndex(broken);
+    await until(async () => /could not be loaded.*tried again/.test(await evaluate("document.getElementById('notice').hidden ? '' : document.getElementById('notice').textContent")), 'the failure notice', 30000);
+    await delay(2500); // two more polls fail the same way
+    assert.equal(await revision(), shownRevision, 'a refused root does not replace the tileset shown');
+    assert.deepEqual(await memory(), baseline, 'the tileset shown stays, and the refused one is disposed');
+    assert.ok(await evaluate('anax3d.tiles !== null'));
+    const retried = page.events.slice(failedEvents).filter(event => event.method === 'Network.responseReceived' && event.params.response.url.endsWith('/3d/tileset.json'));
+    assert.ok(retried.length >= 3, 'the index is read again after a failure: ' + retried.length);
+    await rebuild({...waterIndex, root: {...waterIndex.root, geometricError: 700}}, 'the tileset rebuilt from a readable index');
+    assert.equal(await revision(), shownRevision + 1);
+    assert.equal(await evaluate("document.getElementById('notice').hidden"), true, 'the notice goes once a tileset is built');
+    assert.deepEqual(await memory(), baseline);
+    const failedLogs = page.events.slice(failedEvents).filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level))
+      .map(event => event.params.entry.text);
+    assert.ok(failedLogs.every(text => /tileset|TilesRenderer|asset/i.test(text)), 'only the refused root is reported: ' + JSON.stringify(failedLogs));
+    console.log(`The water pass released what it made and the renderer what the tiles brought (${JSON.stringify(baseline)} after two rebuilds), and a refused tileset root kept the tileset shown and was tried again.`);
+    {
+      // The page-drawn ocean (ADR 0076): outside every region the page draws the water at the ocean's height itself, with the water pass's own
+      // shader, and skips the server's ocean nodes (the root's `ocean` height and nodes marked `extras.anaximander.ocean.kind`). Region 1000 here has a bed at
+      // 0 m under water at 20 m (deep, so the region's water and the bottomless ocean look alike), no pane, and region 1001 is land; the ocean's height is 20 m.
+      // The fixture index also carries a ring and a far ocean node with real content, which the page must not fetch.
+      const oceanLooks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook],
+        regions: [{x: 1000, y: 1000, floor: 0, water: 20 * 256, cells: [0, 4096]}, {x: 1001, y: 1000, floor: 40 * 256, water: 20 * 256, cells: [0, 4096]}]}));
+      const oceanLookName = `environment-${createHash('sha256').update(oceanLooks).digest('hex').slice(0, 16)}.json`;
+      await writeFile(join(folder, oceanLookName), oceanLooks);
+      await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: green, height: 40}]);
+      const deepGlb = waterTile({bed: [40, 60, 50], baked: [0, 0, 255], bedHeight: 0, waterHeight: 20, depthCode: 255, lit: 255});
+      const deepName = `1-1000-1000-${createHash('sha256').update(deepGlb).digest('hex').slice(0, 16)}.glb`;
+      await writeFile(join(folder, deepName), deepGlb);
+      const oceanBytes = ramp([0.1, 0.2, 0.9], 0, 256);
+      const ringName = `ocean-ring-999-1000-${createHash('sha256').update(oceanBytes).digest('hex').slice(0, 16)}.glb`;
+      const farName = `ocean-far-${createHash('sha256').update(oceanBytes).digest('hex').slice(0, 16)}.glb`;
+      await writeFile(join(folder, ringName), oceanBytes);
+      await writeFile(join(folder, farName), oceanBytes);
+      const oceanIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+      oceanIndex.root.children[0].content = {uri: deepName};
+      oceanIndex.root.extras = {anaximander: {environment: oceanLookName, waterNormal: normalName, ocean: {height: 20}}};
+      const oceanNode = (name, mark, x, y) => ({transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1], geometricError: 0, refine: 'REPLACE', content: {uri: name},
+        boundingVolume: {box: [128, 128, 20, 128, 0, 0, 0, 128, 0, 0, 0, 0.5]}, extras: {anaximander: {ocean: mark}}});
+      oceanIndex.root.children.push(oceanNode(ringName, {kind: 'ring', x: 999, y: 1000, source: 'fixture'}, 999 * 256, 1000 * 256), oceanNode(farName, {kind: 'far', source: 'fixture'}, 0, 0));
+      await writeIndex(oceanIndex);
+      const oceanEvents = page.events.length;
+      // The frame the page drew, and the plane at the ocean's height along each pixel's ray (grid metres; j counts from the bottom, as GL reads).
+      const OCEAN_FRAME = `
+        const [water, ocean, aerial] = await Promise.all([import('/view3d-water.js'), import('/view3d-ocean.js'), import('/view3d-aerial.js')]);
+        const {renderer, camera} = anax3d;
+        const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        const data = grab();
+        camera.updateMatrixWorld();
+        const shift = anax3d.gridToWorld(0, 0, 0), m = camera.matrixWorld.elements;
+        const eye = [m[12] - shift.x, m[13] - shift.y, m[14] - shift.z];
+        const unit = a => { const l = Math.hypot(...a); return a.map(c => c / l); };
+        const right = unit([m[0], m[1], m[2]]), up = unit([m[4], m[5], m[6]]), forward = unit([-m[8], -m[9], -m[10]]);
+        const tanY = Math.tan(camera.fov * Math.PI / 360), tanX = tanY * camera.aspect;
+        const rayOf = (i, j) => { const x = (2 * (i + 0.5) / w - 1) * tanX, y = (2 * (j + 0.5) / h - 1) * tanY; return unit([0, 1, 2].map(k => right[k] * x + up[k] * y + forward[k])); };
+        const hitAt = (i, j) => { const d = rayOf(i, j); if (!(d[2] < 0)) return null; const s = (20 - eye[2]) / d[2]; return {d, s, x: eye[0] + d[0] * s, y: eye[1] + d[1] * s}; };
+        const colourAt = (i, j) => [0, 1, 2].map(k => data[(j * w + i) * 4 + k]);
+        const look = (await (async () => { const p = aerial.parseLookFile(await (await fetch('/3d/${oceanLookName}')).json()); return p; })());
+        const voidLook = look.looks[look.void];
+        const wave = [${tilted.join(', ')}].map(c => c / 255 * 2 - 1);
+      `;
+      // The seam: from the void west of region 1000, 344 m from its west edge and 25 m above the water, looking east-northeast 5 degrees down, the ocean runs
+      // out to region 1000's edge and the region's water begins. Across the edge (pairs of adjacent pixels, one on each side, both inside region 1000's rows,
+      // with a same-side neighbour on each end) the colour must change no more than it does between neighbours on either side.
+      const SEAM = `(async () => { ${OCEAN_FRAME}
+        const cls = new Int8Array(w * h);
+        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+          const hit = hitAt(i, j);
+          if (!hit || hit.s < 1 || hit.y < 256000 || hit.y >= 256256) continue;
+          cls[j * w + i] = hit.x < 256000 ? 1 : hit.x < 256256 ? 2 : 0;
+        }
+        const gap = (a, b) => Math.max(...colourAt(a[0], a[1]).map((c, k) => Math.abs(c - colourAt(b[0], b[1])[k])));
+        let n = 0, seam = 0, same = 0, worst = 0;
+        for (const [di, dj] of [[1, 0], [0, 1]]) for (let j = 1; j < h - 2; j++) for (let i = 1; i < w - 2; i++) {
+          const at = k => cls[(j + dj * k) * w + i + di * k];
+          const sign = at(0) === 1 && at(1) === 2 ? 1 : at(0) === 2 && at(1) === 1 ? -1 : 0;
+          if (!sign || at(-1) !== at(0) || at(2) !== at(1)) continue;
+          const p = k => [i + di * k, j + dj * k];
+          const across = gap(p(0), p(1)), beside = (gap(p(-1), p(0)) + gap(p(1), p(2))) / 2;
+          n++; seam += across; same += beside; worst = Math.max(worst, across);
+        }
+        return JSON.stringify({n, seam: seam / Math.max(n, 1), same: same / Math.max(n, 1), worst});
+      })()`;
+      await goto(base + '/3d?reload=600&camera=998,1000,200,128,45,70,5', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the ocean view loaded');
+      await until(async () => (await evaluate('anax3d.water')).on, 'the water pass on');
+      const oceanState = await evaluate('anax3d.ocean');
+      assert.deepEqual([oceanState.on, oceanState.requested, oceanState.drawn, oceanState.height, oceanState.skipped], [true, true, 'water', 20, 2], JSON.stringify(oceanState));
+      await delay(500);
+      const seam = JSON.parse(await evaluate(SEAM));
+      assert.ok(seam.n > 100, 'the seam view has pixel pairs across the region edge: ' + JSON.stringify(seam));
+      assert.ok(seam.seam <= seam.same + 2 && seam.worst <= 8, 'the ocean and the region water are one surface at the edge: ' + JSON.stringify(seam));
+      // The control: without the ocean the pixels beside the edge are the sky, so the same measurement finds the seam.
+      await evaluate('anax3d.setOcean(false)');
+      await until(async () => (await evaluate('anax3d.ocean')).drawn === 'none', 'the ocean off');
+      await delay(300);
+      const noOcean = JSON.parse(await evaluate(SEAM));
+      assert.ok(noOcean.n > 100 && noOcean.seam > seam.seam + 20, 'without the ocean the edge is a seam: ' + JSON.stringify({noOcean, seam}));
+      await evaluate('anax3d.setOcean(true)');
+      // The coastline (the owner's white dotted coast): from 156 m south of region 1001 (land, flat at 40 m) and 120 m over the ocean,
+      // looking north 20 degrees down, the land's near and far edges stand against the ocean. The opaque pass is multisampled and the ocean is drawn after
+      // it, so a silhouette pixel the land covers only in part once kept the clear colour (the sky's horizon) in its uncovered share: bright dots along
+      // the coast. Each pixel on the coastline (a land pixel beside an ocean pixel, by the planes along their rays) must be no lighter than the land and
+      // the ocean two pixels away on either side by more than 30 (of 765): the clear colour is lighter than both.
+      const COASTLINE = `(async () => { ${OCEAN_FRAME}
+        const what = (i, j) => {
+          const d = rayOf(i, j);
+          if (!(d[2] < 0)) return 0;
+          const s40 = (40 - eye[2]) / d[2], x40 = eye[0] + d[0] * s40, y40 = eye[1] + d[1] * s40;
+          if (x40 >= 256256 && x40 < 256512 && y40 >= 256000 && y40 < 256256) return 2;
+          const s20 = (20 - eye[2]) / d[2], x20 = eye[0] + d[0] * s20, y20 = eye[1] + d[1] * s20;
+          if (y20 >= 256000 && y20 < 256256 && x20 >= 256000 && x20 < 256512) return 0;
+          return 1;
+        };
+        const light = (i, j) => colourAt(i, j).reduce((a, c) => a + c, 0);
+        let n = 0, bright = 0, worst = -999, worstAt = null;
+        for (let i = 2; i < w - 2; i++) for (let j = 3; j < h - 4; j++) {
+          const a = what(i, j), b = what(i, j + 1);
+          if (!((a === 1 && b === 2) || (a === 2 && b === 1))) continue;
+          if (what(i, j - 2) !== a || what(i, j + 3) !== b) continue;
+          const reference = Math.max(light(i, j - 2), light(i, j + 3));
+          n++;
+          for (const row of [j, j + 1]) {
+            const over = light(i, row) - reference;
+            if (over > worst) { worst = over; worstAt = {i, row, drawn: colourAt(i, row), land: colourAt(i, a === 2 ? j - 2 : j + 3), ocean: colourAt(i, a === 1 ? j - 2 : j + 3)}; }
+            if (over > 30) bright++;
+          }
+        }
+        return JSON.stringify({n, bright, worst, worstAt});
+      })()`;
+      await goto(base + '/3d?reload=600&camera=1001,999,128,100,140,0,20', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the coastline view loaded');
+      await delay(500);
+      const coastline = JSON.parse(await evaluate(COASTLINE));
+      assert.ok(coastline.n > 200 && coastline.bright === 0, 'no bright or sky-coloured pixels along the coastline: ' + JSON.stringify(coastline));
+      // The server's ocean nodes were skipped: their content was never requested, and nothing else failed.
+      assert.deepEqual(responses().filter(response => /\/3d\/ocean-/.test(response.url)).map(response => response.url), [], 'the page does not fetch the server\'s ocean tiles');
+      // To the horizon: over the open sea (nothing west of region 1000), level, the ocean fills every row from the horizon down. The haze's mask is red where
+      // anything was drawn, so the topmost drawn row of the middle column is the horizon row (within pixels of the middle, as the plane meets the horizon).
+      const column = async (fraction, shade) => {
+        const shot = await page.call('Page.captureScreenshot', {format: 'png'});
+        return evaluate(`(async () => {
+          const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob('${shot.data}'), c => c.charCodeAt(0))], {type: 'image/png'}));
+          const canvas = new OffscreenCanvas(bitmap.width, bitmap.height), context = canvas.getContext('2d');
+          context.drawImage(bitmap, 0, 0);
+          const box = anax3d.renderer.domElement.getBoundingClientRect();
+          const x = Math.round(box.left + box.width * ${fraction});
+          const {data} = context.getImageData(x, Math.round(box.top), 1, Math.round(box.height));
+          return {rows: data.length / 4, red: Array.from({length: data.length / 4}, (_, r) => data[r * 4])};
+        })()`);
+      };
+      await goto(base + '/3d?reload=600&camera=998,1000,128,128,40,270,0', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the horizon view loaded');
+      await evaluate("anax3d.setAerial('mask')");
+      await delay(500);
+      const horizon = await column(0.5);
+      const top = horizon.red.findIndex(c => c > 200);
+      assert.ok(top > 0 && Math.abs(top - horizon.rows / 2) <= 3, `the ocean reaches the horizon (the middle row of ${horizon.rows}): the topmost drawn row is ${top}`);
+      assert.ok(horizon.red.slice(top).every(c => c > 200), 'every row below the horizon is drawn');
+      await evaluate('anax3d.setAerial(true)');
+      // The coast fade: straight down from 500 m, the ripple strength (the diagnostic's red) against the server's weight (oceanRipple, pinned to OceanRing.Weight
+      // by the golden vectors, as one minus oceanWeight), at every ocean pixel in rows of region 1000, and at 0, 128 and 256 m from its west edge: 255, 128 and 0.
+      const COAST = `(async () => { ${OCEAN_FRAME}
+        let n = 0, worst = 0;
+        const at = {0: [], 128: [], 256: []};
+        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+          const hit = hitAt(i, j);
+          if (!hit || hit.y < 256001 || hit.y > 256255 || hit.x >= 256000) continue;
+          const d = 256000 - hit.x, red = data[(j * w + i) * 4];
+          n++; worst = Math.max(worst, Math.abs(red - (1 - ocean.oceanWeight(d)) * 255));
+          for (const key of Object.keys(at)) if (Math.abs(d - Number(key)) < 1.5) at[key].push(red);
+        }
+        const mean = a => a.reduce((s, c) => s + c, 0) / Math.max(a.length, 1);
+        return JSON.stringify({n, worst, marks: Object.fromEntries(Object.entries(at).map(([key, a]) => [key, [a.length, mean(a)]]))});
+      })()`;
+      await goto(base + '/3d?reload=600&camera=998,1000,240,128,500,0,90', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the coast view loaded');
+      await evaluate("anax3d.setAerial(false); anax3d.setOcean('coast')");
+      assert.equal((await evaluate('anax3d.ocean')).mode, 'coast');
+      await delay(500);
+      const coast = JSON.parse(await evaluate(COAST));
+      assert.ok(coast.n > 2000 && coast.worst <= 4, 'the ripple strength falls with the distance from the coast as OceanRing.Weight says: ' + JSON.stringify(coast));
+      for (const [metres, red] of [[0, 255], [128, 128], [256, 0]]) {
+        const [count, mean] = coast.marks[metres];
+        assert.ok(count > 0 && Math.abs(mean - red) <= 4, `the ripple strength ${metres} m from the coast: ${JSON.stringify(coast.marks)}`);
+      }
+      // The drawn ocean against the water reference (shadeOverScene with the waves flattened as the fade says and nothing behind), at the same pixels beyond
+      // 30 m from the edge: the same reference the region water is held to.
+      const SHADED = `(async () => { ${OCEAN_FRAME}
+        let n = 0, worst = 0, sum = 0, far = 0;
+        for (let j = 0; j < h; j += 2) for (let i = 0; i < w; i += 2) {
+          const hit = hitAt(i, j);
+          if (!hit || hit.y < 256030 || hit.y > 256226 || hit.x >= 255970) continue;
+          const d = 256000 - hit.x, ripple = (1 - ocean.oceanWeight(d)), flat = water.flatten(wave, ripple);
+          // Behind the water near the coast stands region 1000's west wall (ADR 0077), from the bed's 0 m down to the bottom, -120 m (the ocean's 20 m less the fade
+          // depth of this look's water, 140 m): a ray that crosses the wall's plane between them ends there, and its path in the water is the length to it (the wall's own colour is
+          // dark and the water in front of it all but opaque: it is the path that changes the in-scatter). Other rays go on to the bed in the region, or to nothing.
+          const sWall = hit.d[0] > 0 ? (256000 - eye[0]) / hit.d[0] : Infinity, zWall = eye[2] + hit.d[2] * sWall, yWall = eye[1] + hit.d[1] * sWall;
+          const path = zWall < 0 && zWall > -120 && yWall >= 256000 && yWall <= 256256 ? sWall - hit.s : null;
+          // The one column of pixels the wall's bottom edge crosses is left out: where the opaque pass covers a pixel only in part, the water pass shades it with the
+          // silhouette handling of the coast line (the same thin dark line is drawn along any edge seen through the sea, before this stage too), which is not the
+          // bottomless reference. A pixel is on the edge when its ray crosses the wall plane within 1.5 m of the bottom.
+          if (Math.abs(zWall + 120) < 1.5 && yWall >= 256000 && yWall <= 256256) continue;
+          const expected = water.shadeOverScene({view: hit.d, distance: hit.s, path, lit: 1, behind: [0, 0, 0], w1: flat, w2: flat, w3: flat, pane: false}, look.looks[0], look.looks[0].water, voidLook, look.sky);
+          const drawn = colourAt(i, j), e = Math.max(...expected.map((c, k) => Math.abs(c * 255 - drawn[k])));
+          n++; worst = Math.max(worst, e); sum += e; if (ripple === 0) far++;
+        }
+        return JSON.stringify({n, worst, mean: sum / Math.max(n, 1), far});
+      })()`;
+      await evaluate("anax3d.setOcean(true)");
+      await delay(500);
+      const shaded = JSON.parse(await evaluate(SHADED));
+      assert.ok(shaded.n > 1500 && shaded.far > 100 && shaded.worst <= 4 && shaded.mean <= 1.5, 'the ocean is drawn as the water reference says: ' + JSON.stringify(shaded));
+      // `?water=off`: the water pass is off, so the ocean is drawn flat into the opaque pass: the water's own deep colour, nothing behind it and no surface terms.
+      await goto(base + '/3d?reload=600&water=off&camera=998,1000,128,128,40,270,20', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the view without the water pass loaded');
+      await evaluate('anax3d.setAerial(false)');
+      await delay(500);
+      const offState = await evaluate('anax3d.ocean');
+      assert.deepEqual([offState.drawn, offState.skipped, (await evaluate('anax3d.water')).on], ['flat', 2, false], JSON.stringify(offState));
+      const FLAT = `(async () => { ${OCEAN_FRAME}
+        const first = look.looks[0], values = first.water;
+        const kd = values.thick, ks = 1 / Math.max(values.light[0], 0.3);
+        const inScatter = Math.pow(Math.min(kd / (kd + ks) * (1 - Math.pow(0.98, (kd + ks) * 4096)), 1), 1 / 1.7);
+        const expected = values.fog.map(c => aerial.linearToSrgb(Math.min(aerial.srgbToLinear(c) * inScatter, 1))).map(c => aerial.toneForward(first, c) * 255);
+        let n = 0, worst = 0;
+        for (let j = 0; j < h; j += 4) for (let i = 0; i < w; i += 4) {
+          const hit = hitAt(i, j);
+          if (!hit || hit.s > 20000) continue;
+          n++; worst = Math.max(worst, Math.max(...colourAt(i, j).map((c, k) => Math.abs(c - expected[k]))));
+        }
+        return JSON.stringify({n, worst, expected: expected.map(Math.round)});
+      })()`;
+      const flatDrawn = JSON.parse(await evaluate(FLAT));
+      assert.ok(flatDrawn.n > 1000 && flatDrawn.worst <= 3, 'with the water pass off the ocean is the deep colour, one colour: ' + JSON.stringify(flatDrawn));
+      const oceanLater = page.events.slice(oceanEvents);
+      assert.deepEqual(oceanLater.filter(event => event.method === 'Network.responseReceived' && event.params.response.status >= 400).map(event => event.params.response.url), []);
+      assert.equal(oceanLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+      assert.deepEqual(oceanLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+      console.log(`The page drew the ocean itself and skipped the server's two ocean nodes (no ocean tile fetched): across the region edge ${seam.n} pixel pairs differed by ${seam.seam.toFixed(2)} ` +
+        `(${seam.same.toFixed(2)} between neighbours, worst ${seam.worst}; without the ocean ${noOcean.seam.toFixed(1)}), ${coastline.n} coastline columns had no bright pixel (worst ${coastline.worst} over the land and ocean beside them), ` +
+        `it reached the horizon row ${top} of ${horizon.rows}, the coast fade matched ` +
+        `OceanRing.Weight on ${coast.n} pixels (worst ${coast.worst.toFixed(1)} of 255; 0, 128, 256 m: ${[0, 128, 256].map(m => coast.marks[m][1].toFixed(0)).join(', ')}), the open sea matched the water reference ` +
+        `on ${shaded.n} pixels (worst ${shaded.worst.toFixed(1)}, mean ${shaded.mean.toFixed(2)}), and with the water pass off it was the flat deep colour (${flatDrawn.n} pixels, worst ${flatDrawn.worst.toFixed(1)}).`);
+    }
+    // The skirts (ADR 0075): region 1002 has a flat top 30 m up, a skirt under its south edge and a checkered picture whose mean, the colour
+    // its coarse mips show, is (204, 128, 51) (a read from a fine level shows 230 or 178 in red). The page draws
     // the skirt with its own material: the drape read at the edge from a coarse mip, the depth gradient and the strata, and `?strata=off` leaves the strata out. The
     // drawn pixels on the wall must be what the JS reference (view3d-skirt.js, which the golden vectors pin) gives for the picked point, within float32 and 8 bits.
     const wall = [0.8, 0.5, 0.2];
-    await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1002, y: 1000, color: wall, height: 30, skirt: true}]);
+    await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1002, y: 1000, color: wall, height: 30, skirt: {checker: [26, 12, 9]}}]);
     const skirtEvents = page.events.length;
     const SKIRT_COMPARE = `(async () => {
       const ref = await import('/view3d-skirt.js');
@@ -1054,12 +1662,138 @@ with listen(MapSource(root), 0, None) as server:
       assert.ok(result.worst <= 4 && result.mean <= 1.5, `${name}: the skirt is drawn as the JS reference says: ${JSON.stringify(skirtResult)}`);
     }
     assert.ok(skirtResult.strata.highest - skirtResult.strata.lowest > skirtResult.plain.highest - skirtResult.plain.lowest, 'the strata add to the spread of the wall\'s lightness');
-    const skirtMeshes = JSON.parse(await evaluate(`JSON.stringify((() => { const found = []; for (const tile of anax3d.tiles.activeTiles) tile.engineData?.scene?.traverse(m => { if (m.isMesh && m.userData.anaxKind === 'skirt') found.push({material: m.material.type, side: m.material.side, map: Boolean(m.material.map), attribute: Boolean(m.geometry.getAttribute('_anaxskirt'))}); }); return found; })())`));
-    assert.deepEqual(skirtMeshes, [{material: 'RawShaderMaterial', side: 0, map: true, attribute: true}], 'one skirt, drawn by the page\'s own single-sided material');
+    // The walls are the page's own (ADR 0077): one mesh under each region's border, single-sided. Region 1002's picture is textured, so its walls take the
+    // page's shader (a flat-coloured terrain's walls are a single-sided copy of its own material, so a neighbouring flat tile in view adds a MeshBasicMaterial wall). The server's skirts are not drawn.
+    const skirtMeshes = JSON.parse(await evaluate(`JSON.stringify((() => { const found = []; for (const tile of anax3d.tiles.activeTiles) tile.engineData?.scene?.traverse(m => { if (m.isMesh && m.userData.anaxKind === 'skirt') found.push({name: m.name, material: m.material.type, side: m.material.side, map: Boolean(m.material.map), attribute: Boolean(m.geometry.getAttribute('_anaxskirt'))}); }); return found; })())`));
+    assert.ok(skirtMeshes.length >= 1 && skirtMeshes.every(m => ['RawShaderMaterial', 'MeshBasicMaterial'].includes(m.material)), JSON.stringify(skirtMeshes));
+    assert.ok(skirtMeshes.every(m => m.name === 'anax-wall' && m.side === 0 && m.attribute), 'every skirt is a wall of the page\'s own, single-sided: ' + JSON.stringify(skirtMeshes));
+    assert.ok(skirtMeshes.filter(m => m.material === 'RawShaderMaterial').length >= 1 && skirtMeshes.filter(m => m.material === 'RawShaderMaterial').every(m => m.map), 'the textured region\'s wall is the page shader with the terrain picture: ' + JSON.stringify(skirtMeshes));
+    const tileWalls = await evaluate('anax3d.skirts');
+    assert.ok(tileWalls.dropped >= 1 && tileWalls.built >= tileWalls.dropped, 'a wall for each tile (the flat fixture has no server skirt), and each server skirt left out: ' + JSON.stringify(tileWalls));
     const skirtLater = page.events.slice(skirtEvents);
     assert.equal(skirtLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
     assert.deepEqual(skirtLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
     console.log(`The 3D page drew a skirt as the reference says (strata ${JSON.stringify(skirtResult.strata)}, plain ${JSON.stringify(skirtResult.plain)}).`);
+    {
+      // Skirts built by the page (ADR 0077). The index names an ocean at 20 m and a look whose water has `thick` 3200 (kd 2: a fade depth of 140 m),
+      // so every wall hangs to -120 m. Region 1000 is flat at 30 m with the server's skirt under its south edge (which the page leaves out) and region 1001 flat at
+      // 6 m beside it: a cliff of 24 m along their seam at east 256256, the crack of two levels of detail (the lower tile's edge a long way under the higher
+      // one's). From the low side, level with the cliff's middle, an open seam shows what is behind the higher tile; with the walls it shows the wall.
+      const wallLooks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook],
+        regions: [{x: 1000, y: 1000, floor: 0, water: 0, cells: [0, 4096]}, {x: 1001, y: 1000, floor: 0, water: 0, cells: [0, 4096]}]}));
+      const wallLookName = `environment-${createHash('sha256').update(wallLooks).digest('hex').slice(0, 16)}.json`;
+      await writeFile(join(folder, wallLookName), wallLooks);
+      await writeTileset(folder, [{x: 1000, y: 1000, color: wall, height: 30, skirt: {checker: [26, 12, 9]}}, {x: 1001, y: 1000, color: green, height: 6, skirt: true}]);
+      const wallIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+      wallIndex.root.extras = {anaximander: {environment: wallLookName, ocean: {height: 20}}};
+      await writeIndex(wallIndex);
+      const wallEvents = page.events.length;
+      await goto(base + '/3d?reload=600&aerial=off&camera=1001,1000,100,128,15,270,0', "document.body?.dataset.preset === 'custom'");
+      await until(async () => { const state = await evaluate('anax3d.aerial'); return state.file && state; }, 'the wall look loaded');
+      await until(async () => await field('allTilesLoaded') === 'true', 'the wall view loaded');
+      await delay(500);
+      // The rule: bottom = ocean height - fade depth(kd 2) = 20 - 140.
+      const skirts = await until(async () => { const state = await evaluate('anax3d.skirts'); return state.built === 2 && state; }, 'both walls built');
+      assert.deepEqual(skirts, {bottom: -120, built: 2, triangles: 16, dropped: 2}, 'two tiles, each wall of four edges and two triangles an edge; both servers\' skirts left out');
+      // The walls' own geometry: on the tile's border, hanging from the terrain's height to the rule's bottom and nowhere deeper, facing outward, with the
+      // terrain's own UV and the depth below the top in `_anaxskirt`.
+      const geometry = JSON.parse(await evaluate(`JSON.stringify((() => {
+        const out = [];
+        for (const tile of anax3d.tiles.activeTiles) tile.engineData?.scene?.traverse(m => {
+          if (!m.isMesh || m.userData.anaxKind !== 'skirt') return;
+          const p = m.geometry.getAttribute('position'), d = m.geometry.getAttribute('_anaxskirt'), uv = m.geometry.getAttribute('uv'), index = m.geometry.getIndex();
+          let lowest = Infinity, highest = -Infinity, off = 0, inward = 0, depthErrors = 0;
+          for (let i = 0; i < p.count; i++) { lowest = Math.min(lowest, p.getY(i)); highest = Math.max(highest, p.getY(i)); }
+          for (let i = 0; i < p.count; i++) {
+            if (![0, 256].includes(p.getX(i)) && ![0, -256].includes(p.getZ(i))) off++;
+            // A flat tile: each vertex is on the top (depth 0) or at the bottom, a depth of the whole drop below it.
+            const expected = p.getY(i) === highest ? 0 : highest - p.getY(i);
+            if (Math.abs(d.getX(i) - expected) > 1e-3) depthErrors++;
+          }
+          for (let t = 0; t < index.count; t += 3) {
+            const [a, b, c] = [0, 1, 2].map(k => index.getX(t + k));
+            const u = [p.getX(b) - p.getX(a), p.getY(b) - p.getY(a), p.getZ(b) - p.getZ(a)], v = [p.getX(c) - p.getX(a), p.getY(c) - p.getY(a), p.getZ(c) - p.getZ(a)];
+            const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            const cx = (p.getX(a) + p.getX(b) + p.getX(c)) / 3 - 128, cz = (p.getZ(a) + p.getZ(b) + p.getZ(c)) / 3 + 128;
+            if (n[0] * cx + n[2] * cz <= 0) inward++;
+          }
+          out.push({lowest, highest, off, inward, depthErrors, vertices: p.count, triangles: index.count / 3, material: m.material.type, side: m.material.side,
+            uvInRange: Array.from({length: uv.count}, (_, i) => uv.getX(i) >= 0 && uv.getX(i) <= 1 && uv.getY(i) >= 0 && uv.getY(i) <= 1).every(Boolean)});
+        });
+        return out;
+      })())`));
+      assert.equal(geometry.length, 2);
+      for (const g of geometry) {
+        assert.equal(g.lowest, -120, 'no wall bottom above the rule, none deeper: ' + JSON.stringify(g));
+        assert.deepEqual([g.off, g.inward, g.depthErrors, g.vertices, g.triangles, g.side, g.uvInRange], [0, 0, 0, 8, 8, 0, true], JSON.stringify(g));
+      }
+      assert.deepEqual(geometry.map(g => g.highest).sort((a, b) => a - b), [6, 30], 'the walls start at each tile\'s own edge height');
+      // The server's skirt is not drawn: every mesh with a `_anaxskirt` attribute is one of the page's walls, and the scene holds no other (the server's primitive
+      // has four vertices and is named by the loader's primitive index, the walls `anax-wall`).
+      const others = JSON.parse(await evaluate(`JSON.stringify((() => { const found = []; anax3d.scene.traverse(m => { if (m.isMesh && m.geometry.getAttribute('_anaxskirt') && m.name !== 'anax-wall') found.push(m.name); }); return found; })())`));
+      assert.deepEqual(others, [], 'the server\'s skirt primitives are not in the scene');
+      // The seam: from the low side, the cliff from 7 m to 27 m over 8 stations along it. Every one reads the wall (the depth's own hit is at the seam) and none shows
+      // the clear colour, the page's background, that an open seam shows through to.
+      const seam = JSON.parse(await evaluate(`JSON.stringify((() => {
+        const {camera, renderer} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        anax3d.bench(1);
+        camera.updateMatrixWorld();
+        const data = new Uint8Array(w * h * 4);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        const at = (i, j) => [0, 1, 2].map(k => data[((h - 1 - j) * w + i) * 4 + k]);
+        const background = at(2, 2);
+        let samples = 0, missed = 0, clear = 0;
+        for (let a = 0; a < 8; a++) for (let b = 0; b < 10; b++) {
+          const grid = anax3d.gridToWorld(256256, 256000 + 20 + a * 30, 7 + b * 2.2);
+          const v = new anax3d.THREE.Vector3(grid.x, grid.y, grid.z).project(camera);
+          if (Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
+          const i = Math.min(w - 1, Math.floor((v.x + 1) / 2 * w)), j = Math.min(h - 1, Math.floor((1 - v.y) / 2 * h));
+          const hit = anax3d.pick((i + 0.5) * renderer.domElement.clientWidth / w, (j + 0.5) * renderer.domElement.clientHeight / h);
+          samples++;
+          if (!hit || Math.abs(hit[0] - 256256) > 0.2) missed++;
+          const c = at(i, j);
+          if (c.every((x, k) => Math.abs(x - background[k]) <= 3)) clear++;
+        }
+        return {samples, missed, clear, background};
+      })())`));
+      assert.ok(seam.samples >= 60, 'the cliff is in view: ' + JSON.stringify(seam));
+      assert.deepEqual([seam.missed, seam.clear], [0, 0], 'no crack at the seam of two levels: the wall is drawn along the whole cliff ' + JSON.stringify(seam));
+      // A parent: a coarse tile over two regions (512 m, the renderer's zoom 2) gets walls along its own 512 m border, and its leaves their own.
+      await writeParentTileset(folder, {parent: orange, leaves: [green, blue]});
+      const parentIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+      parentIndex.root.extras = {anaximander: {environment: wallLookName, ocean: {height: 20}}};
+      await writeIndex(parentIndex);
+      await goto(base + '/3d?reload=1&aerial=off&camera=1000,1000,256,128,500,0,60', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the parent view loaded');
+      const parentWalls = await until(async () => { const state = await evaluate('anax3d.skirts'); return state.built === 3 && state; }, 'the parent and its two leaves have walls')
+        .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await evaluate('[anax3d.skirts, anax3d.stats]'))}`); });
+      assert.deepEqual([parentWalls.bottom, parentWalls.dropped], [-120, 0]);
+      // Every loaded tile's walls (the parent is loaded but not drawn once its leaves are: the renderer shows the children and takes its scene out of the scene graph).
+      const extents = JSON.parse(await evaluate(`JSON.stringify((() => { const out = []; anax3d.tiles.forEachLoadedModel(scene => scene.traverse(m => {
+        if (m.isMesh && m.name === 'anax-wall') { m.geometry.computeBoundingBox(); out.push(m.geometry.boundingBox.max.x - m.geometry.boundingBox.min.x); } })); return out.sort((a, b) => a - b); })())`));
+      assert.deepEqual(extents, [256, 256, 512], 'the walls span their tile\'s border: the parent\'s 512 m and each leaf\'s 256 m');
+      // No later error or warning, and the walls' GL resources go with their tiles: the textures, geometries and shader programs come back to what they were
+      // after the tileset is rebuilt three times (the index changed) and the page's own tile cache is churned by a view far away and back.
+      const memory = async () => JSON.parse(await evaluate(`(() => { anax3d.bench(2); const m = anax3d.renderer.info.memory; let held = 0;
+        anax3d.tiles.forEachLoadedModel(scene => scene.traverse(o => { if (o.isMesh && o.name === 'anax-wall') held++; }));
+        return JSON.stringify({textures: m.textures, geometries: m.geometries, programs: anax3d.renderer.info.programs.length, held}); })()`));
+      const revisionOf = async () => Number(await field('tilesetRevision'));
+      await delay(500);
+      const baseline = await memory();
+      assert.equal(baseline.held, 3, JSON.stringify(baseline));
+      for (let turn = 1; turn <= 3; turn++) {
+        const before = await revisionOf();
+        await writeIndex({...parentIndex, root: {...parentIndex.root, geometricError: 512 + turn}});
+        await until(async () => await revisionOf() > before && await field('allTilesLoaded') === 'true', `the tileset rebuilt (${turn})`, 60000);
+        await delay(500);
+        assert.deepEqual(await memory(), baseline, `after the tileset was rebuilt (${turn}) the walls' GL resources are as before`);
+      }
+      await goto(base + '/3d?reload=600&aerial=off&camera=1000,1000,256,128,500,0,60', "document.body?.dataset.preset === 'custom'");
+      const wallLater = page.events.slice(wallEvents);
+      assert.equal(wallLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+      assert.deepEqual(wallLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+      console.log(`The 3D page built its own skirt walls (${JSON.stringify(skirts)}; ${seam.samples} stations along a 24 m cliff all read the wall; a parent and two leaves walled; GL memory after three rebuilds ${JSON.stringify(baseline)}), and left the server's skirts out.`);
+    }
     // The camera's pose across a reload (owner, 2026-12-16; ADR 0073, amended): the page keeps its pose in this tab's sessionStorage, and a reload brings it back
     // (target, range, heading and pitch). A fresh visit still starts straight down: a different fragment, or the same link opened as a new navigation.
     const reloaded = async () => {

@@ -5,57 +5,134 @@ import * as THREE from 'three';
 import {TilesRenderer} from '3d-tiles-renderer/three';
 import {GLTFExtensionsPlugin} from '3d-tiles-renderer/three/plugins';
 import {MultipleContentsPlugin} from './view3d-multicontent.js';
+import {oceanSkipPlugin} from './view3d-ocean.js';
 import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
+import {OLD_FLOOR, buildWalls} from './view3d-wall.js';
 
 export const ERROR_TARGET = 8; // screen-space error in pixels at which a tile is refined: the Cesium page's maximumScreenSpaceError
 export const ANISOTROPY = 16;  // texture filtering for the drape seen at a low angle (the GPU's own limit applies)
 
 // Primitive markers (docs/map-demo.md, 3D output conventions): `_ANAXWATER` is 1 on a region's water and 2 (plus a ripple strength) on an ocean
-// primitive; `_ANAXPANE` marks a water side pane; `_ANAXSKIRT` is a skirt's depth in metres below its column's top (ADR 0075). three's glTF loader
-// lower-cases custom attribute names.
+// primitive; `_ANAXPANE` marks a water side pane; `_ANAXSKIRT` marks the server's skirt primitive, which the page does not draw (ADR 0077: it builds its own
+// walls) and is the name of the depth attribute of the walls it builds (metres below the column's top, ADR 0075). three's glTF loader lower-cases custom
+// attribute names.
 export const WATER_ATTRIBUTE = '_anaxwater', PANE_ATTRIBUTE = '_anaxpane', SKIRT_ATTRIBUTE = '_anaxskirt';
 export const OCEAN_MARKER = 1.5; // a value above this on `_ANAXWATER` is an ocean primitive
 
 // The skirt material's uniforms, shared by every skirt: the engine origin modulo the strata's period (set by createTileset), and whether the strata draw.
-export const skirtUniforms = {u_gridOffset: {value: new THREE.Vector2()}, u_strata: {value: 1}};
+// `u_clip` is (a plane's height, 1 keep below / -1 keep above / 0 none) while a per-plane pass draws (view3d-planes.js).
+export const skirtUniforms = {u_gridOffset: {value: new THREE.Vector2()}, u_strata: {value: 1}, u_clip: {value: new THREE.Vector2()}};
 
 /**
  * The material that draws a skirt (ADR 0075): the drape read at the edge from a coarse mip, the depth gradient and the strata, per pixel
- * (view3d-skirt-glsl.js). It is built from the loader's own material for the primitive, which holds the tile's drape as `map` and the primitive's
- * sidedness (single-sided, like the terrain). A material with no `map` is left as it is.
+ * (view3d-skirt-glsl.js). It reads `map`, the tile's drape (the terrain's own picture), and is single-sided: the walls face outward (ADR 0077). With no
+ * `map` (a terrain that has a flat colour, as in a test fixture) the wall takes a single-sided copy of the terrain's own `material` instead.
  */
-export function skirtMaterial(original) {
-  if (!original.map || original.isRawShaderMaterial) return original;
-  const material = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: SKIRT_VERTEX, fragmentShader: SKIRT_FRAGMENT, side: original.side,
-    uniforms: {map: {value: original.map}, u_gridOffset: skirtUniforms.u_gridOffset, u_strata: skirtUniforms.u_strata}});
-  material.name = 'anax-skirt';
-  material.toneMapped = false;
+export function skirtMaterial(map, material = null) {
+  if (!map) {
+    const plain = material.clone();
+    plain.side = THREE.FrontSide;
+    plain.name = 'anax-skirt-plain';
+    return plain;
+  }
+  const result = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: SKIRT_VERTEX, fragmentShader: SKIRT_FRAGMENT, side: THREE.FrontSide,
+    uniforms: {map: {value: map}, u_gridOffset: skirtUniforms.u_gridOffset, u_strata: skirtUniforms.u_strata, u_clip: skirtUniforms.u_clip}});
+  result.name = 'anax-skirt';
+  result.toneMapped = false;
   // The tile renderer disposes the textures it finds on a tile's materials, so the texture this one reads is named on it.
-  material.map = original.map;
-  original.dispose();
-  return material;
+  result.map = map;
+  return result;
 }
 
-/** Called for every tile's model as it is parsed: texture values pass through raw (display values), skirts get their own material, and water and panes are tagged for later passes. */
-export function prepareModel(root) {
-  root.traverse(mesh => {
-    if (!mesh.isMesh) return;
+/** A flat array of a geometry attribute's values (a typed array it holds as it is; an interleaved or normalized one is read out). */
+function flat(attribute, size) {
+  if (!attribute.isInterleavedBufferAttribute && !attribute.normalized && attribute.itemSize === size && attribute.array instanceof Float32Array) return attribute.array;
+  const out = new Float32Array(attribute.count * size);
+  for (let i = 0; i < attribute.count; i++) for (let k = 0; k < size; k++) out[i * size + k] = [attribute.getX, attribute.getY, attribute.getZ][k].call(attribute, i);
+  return out;
+}
+
+/**
+ * The walls under a terrain mesh's border (ADR 0077), as a mesh of their own beside it (the same parent and local transform, so the same
+ * frame), hung to `bottom`; null when the mesh has no walls to draw. The geometry belongs to the tile: the renderer records it, its material and the drape
+ * it reads when the model is parsed and disposes them with the tile.
+ */
+function buildWallMesh(terrain, bottom) {
+  const geometry = terrain.geometry, position = geometry.getAttribute('position'), uv = geometry.getAttribute('uv'), index = geometry.getIndex();
+  if (!position || !index || position.itemSize !== 3 || (uv && uv.itemSize !== 2) || !terrain.parent) return null;
+  // The server always writes the drape coordinates; a terrain without them (a flat-coloured fixture) gets walls with a zero coordinate, which its flat material ignores.
+  const walls = buildWalls({positions: flat(position, 3), uvs: uv ? flat(uv, 2) : new Float32Array(position.count * 2), indices: index.array, bottom});
+  if (walls.indices.length === 0) return null;
+  const wallGeometry = new THREE.BufferGeometry();
+  wallGeometry.setAttribute('position', new THREE.BufferAttribute(walls.positions, 3));
+  wallGeometry.setAttribute('uv', new THREE.BufferAttribute(walls.uvs, 2));
+  wallGeometry.setAttribute(SKIRT_ATTRIBUTE, new THREE.BufferAttribute(walls.depths, 1));
+  wallGeometry.setIndex(new THREE.BufferAttribute(walls.indices, 1));
+  const source = Array.isArray(terrain.material) ? terrain.material[0] : terrain.material;
+  const mesh = new THREE.Mesh(wallGeometry, skirtMaterial(source.map, source));
+  mesh.name = 'anax-wall';
+  mesh.position.copy(terrain.position);
+  mesh.quaternion.copy(terrain.quaternion);
+  mesh.scale.copy(terrain.scale);
+  mesh.userData.anaxKind = 'skirt';
+  return mesh;
+}
+
+/**
+ * Called for every tile's model as it is parsed (`tile` is the tile; a tile with several contents parses each in turn, and `tile.internal.anaxContent` is
+ * the index of the one being parsed, see view3d-multicontent.js): texture values pass through raw (display values), water and panes are tagged for later
+ * passes, the server's skirt primitive (the one with `_ANAXSKIRT`) is dropped, and the terrain gets the page's own walls (ADR 0077). The terrain is the
+ * first mesh of a tile's first content (the first primitive of the glb), when nothing marks it as water, a pane or the ocean; a tile with no content of
+ * its own terrain (the ocean's, a structure's) gets no walls. `options.bottom` is the height the walls hang to (view3d-wall.js `wallBottom`) and
+ * `options.walls` an object whose `built`, `dropped` and `triangles` counts the call adds to.
+ */
+export function prepareModel(root, options = {}, tile = null) {
+  const bottom = options.bottom ?? OLD_FLOOR, counts = options.walls ?? {built: 0, dropped: 0, triangles: 0};
+  const meshes = [];
+  root.traverse(mesh => { if (mesh.isMesh) meshes.push(mesh); });
+  const dropped = [];
+  for (const mesh of meshes) {
     const marker = mesh.geometry.getAttribute(WATER_ATTRIBUTE);
     if (marker) mesh.userData.anaxKind = marker.array[0] >= OCEAN_MARKER ? 'ocean' : 'water';
     else if (mesh.geometry.getAttribute(PANE_ATTRIBUTE)) mesh.userData.anaxKind = 'pane';
-    else if (mesh.geometry.getAttribute(SKIRT_ATTRIBUTE)) mesh.userData.anaxKind = 'skirt';
+    else if (mesh.geometry.getAttribute(SKIRT_ATTRIBUTE)) { dropped.push(mesh); continue; }
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const material of materials) {
       material.toneMapped = false;
       if (material.map) { material.map.colorSpace = THREE.NoColorSpace; material.map.anisotropy = ANISOTROPY; }
     }
-    if (mesh.userData.anaxKind === 'skirt') mesh.material = skirtMaterial(mesh.material);
-  });
+  }
+  // The terrain: the first mesh of the first content, unmarked. Found before the server's skirt goes, which follows it in the glb.
+  const terrain = (tile?.internal?.anaxContent ?? 0) === 0 ? meshes.find(mesh => !dropped.includes(mesh)) : null;
+  for (const mesh of dropped) {
+    // Never drawn and never uploaded: it leaves the scene before the renderer records the model's resources. Its texture is the terrain's, which stays.
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) material.dispose();
+    counts.dropped++;
+  }
+  if (terrain && !terrain.userData.anaxKind) {
+    const wall = buildWallMesh(terrain, bottom);
+    if (wall) {
+      terrain.parent.add(wall);
+      counts.built++;
+      counts.triangles += wall.geometry.getIndex().count / 3;
+    }
+  }
 }
 
-export function createTileset({url, origin, loadSiblings = false, loadAncestors = true}) {
+/**
+ * The tileset. `onModel(root)` is called for every tile's model once it is loaded (the renderer's `load-model`, after prepareModel ran and after the
+ * renderer recorded the tile's own geometries, materials and textures for disposal: the water pass adopts its meshes there), and
+ * `onDispose(root)` when a loaded tile's model is disposed. A parse that is aborted (a tile dropped while it decodes) is never adopted.
+ * With `skipOcean` (ADR 0076) the server's ocean nodes (ring, far and plain tiles) keep no content and are never fetched: the page draws the ocean.
+ * `wallBottom` is the height the page's skirt walls hang to (ADR 0077; view3d-wall.js `wallBottom`).
+ */
+export function createTileset({url, origin, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, onModel = null, onDispose = null}) {
   const tiles = new TilesRenderer(url);
+  const oceanSkip = skipOcean ? oceanSkipPlugin() : null;
+  if (oceanSkip) tiles.registerPlugin(oceanSkip);
   // A world position plus this is a grid position modulo the strata's period (the strata repeat every PERIOD metres, so it is the same function).
   skirtUniforms.u_gridOffset.value.set(origin.x % PERIOD, origin.y % PERIOD);
   tiles.registerPlugin(new MultipleContentsPlugin({Group: THREE.Group}));
@@ -66,7 +143,14 @@ export function createTileset({url, origin, loadSiblings = false, loadAncestors 
     parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
     return {name: 'ANAX_IMAGE_LOADER'};
   }]}));
-  tiles.registerPlugin({name: 'ANAX_MATERIALS', processTileModel: prepareModel});
+  // The walls (ADR 0077) hang to `wallBottom`, one height for the whole tileset; `walls` counts what the page built and the server's skirts it dropped.
+  const walls = {built: 0, dropped: 0, triangles: 0};
+  tiles.registerPlugin({name: 'ANAX_MATERIALS', processTileModel: (root, tile) => prepareModel(root, {bottom: wallBottom, walls}, tile)});
+  // The index text the page already fetched is the renderer's root: the tiles, the look file and the revision come from one
+  // read, and the renderer makes no second request that could fail or see another index.
+  if (rootText !== null) tiles.registerPlugin({name: 'ANAX_ROOT', fetchData: target => target === url ? Promise.resolve(new Response(rootText, {headers: {'Content-Type': 'application/json'}})) : null});
+  if (onModel) tiles.addEventListener('load-model', event => onModel(event.scene));
+  if (onDispose) tiles.addEventListener('dispose-model', event => onDispose(event.scene));
   tiles.errorTarget = ERROR_TARGET;
   // Ancestors are fetched so that coarse tiles draw while the view's own tiles arrive (the progressive first load of ADR 0059), and a parent stays on
   // screen until its children are in (the renderer's own rule). The siblings of a needed tile are not fetched "just in case", which more than
@@ -77,13 +161,21 @@ export function createTileset({url, origin, loadSiblings = false, loadAncestors 
   tiles.group.updateMatrixWorld(true);
 
   const raycaster = new THREE.Raycaster();
+  raycaster.layers.enableAll(); // the water pass's layer too: the highest drawn surface is the water's where there is water
   const down = new THREE.Vector3(0, 0, -1), from = new THREE.Vector3();
   return {
     tiles,
     group: tiles.group,
     get stats() { return tiles.stats; },
-    /** Requests queued or in flight, and tiles being decoded: what the progress bar shows. */
-    counts() { const s = tiles.stats; return {pending: s.queued + s.downloading, processing: s.parsing}; },
+    /** The server's ocean nodes the page dropped. */
+    get oceanSkipped() { return oceanSkip?.skipped ?? 0; },
+    /** The skirt walls the page built, the triangles in them and the server's skirt primitives it dropped, since the tileset was made. */
+    get walls() { return {bottom: wallBottom, ...walls}; },
+    /** Requests queued or in flight, and tiles being decoded or whose children wait to be read (the node queue, review R-4): what the progress bar shows. */
+    counts() {
+      const s = tiles.stats, nodes = tiles.processNodeQueue;
+      return {pending: s.queued + s.downloading, processing: s.parsing + (nodes ? nodes.items.length + nodes.currJobs : 0)};
+    },
     /** The camera's view of the tiles; call once per frame before drawing. */
     update(camera, renderer) {
       tiles.setCamera(camera);

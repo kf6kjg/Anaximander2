@@ -7,7 +7,7 @@ class Group { constructor() { this.children = []; this.matrixAutoUpdate = true; 
 class Renderer {
   constructor() { this.parsed = []; }
   registerPlugin() {}
-  async parseTile(buffer, tile, extension, url, signal) { this.parsed.push({buffer, extension, url, signal}); tile.engineData.scene = {from: new Uint8Array(buffer)[0]}; }
+  async parseTile(buffer, tile, extension, url, signal) { this.parsed.push({buffer, extension, url, signal, content: tile.internal?.anaxContent}); tile.engineData.scene = {from: new Uint8Array(buffer)[0]}; }
 }
 const tileWithContents = () => ({contents: [{uri: 'a.glb'}, {uri: 'b.glb'}, {uri: 'sub/c.glb'}], internal: {hasContent: false}, engineData: {scene: null}});
 const make = (options = {}) => { const plugin = new MultipleContentsPlugin({Group, ...options}); const tiles = new Renderer(); plugin.init(tiles); return {plugin, tiles}; };
@@ -68,6 +68,8 @@ test('parseTile leaves a single content to the renderer and parses each content 
   const group = tile.engineData.scene;
   assert.ok(group instanceof Group && group.matrixAutoUpdate === false);
   assert.deepEqual(group.children, [{from: 1}, {from: 2}, {from: 3}]);
+  // The page's model hook (ADR 0077) learns which content it is given: the terrain is 0.
+  assert.deepEqual(tiles.parsed.map(p => p.content), [0, 1, 2]);
 });
 
 test('a tile dropped while it decodes leaves no half-built group', async () => {

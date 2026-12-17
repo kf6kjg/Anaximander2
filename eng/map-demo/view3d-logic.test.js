@@ -3,7 +3,7 @@ import test from 'node:test';
 import {readViewFragment, viewFragment} from './destination.js';
 import {fittedView} from './classic-view.js';
 import {boxExtent, defaultFit, defaultView, fromFragmentView, loadSummary, occupiedRegions, orbit, regionExtent, pan, rangeForZoom, region, reloadSeconds, toFragmentView, zoomForRange,
-  zoomRange, nearFar, viewDepth, fragmentKey, poseRecord, restorePose, POSE_SCHEMA, PITCH_MAX, PITCH_MIN, STRAIGHT_DOWN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
+  zoomRange, nearFar, viewDepth, depthTolerance, DEPTH_TOLERANCE_GLSL, fragmentKey, poseRecord, restorePose, POSE_SCHEMA, PITCH_MAX, PITCH_MIN, STRAIGHT_DOWN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
 
 const camera = {heightPx: 800, fovy: Math.PI / 3};
 const canvas = {width: 1150, height: 800, heightPx: 800, fovy: Math.PI / 3};
@@ -205,4 +205,14 @@ test('malformed, old-schema and out-of-range stored poses are ignored or clamped
   near(wild.heading, 1.5 * Math.PI);
   assert.equal(restorePose({...good, pose: {...good.pose, pitch: -3, range: 1}}, null, {navigation: 'reload'}).pitch, STRAIGHT_DOWN);
   assert.equal(restorePose({...good, pose: {...good.pose, range: 1}}, null, {navigation: 'reload'}).range, 8);
+});
+
+test('the water\'s depth tolerance survives the 24-bit buffer\'s quantisation far out', () => {
+  assert.equal(depthTolerance(10, 0.3, 150000, true), 0.02);
+  assert.equal(depthTolerance(1000, 0.3, 150000, true), 0.2);
+  // A pivot 500 m away (near 1 m) and water 30 km out: one 24-bit step there is about 54 m; the push is at least two.
+  const z = 30000, step = z * z * (150000 - 1) / (150000 * 1 * 2 ** 24);
+  assert.ok(step > 50 && depthTolerance(z, 1, 150000, false) >= 2 * step - 1e-9);
+  assert.equal(depthTolerance(10, 0.3, 150000, false), Math.max(0.02, 2 * 100 * (150000 - 0.3) / (150000 * 0.3 * 2 ** 24)));
+  assert.ok(DEPTH_TOLERANCE_GLSL.includes('16777216.0') && DEPTH_TOLERANCE_GLSL.includes('max(0.02, 2.0e-4 * z)'));
 });

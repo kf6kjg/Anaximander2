@@ -1,0 +1,325 @@
+// The water pass on the three.js page (ADR 0076): the plumbing of view3d-water-glsl.js. Region water surfaces (`_ANAXWATER` 1) and their side
+// panes (`_ANAXPANE`) leave the opaque pass for a layer of their own, drawn after it over a copy of its colour (target B) with the page's shaders, which
+// read the opaque pass's colour and depth (target A); the haze pass then reads B and both depths. With the pass off (`?water=off`, `setWater(false)`, no
+// schema 3 look file or no normal map) the meshes keep the materials the tile carries and draw in the opaque pass: the baked water picture and the
+// opaque pane ramp, as any 3D Tiles client shows them. The page's own ocean (view3d-ocean.js) shares its uniforms and shader.
+//
+// Ownership (review R-1). The tile renderer records a tile's geometries, materials and textures (with the property texture) when it parses the tile,
+// and disposes them with the tile; the pass adopts a tile's meshes only afterwards (on `load-model`), so what the renderer records is the tile's own
+// baked water and pane materials and their pictures, and those go with the tile whether or not the pass ever drew them. What the pass makes is its
+// own: a surface's material (one per mesh, disposed when its tile's model is) and the one pane material all panes share, which the renderer never sees
+// and which lives as long as the pass, so it is compiled once. `THREE` is passed in, so Node can test the bookkeeping with stand-ins.
+import {REFRACTION_ON, waterTable, wavePhases} from './view3d-water.js';
+import {OCEAN_VERTEX_SHADER, VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
+import {planeKey} from './view3d-planes.js';
+
+/** The camera layer the water and panes are drawn on while the pass is on (the opaque pass draws layer 0). */
+export const WATER_LAYER = 1;
+const MODES = {terms: 2};
+
+/** The property texture (depth and lit share) of a water mesh: the texture EXT_structural_metadata names for `depth`, or null. */
+function propertyTexture(mesh) {
+  const metadata = mesh.userData.structuralMetadata;
+  if (!metadata?.textures) return null;
+  for (const accessor of metadata.textureAccessors ?? []) {
+    const index = accessor.definition?.properties?.depth?.index;
+    if (Number.isInteger(index) && metadata.textures[index]) return metadata.textures[index];
+  }
+  return null;
+}
+
+/** The texture EXT_structural_metadata names for a water mesh's `bed` (the drape, unmipmapped), or null. */
+function bedPropertyTexture(mesh) {
+  const metadata = mesh.userData.structuralMetadata;
+  for (const accessor of metadata?.textureAccessors ?? []) {
+    const index = accessor.definition?.properties?.bed?.index;
+    if (Number.isInteger(index) && metadata.textures?.[index]) return metadata.textures[index];
+  }
+  return null;
+}
+
+/**
+ * What a water mesh's tile gives the bed trace: the drape (the terrain's own picture, mipmapped, read at the bed's hit; else the property
+ * texture's `bed`) and the property texture (the depth). The terrain is the mesh beside the water in the tile's glb that is neither water, a pane, the
+ * ocean nor a wall. Null without a property texture.
+ */
+function bedOf(mesh) {
+  const depth = propertyTexture(mesh);
+  if (!depth) return null;
+  let drape = null;
+  for (const sibling of mesh.parent?.children ?? []) {
+    if (!sibling.isMesh || sibling.userData.anaxKind) continue;
+    const material = Array.isArray(sibling.material) ? sibling.material[0] : sibling.material;
+    if (material?.map) { drape = material.map; break; }
+  }
+  drape ??= bedPropertyTexture(mesh);
+  return drape ? {depth, drape} : null;
+}
+
+/**
+ * The tile's south-west corner (grid metres, doubles) and side from a water mesh's drape coordinates (u = east / side, v = 1 - north / side over the
+ * tile, docs/map-demo.md) and its world positions (the engine's world is the grid less `origin`), or null where they do not give one.
+ */
+export function tileFrame(positions, uvs, toWorld, origin) {
+  const count = Math.min(positions.length / 3, uvs.length / 2);
+  if (count < 2) return null;
+  const at = i => toWorld([positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]]);
+  const a = at(0), ua = [uvs[0], uvs[1]];
+  let best = 0, b = null;
+  for (let i = 1; i < count; i++) {
+    const d = Math.hypot(uvs[2 * i] - ua[0], uvs[2 * i + 1] - ua[1]);
+    if (d > best) { best = d; b = i; }
+  }
+  if (b === null || !(best > 1e-6)) return null;
+  const pb = at(b);
+  const ub = [uvs[2 * b], uvs[2 * b + 1]];
+  const size = Math.hypot(pb[0] - a[0], pb[1] - a[1]) / Math.hypot(ub[0] - ua[0], ub[1] - ua[1]);
+  if (!(size > 0) || !Number.isFinite(size)) return null;
+  return {x0: a[0] + origin.x - ua[0] * size, y0: a[1] + origin.y - (1 - ua[1]) * size, size};
+}
+
+/**
+ * The pass's controller. `haze` is the haze controller (view3d-haze.js), whose look textures, region window and camera frame the water shares.
+ * `adopt(root)` takes a tile's model once it is loaded and `release(root)` as it is disposed; `setNormal(texture)` the water normal map;
+ * `setMode(true | false | 'terms')`; `update(engine)` before each frame. `active` is true while the pass draws.
+ */
+export function createWaterPass({haze, THREE}) {
+  const U = value => ({value});
+  const shared = {
+    sceneColor: U(null), sceneDepth: U(null), u_lookTex: U(null), u_waterTex: U(null), u_regionTex: U(null), u_cellTex: U(null), u_skyTex: U(null),
+    u_normal: U(null), u_nearFar: U(new THREE.Vector2(0.3, 150000)), u_reversed: U(0), u_res: U(new THREE.Vector2(1, 1)), u_tan: U(new THREE.Vector2(1, 1)),
+    u_eyeToGrid: U(new THREE.Matrix3()), u_camLocal: U(new THREE.Vector3()), u_camRegion: U(new THREE.Vector2()), u_window: U(new THREE.Vector2()),
+    u_void: U(0), u_voidCol: U(new THREE.Vector3(-2, 0, 0)), u_phase: U(new THREE.Vector2()), u_layer0: U(new THREE.Vector2()),
+    u_layer1: U(new THREE.Vector2()), u_layer2: U(new THREE.Vector2()), u_refract: U(REFRACTION_ON), u_mode: U(1), u_background: U(new THREE.Vector3()),
+  };
+  const meshes = new Set();
+  let frustum = null, matrix, box, sphere; // made at the first `candidates` (the Node tests' stand-in THREE has none of them)
+  // Drawn: visible up to a scene root (a mesh of a tile the renderer has detached is not in view, whatever its flags).
+  const shown = object => {
+    let o = object;
+    for (; o.parent; o = o.parent) if (!o.visible) return false;
+    return o.visible && o.isScene === true;
+  };
+  let parsed = null, waterTexture = null, normal = null, requested = true, mode = 1;
+  // Each surface reads the refraction source of its own plane (view3d-planes.js; `bindRefraction`); the panes, which look into the water from the
+  // side, read A, and bend fully.
+  // The materials that bend the view (surfaces, panes, the ocean in the pass): the bend's code is compiled in only while refraction is on (REFRACT).
+  const oceans = new Set();
+  const bends = material => { material.defines = shared.u_refract.value > 0 ? {REFRACT: 1} : {}; return material; };
+  const make = (pane, propTex = null) => {
+    const material = bends(new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX_SHADER, fragmentShader: fragmentShader(pane),
+      side: THREE.DoubleSide, depthTest: true, depthWrite: true, transparent: false,
+      uniforms: {...shared, u_propTex: U(propTex), u_bedTex: U(null), u_tile: U(new THREE.Vector3()), refrColor: U(null), refrDepth: U(null),
+        u_refrOn: U(pane ? 1 : 0)}}));
+    material.name = pane ? 'anax-water-pane' : 'anax-water';
+    material.toneMapped = false;
+    return material;
+  };
+  const paneMaterial = make(true);
+  // The panes share one material: each sets its tile's bed (its water's) on it as it is drawn.
+  const zero = new THREE.Vector3();
+  function paneBeforeRender(renderer, scene, camera, geometry, material) {
+    if (material !== paneMaterial) return;
+    const water = this.userData.anaxWaterOf, tile = water?.userData.anaxTile;
+    const u = paneMaterial.uniforms;
+    u.u_propTex.value = tile ? water.userData.anaxBed.depth : null;
+    u.u_bedTex.value = tile ? water.userData.anaxBed.drape : null;
+    u.u_tile.value.copy(tile ? water.userData.anaxTileLocal : zero);
+    paneMaterial.uniformsNeedUpdate = true;
+  }
+
+  // The look textures and the region window are the haze pass's; the water table is the look file's water values.
+  function sync() {
+    const now = haze.parsed(), textures = haze.textures;
+    if (now !== parsed) {
+      parsed = now;
+      waterTexture?.dispose();
+      waterTexture = null;
+      if (parsed?.water) {
+        const table = waterTable(parsed);
+        waterTexture = new THREE.DataTexture(table.data, table.width, table.height, THREE.RGBAFormat, THREE.FloatType);
+        waterTexture.minFilter = waterTexture.magFilter = THREE.NearestFilter;
+        waterTexture.colorSpace = THREE.NoColorSpace;
+        waterTexture.generateMipmaps = false;
+        waterTexture.needsUpdate = true;
+      }
+      shared.u_void.value = parsed?.void ?? 0;
+    }
+    shared.u_waterTex.value = waterTexture;
+    shared.u_lookTex.value = textures?.look ?? null;
+    shared.u_skyTex.value = textures?.sky ?? null;
+    shared.u_regionTex.value = textures?.region ?? null;
+    shared.u_cellTex.value = textures?.cell ?? null;
+    if (parsed) shared.u_window.value.copy(haze.frame().window);
+    apply();
+  }
+  haze.onWindow(sync);
+
+  const isOn = () => Boolean(requested && parsed?.water && waterTexture && normal && haze.textures?.region);
+  /** Put one mesh in the state the pass asks for: the page's shader on the water layer, or the tile's own material in the opaque pass. */
+  function place(mesh) {
+    const on = isOn();
+    const want = on ? mesh.userData.anaxWaterShader : mesh.userData.anaxBaked;
+    if (want && mesh.material !== want) mesh.material = want;
+    mesh.layers.set(on ? WATER_LAYER : 0);
+  }
+  function apply() { for (const mesh of meshes) place(mesh); }
+
+  /** The ocean's material (view3d-ocean.js): kind 'ocean' draws in the water pass over the scene, 'flat' into the opaque pass. */
+  const oceanMaterial = (kind, uniforms) => {
+    const material = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: OCEAN_VERTEX_SHADER, fragmentShader: fragmentShader(kind),
+      side: THREE.DoubleSide, depthTest: true, depthWrite: true, transparent: false, uniforms});
+    if (kind === 'ocean') oceans.add(bends(material));
+    material.name = `anax-ocean-${kind}`;
+    material.toneMapped = false;
+    return material;
+  };
+
+  return {
+    layer: WATER_LAYER,
+    /** The uniforms every shader of the pass shares (the ocean's own use them too). */
+    uniforms: shared,
+    oceanMaterial,
+    get active() { return isOn(); },
+    get requested() { return requested; },
+    get mode() { return mode === MODES.terms ? 'terms' : null; },
+    get count() { return meshes.size; },
+    /** Called for every tile's model once it is loaded (the renderer's `load-model`, after prepareModel tagged its meshes and the renderer recorded
+     * the tile's own resources). A model never loaded (its parse was aborted) is never adopted. */
+    adopt(root) {
+      root.traverse(mesh => {
+        const kind = mesh.isMesh ? mesh.userData.anaxKind : null;
+        if ((kind !== 'water' && kind !== 'pane') || meshes.has(mesh)) return;
+        // The tile's own material (the renderer disposes it, and its picture, with the tile), kept as the fallback.
+        mesh.userData.anaxBaked = mesh.material;
+        mesh.userData.anaxWaterShader = kind === 'pane' ? paneMaterial : make(false, propertyTexture(mesh));
+        if (kind === 'water') {
+          mesh.userData.anaxBed = bedOf(mesh);
+          mesh.userData.anaxWaterShader.uniforms.u_bedTex.value = mesh.userData.anaxBed?.drape ?? null;
+        } else {
+          // A pane's bed is its tile's: the water mesh beside it in the glb.
+          mesh.userData.anaxWaterOf = (mesh.parent?.children ?? []).find(m => m.isMesh && m.userData.anaxKind === 'water') ?? null;
+          mesh.userData.anaxPaneHook = mesh.onBeforeRender;
+          mesh.onBeforeRender = paneBeforeRender;
+        }
+        meshes.add(mesh);
+        place(mesh);
+      });
+    },
+    /** Called for every loaded tile's model as it is disposed: the surface materials made here go with it; the tile's own go with the tile. */
+    release(root) {
+      root?.traverse(mesh => {
+        if (!meshes.delete(mesh)) return;
+        const shader = mesh.userData.anaxWaterShader;
+        if (shader && shader !== paneMaterial) shader.dispose();
+        if (mesh.userData.anaxBaked) mesh.material = mesh.userData.anaxBaked;
+        if (mesh.userData.anaxPaneHook) mesh.onBeforeRender = mesh.userData.anaxPaneHook;
+        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook']) delete mesh.userData[key];
+      });
+    },
+    /** The materials the pass made that are alive: the shared pane material and one per adopted surface (for the leak check). */
+    get materials() { let n = 1; for (const mesh of meshes) if (mesh.userData.anaxWaterShader !== paneMaterial) n++; return n; },
+    setNormal(texture) { normal = texture; shared.u_normal.value = texture; apply(); },
+    /** Whether the view ray is bent (REFRACTION_ON by default). */
+    get refraction() { return shared.u_refract.value > 0; },
+    setRefraction(on) {
+      if ((shared.u_refract.value > 0) === Boolean(on)) return;
+      shared.u_refract.value = on ? 1 : 0;
+      const bending = new Set([paneMaterial, ...oceans]);
+      for (const mesh of meshes) if (mesh.userData.anaxWaterShader) bending.add(mesh.userData.anaxWaterShader);
+      for (const material of bending) { bends(material); material.needsUpdate = true; }
+    },
+    /** true (the pass), false (the tiles' own water), or 'terms' (the diagnostic: path, property depth, lit share). */
+    setMode(next) {
+      requested = Boolean(next);
+      mode = MODES[next] ?? 1;
+      shared.u_mode.value = mode;
+      apply();
+    },
+    sync,
+    /** Before each frame: the camera's frame as the haze pass computed it this frame, the buffer size and the depth convention. */
+    update(engine) {
+      if (!parsed) return; // the ocean reads these too while the pass itself is off
+      const frame = haze.frame();
+      shared.u_eyeToGrid.value.copy(frame.mat);
+      shared.u_camLocal.value.copy(frame.camLocal);
+      shared.u_camRegion.value.copy(frame.camRegion);
+      shared.u_window.value.copy(frame.window);
+      shared.u_voidCol.value.copy(frame.voidCol);
+      shared.u_tan.value.copy(frame.tan);
+      shared.u_nearFar.value.set(...engine.planes);
+      shared.u_reversed.value = engine.reversed ? 1 : 0;
+      shared.u_res.value.copy(engine.size);
+      if (engine.clearColour) shared.u_background.value.set(...engine.clearColour);
+      const phases = wavePhases(frame.camRegion.x, frame.camRegion.y);
+      shared.u_phase.value.set(...phases.warp);
+      phases.layers.forEach((phase, i) => shared[`u_layer${i}`].value.set(...phase));
+      // The tiles' frames for the bed trace, relative to the camera's region in doubles, so single precision holds in the shader. A tile's
+      // frame is found once its water is in the scene (its world matrix is then the tile's).
+      const rx = frame.camRegion.x * 256, ry = frame.camRegion.y * 256, origin = engine.origin;
+      for (const mesh of meshes) {
+        if (mesh.userData.anaxKind !== 'water' || !mesh.userData.anaxBed) continue;
+        if (!mesh.userData.anaxTile && shown(mesh)) {
+          mesh.updateWorldMatrix(true, false);
+          const position = mesh.geometry.getAttribute('position'), uv = mesh.geometry.getAttribute('uv');
+          const point = new THREE.Vector3();
+          mesh.userData.anaxTile = position && uv ? tileFrame(position.array, uv.array, ([x, y, z]) => {
+            point.set(x, y, z).applyMatrix4(mesh.matrixWorld);
+            return [point.x, point.y, point.z];
+          }, origin) : null;
+          mesh.userData.anaxTileLocal = new THREE.Vector3();
+        }
+        const tile = mesh.userData.anaxTile;
+        if (!tile) continue;
+        mesh.userData.anaxTileLocal.set(tile.x0 - rx, tile.y0 - ry, tile.size);
+        const material = mesh.userData.anaxWaterShader;
+        if (material && material !== paneMaterial) material.uniforms.u_tile.value.copy(mesh.userData.anaxTileLocal);
+      }
+    },
+    /** The engine calls this with the opaque target before it draws the water layer. */
+    bind(target) {
+      shared.sceneColor.value = target.texture;
+      shared.sceneDepth.value = target.depthTexture;
+      paneMaterial.uniforms.refrColor.value = target.texture;
+      paneMaterial.uniforms.refrDepth.value = target.depthTexture;
+    },
+    /**
+     * The planes of the region water surfaces in view: [{key, height, distance}], one per plane key, at the nearest distance from the
+     * camera to a surface at that height. A surface is in view when it and its ancestors are visible and its bounds meet the camera's frustum.
+     */
+    candidates(camera) {
+      if (!frustum) { frustum = new THREE.Frustum(); matrix = new THREE.Matrix4(); box = new THREE.Box3(); sphere = new THREE.Sphere(); }
+      frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem,
+        Boolean(camera.reversedDepth));
+      const byKey = new Map();
+      for (const mesh of meshes) {
+        if (mesh.userData.anaxKind !== 'water' || !shown(mesh)) continue;
+        const geometry = mesh.geometry;
+        if (!geometry.boundingBox) geometry.computeBoundingBox();
+        if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+        if (!frustum.intersectsObject(mesh)) continue;
+        box.copy(geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+        const height = (box.min.z + box.max.z) / 2;
+        mesh.userData.anaxTop = height;
+        const distance = Math.max(0, sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld).distanceToPoint(camera.position));
+        const key = planeKey(height), was = byKey.get(key);
+        if (!was || distance < was.distance) byKey.set(key, {key, height, distance});
+      }
+      return [...byKey.values()];
+    },
+    /**
+     * Give each surface the refraction source of its plane: `sourceFor(height)` {texture, depthTexture, share} or null (no source: the unbent ray,
+     * read from A). `target` is the opaque target A.
+     */
+    bindRefraction(target, sourceFor) {
+      for (const mesh of meshes) {
+        const material = mesh.userData.anaxWaterShader;
+        if (!material || material === paneMaterial) continue;
+        const source = Number.isFinite(mesh.userData.anaxTop) ? sourceFor(mesh.userData.anaxTop) : null;
+        material.uniforms.refrColor.value = source?.texture ?? target.texture;
+        material.uniforms.refrDepth.value = source?.depthTexture ?? target.depthTexture;
+        material.uniforms.u_refrOn.value = source?.share ?? 0;
+      }
+    },
+  };
+}
