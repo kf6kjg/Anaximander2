@@ -243,8 +243,24 @@ the page builds under every terrain tile (border detection, wall building, the f
   sun specular and a thin meniscus line along its top edge. `view3d-water.js` holds the arithmetic (`refractedRay`, `shadeOverScene`, `waterPath`) with
   golden vectors from `WaterView`; `--only-3d` compares drawn pixels with it. `/3d?water=off` or
   `anax3d.setWater(false)` draws the tiles' own baked water picture and opaque pane ramp; `anax3d.setWater('terms')` draws the diagnostic (red the path / 64 m,
-  1 for nothing behind; green the property depth / 64 m; blue the lit share). `anax3d.water` reports `normalMap`, `on` (the pass is drawing: it needs the
-  look file's water values and the normal map), `requested`, `mode`, `values` and `meshes`.
+  1 for nothing behind; green the property depth / 64 m; blue the lit share); `anax3d.setWater('glint')` the glitter (red its brightest channel, 1 at
+  1 and over; green the lit share; blue how far the lobe was widened, 1 - shipped alpha / widened alpha). `anax3d.water` reports `normalMap`, `on` (the
+  pass is drawing: it needs the look file's water values and the normal map), `requested`, `mode`, `values`, `meshes` and `glintVariance` (the slope
+  variance each mip level of the loaded normal map averages away).
+- **Reflections** ([ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md), amended). What stands above the water (terrain, structures)
+  appears in it and hides the sky behind it: the page draws the opaque scene again from the eye mirrored about each water plane in view, keeping only
+  what lies above the plane (`view3d-planes.js` with `keep: 'above'`), and the water shader reads that mirror along the reflected ray about the wave
+  normal (one reprojection step through the mirror's depth), weighted by the same Fresnel term as the sky, in place of the sky where the mirror has
+  content. The reflected stretch is hazed by the water's look; a pane reads the mirror for the direction alone where its reflected ray climbs, else
+  the sky. Planes: the ocean first, then the most prominent other water height (by its share of the view); regions at further heights reflect the sky.
+  **Quality ladder** (`view3d-reflect.js`): `best` (full-resolution mirrors, ocean and one other height), `full` (half resolution), `reduced`
+  (quarter resolution, the ocean alone) and `off` (the sky alone). Unpinned, the page starts at `off` and chooses from the measured interval between
+  drawn frames: down a tier after 3 frames in a row slower than 33.3 ms (also while the camera moves), up a tier only once the camera has been still
+  for 500 ms and 4 fresh frames average under 20 ms; a tier that failed is tried again after 2 s, doubling to 64 s, so it never flickers.
+  `/3d?reflections=best|full|reduced|off` or `anax3d.setReflections(tier)` pins a tier (`'auto'` or `null` unpins); `anax3d.reflections` reports
+  `tier`, `pinned`, `planes` (the planes ranked last frame), `drawn`, `shares`, `scale`, `frameMs` and `costs`; `stats.mirrorPlanes` counts the mirrors
+  drawn. `anax3d.setWater('mirror')` draws the diagnostic (red the mirror's share in the reflection, green the reflected stretch / 256 m, blue the
+  plane's share of the mirror). The mirror's render targets are released whenever the tier is `off`.
 - **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md), drawn by the page as [ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md)).
   Outside every region the page draws bottomless water at the ocean's `height` itself (`view3d-ocean.js`, GLSL in `view3d-water-glsl.js`): a full-screen
   quad whose fragment shader intersects each pixel's ray with the plane at that height and writes the depth, out to the far plane. With the water pass on, it is drawn in the
@@ -331,7 +347,7 @@ the page builds under every terrain tile (border detection, wall building, the f
   flicker. `anax3d.stats.reversedDepth` says which is in use.
 - **Extension point:** `window.anax3d`: `THREE`, `renderer`, `scene`, `camera`, `gridToWorld(x, y, z)`, `getView()`/`setView()`, `setFov(deg)`,
   `fovy`, `pick(x, y)` (the nearest surface under a screen point, water included, from a one-pixel depth readback), `groundHeight(x, y)`, `requestRender()`, `resize()`,
-  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on | 'terms')`, `ocean` and `setOcean(on | 'coast')`), an empty hidden
+  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on | 'terms' | 'glint' | 'mirror')`, `ocean` and `setOcean(on | 'coast')`, `reflections` and `setReflections(tier | 'auto')`), an empty hidden
   `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
   says). The page that pushes
   the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.

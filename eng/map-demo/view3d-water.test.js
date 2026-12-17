@@ -4,7 +4,7 @@ import test from 'node:test';
 import {decodeLook, decodeWater, parseLookFile} from './view3d-aerial.js';
 import {BED_MAX_PATH, BED_REFERENCE, BED_REFINE, BED_STEPS, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, IOR, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_WIDTH, MIN_FORWARD,
   OCEAN_DEPTH, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, REFRACTION_ON, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, WALK_COLUMNS, bedLimit, bedRay, bedTrust,
-  depthOf, edgeFade, exitShare, flatten, followWater, fresnel, leaveWater, meniscusWeight, oceanSeen, refract, refractedRay, refractionNormal, shade, shadeOcean, shadeOverScene,
+  GLINT_LEVELS, depthOf, edgeFade, exitShare, flatten, followWater, fresnel, glintAlpha, glintVariance, layerLod, leaveWater, lostAt, lostVariance, meniscusWeight, oceanSeen, refract, refractedRay, refractionNormal, shade, shadeOcean, shadeOverScene,
   structureFirst, surfaceNormal, traceBed, waterPath, waterTable, wavePhases} from './view3d-water.js';
 import {VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
 
@@ -142,6 +142,36 @@ test('the page mirror reproduces the C# reference water over the scene for every
   assert.ok(panes >= 12 && deep >= 8, `the cases cover panes (${panes}) and nothing behind (${deep})`);
 });
 
+test('the glitter\'s lost slope variance matches the C# reference: the tables, the mip levels and the widened lobe', () => {
+  const g = golden.glint;
+  const close = (a, b, what) => { assert.equal(a.length, b.length, what); a.forEach((x, i) => assert.ok(Math.abs(x - b[i]) <= 1e-12, `${what} ${i}: ${x} vs ${b[i]}`)); };
+  close(lostVariance(Uint8Array.from(g.small.rgb), g.small.size), g.small.table, 'seeded map');
+  assert.equal(g.map.table.length, Math.log2(g.map.size) + 1);
+  assert.ok(g.map.table.length <= GLINT_LEVELS);
+  assert.equal(g.map.table[0], 0);
+  assert.deepEqual(lostVariance(new Uint8Array(27), 3), [], 'not a power of two: no widening');
+  assert.ok(g.lods.length >= 24);
+  for (const c of g.lods) {
+    const lod = layerLod(c.local, c.phase, LAYERS[c.layer], c.gx, c.gy, g.map.size);
+    assert.ok(Math.abs(lod - c.lod) <= 1e-9, `lod ${lod} vs ${c.lod}`);
+    assert.ok(Math.abs(lostAt(g.map.table, lod) - c.lost) <= 1e-12);
+  }
+  assert.equal(lostAt([], 3), 0);
+  assert.ok(Math.abs(glintVariance([0.01, 0.01, 0.01], 0.5) - 0.25 * 0.25 * 0.01 * (1 + 0.16 + 0.36)) < 1e-15);
+  let worst = 0, unlit = 0, widened = 0;
+  for (const c of g.shading) {
+    const look = looks[c.look];
+    assert.ok(Math.abs(glintAlpha(look.water.alpha, c.variance) - c.alpha) <= 1e-12);
+    const target = shadeOverScene({view: c.view, distance: c.distance, path: null, lit: c.lit, behind: c.behind, w1: c.w1, w2: c.w2, w3: c.w3,
+      glintVariance: c.variance}, look, look.water, looks[golden.void], golden.sky);
+    for (let i = 0; i < 3; i++) worst = Math.max(worst, Math.abs(target[i] - c.target[i]));
+    if (c.lit === 0) unlit++;
+    if (c.variance > 0) widened++;
+  }
+  assert.ok(worst <= 1e-9, `worst difference ${worst}`);
+  assert.ok(unlit >= 8 && widened >= 24, `the cases cover shadow (${unlit}) and widening (${widened})`);
+});
+
 test('a pane seen from below the surface: the walk ends at the top plane (WaterView.PathToTop) and the colour matches the reference', () => {
   assert.ok(golden.climbing.length >= 16);
   let worst = 0, worstPath = 0, walks = 0;
@@ -164,13 +194,18 @@ test('a pane seen from below the surface: the walk ends at the top plane (WaterV
 });
 
 test('over the scene with the flat-bed path and the bed behind, the water is the blend\'s target (straight down: the 2D water)', () => {
+  // The Cesium-era blend flattened the glint's normal toward up for views less than 30 degrees below the horizon; the page no longer does, so
+  // there the two agree without the glitter (lit 0), and steeper they agree as they are.
+  let steep = 0, shallow = 0;
   for (const c of golden.cases) {
-    const look = looks[c.look];
+    const look = looks[c.look], lit = -c.view[2] >= 0.5 ? c.lit : 0;
+    if (-c.view[2] >= 0.5) steep++; else shallow++;
     const flat = Math.min(Math.max(Math.max(c.depth, 0.1) / Math.max(-c.view[2], 0.02), 0.1), MAX_PATH);
-    const blend = shade({view: c.view, distance: c.distance, depth: c.depth, lit: c.lit, bed: c.bed, w1: c.w1, w2: c.w2, w3: c.w3}, look, look.water, looks[golden.void], golden.sky);
-    const over = shadeOverScene({view: c.view, distance: c.distance, path: flat, lit: c.lit, behind: c.bed, w1: c.w1, w2: c.w2, w3: c.w3}, look, look.water, looks[golden.void], golden.sky);
+    const blend = shade({view: c.view, distance: c.distance, depth: c.depth, lit, bed: c.bed, w1: c.w1, w2: c.w2, w3: c.w3}, look, look.water, looks[golden.void], golden.sky);
+    const over = shadeOverScene({view: c.view, distance: c.distance, path: flat, lit, behind: c.bed, w1: c.w1, w2: c.w2, w3: c.w3}, look, look.water, looks[golden.void], golden.sky);
     for (let i = 0; i < 3; i++) assert.ok(Math.abs(over[i] - blend.target[i]) < 1e-12);
   }
+  assert.ok(steep >= 16 && shallow >= 8, `${steep} steep and ${shallow} shallow cases`);
 });
 
 test('a pane is clear at a sliver, the deep water colour over a long path or with nothing behind, and never black', () => {
@@ -226,6 +261,9 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
     const text = fragmentShader(pane);
     assert.ok(!text.includes('$' + '{'), 'every placeholder was filled');
     assert.equal(text.includes('#define PANE 1'), pane);
+    assert.ok(text.includes(`uniform float u_glintVar[${GLINT_LEVELS}];`) && text.includes('uniform float u_glintLevels;'), 'the lost-variance table');
+    assert.ok(text.includes('w_punctual(normalize(wavef), -v,') && !text.includes('1.0 - vdu'), 'the glitter on the wave normal, not flattened');
+    assert.ok(text.includes('u_mode > 2.5'), 'the glint diagnostic view');
     assert.match(text, new RegExp(`const int WALK_COLUMNS = ${WALK_COLUMNS};`));
     assert.match(text, new RegExp(`const float MAX_PATH = ${MAX_PATH}\\.0;`));
     assert.match(text, new RegExp(`const float IOR = ${IOR};`));

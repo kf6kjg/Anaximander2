@@ -18,7 +18,9 @@ namespace Anaximander.Eep;
 /// <item>The sky reflected about the leaned normal, from the grid default's sky table (bilinear, as the page samples it), its display step undone
 /// through the void look's tone table.</item>
 /// <item>The glitter: the viewer's <c>pbrPunctual</c> for metallic 1 on <c>normalize(normalize(wavef) + up max(dist, 32) / 32 (1 - vdu))</c>,
-/// <c>vdu = clamp(-2 v.z, 0, 1)</c>, clamped to 0..10, times the light colour and the lit share.</item>
+/// <c>vdu = clamp(-2 v.z, 0, 1)</c>, clamped to 0..10, times the light colour and the lit share. The three.js page's <see cref="ShadeOverScene"/>
+/// reads it on <c>normalize(wavef)</c> instead, with the GGX alpha widened by the slope variance the pixel's mip level averages away
+/// (<see cref="GlintAlpha"/>).</item>
 /// <item>Linear: <c>(1 - k)(T bed + L fog) + k rad df2.y + glint</c>, clamped, then the look's display step (tone table).</item>
 /// </list>
 /// </para>
@@ -114,8 +116,76 @@ internal static class WaterView {
     /// 2026-12-16).</param>
     /// <param name="Normal">A pane's unit face normal, turned to the eye; the view's reverse when zero.</param>
     /// <param name="Meniscus">The meniscus's share at a pane point (<see cref="MeniscusWeight"/>).</param>
+    /// <param name="GlintVariance">The slope variance the surface's mip level of the normal map averages away (<see cref="GlintVariance(double, double, double, double)"/>,
+    /// ADR 0076): it widens the glitter's lobe (<see cref="GlintAlpha"/>). 0 for none.</param>
     internal readonly record struct SceneInputs(Vec3 View, double Distance, double Path, double Lit, Vec3 Behind, Vec3 W1, Vec3 W2, Vec3 W3, bool Pane = false,
-        Vec3 Normal = default, double Meniscus = 0);
+        Vec3 Normal = default, double Meniscus = 0, double GlintVariance = 0);
+
+    /// <summary>The longest table <see cref="LostVariance"/> returns (a map of up to 2^(GlintLevels - 1) texels a side).</summary>
+    internal const int GlintLevels = 14;
+    /// <summary>The weights of the three wave layers in <c>wavef = (w1 + 0.4 w2 + 0.6 w3) / 2</c>.</summary>
+    private static readonly double[] LayerWeights = { 1, 0.4, 0.6 };
+
+    /// <summary>
+    /// The slope variance a normal map's mip levels average away (ADR 0076 amended; the page's <c>lostVariance</c>): for a
+    /// <paramref name="size"/> x <paramref name="size"/> map (<paramref name="rgb"/> bytes, row-major, three per texel, read as the shader reads them,
+    /// <c>c / 255 x 2 - 1</c>), entry L is the mean over the texels of the squared distance of a texel's (x, y) from the mean (x, y) of its 2^L x 2^L block,
+    /// the texel of level L that box-filtered mipmaps hold. Level 0 loses nothing. Empty where the size is not a power of two (no widening). The page
+    /// measures it from the map it loads, so no value ships for it.
+    /// </summary>
+    internal static double[] LostVariance(ReadOnlySpan<byte> rgb, int size) {
+        if (size < 1 || (size & (size - 1)) != 0 || rgb.Length < size * size * 3) return Array.Empty<double>();
+        int levels = System.Numerics.BitOperations.Log2((uint)size);
+        if (levels >= GlintLevels) return Array.Empty<double>();
+        int n = size * size;
+        var x = new double[n]; var y = new double[n];
+        for (int i = 0; i < n; ++i) { x[i] = rgb[3 * i] / 255d * 2 - 1; y[i] = rgb[3 * i + 1] / 255d * 2 - 1; }
+        var table = new double[levels + 1];
+        for (int level = 0; level <= levels; ++level) {
+            int b = 1 << level;
+            double sum = 0;
+            for (int by = 0; by < size; by += b)
+                for (int bx = 0; bx < size; bx += b) {
+                    double mx = 0, my = 0;
+                    for (int j = by; j < by + b; ++j) for (int i = bx; i < bx + b; ++i) { mx += x[j * size + i]; my += y[j * size + i]; }
+                    mx /= b * b; my /= b * b;
+                    for (int j = by; j < by + b; ++j)
+                        for (int i = bx; i < bx + b; ++i) { double dx = x[j * size + i] - mx, dy = y[j * size + i] - my; sum += dx * dx + dy * dy; }
+                }
+            table[level] = sum / n;
+        }
+        return table;
+    }
+
+    /// <summary>The mip level (log2 of texels per pixel, the longer of the two screen steps, as the GPU picks it) a wave layer of scales
+    /// (<paramref name="sx"/>, <paramref name="sy"/>) is read at, for a map <paramref name="size"/> texels a side, at camera-region-local
+    /// (<paramref name="x"/>, <paramref name="y"/>) with the warp's phases (<paramref name="phaseX"/>, <paramref name="phaseY"/>) and the position's screen
+    /// derivatives <paramref name="gx"/>, <paramref name="gy"/> (metres per pixel); the warp's own derivatives included.</summary>
+    internal static double LayerLod(double x, double y, double phaseX, double phaseY, double sx, double sy, (double X, double Y) gx, (double X, double Y) gy, int size) {
+        double a = 1 - WaterSurface.WarpX * WaterSurface.WarpAmplitude * Math.Sin(phaseX + WaterSurface.WarpX * x);
+        double b = WaterSurface.WarpY * WaterSurface.WarpAmplitude * Math.Cos(phaseY + WaterSurface.WarpY * y);
+        double Step((double X, double Y) g) { double u = sx * (a * g.X + b * g.Y), v = sy * g.Y; return Math.Sqrt(u * u + v * v) * size; }
+        return Math.Log2(Math.Max(Math.Max(Step(gx), Step(gy)), 1e-30));
+    }
+
+    /// <summary>The lost variance at a mip level (linear between the table's levels, as trilinear filtering blends them; 0 for an empty table).</summary>
+    internal static double LostAt(double[] table, double lod) {
+        if (table.Length == 0) return 0;
+        if (table.Length == 1) return table[0];
+        double x = Math.Clamp(double.IsNaN(lod) ? 0 : lod, 0, table.Length - 1);
+        int k = Math.Min((int)Math.Floor(x), table.Length - 2);
+        return table[k] + (table[k + 1] - table[k]) * (x - k);
+    }
+
+    /// <summary>The slope variance <c>wavef</c> loses from its three layers' (<paramref name="lost1"/> to <paramref name="lost3"/>, in layer order), their
+    /// slope kept by <paramref name="keep"/> (the ocean's coast fade; 1 elsewhere): a quarter of theirs, weighted by the squared layer weights.</summary>
+    internal static double GlintVariance(double lost1, double lost2, double lost3, double keep = 1) =>
+        keep * keep * 0.25 * (LayerWeights[0] * LayerWeights[0] * lost1 + LayerWeights[1] * LayerWeights[1] * lost2 + LayerWeights[2] * LayerWeights[2] * lost3);
+
+    /// <summary>The glitter's GGX alpha widened by a lost slope variance: <c>sqrt(alpha^2 + variance)</c>, the variance being Beckmann's
+    /// <c>m^2</c> (the mean squared slope), which GGX's alpha matches near its peak.</summary>
+    internal static double GlintAlpha(double alpha, double variance) =>
+        Math.Sqrt(alpha * alpha + Math.Max(double.IsFinite(variance) ? variance : 0, 0));
 
     /// <summary>The refractive index of the water against air (owner 2026-12-16): Snell's law at the surface and at the panes. A page constant: no
     /// shipped value.</summary>
@@ -528,7 +598,8 @@ internal static class WaterView {
 
     /// <summary>
     /// The page's water over the scene behind it (ADR 0076; the page's <c>shadeOverScene</c> and its GLSL are this): E1 along the followed
-    /// ray's path to what is drawn behind, and for a surface E7's fresnel, reflected sky and glitter as <see cref="Shade"/>; for a pane a flat interface:
+    /// ray's path to what is drawn behind, and for a surface E7's fresnel and reflected sky as <see cref="Shade"/> with the glitter on the
+    /// unflattened wave normal, its lobe widened by <see cref="SceneInputs.GlintVariance"/>; for a pane a flat interface:
     /// the Fresnel reflection of the sky (<see cref="Fresnel"/>, capped at <see cref="PaneReflectCap"/>), the sun's specular at <see cref="PaneGlint"/>
     /// and the meniscus (the sky reflected about a normal halfway between the face and up). The result is the displayed colour itself, written over the
     /// scene (no blend, so no bed picture and no <see cref="BedTrust"/>). Straight down onto the bed, with the flat-bed path and the bed's colour behind,
@@ -553,7 +624,7 @@ internal static class WaterView {
                 add = add * (1 - m) + Radiance(sky, voidLook, v - curve * (2 * v.Dot(curve))) * m;
                 through *= 1 - m;
             }
-        } else (add, through) = Surface(input.View, input.Distance, l, input.Lit, input.W1, input.W2, input.W3, water, voidLook, sky);
+        } else (add, through) = Surface(input.View, input.Distance, l, input.Lit, input.W1, input.W2, input.W3, water, voidLook, sky, input.GlintVariance);
         double Displayed(double behind, double extra) {
             double linear = through * WaterFog.SrgbToLinear(look.ToneInverse(Math.Clamp(behind, 0, 1))) + extra;
             return look.ToneForward(WaterFog.LinearToSrgb(Math.Clamp(double.IsNaN(linear) ? 0 : linear, 0, 1)));
@@ -578,9 +649,11 @@ internal static class WaterView {
     }
 
     /// <summary>Steps 1 to 5 of <see cref="Shade"/> for a path of <paramref name="l"/> metres: the linear light the surface adds (fog in-scatter,
-    /// reflected sky, glitter) and the share of what is behind that comes through.</summary>
+    /// reflected sky, glitter) and the share of what is behind that comes through. With <paramref name="glintVariance"/> (the three.js page)
+    /// the glitter is on the unflattened wave normal with its lobe widened by that variance; without it (the Cesium-era blend, kept until ADR 0078)
+    /// the normal is flattened toward up with distance as the viewer does.</summary>
     private static (Vec3 Add, double Through) Surface(Vec3 v, double distance, double l, double lit, Vec3 w1, Vec3 w2, Vec3 w3, WaterValues water,
-        AerialValues voidLook, byte[] sky) {
+        AerialValues voidLook, byte[] sky, double? glintVariance = null) {
         // 1. E1 along the view path.
         var (inScatter, transmittance) = Fog(l, water);
         var fog = water.Fog.Map(WaterFog.SrgbToLinear);
@@ -593,9 +666,14 @@ internal static class WaterView {
         var n = SurfaceNormal(w1, w2, w3, water);
         var radiance = Radiance(sky, voidLook, v - n * (2 * v.Dot(n)));
         // 4. The glitter.
-        double vdu = Math.Clamp(-2 * v.Z, 0, 1);
-        var glintNormal = Unit(Unit(wavef) + Up * (Math.Max(distance, 32) / 32 * (1 - vdu)));
-        var glint = Punctual(glintNormal, v * -1, water.Light, water) * water.Sunlit * Math.Clamp(lit, 0, 1);
+        Vec3 glint;
+        if (glintVariance is double variance) {
+            glint = Punctual(Unit(wavef), v * -1, water.Light, water with { Alpha = GlintAlpha(water.Alpha, variance) }) * water.Sunlit * Math.Clamp(lit, 0, 1);
+        } else {
+            double vdu = Math.Clamp(-2 * v.Z, 0, 1);
+            var glintNormal = Unit(Unit(wavef) + Up * (Math.Max(distance, 32) / 32 * (1 - vdu)));
+            glint = Punctual(glintNormal, v * -1, water.Light, water) * water.Sunlit * Math.Clamp(lit, 0, 1);
+        }
         // 5. What the surface adds, and what comes through it.
         return (fog * (inScatter * (1 - k)) + radiance * (k * dy) + glint, transmittance * (1 - k));
     }

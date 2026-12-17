@@ -93,6 +93,69 @@ export function punctual(normal, toEye, light, water) {
   return f0.map(c => clamp((c + (r90 - c) * schlick) * common, 0, PUNCTUAL_CLAMP));
 }
 
+// Sun glints (ADR 0076 amended). The viewer's glitter is a GGX lobe of the shipped alpha (the doubled blur multiplier, squared: about 0.0064,
+// a lobe a third of a degree wide) on the wave normal. Where a pixel covers more of the waves than one texel of the normal map, the GPU's mipmaps
+// average the normals: the averaged normal is flatter than any facet under it, so the sharp lobe finds no sun and the glitter shrank to a point at
+// distance (and the Cesium-era page flattened the normal toward up with distance on top, the viewer's own rule for its unfiltered map). The page now
+// keeps that slope as roughness instead (LEAN and Toksvig mapping): the slope variance the mip level averages away, measured once from the normal map
+// itself (`lostVariance`: no shipped value), widens the lobe, alpha^2 + variance (Beckmann's m^2, the mean squared slope, which GGX's alpha matches near
+// its peak). Near the camera the lobe stays the shipped one and each wave facet sparkles; far away the sparkles merge into a broad path of glitter
+// toward the sun, as real water shows. The lit share multiplies it, so a shadow is a gap in the path.
+/** The longest table `lostVariance` returns (a map of up to 2^(GLINT_LEVELS - 1) texels a side). */
+export const GLINT_LEVELS = 14;
+/** The weights of the three layers in `wavef` (w1 + 0.4 w2 + 0.6 w3) / 2: its slope variance is a quarter of theirs, weighted by their squares. */
+const LAYER_WEIGHTS = [1, 0.4, 0.6];
+
+/**
+ * The slope variance the normal map's mip levels average away: for a `size` x `size` map (`rgb` bytes, row-major, three per texel, read as
+ * the shader reads them: c / 255 x 2 - 1), entry L is the mean over the texels of the squared distance of a texel's (x, y) from the mean (x, y) of its
+ * 2^L x 2^L block (the texel of level L that box-filtered mipmaps hold). Level 0 loses nothing. An empty table where `size` is not a power of two (no
+ * widening).
+ */
+export function lostVariance(rgb, size) {
+  const levels = Math.log2(size);
+  if (!Number.isInteger(levels) || levels < 0 || levels >= GLINT_LEVELS || rgb.length < size * size * 3) return [];
+  const n = size * size, x = new Float64Array(n), y = new Float64Array(n);
+  for (let i = 0; i < n; i++) { x[i] = rgb[3 * i] / 255 * 2 - 1; y[i] = rgb[3 * i + 1] / 255 * 2 - 1; }
+  const table = [];
+  for (let level = 0; level <= levels; level++) {
+    const b = 2 ** level;
+    let sum = 0;
+    for (let by = 0; by < size; by += b) for (let bx = 0; bx < size; bx += b) {
+      let mx = 0, my = 0;
+      for (let j = by; j < by + b; j++) for (let i = bx; i < bx + b; i++) { mx += x[j * size + i]; my += y[j * size + i]; }
+      mx /= b * b; my /= b * b;
+      for (let j = by; j < by + b; j++) for (let i = bx; i < bx + b; i++) { const dx = x[j * size + i] - mx, dy = y[j * size + i] - my; sum += dx * dx + dy * dy; }
+    }
+    table.push(sum / n);
+  }
+  return table;
+}
+
+/**
+ * The mip level (log2 of texels per pixel, as the GPU picks it: the longer of the two screen steps) the shader reads a wave layer of scales `s` at, for
+ * a map `size` texels a side, at camera-region-local point `local` with the warp's phases `warpPhase` and the position's screen derivatives `gx`, `gy`
+ * (metres per pixel along x and y). The warp's own derivatives are included.
+ */
+export function layerLod(local, warpPhase, s, gx, gy, size) {
+  const a = 1 - WARP[0] * WARP[2] * Math.sin(warpPhase[0] + WARP[0] * local[0]), b = WARP[1] * WARP[2] * Math.cos(warpPhase[1] + WARP[1] * local[1]);
+  const step = g => Math.hypot(s[0] * (a * g[0] + b * g[1]), s[1] * g[1]) * size;
+  return Math.log2(Math.max(step(gx), step(gy), 1e-30));
+}
+
+/** The lost variance at a mip level `lod` (linear between the table's levels, as trilinear filtering blends them; 0 for an empty table). */
+export function lostAt(table, lod) {
+  if (!table.length) return 0;
+  const x = clamp(Number.isNaN(lod) ? 0 : lod, 0, table.length - 1), k = Math.min(Math.floor(x), Math.max(table.length - 2, 0));
+  return table.length === 1 ? table[0] : table[k] + (table[k + 1] - table[k]) * (x - k);
+}
+
+/** The slope variance `wavef` loses from the three layers' (`lost`, in LAYERS order), its slope kept by `keep` (the ocean's coast fade; 1 elsewhere). */
+export const glintVariance = (lost, keep = 1) => keep * keep * 0.25 * lost.reduce((sum, l, i) => sum + LAYER_WEIGHTS[i] * LAYER_WEIGHTS[i] * l, 0);
+
+/** The glitter's GGX alpha widened by a lost slope variance: sqrt(alpha^2 + variance). */
+export const glintAlpha = (alpha, variance) => Math.sqrt(alpha * alpha + Math.max(Number.isFinite(variance) ? variance : 0, 0));
+
 /**
  * The page's water at one fragment (WaterView.Shade): `input` {view (unit, eye to surface, grid axes), distance, depth, lit, bed (displayed),
  * w1, w2, w3}; `look` the surface cell's aerial values, `water` its water values, `voidLook` the grid default's, `sky` the look file's table.
@@ -520,7 +583,8 @@ export function followWater(input, scene) {
  * path (metres of water along the followed ray to what is seen behind it, or null, NaN or Infinity where nothing lies behind within the water:
  * infinitely deep), lit, behind (the displayed colour the opaque pass drew at the sample, or the sky along the ray), w1, w2, w3, pane (a side
  * pane: an open face of the water with a flat surface: no waves, only the Fresnel reflection of the sky, a faint sun specular and the meniscus),
- * normal (a pane's face normal facing the eye; the view's reverse when absent), meniscus (the meniscus's share, `meniscusWeight`)}. Returns the
+ * normal (a pane's face normal facing the eye; the view's reverse when absent), meniscus (the meniscus's share, `meniscusWeight`), glintVariance (the
+ * slope variance the surface's mip level averaged away, `glintVariance`; 0 when absent)}. Returns the
  * displayed colour, written over the scene as it is.
  */
 export function shadeOverScene(input, look, water, voidLook, sky) {
@@ -555,10 +619,11 @@ export function shadeOverScene(input, look, water, voidLook, sky) {
     const k = Math.min(1, dx);
     const n = surfaceNormal(w1, w2, w3, water);
     const radiance = radianceOf(reflectAbout(v, n));
-    const vdu = clamp(-2 * v[2], 0, 1);
-    const glintNormal = unit(add(unit(wavef), scale(UP, Math.max(input.distance, 32) / 32 * (1 - vdu))));
+    // The glitter: on the wave normal itself, not flattened toward up with distance, its lobe widened by the slope the pixel's mip level
+    // averaged away (`glintVariance`, 0 when absent).
     const lit = clamp(input.lit, 0, 1);
-    const glint = punctual(glintNormal, scale(v, -1), water.light, water).map((c, i) => c * water.sunlit[i] * lit);
+    const widened = {...water, alpha: glintAlpha(water.alpha, input.glintVariance ?? 0)};
+    const glint = punctual(unit(wavef), scale(v, -1), water.light, widened).map((c, i) => c * water.sunlit[i] * lit);
     extra = [0, 1, 2].map(i => fog[i] * inScatter * (1 - k) + radiance[i] * k * dy + glint[i]);
     through = transmittance * (1 - k);
   }

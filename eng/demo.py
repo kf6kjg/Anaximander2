@@ -51,6 +51,7 @@ STATIC.add("view3d-water.js")  # water arithmetic (ADR 0068)
 STATIC.update({"view3d-water-glsl.js", "view3d-water-pass.js"})  # the water pass in GLSL and its three.js plumbing (ADR 0076)
 STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy and the skipped server nodes (ADR 0076)
 STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
+STATIC.add("view3d-reflect.js")  # reflections: the quality ladder, the mirror planes and their geometry (ADR 0076)
 STATIC.update({"view3d-page.js", "view3d-engine.js", "view3d-input.js", "view3d-tiles.js", "view3d-multicontent.js"})  # the three.js page's modules (ADR 0073)
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",

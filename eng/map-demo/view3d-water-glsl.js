@@ -12,7 +12,8 @@
 import {ATLAS_SIDE, CELLS, SKY_COLUMNS, SKY_ROWS, WINDOW} from './view3d-aerial.js';
 import {DEPTH_TOLERANCE_GLSL} from './view3d-logic.js';
 import {COAST_METRES, OCCUPANCY_SIDE} from './view3d-ocean.js';
-import {BED_MAX_PATH, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, IOR, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
+import {MIRROR_REACH, MIRROR_WAVE} from './view3d-reflect.js';
+import {BED_MAX_PATH, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, GLINT_LEVELS, IOR, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
   MENISCUS_WIDTH, MIN_FORWARD, MIN_THICKNESS, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, WALK_COLUMNS,
   WARP} from './view3d-water.js';
 
@@ -92,7 +93,10 @@ uniform vec2 u_layer0;
 uniform vec2 u_layer1;
 uniform vec2 u_layer2;
 uniform float u_refract;  // REFRACTION_ON, or 0 (the unbent ray)
-uniform float u_mode;     // 1 the water; 2 its terms (red the path / 64, or 1 for none; green the property depth / 64; blue the lit share)
+uniform float u_mode;     // 1 the water; 2 its terms (red the path / 64, or 1 for none; green the property depth / 64; blue the lit share); 3 the glint
+                          // (red the glitter's brightest channel, linear, to 1; green the lit share; blue the lobe's widening, 1 - alpha / widened alpha)
+uniform float u_glintVar[${GLINT_LEVELS}]; // the slope variance each mip level of the normal map averages away (lostVariance of view3d-water.js)
+uniform float u_glintLevels;              // the table's length (0: no widening)
 uniform vec3 u_background; // the colour the opaque target is cleared to (at alpha 0: its resolved alpha is the share of a pixel the opaque pass covered)
 ${ocean ? 'in vec2 vNdc;' : 'in vec3 vEye;\nin vec2 vUv;'}
 out vec4 fragColor;
@@ -224,6 +228,27 @@ float w_displayed(int look, float through, float behind, float e) {
 vec3 w_wave(vec2 local, vec2 phase, vec2 s) {
   float wx = local.x + (cos(u_phase.x + ${WARP[0]} * local.x) + sin(u_phase.y + ${WARP[1]} * local.y)) * ${f(WARP[2])};
   return texture(u_normal, phase + vec2(wx * s.x, local.y * s.y)).xyz * 2.0 - 1.0;
+}
+// LayerLod, lostAt and glintVariance of view3d-water.js. The mip level the GPU reads a layer of scales s at (the longer screen step, in texels,
+// with the warp's derivatives), the slope variance that level averages away, and wavef's share of the three layers' (their slope kept by keep).
+float w_layerLod(vec2 s, vec2 jx, vec2 jy) {
+  return log2(max(max(length(s * jx), length(s * jy)), 1.0e-30));
+}
+float w_lostAt(float lod) {
+  if (u_glintLevels < 0.5) return 0.0;
+  float top = u_glintLevels - 1.0, x = clamp(lod, 0.0, top);
+  int k = int(min(floor(x), max(top - 1.0, 0.0)));
+  return u_glintLevels < 1.5 ? u_glintVar[0] : mix(u_glintVar[k], u_glintVar[k + 1], x - float(k));
+}
+float w_glintVariance(vec2 local, vec2 gx, vec2 gy, float keep) {
+  // The warp's Jacobian and the map's size are shared by the three layers: the screen steps in texels before each layer's scales.
+  float a = 1.0 - ${f(WARP[0] * WARP[2])} * sin(u_phase.x + ${WARP[0]} * local.x), b = ${f(WARP[1] * WARP[2])} * cos(u_phase.y + ${WARP[1]} * local.y);
+  float size = float(textureSize(u_normal, 0).x);
+  vec2 jx = vec2(a * gx.x + b * gx.y, gx.y) * size, jy = vec2(a * gy.x + b * gy.y, gy.y) * size;
+  float l1 = w_lostAt(w_layerLod(vec2(${LAYERS[0][0]}, ${LAYERS[0][1]}), jx, jy));
+  float l2 = w_lostAt(w_layerLod(vec2(${LAYERS[1][0]}, ${LAYERS[1][1]}), jx, jy));
+  float l3 = w_lostAt(w_layerLod(vec2(${LAYERS[2][0]}, ${LAYERS[2][1]}), jx, jy));
+  return keep * keep * 0.25 * (l1 + 0.16 * l2 + 0.36 * l3);
 }
 
 // waterPath of view3d-water.js (exitKind its exit): the ray's length in the water from the fragment at start (camera-region-local), the water in the fragment's own
@@ -370,6 +395,87 @@ vec3 exitNormalAt(vec3 e, int look, vec2 gx, vec2 gy) {
 }
 // The grid point (camera-region-local) the opaque pass drew at view depth z in the texel at s.
 vec3 gridAt(vec2 s, float z) { return u_camLocal + u_eyeToGrid * vec3((s * 2.0 - 1.0) * u_tan * z, -z); }
+#ifdef MIRROR
+// The planar mirror (view3d-reflect.js, view3d-planes.js). mirrorColor is the opaque scene above this water's plane (u_mirrorHeight) drawn
+// by a camera at the eye reflected about it, black at alpha 0 where nothing was drawn (read with linear filtering: alpha is the share covered, and the
+// colour is premultiplied by it); mirrorDepth its depth, with this frame's near and far. u_mirrorOn is the plane's share of the mirror (eased in and
+// out as it gains or loses one; 0: the sky alone).
+uniform sampler2D mirrorColor;
+uniform sampler2D mirrorDepth;
+uniform float u_mirrorOn;
+uniform float u_mirrorHeight;
+#define MIRROR_SHARE u_mirrorOn
+const float MIRROR_WAVE = ${f(MIRROR_WAVE)};
+const float MIRROR_REACH = ${f(MIRROR_REACH)};
+// mirrorEye of view3d-reflect.js: a grid point (camera-region-local) in the mirror camera's eye space (its axes the eye's reflected, right reversed).
+vec3 mirrorEye(vec3 x) {
+  vec3 d = x - vec3(u_camLocal.xy, 2.0 * u_mirrorHeight - u_camLocal.z);
+  vec3 t = transpose(u_eyeToGrid) * vec3(d.xy, -d.z);
+  return vec3(-t.x, t.y, t.z);
+}
+// The distance from the mirror camera to what it drew at texel s, or NODEPTH.
+float mirrorDistance(vec2 s) {
+  float z = depthOf(textureLod(mirrorDepth, s, 0.0).r);
+  return z < NODEPTH * 0.5 ? z * length(vec3((s * 2.0 - 1.0) * u_tan, 1.0)) : NODEPTH;
+}
+// scatterAt and piece of view3d-aerial-glsl.js: one stretch of the haze pass's sightline inside a look's fog box.
+vec3 w_scatterAt(int look, float q) {
+  float knots[9] = float[9](0.0, 1.0 / 64.0, 1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 1.0, 1.5, 2.0);
+  q = clamp(q, 0.0, 2.0);
+  int k = 0;
+  for (int i = 0; i < 7; i++) if (q > knots[k + 1]) k++;
+  float t = clamp((q - knots[k]) / (knots[k + 1] - knots[k]), 0.0, 1.0);
+  return mix(texelFetch(u_lookTex, ivec2(2 + k, look), 0).rgb, texelFetch(u_lookTex, ivec2(3 + k, look), 0).rgb, t);
+}
+// What the mirror shows at texel s (on: the texel is on the mirror) along the reflected ray r from the water point p, which is dist from the eye: its
+// colour as linear light through look's display step, hazed over the reflected stretch as the haze pass hazes what it draws (one piece in the water's
+// own fog box, from the water up to the box's top; the stretch from the eye to the water is the haze pass's own), and in alpha the share it covers (0:
+// the sky shows). along is the reflected stretch's length.
+vec4 mirrorRead(vec2 s, bool on, vec3 p, vec3 r, float dist, int look, out float along) {
+  along = 0.0;
+  if (!on) return vec4(0.0);
+  vec4 c = textureLod(mirrorColor, s, 0.0);
+  if (!(c.a > 0.0)) return vec4(0.0);
+  float d = mirrorDistance(s);
+  along = d < NODEPTH * 0.5 ? max(d - dist, 0.0) : MIRROR_REACH; // at a silhouette the nearest depth texel may be the clear value
+  vec3 shown = clamp(c.rgb / c.a, 0.0, 1.0);
+  vec3 lin = vec3(w_s2l(w_toneInverse(look, shown.r)), w_s2l(w_toneInverse(look, shown.g)), w_s2l(w_toneInverse(look, shown.b)));
+  vec4 box = texelFetch(u_lookTex, ivec2(0, look), 0);
+  float len = r.z > 0.0 ? min(along, max((u_mirrorHeight + box.w - p.z) / r.z, 0.0)) : along;
+  vec4 light = texelFetch(u_lookTex, ivec2(1, look), 0);
+  vec3 eyeDir = normalize(vec3((s * 2.0 - 1.0) * u_tan, -1.0));
+  float q = 1.0 - dot(eyeDir, vec3(light.y, max(light.z, -0.1), light.x)) * max(0.0, dot(r, light.xyz));
+  vec3 tr = exp(-box.xyz * len);
+  vec3 A = min(w_scatterAt(look, q) * (1.0 - tr), vec3(10.0));
+  float hdr = light.w;
+  vec3 b = hdr == 0.0 ? clamp(A * 2.0, 0.0, 1.0) : max(A * 2.0, 0.0);
+  b = vec3(w_s2l(b.r), w_s2l(b.g), w_s2l(b.b)) * (hdr == 0.0 ? 1.0 : hdr);
+  return vec4(clamp(lin * tr.r + b, 0.0, 1.0), c.a);
+}
+// The surface's reflection (region water and the ocean): the mirror read along r, the reflected ray about the wave normal, from the water point p. The
+// texel straight above p in the mirror (where flat water reflects it) gives the reflected ray's reach; the point that far along r is read (one
+// reprojection step), so the waves move the reflection by what the reflected ray meets.
+vec4 mirrorAt(vec3 p, vec3 r, float dist, int look, out float along) {
+  bool on0;
+  vec2 s0 = screenOf(mirrorEye(p), on0);
+  float d0 = on0 ? mirrorDistance(s0) : NODEPTH;
+  float reach = d0 < NODEPTH * 0.5 ? clamp(d0 - dist, 0.0, MIRROR_REACH) : MIRROR_REACH;
+  bool on;
+  vec2 s = screenOf(mirrorEye(p + r * reach), on);
+  return mirrorRead(s, on, p, r, dist, look, along);
+}
+// A pane's reflection (where the mirror applies): a face is not the mirror's plane, so the mirror is read for the direction alone (what lies far
+// along r as the mirror camera sees it), for a reflected ray that climbs; else nothing (the sky shows).
+vec4 mirrorToward(vec3 p, vec3 r, float dist, int look, out float along) {
+  along = 0.0;
+  if (!(r.z > 0.0)) return vec4(0.0);
+  bool on;
+  vec2 s = screenOf(mirrorEye(vec3(u_camLocal.xy, 2.0 * u_mirrorHeight - u_camLocal.z) + r), on);
+  return mirrorRead(s, on, p, r, dist, look, along);
+}
+#else
+#define MIRROR_SHARE 0.0
+#endif
 `}
 ${ocean ? '' : `// The bed trace: traceBed of view3d-water.js. The tile's drape coordinate of a grid point (the square's nearest point outside it), and the
 // bed's height there: the water's top less the property texture's depth.
@@ -728,21 +834,56 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   float depth = 0.0, lit = 0.0;
   float fr = min(w_fresnel(-dot(v, face)), PANE_REFLECT_CAP);
   vec3 glint = w_punctual(face, -v, t1.xyz, t2.rgb, t1.w) * t3.rgb * PANE_GLINT;
-  vec3 extra = fogLinear * (inScatter * (1.0 - fr)) + w_radiance(voidLook, reflect(v, face)) * fr + glint;
-  float through = transmittance * (1.0 - fr);
+  vec3 faceSky = w_radiance(voidLook, reflect(v, face));
   float footprint = 2.0 * fragZ * u_tan.y / u_res.y;
   float m = MENISCUS * (1.0 - smoothstep(0.0, max(MENISCUS_WIDTH, MENISCUS_PIXELS * footprint), top - p.z));
+  vec3 lipNormal = normalize(face + vec3(0.0, 0.0, 1.0));
+  vec3 lipSky = m > 0.0 ? w_radiance(voidLook, reflect(v, lipNormal)) : vec3(0.0);
+  vec4 mirrorSeen = vec4(0.0);
+  float mirrorAlong = 0.0;
+#ifdef MIRROR
+  // Where the reflected ray climbs into what the mirror of the pane's water holds, that replaces the sky.
+  if (u_mirrorOn > 0.0) {
+    mirrorSeen = mirrorToward(p, reflect(v, face), dist, look, mirrorAlong);
+    faceSky = mix(faceSky, mirrorSeen.rgb, mirrorSeen.a * u_mirrorOn);
+    if (m > 0.0) {
+      float lipAlong;
+      vec4 lip = mirrorToward(p, reflect(v, lipNormal), dist, look, lipAlong);
+      lipSky = mix(lipSky, lip.rgb, lip.a * u_mirrorOn);
+    }
+  }
+#endif
+  // Mode 4 ('mirror'): red the mirror's share in the reflection, green the reflected stretch / 256 m, blue the plane's share of the mirror.
+  if (u_mode > 3.5) { fragColor = vec4(mirrorSeen.a * MIRROR_SHARE, min(mirrorAlong / 256.0, 1.0), MIRROR_SHARE, 1.0); return; }
+  if (u_mode > 2.5) { fragColor = vec4(min(max(glint.r, max(glint.g, glint.b)), 1.0), 0.0, 0.0, 1.0); return; }
+  vec3 extra = fogLinear * (inScatter * (1.0 - fr)) + faceSky * fr + glint;
+  float through = transmittance * (1.0 - fr);
   if (m > 0.0) {
-    extra = extra * (1.0 - m) + w_radiance(voidLook, reflect(v, normalize(face + vec3(0.0, 0.0, 1.0)))) * m;
+    extra = extra * (1.0 - m) + lipSky * m;
     through *= 1.0 - m;
   }
 #else
   float g1 = w_reflectAt(look, dot(v, w1)), g2 = w_reflectAt(look, dot(v, (w2 + w3) * 0.5)), g3 = w_reflectAt(look, dot(v, w3));
   float k = min(1.0, g1 * g1 + g2 * g2 + g3 * g3), dy = w_reflectAt(look, dot(v, wavef));
   vec3 radiance = w_radiance(voidLook, reflect(v, n));
-  float vdu = clamp(-2.0 * v.z, 0.0, 1.0);
-  vec3 glintNormal = normalize(normalize(wavef) + vec3(0.0, 0.0, 1.0) * (max(dist, 32.0) / 32.0 * (1.0 - vdu)));
-  vec3 glint = w_punctual(glintNormal, -v, t1.xyz, t2.rgb, t1.w) * t3.rgb * lit;
+  vec4 mirrorSeen = vec4(0.0);
+  float mirrorAlong = 0.0;
+#ifdef MIRROR
+  // What stands above the water (terrain, structures) is reflected from the mirror of this water's plane in place of the sky, along the
+  // reflected ray about the wave normal (its tilt scaled by MIRROR_WAVE), weighted by the same Fresnel terms as the sky.
+  if (u_mirrorOn > 0.0) {
+    vec3 r = reflect(v, normalize(vec3(n.xy * MIRROR_WAVE, n.z)));
+    if (!(r.z > 0.0)) r = vec3(v.xy, -v.z);
+    mirrorSeen = mirrorAt(p, r, dist, look, mirrorAlong);
+    radiance = mix(radiance, mirrorSeen.rgb, mirrorSeen.a * u_mirrorOn);
+  }
+#endif
+  // Mode 4 ('mirror'): red the mirror's share in the reflection, green the reflected stretch / 256 m, blue the plane's share of the mirror.
+  if (u_mode > 3.5) { fragColor = vec4(mirrorSeen.a * MIRROR_SHARE, min(mirrorAlong / 256.0, 1.0), MIRROR_SHARE, 1.0); return; }
+  // The glitter: on the wave normal itself, its lobe widened by the slope the pixel's mip level averaged away.
+  float alphaG = sqrt(t1.w * t1.w + w_glintVariance(p.xy, gx, gy, ${ocean ? 'keep' : '1.0'}));
+  vec3 glint = w_punctual(normalize(wavef), -v, t1.xyz, t2.rgb, alphaG) * t3.rgb * lit;
+  if (u_mode > 2.5) { fragColor = vec4(min(max(glint.r, max(glint.g, glint.b)), 1.0), lit, 1.0 - t1.w / max(alphaG, 1.0e-9), 1.0); return; }
   vec3 extra = fogLinear * (inScatter * (1.0 - k)) + radiance * (k * dy) + glint;
   float through = transmittance * (1.0 - k);
 #endif

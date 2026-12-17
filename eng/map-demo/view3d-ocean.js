@@ -111,7 +111,9 @@ export const OCEAN_MODES = {coast: 1};
 export function createOcean({THREE, haze, water, makeMaterial}) {
   const U = value => ({value});
   // The ocean reads the refraction source of its own plane (view3d-planes.js; `bindRefraction`), like a region's surface.
-  const own = {u_occ: U(null), u_occOrigin: U(new THREE.Vector2()), u_oceanHeight: U(0), u_oceanMode: U(0), refrColor: U(null), refrDepth: U(null), u_refrOn: U(0)};
+  // And its own plane's mirror (`bindMirror`).
+  const own = {u_occ: U(null), u_occOrigin: U(new THREE.Vector2()), u_oceanHeight: U(0), u_oceanMode: U(0), refrColor: U(null), refrDepth: U(null), u_refrOn: U(0),
+    ...(water.mirrorUniforms?.() ?? {})};
   const uniforms = {...water.uniforms, ...own};
   const materials = {ocean: makeMaterial('ocean', uniforms), flat: makeMaterial('flat', uniforms)};
   const geometry = new THREE.PlaneGeometry(2, 2); // the full-screen quad: the vertex shader takes its corners as they are
@@ -165,6 +167,14 @@ export function createOcean({THREE, haze, water, makeMaterial}) {
       own.refrColor.value = source?.texture ?? target.texture;
       own.refrDepth.value = source?.depthTexture ?? target.depthTexture;
       own.u_refrOn.value = source?.share ?? 0;
+    },
+    /** The ocean's mirror: `source` {texture, depthTexture, share, height} of its plane, or null (the sky alone). */
+    bindMirror(source) {
+      if (!own.mirrorColor) return;
+      own.mirrorColor.value = source?.texture ?? null;
+      own.mirrorDepth.value = source?.depthTexture ?? null;
+      own.u_mirrorOn.value = source?.share ?? 0;
+      own.u_mirrorHeight.value = source?.height ?? 0;
     },
     dispose() { texture?.dispose(); geometry.dispose(); materials.ocean.dispose(); materials.flat.dispose(); mesh.removeFromParent(); },
   };

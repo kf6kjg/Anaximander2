@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {MultipleContentsPlugin} from './view3d-multicontent.js';
-import {createWaterPass, tileFrame} from './view3d-water-pass.js';
+import {lostVariance} from './view3d-water.js';
+import {createWaterPass, normalVariance, tileFrame} from './view3d-water-pass.js';
 
 // Stand-ins for the parts of three the pass's bookkeeping touches (it is given THREE, so Node can run it), and for the haze controller.
 class Vec { constructor(...v) { this.v = v; } set(...v) { this.v = v; return this; } copy(o) { this.v = [...(o.v ?? [])]; return this; } }
@@ -89,4 +90,17 @@ test('the tile frame of a water mesh is its square in grid metres, from its posi
   assert.deepEqual(tileFrame(quarter, quv, toWorld, origin), {x0: 256000, y0: 256512, size: 1024});
   assert.equal(tileFrame([0, 0, 0], [0, 0], toWorld, origin), null);
   assert.equal(tileFrame([0, 0, 0, 1, 0, 0], [0.5, 0.5, 0.5, 0.5], toWorld, origin), null, 'no spread in the drape coordinates');
+});
+
+test('the glitter\'s lost-variance table is measured from the normal map the page loaded, and is empty where the image cannot be read', () => {
+  const size = 4, rgba = new Uint8ClampedArray(size * size * 4);
+  for (let i = 0; i < size * size; i++) rgba.set([100 + 7 * i, 160 - 5 * i, 250, 255], 4 * i);
+  const canvas = {getContext: () => ({drawImage() {}, getImageData: () => ({data: rgba})})};
+  const document = {createElement: () => canvas};
+  const rgb = Uint8Array.from({length: size * size * 3}, (_, k) => rgba[4 * Math.floor(k / 3) + k % 3]);
+  assert.deepEqual(normalVariance({width: size, height: size}, document), lostVariance(rgb, size));
+  assert.deepEqual(normalVariance({width: 4, height: 2}, document), []);
+  assert.deepEqual(normalVariance({width: size, height: size}, undefined), []);
+  const tainted = {createElement: () => ({getContext: () => ({drawImage() {}, getImageData() { throw new Error('tainted'); }})})};
+  assert.deepEqual(normalVariance({width: size, height: size}, tainted), []);
 });

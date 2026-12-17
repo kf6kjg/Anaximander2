@@ -242,7 +242,8 @@ public class WaterViewTests {
     }
 
     /// <summary>ADR 0076: over the scene the opaque pass drew, with the path to it and its colour, the water is <see cref="WaterView.Shade"/>'s
-    /// target wherever that path is the flat bed's and the colour behind is the bed's (so straight down it is the 2D water), with no blend.</summary>
+    /// target wherever that path is the flat bed's and the colour behind is the bed's (so straight down it is the 2D water), with no blend. Its
+    /// glitter matches where the Cesium-era flattening does nothing (30 degrees down or steeper) and is compared in shadow elsewhere.</summary>
     [Test]
     public void OverTheSceneTheWaterIsTheBlendsTargetWhereThePathIsTheFlatBeds() {
         var random = new Random(17);
@@ -253,6 +254,9 @@ public class WaterViewTests {
             for (int i = 0; i < 50; ++i) {
                 var view = i % 5 == 0 ? Down : new Vec3(random.NextDouble() - 0.5, random.NextDouble() - 0.5, -0.05 - random.NextDouble()).Normalized();
                 double depth = random.NextDouble() * 30, distance = 10 + random.NextDouble() * 2000, lit = random.NextDouble();
+                // The scene's glitter no longer flattens the wave normal toward up at distance, which the Cesium-era Shade still does
+                // below 30 degrees down; there the comparison is made in shadow (no glitter).
+                if (-view.Z < 0.5) lit = 0;
                 var bed = new Vec3(random.NextDouble(), random.NextDouble(), random.NextDouble());
                 var w1 = RandomNormal(random, 0.3); var w2 = RandomNormal(random, 0.3); var w3 = RandomNormal(random, 0.3);
                 double flat = Math.Clamp(Math.Max(depth, WaterView.MinThickness) / Math.Max(-view.Z, WaterView.MinDown), WaterView.MinThickness, WaterView.MaxPath);
@@ -861,6 +865,63 @@ public class WaterViewTests {
                 w.WriteEndObject();
             }
             w.WriteEndArray();
+            // The glitter. The slope variance a normal map's mip levels lose (a small seeded map, with its bytes, and the renderer's own map),
+            // the mip level a layer is read at, and the water over the scene with the glitter's lobe widened by a lost variance.
+            w.WriteStartObject("glint");
+            const int smallSize = 8;
+            var smallRgb = new byte[smallSize * smallSize * 3];
+            for (int i = 0; i < smallSize * smallSize; ++i) { smallRgb[3 * i] = (byte)random.Next(80, 177); smallRgb[3 * i + 1] = (byte)random.Next(80, 177); smallRgb[3 * i + 2] = 250; }
+            void Table(string n, double[] t) { w.WriteStartArray(n); foreach (double x in t) w.WriteNumberValue(Math.Round(x, 15)); w.WriteEndArray(); }
+            w.WriteStartObject("small");
+            w.WriteNumber("size", smallSize); Ints("rgb", smallRgb.Select(b => (int)b)); Table("table", WaterView.LostVariance(smallRgb, smallSize));
+            w.WriteEndObject();
+            var mapTable = WaterView.LostVariance(Anaximander.Tiles3D.WaterNormalTexture.Rgb(), Anaximander.Tiles3D.WaterNormalTexture.Size);
+            w.WriteStartObject("map");
+            w.WriteNumber("size", Anaximander.Tiles3D.WaterNormalTexture.Size); Table("table", mapTable);
+            w.WriteEndObject();
+            w.WriteStartArray("lods");
+            var layers = new[] { (WaterSurface.BigScale, WaterSurface.BigScale), (WaterSurface.SmallScaleX, WaterSurface.SmallScaleY), (WaterSurface.MediumScaleX, WaterSurface.MediumScaleY) };
+            for (int c = 0; c < 24; ++c) {
+                var (sx, sy) = layers[c % 3];
+                double x = R(random.NextDouble() * 256), y = R(random.NextDouble() * 256), px = R(random.NextDouble() * 2 * Math.PI), py = R(random.NextDouble() * 2 * Math.PI);
+                double scale = Math.Pow(10, -3 + random.NextDouble() * 4);
+                (double, double) G() => (R((random.NextDouble() * 2 - 1) * scale), R((random.NextDouble() * 2 - 1) * scale));
+                var gx = G(); var gy = G();
+                double lod = WaterView.LayerLod(x, y, px, py, sx, sy, gx, gy, Anaximander.Tiles3D.WaterNormalTexture.Size);
+                w.WriteStartObject();
+                w.WriteNumber("layer", c % 3);
+                w.WriteStartArray("local"); w.WriteNumberValue(x); w.WriteNumberValue(y); w.WriteEndArray();
+                w.WriteStartArray("phase"); w.WriteNumberValue(px); w.WriteNumberValue(py); w.WriteEndArray();
+                w.WriteStartArray("gx"); w.WriteNumberValue(gx.Item1); w.WriteNumberValue(gx.Item2); w.WriteEndArray();
+                w.WriteStartArray("gy"); w.WriteNumberValue(gy.Item1); w.WriteNumberValue(gy.Item2); w.WriteEndArray();
+                w.WriteNumber("lod", Math.Round(lod, 12)); w.WriteNumber("lost", Math.Round(WaterView.LostAt(mapTable, lod), 15));
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteStartArray("shading");
+            for (int c = 0; c < 32; ++c) {
+                int index = c % looks.Count;
+                // Shallow views toward the sun's side and far away, where the Cesium-era rule flattened the glitter away.
+                double pitch = 0.02 + random.NextDouble() * 0.6, heading = random.NextDouble() * 2 * Math.PI;
+                var view = new Vec3(Math.Round(Math.Sin(heading) * Math.Cos(pitch), 9), Math.Round(Math.Cos(heading) * Math.Cos(pitch), 9), Math.Round(-Math.Sin(pitch), 9));
+                double distance = Math.Round(Math.Pow(10, 1 + random.NextDouble() * 3), 6), lit = c % 4 == 0 ? 0 : Math.Round(random.NextDouble(), 6);
+                double variance = c % 8 == 1 ? 0 : Math.Round(WaterView.GlintVariance(mapTable[^1], mapTable[^1], mapTable[^1], random.NextDouble()) * random.NextDouble(), 12);
+                var behind = new Vec3(random.Next(256) / 255d, random.Next(256) / 255d, random.Next(256) / 255d);
+                Vec3 Normal() { var n = RandomNormal(random, 0.15); return new Vec3(Math.Round(n.X, 9), Math.Round(n.Y, 9), Math.Round(n.Z, 9)); }
+                var w1 = Normal(); var w2 = Normal(); var w3 = Normal();
+                var water = looks[index].Water.Decode();
+                var target = WaterView.ShadeOverScene(new WaterView.SceneInputs(view, distance, double.PositiveInfinity, lit, behind, w1, w2, w3, GlintVariance: variance),
+                    looks[index].Decode(), water, voidLook, sky);
+                w.WriteStartObject();
+                w.WriteNumber("look", index);
+                Vec("view", view); w.WriteNumber("distance", distance); w.WriteNumber("lit", lit); w.WriteNumber("variance", variance); Vec("behind", behind);
+                Vec("w1", w1); Vec("w2", w2); Vec("w3", w3);
+                w.WriteNumber("alpha", Math.Round(WaterView.GlintAlpha(water.Alpha, variance), 15));
+                Vec("target", target);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteEndObject();
             w.WriteEndObject();
         }
         return stream.ToArray();
@@ -1068,6 +1129,57 @@ public class WaterViewTests {
             };
             yield return new RayCase(v, distance, forward, Round9(new Vec3(nx, 0.15, 1).Normalized()), false, rects);
         }
+    }
+
+    [Test]
+    public void TheGlitterKeepsTheSlopeItsMipLevelAveragesAwayAsABroaderLobeAndAShadowStaysAGap() {
+        // The renderer's normal map loses nothing at level 0 and more at every coarser level, up to the whole slope variance of the map.
+        var table = WaterView.LostVariance(Anaximander.Tiles3D.WaterNormalTexture.Rgb(), Anaximander.Tiles3D.WaterNormalTexture.Size);
+        Assert.That(table, Has.Length.EqualTo(9));
+        Assert.That(table[0], Is.EqualTo(0));
+        for (int k = 1; k < table.Length; ++k) Assert.That(table[k], Is.GreaterThanOrEqualTo(table[k - 1]));
+        // About the map's RMS slope squared (0.15^2 = 0.0225): the normals' (x, y) are the slopes over the normal's length.
+        Assert.That(table[^1], Is.InRange(0.015, 0.025));
+        Assert.That(WaterView.LostAt(table, -3), Is.EqualTo(0));
+        Assert.That(WaterView.LostAt(table, 2.5), Is.EqualTo((table[2] + table[3]) / 2).Within(1e-15));
+        Assert.That(WaterView.LostAt(table, 99), Is.EqualTo(table[^1]));
+        Assert.That(WaterView.LostVariance(new byte[3 * 9], 3), Is.Empty);
+
+        // A low sun ahead and the water 600 m away seen 3 degrees down, the waves averaged to flat by the mip level (every layer at the map's last level):
+        // across a fan of headings the Cesium-era rule (the normal flattened toward up with distance, no widening) finds the sun only a few degrees
+        // either side of the mirror direction, while the widened lobe makes a path of glitter many degrees wide. A shadow (lit 0) is a gap in it either way.
+        var look = AerialLook.Derive(EnvironmentFrame.Default, TestSalt.Value);
+        var water = look.Water.Decode() with { Light = new Vec3(0, Math.Cos(10 * Math.PI / 180), Math.Sin(10 * Math.PI / 180)) };
+        var sky = AerialSky.Table(EnvironmentFrame.Default, TestSalt.Value);
+        var voidLook = look.Decode();
+        double full = WaterView.GlintVariance(table[^1], table[^1], table[^1]);
+        Vec3 Glint(Vec3 view, double variance, double lit, bool old) {
+            var up = WaterSurface.Up;
+            var black = new Vec3(0, 0, 0);
+            if (old) return WaterView.Shade(new WaterView.Inputs(view, 600, WaterView.OceanDepth, lit, black, up, up, up), voidLook, water, voidLook, sky).Target
+                - WaterView.Shade(new WaterView.Inputs(view, 600, WaterView.OceanDepth, 0, black, up, up, up), voidLook, water, voidLook, sky).Target;
+            return WaterView.ShadeOverScene(new WaterView.SceneInputs(view, 600, double.PositiveInfinity, lit, black, up, up, up, GlintVariance: variance), voidLook, water, voidLook, sky)
+                - WaterView.ShadeOverScene(new WaterView.SceneInputs(view, 600, double.PositiveInfinity, 0, black, up, up, up, GlintVariance: variance), voidLook, water, voidLook, sky);
+        }
+        int oldLit = 0, newLit = 0;
+        for (int degrees = -30; degrees <= 30; ++degrees) {
+            double h = degrees * Math.PI / 180, p = 3 * Math.PI / 180;
+            var view = new Vec3(Math.Sin(h) * Math.Cos(p), Math.Cos(h) * Math.Cos(p), -Math.Sin(p));
+            if (Glint(view, 0, 1, true).X > 0.05) oldLit++;
+            var widened = Glint(view, full, 1, false);
+            if (widened.X > 0.05) newLit++;
+            Assert.That(Glint(view, full, 0, false).Length, Is.EqualTo(0), "a shadow is a gap in the glitter");
+        }
+        TestContext.Out.WriteLine($"glitter headings: flattened {oldLit}, widened {newLit}");
+        Assert.That(oldLit, Is.LessThanOrEqualTo(5), "the flattened normal shows the sun as a narrow point");
+        Assert.That(newLit, Is.GreaterThanOrEqualTo(3 * oldLit), "the widened lobe shows a path of glitter several times wider");
+        // With nothing lost (a near view, one texel or less per pixel) the lobe is the shipped one.
+        Assert.That(WaterView.GlintAlpha(water.Alpha, 0), Is.EqualTo(water.Alpha));
+        Assert.That(WaterView.GlintAlpha(0.01, 0.0003), Is.EqualTo(0.02).Within(1e-15));
+        // The mip level: a pixel of one texel of the small layer is level 0; twice the step along x is one level coarser, whichever axis is longer.
+        double texel = 1 / (WaterSurface.SmallScaleY * 256);
+        Assert.That(WaterView.LayerLod(0, 0, 0, Math.PI / 2, WaterSurface.SmallScaleX, WaterSurface.SmallScaleY, (0, 0), (0, texel), 256), Is.EqualTo(0).Within(1e-12));
+        Assert.That(WaterView.LayerLod(0, 0, 0, Math.PI / 2, WaterSurface.SmallScaleX, WaterSurface.SmallScaleY, (0, 0), (0, 2 * texel), 256), Is.EqualTo(1).Within(1e-12));
     }
 
     [Test]

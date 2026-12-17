@@ -9,8 +9,9 @@ import {bindControls} from './view3d-input.js';
 import {createOcean} from './view3d-ocean.js';
 import {createTileset, skirtUniforms} from './view3d-tiles.js';
 import {wallBottom} from './view3d-wall.js';
-import {createWaterPass} from './view3d-water-pass.js';
+import {createWaterPass, normalVariance} from './view3d-water-pass.js';
 import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
+import {TIER_SETTINGS, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes} from './view3d-reflect.js';
 import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, loadSummary, occupiedRegions, poseRecord, restorePose,
   region, regionExtent, reloadSeconds, toFragmentView} from './view3d-logic.js';
 import {anchorAtDepth, cameraPosition, constrainView, depthOf, groundPoint, maximumRange} from './view3d-controls.js';
@@ -164,6 +165,16 @@ let lastCandidates = [];
 const planeCap = params.has('refractionPlanes') ? Math.min(MAX_PLANES, Math.max(0, Math.floor(Number(params.get('refractionPlanes')) || 0))) : 0;
 const refraction = createPlanePasses({THREE, engine, keep: 'below', cap: planeCap,
   onClip: (height, keep) => skirtUniforms.u_clip.value.set(height ?? 0, height === null ? 0 : keep === 'below' ? 1 : -1)});
+// Reflections (ADR 0076 amended): the opaque scene drawn again for the ocean's plane and the most prominent other water height in view, from
+// the eye mirrored under each and kept above it, which the water reads in place of the sky where it has content. The quality ladder (view3d-reflect.js)
+// chooses the tier from the measured frame time: `best`, `full`, `reduced` or `off`; `?reflections=<tier>` or `anax3d.setReflections(<tier>)` pins it
+// (`'auto'` lets the ladder choose again).
+let ladder = ladderState(params.get('reflections'), performance.now());
+let lastMirrors = [];
+const mirrors = createPlanePasses({THREE, engine, keep: 'above', mirror: true, cap: 0, scale: TIER_SETTINGS.full.scale,
+  onClip: (height, keep) => skirtUniforms.u_clip.value.set(height ?? 0, height === null ? 0 : keep === 'below' ? 1 : -1)});
+// The view's changes, so a drawn frame knows whether the camera moved since the last (the ladder drops only from frames it measured, and climbs once settled).
+let viewVersion = 0, sampledVersion = 0, lastDrawn = null;
 // The water the camera must stay above: a region's, or the ocean's over the void (the camera floor; the server's ocean tiles gave it).
 const waterAt = (x, y) => look.parsed?.regions.get(`${Math.floor(x / 256)},${Math.floor(y / 256)}`)?.water ?? ocean.height;
 
@@ -174,6 +185,7 @@ const requestRender = () => { dirty = true; };
 function applyView() {
   engine.setView(state.view);
   dirty = true;
+  viewVersion++;
   if (!reportPending) {
     reportPending = true;
     requestAnimationFrame(() => { reportPending = false; report(); });
@@ -260,6 +272,10 @@ function drawFrame() {
   haze.setWater(drawWater);
   let easing = false;
   lastCandidates = [];
+  const settings = TIER_SETTINGS[ladder.tier];
+  water.setMirroring(settings.planes > 0);
+  // The region surfaces' planes in view, with each surface's height (`anaxTop`), for refraction's plane list and the mirror's.
+  const regionPlanes = drawWater && (water.refraction || settings.planes > 0) ? water.candidates(camera) : [];
   if (!drawWater || !water.refraction) {
     water.bindRefraction(engine.target, () => null);
     ocean.bindRefraction(engine.target, null);
@@ -267,7 +283,6 @@ function drawFrame() {
     // The planes in view: only the ocean's, while it draws over the scene. A region surface traces its bent ray to its own bed and
     // marches A for what stands on it, so it needs no clipped source of its own (`water.candidates` still finds each surface's height); one at the
     // ocean's height shares the ocean's source.
-    water.candidates(camera);
     const candidates = [];
     if (ocean.drawn === 'water') candidates.push({key: planeKey(ocean.height), height: ocean.height, distance: Math.abs(camera.position.z - ocean.height)});
     lastCandidates = candidates;
@@ -276,15 +291,45 @@ function drawFrame() {
     ocean.bindRefraction(engine.target, ocean.drawn === 'water' ? refraction.sourceFor(ocean.height) : null);
     easing = refraction.easing;
   }
+  // The mirrors: for the tier in force, the ocean's plane and (but for `reduced`) the most prominent other water height the eye is above.
+  lastMirrors = [];
+  if (drawWater && settings.planes > 0) {
+    lastMirrors = rankMirrorPlanes({regions: regionPlanes, ocean: ocean.drawn === 'water' ? {key: planeKey(ocean.height), height: ocean.height} : null,
+      eyeZ: camera.position.z, others: settings.others});
+    mirrors.setQuality({cap: settings.planes, scale: settings.scale});
+    mirrors.frame(lastMirrors);
+    water.bindMirror(mirrors.sourceFor);
+    ocean.bindMirror(ocean.drawn === 'water' ? mirrors.sourceFor(ocean.height) : null);
+    easing ||= mirrors.easing;
+  } else {
+    // Off (or no water drawn): the targets go, so GL memory is what it was without reflections.
+    if (mirrors.targets) mirrors.release();
+    water.bindMirror(() => null);
+    ocean.bindMirror(null);
+  }
   engine.render(haze.material, drawWater ? water : null);
   stats.frames++;
   stats.refractionPlanes = drawWater && water.refraction ? refraction.count : 0;
+  stats.mirrorPlanes = drawWater && settings.planes > 0 ? mirrors.count : 0;
   dirty = easing;
 }
-function loop() {
+// The animation loop draws when something changed, while tiles are outstanding and shortly after, and while the reflection ladder measures. A frame drawn
+// in the animation frame right after another gives the ladder the interval between them (what the eye sees); the ladder may climb on any animation frame.
+function loop(now) {
   requestAnimationFrame(loop);
   if (!state.view) return;
-  if (dirty || document.body.dataset.tilesBusy === 'true' || performance.now() - lastChange < QUIET_MS) drawFrame();
+  const before = ladder.tier;
+  if (dirty || document.body.dataset.tilesBusy === 'true' || performance.now() - lastChange < QUIET_MS || ladderWantsFrames(ladder, now)) {
+    drawFrame();
+    const moving = viewVersion !== sampledVersion;
+    sampledVersion = viewVersion;
+    ladder = ladderStep(ladder, {now, ms: lastDrawn === null ? null : now - lastDrawn, moving});
+    lastDrawn = now;
+  } else {
+    lastDrawn = null;
+    ladder = ladderStep(ladder, {now});
+  }
+  if (ladder.tier !== before) dirty = true;
 }
 
 // Picking reads the last frame's depth, which belongs to the camera only if it has not moved since: draw first if it has.
@@ -370,7 +415,8 @@ async function loadLooks(index) {
         texture.colorSpace = THREE.NoColorSpace;
         look.normalName = normal;
         look.normalTexture = texture;
-        water.setNormal(texture);
+        // The slope its mip levels average away, which widens the glitter's lobe where a pixel covers many waves.
+        water.setNormal(texture, normalVariance(texture.image));
       } catch (error) {
         console.warn('3D water normal map not loaded', normal, error);
       }
@@ -573,8 +619,10 @@ window.anax3d = Object.freeze({
   setAerial: on => { haze.setMode(on); syncBackground(); },
   // ADR 0076: the water pass. `on` is true while it draws (it needs `requested`, a schema 3 look file's water `values` and the `normalMap`);
   // `mode` is 'terms' for the diagnostic; `meshes` counts the region water surfaces and panes it holds, `materials` the shader materials it made that are alive.
-  get water() { return {normalMap: look.normalName, on: water.active, requested: water.requested, mode: water.mode, values: Boolean(look.parsed?.water), meshes: water.count, materials: water.materials}; },
-  /** true, false (the tiles' own baked water and opaque panes), or 'terms' (red the path in the water / 64 m, 1 for none behind; green the property depth / 64 m; blue the lit share). */
+  get water() { return {normalMap: look.normalName, on: water.active, requested: water.requested, mode: water.mode, values: Boolean(look.parsed?.water), meshes: water.count, materials: water.materials,
+    glintVariance: water.glintVariance}; },
+  /** true, false (the tiles' own baked water and opaque panes), 'terms' (red the path in the water / 64 m, 1 for none behind; green the property depth / 64 m; blue the lit share),
+   * or 'glint' (red the glitter's brightest channel in linear light, to 1; green the lit share; blue the lobe's widening, 1 - shipped alpha / widened alpha). */
   setWater: on => { flags.water = Boolean(on); water.setMode(on); dirty = true; },
   // ADR 0076: the page-drawn ocean. `on` is true while it draws; `drawn` is 'water' (over the scene, in the water pass), 'flat' (the deep colour in
   // the opaque pass, with the water pass off) or 'none'; `height` is the index's ocean height; `origin` is the first region of the occupancy square;
@@ -586,6 +634,17 @@ window.anax3d = Object.freeze({
   get refraction() { return {on: water.refraction, candidates: lastCandidates.map(c => ({...c})), drawn: refraction.count, shares: [...refraction.shares]}; },
   /** Bend the view ray at the water (the default), or not. */
   setRefraction: on => { water.setRefraction(on); dirty = true; },
+  // ADR 0076: reflections. `tier` is the quality in force ('best', 'full', 'reduced' or 'off'), `pinned` the tier pinned by `?reflections=` or
+  // `setReflections` (null: the ladder chooses from the frame time), `planes` the planes ranked for a mirror last frame [{key, height, distance: rank}],
+  // `drawn` the mirrors drawn, `shares` their eased shares, `scale` their size as a share of the drawing buffer, `frameMs` the smoothed frame time at
+  // the tier and `costs` the last smoothed frame time seen at each tier.
+  get reflections() {
+    const {tier, pinned, cost, costs} = ladder;
+    return {tier, pinned, planes: lastMirrors.map(p => ({...p})), drawn: mirrors.count, shares: [...mirrors.shares], scale: TIER_SETTINGS[tier].scale,
+      frameMs: cost, costs: {...costs}};
+  },
+  /** Pin a tier ('best', 'full', 'reduced', 'off'), or let the ladder choose ('auto' or null). */
+  setReflections: tier => { ladder = pinLadder(ladder, tier); dirty = true; },
   // ADR 0075: the skirts' procedural strata; the skirt's edge colour and depth gradient always draw.
   get strata() { return skirtUniforms.u_strata.value > 0.5; },
   setStrata: on => { skirtUniforms.u_strata.value = on ? 1 : 0; dirty = true; },

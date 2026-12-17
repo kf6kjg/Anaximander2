@@ -369,7 +369,10 @@ with listen(MapSource(root), 0, None) as server:
       return result.result.value;
     };
     const field = name => evaluate(`document.body?.dataset.${name}`);
+    // The 3D page's reflections are pinned off unless a URL names a tier (ADR 0076): the ladder chooses from the measured frame time, so an
+    // unpinned page could add the mirror to the water and ocean comparisons on a fast machine and not on a slow one.
     const goto = async (url, ready) => {
+      if (/\/3d(\?|#|$)/.test(url) && !/[?&]reflections=/.test(url)) url = url.replace(/\/3d\??/, match => match.endsWith('?') ? '/3d?reflections=off&' : '/3d?reflections=off');
       await page.call('Page.navigate', {url});
       await until(async () => await evaluate('location.href') === new URL(url).href && await evaluate(ready), url, 90000);
     };
@@ -1619,6 +1622,93 @@ with listen(MapSource(root), 0, None) as server:
         `it reached the horizon row ${top} of ${horizon.rows}, the coast fade matched ` +
         `OceanRing.Weight on ${coast.n} pixels (worst ${coast.worst.toFixed(1)} of 255; 0, 128, 256 m: ${[0, 128, 256].map(m => coast.marks[m][1].toFixed(0)).join(', ')}), the open sea matched the water reference ` +
         `on ${shaded.n} pixels (worst ${shaded.worst.toFixed(1)}, mean ${shaded.mean.toFixed(2)}), and with the water pass off it was the flat deep colour (${flatDrawn.n} pixels, worst ${flatDrawn.worst.toFixed(1)}).`);
+    }
+    {
+      // Reflections (ADR 0076): the water mirrors what stands above it. Region 1000 is water at 20 m over a bed at 10 m with a flat normal map (no
+      // wave offset), region 1001 is flat ground at 0 m (under the water's plane, so the mirror leaves it out) with the magenta block, 60 m tall, at east 100
+      // to 156 m and north 100 to 156 m. No ocean. From 25 m over the middle of region 1000, looking east and level, the block's west face (east 256356) is
+      // reflected in the water: the point 40 m up on it, at north 128, is seen at the pixel of its mirror image 0 m up (40 m reflected about 20 m), and that
+      // pixel's reflected ray runs 183.5 m from the water to the face. A pixel whose mirror image misses the block (north 230) reflects the sky.
+      const flat = png(4, 4, () => [128, 128, 255, 255]);
+      const flatName = `water-normal-${createHash('sha256').update(flat).digest('hex').slice(0, 16)}.png`;
+      await writeFile(join(folder, flatName), flat);
+      await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: green, height: 0, structure: magenta}]);
+      const poolGlb = waterTile({bed: [60, 90, 70], baked: [0, 0, 255], bedHeight: 10, waterHeight: 20, depthCode: DEPTH_CODE, lit: 255});
+      const poolName = `1-1000-1000-${createHash('sha256').update(poolGlb).digest('hex').slice(0, 16)}.glb`;
+      await writeFile(join(folder, poolName), poolGlb);
+      const mirrorIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+      mirrorIndex.root.children[0].content = {uri: poolName};
+      mirrorIndex.root.extras = {anaximander: {environment: waterLookName, waterNormal: flatName}};
+      await writeIndex(mirrorIndex);
+      const mirrorEvents = page.events.length;
+      const face = {x: 256356, y: 256128, z: 40}, sky = {x: 256356, y: 256230, z: 40};
+      const along = Math.hypot(face.x - (256128 + (face.x - 256128) * 5 / 25), face.z - 20);
+      // The drawn pixel (and its mirror diagnostic) where the reflection of a point should be: the point's mirror image projected by the page's camera.
+      const MIRROR_READ = `(async () => {
+        const {renderer, camera} = anax3d;
+        const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const at = (data, p) => { const v = anax3d.gridToWorld(p.x, p.y, 40 - p.z).project(camera); const i = Math.round((v.x + 1) / 2 * w - 0.5), j = Math.round((v.y + 1) / 2 * h - 0.5);
+          return [...data.subarray((j * w + i) * 4, (j * w + i) * 4 + 3)]; };
+        const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        anax3d.setAerial(false);
+        anax3d.bench(6); // the mirror eases in over a few frames
+        anax3d.setWater('mirror');
+        const terms = grab();
+        anax3d.setWater(true);
+        const shaded = grab();
+        anax3d.setAerial(true);
+        return JSON.stringify({face: at(terms, ${JSON.stringify(face)}), sky: at(terms, ${JSON.stringify(sky)}), faceShaded: at(shaded, ${JSON.stringify(face)}),
+          skyShaded: at(shaded, ${JSON.stringify(sky)}), reflections: anax3d.reflections, planes: anax3d.stats.mirrorPlanes});
+      })()`;
+      // Pinned by the URL: 'best' renders the mirror at full resolution from the first frame.
+      await goto(base + '/3d?reload=600&reflections=best&camera=1000,1000,128,128,25,90,0', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the mirror view loaded');
+      await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.normalMap === flatName && state; }, 'the water pass on with the flat normal map');
+      await delay(500);
+      const seen = {};
+      for (const tier of ['best', 'full', 'reduced', 'off']) {
+        if (tier !== 'best') await evaluate(`anax3d.setReflections('${tier}')`);
+        seen[tier] = JSON.parse(await evaluate(MIRROR_READ));
+        assert.deepEqual([seen[tier].reflections.tier, seen[tier].reflections.pinned], [tier, tier], JSON.stringify(seen[tier].reflections));
+      }
+      for (const tier of ['best', 'full']) {
+        const {face: f, sky: s, faceShaded, skyShaded, planes, reflections} = seen[tier];
+        assert.equal(planes, 1, `${tier}: one mirror, region 1000's water plane: ${JSON.stringify(reflections)}`);
+        assert.equal(reflections.scale, tier === 'best' ? 1 : 0.5);
+        // Red: the mirror's share in the reflection; green: the reflected stretch / 256 m (8 bits: a level is a metre); blue: the plane's share, eased in.
+        assert.ok(f[0] > 240 && Math.abs(f[1] - along / 256 * 255) <= 6 && f[2] > 250, `${tier}: the block's face is reflected where its mirror image lies (${along.toFixed(1)} m along): ${f}`);
+        assert.ok(s[0] === 0 && s[2] > 250, `${tier}: beside the block the water reflects the sky: ${s}`);
+        // Shaded: the reflection turns the water toward the block's magenta there, and leaves the sky's reflection beside it as it was with reflections off.
+        const tint = c => (c[0] + c[2]) / 2 - c[1];
+        assert.ok(tint(faceShaded) > tint(seen.off.faceShaded) + 30, `${tier}: the drawn water shows the block: ${faceShaded} (off ${seen.off.faceShaded})`);
+        assert.ok(skyShaded.every((c, k) => Math.abs(c - seen.off.skyShaded[k]) <= 2), `${tier}: the sky's reflection is unchanged: ${skyShaded} (off ${seen.off.skyShaded})`);
+      }
+      // 'reduced' mirrors the ocean alone (none here), and 'off' draws none: the diagnostic shows no mirror.
+      for (const tier of ['reduced', 'off']) {
+        assert.equal(seen[tier].planes, 0, `${tier}: no mirror drawn`);
+        assert.ok(seen[tier].face[0] === 0 && seen[tier].face[2] === 0, `${tier}: the water reflects the sky alone: ${seen[tier].face}`);
+      }
+      // GL memory: the mirror's render targets go when the tier is off, so the textures and geometries return to what they were before any
+      // reflection was drawn, through two rounds of best and off.
+      const memory = async () => JSON.parse(await evaluate(`(() => { anax3d.bench(2); const m = anax3d.renderer.info.memory; return JSON.stringify({textures: m.textures, geometries: m.geometries}); })()`));
+      const baseline = await memory();
+      for (const turn of [1, 2]) {
+        await evaluate("anax3d.setReflections('best')");
+        const on = await memory();
+        assert.ok(on.textures >= baseline.textures + 2, `the mirror holds its colour and depth textures (${turn}): ${JSON.stringify({on, baseline})}`);
+        await evaluate("anax3d.setReflections('off')");
+        assert.deepEqual(await memory(), baseline, `with reflections off again the GL memory is as before (${turn})`);
+      }
+      // Unpinned, the ladder starts off and chooses from the frame time ('auto'); the page never fails while it measures.
+      await evaluate("anax3d.setReflections('auto')");
+      await evaluate('anax3d.bench(4)');
+      const auto = await evaluate('anax3d.reflections');
+      assert.ok(auto.pinned === null && ['off', 'reduced', 'full', 'best'].includes(auto.tier), JSON.stringify(auto));
+      const mirrorLater = page.events.slice(mirrorEvents);
+      assert.equal(mirrorLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+      assert.deepEqual(mirrorLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+      console.log(`The water reflected the block where its mirror image lies at best and full (best ${seen.best.face}, full ${seen.full.face}; ${along.toFixed(1)} m along), ` +
+        `the sky beside it, nothing at reduced and off, and GL memory returned to ${JSON.stringify(baseline)} after the mirror was released twice.`);
     }
     // The skirts (ADR 0075): region 1002 has a flat top 30 m up, a skirt under its south edge and a checkered picture whose mean, the colour
     // its coarse mips show, is (204, 128, 51) (a read from a fine level shows 230 or 178 in red). The page draws

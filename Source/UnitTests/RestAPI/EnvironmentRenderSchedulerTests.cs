@@ -27,6 +27,9 @@ internal sealed class ManualClock : TimeProvider {
     private readonly List<ManualTimer> _timers = new();
     public override DateTimeOffset GetUtcNow() { lock (_gate) return _now; }
     public int ActiveTimers { get { lock (_gate) return _timers.Count; } }
+    /// <summary>The earliest due time of the armed timers, or null. A test that advances the clock past a timer armed on another thread waits for
+    /// this first: a timer armed after an Advance is due relative to the moved clock, not to when its wait was computed.</summary>
+    public DateTimeOffset? NextDue { get { lock (_gate) return _timers.Count == 0 ? null : _timers.Min(t => t.Due); } }
     public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period) {
         var timer = new ManualTimer(this, callback, state);
         timer.Change(dueTime, period);
@@ -76,6 +79,12 @@ public class EnvironmentRenderSchedulerTests {
     private static async Task Until(Func<bool> condition) {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!condition()) await Task.Delay(2, deadline.Token);
+    }
+    /// <summary>Waits until the only armed timer is due at <paramref name="due"/>: a window armed on another thread is in place before the test moves
+    /// the clock, and it starts where the scheduler says it does.</summary>
+    private static async Task FollowUpArmed(Harness h, DateTimeOffset due) {
+        await Until(() => h.Clock.ActiveTimers == 1);
+        Assert.That(h.Clock.NextDue, Is.EqualTo(due));
     }
     private static async Task Settled(Harness h, int renders) {
         await Until(() => h.Count == renders && h.Scheduler.PendingRegions == 0);
@@ -138,11 +147,16 @@ public class EnvironmentRenderSchedulerTests {
         await h.Notify(Region, EnvOnly);
         h.Clock.Advance(Window); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         h.Clock.Advance(TimeSpan.FromSeconds(100));
+        var arrival = h.Clock.GetUtcNow();
         await h.Notify(Region, EnvOnly); await h.Notify(Region, EnvOnly); // coalesce into one follow-up
         h.Clock.Advance(TimeSpan.FromSeconds(50));
         h.Behaviour = (_, _) => Task.CompletedTask;
         release.SetResult();
-        await Until(() => h.Count == 1 && h.Scheduler.PendingRegions == 1); // follow-up window is open
+        // The follow-up window is armed by the render's continuation on the thread pool. Count and PendingRegions are already 1 here, so wait for
+        // the timer itself, due one window after the notification's arrival: advancing the clock before it is armed would arm it relative to
+        // the moved clock (the flake of a full run under load).
+        await FollowUpArmed(h, arrival + Window);
+        Assert.That(h.Count, Is.EqualTo(1)); Assert.That(h.Scheduler.PendingRegions, Is.EqualTo(1));
         h.Clock.Advance(Window - TimeSpan.FromSeconds(51)); await Task.Delay(30); Assert.That(h.Count, Is.EqualTo(1));
         h.Clock.Advance(TimeSpan.FromSeconds(1)); await Settled(h, 2);
     }
@@ -223,11 +237,13 @@ public class EnvironmentRenderSchedulerTests {
         h.Clock.Advance(Window);
         await Until(() => h.Count == 2);
         Assert.That(h.Scheduler.PendingRegions, Is.EqualTo(2)); Assert.That(h.ErrorCount, Is.Zero);
+        var arrival = h.Clock.GetUtcNow();
         await h.Notify(Region, EnvOnly); await h.Notify(Region, EnvOnly);
         Assert.That(h.Scheduler.PendingRegions, Is.EqualTo(2), "still one entry per region");
         h.Behaviour = (_, _) => Task.CompletedTask;
         gate.Release(2);
         await Until(() => h.Scheduler.PendingRegions == 1); // Region's follow-up window remains
+        await FollowUpArmed(h, arrival + Window);           // and its timer is armed before the clock moves
         h.Clock.Advance(Window); await Settled(h, 3);
     }
 

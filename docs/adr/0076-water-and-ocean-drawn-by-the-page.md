@@ -31,6 +31,19 @@
   `BedHit`, `BedLimit`, `TraceBed`, `StructureFirst`, `ExitShare`, `BedRay`, `FollowWater` with the bed; `March` takes its steps). Tests: `WaterViewTests`
   (`TheBedTraceTakesTheNearerOfTheBedAndAStructureAndFadesAtTheTileEdge`, the `bed` golden vectors), `view3d-water.test.js`, `view3d-controls.test.js`,
   `eng/test-demo-browser.mjs` (refraction on by default; the compare traces the fixture's bed)
+  Amended by the glitter amendment of 2026-12-17 (below): `view3d-water.js` (`lostVariance`, `layerLod`, `lostAt`,
+  `glintVariance`, `glintAlpha`, `GLINT_LEVELS`; `shadeOverScene`'s glitter on the unflattened wave normal with the widened lobe), `view3d-water-glsl.js`
+  (`u_glintVar`, `u_glintLevels`, `w_layerLod`, `w_lostAt`, `w_glintVariance`, mode 3), `view3d-water-pass.js` (`normalVariance`, `setNormal`'s table,
+  the `'glint'` mode), `view3d-page.js` (`anax3d.water.glintVariance`); `WaterView.cs` (`LostVariance`, `LayerLod`, `LostAt`, `GlintVariance`,
+  `GlintAlpha`, `SceneInputs.GlintVariance`). Tests: `WaterViewTests` (`TheGlitterKeepsTheSlopeItsMipLevelAveragesAwayAsABroaderLobeAndAShadowStaysAGap`,
+  the `glint` golden vectors), `view3d-water.test.js`, `view3d-water-pass.test.js`
+  Amended by the reflections amendment of 2026-12-17 (below): `eng/map-demo/view3d-reflect.js` (new: the quality ladder
+  `ladderState`, `ladderStep`, `pinLadder`, `ladderWantsFrames`, `TIER_SETTINGS`; the plane ranking `rankMirrorPlanes`, `viewShare`; the mirror's
+  geometry `mirrorAxes`, `mirrorEye`, `mirrorTexel`), `view3d-planes.js` (`mirror`, `setQuality`, `release`, the mirrored camera), `view3d-water-glsl.js`
+  (`MIRROR`: `mirrorEye`, `mirrorAt`, `mirrorToward`, `mirrorRead`, mode 4), `view3d-water-pass.js` (`setMirroring`, `bindMirror`, `mirrorUniforms`, the
+  `'mirror'` mode, `candidates` with their view share), `view3d-ocean.js` (`bindMirror`), `view3d-page.js` (`?reflections=`, `anax3d.reflections`,
+  `anax3d.setReflections`, `stats.mirrorPlanes`), `eng/demo.py`. Tests: `view3d-reflect.test.js`, `eng/test-demo-browser.mjs` (the reflections
+  section; every other 3D view pins `reflections=off`)
 - Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
   page's skirts)
@@ -221,6 +234,69 @@ its clipped source as the regions' refraction source. The rest of that amendment
   north).
 - **Evidence.** Golden vectors for the trace (a bed hit, a nearer structure, a hidden one, the edge fade, total internal reflection onto the bed),
   camera sweeps over the pond and the pit, pane 1 from below, frame times on and off.
+
+## Amendment 2026-12-17: the glitter keeps the slope its mip level averages away
+
+The page only, and the C# reference's `ShadeOverScene` (test-facing); the server, its tiles, the look file and 2D's E7 (`WaterSurface`) are unchanged,
+and no value is added to what ships. The Cesium-era `WaterView.Shade` keeps its rule and its golden vectors until 0078.
+
+- **The diagnosis** (the owner's Firestorm shots of region 1000,1000, `artifacts/firestorm-ref/`). The sun's direction was right: the azimuth sign,
+  the quarter-degree code and the `lit` mask put the glitter where Firestorm has it. The wave pattern is close (Firestorm's waves are a little larger
+  and of more contrast; `LAYERS` is shared with 2D and stays). The glitter was not: a few warm pinpricks where Firestorm shows a broad field of white
+  sparkles. Two causes. The normal map is mipmapped, so a few metres away a pixel's wave normal is the average of many texels and flatter than the
+  waves, and the shipped GGX alpha (about 0.006 for the dev grid's code 268) is a mirror's: only the pixels whose averaged normal happens to point
+  at the sun light up (the corner view, 38 degrees down). And below 30 degrees down the rule taken from 0068,
+  `normalize(normalize(wavef) + up max(dist, 32) / 32 (1 - vdu))`, flattened the normal further with distance, shrinking the sun's reflection to a
+  point exactly where real water shows a long glitter path.
+- **The fix** (specular anti-aliasing in the manner of Toksvig and LEAN mapping; nothing copied from a viewer). The flattening is gone: the glitter is
+  `pbrPunctual` on `normalize(wavef)`. Its GGX alpha is widened by the slope variance the mip level averages away:
+  `alpha' = sqrt(alpha^2 + variance)`, the variance read as Beckmann's mean squared slope. The variance comes from a table the page measures from the
+  normal map it loads (`lostVariance`, `normalVariance`: per mip level L, the mean squared distance of a texel's (x, y) from its 2^L block's mean,
+  what box-filtered mipmaps lose), indexed per layer by the level the GPU reads it at (`layerLod`: log2 of texels per pixel from the position's
+  screen derivatives, the warp's included), linear between levels, and summed over the three layers by their squared weights and the ocean's coast
+  fade (`glintVariance`). Near, nothing is lost and the shipped lobe stands; far and low, the lobe widens to the slope the waves really have, so the
+  glitter is a path of the sun's width plus the waves', and its brightness spreads instead of vanishing.
+- **The `lit` mask stays**: the widened glitter is multiplied by the lit share as before, so a shadow is a gap in it (the golden `shading` cases and
+  a C# test hold a shadow at exactly no glitter).
+- **`anax3d.setWater('glint')`** draws the glitter (red its brightest channel, green the lit share, blue how far the lobe was widened);
+  `anax3d.water.glintVariance` reports the table.
+- **Brighter than an exact average.** The viewer's per-texel clamp (10) throws away most of a mirror-sharp lobe's light, which the widened lobe does
+  not: against a supersampled average of the clamped texels the widened glitter is about as wide but several times brighter at low sun (measured).
+  The owner's Firestorm shot, the reference, shows that brighter field, so the page keeps it.
+- **What a shipped value would add.** None was needed. The glitter's colour is the shipped sunlit colour, warmer at the lobe's edges than Firestorm's
+  white; a shipped sparkle gain or tint would let a look set it, and is not proposed.
+- **Evidence.** Golden vectors `glint` (the tables of a seeded map and of the shipped normal map, 24 mip levels, 32 widened surface cases) and the
+  `scene` set regenerated; before and after shots beside Firestorm's and frame times.
+
+## Amendment 2026-12-17: reflections from a planar mirror, chosen by a quality ladder
+
+The page only; the server, its tiles, the look file and the C# reference are unchanged, and no value is added to what ships. The surface's sky
+reflection stays where nothing stands above the water.
+
+- **The mirror** (`view3d-planes.js` with `mirror`, `keep: 'above'`). For each chosen water plane the opaque scene is drawn again from the eye
+  reflected about the plane (its axes the eye's reflected with right reversed, so it stays a rotation and faces are culled as usual), clipped to
+  what lies above the plane, into a colour target cleared to transparent black (alpha is coverage) with a depth texture. Shipped tiles only, as
+  the main view loaded them; no coarser level of detail (below).
+- **The read** (`mirrorAt`, GLSL). The water point's texel in the mirror (where flat water reflects it) gives the reach of the reflected ray from
+  the mirror's depth; the point that far along the reflected ray about the wave normal is read (one reprojection step, so the reflection is
+  offset by the waves). It replaces the sky in the surface's radiance by its coverage, before the Fresnel weighting the sky already had, so
+  terrain and objects both block the sky and appear in it. The reflected stretch from the water to what it reached is hazed with one piece of the
+  haze pass's own scattering in the water's look box, clipped at the box top. A pane reads the mirror of its water for the direction alone
+  where its reflected ray climbs (in practice the meniscus), else the sky. The ocean reads the ocean's mirror.
+- **Which planes.** The ocean first while it draws, then the other water height covering most of the view (by solid-angle share); only planes the
+  eye is above. A region's water at the ocean's height shares the ocean's mirror; regions at further heights reflect the sky.
+- **The quality ladder** (`view3d-reflect.js`): `best` (full resolution, the ocean and one other height), `full` (half resolution, the same),
+  `reduced` (quarter resolution, the ocean alone), `off` (the sky alone). Unpinned, it starts at `off` and steps from the interval between drawn
+  frames: down a tier after 3 slow frames in a row (over 33.3 ms), moving or not; up a tier only when the camera has been still for 500 ms and 4
+  fresh frames average under 20 ms, never on the frame after a change (it compiles); a tier that failed is retried after 2 s, doubling to 64 s, and
+  the wait resets once a trial holds. `?reflections=` or `anax3d.setReflections` pins it; the tests pin it. `off` releases the mirror's targets.
+- **No screen-space reflections**; [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md)'s gate may ask for them.
+- **Departures.** No coarser tile level of detail: 3DTilesRendererJS selects one set of tiles for all cameras, so a second selection for the
+  mirror would mean a second tileset; the mirror draws what the main view loaded, and terrain outside the main frustum (behind the camera) is
+  absent from it. The reflected sky itself is not hazed, as before.
+- **Evidence.** Node golden vectors for the ladder (climb, hysteresis, backoff, pinning) and the mirror's geometry; the browser check's block
+  reflected at the projection of its mirror image at `best` and `full` and not at `reduced` or `off`, and GL memory back to its baseline; shots
+  per tier of the raised pool in 1010,1000, the pond in 1021,1001 and a coast, camera sweeps, and frame costs per tier.
 
 ## Consequences
 

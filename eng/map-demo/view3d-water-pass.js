@@ -9,13 +9,14 @@
 // baked water and pane materials and their pictures, and those go with the tile whether or not the pass ever drew them. What the pass makes is its
 // own: a surface's material (one per mesh, disposed when its tile's model is) and the one pane material all panes share, which the renderer never sees
 // and which lives as long as the pass, so it is compiled once. `THREE` is passed in, so Node can test the bookkeeping with stand-ins.
-import {REFRACTION_ON, waterTable, wavePhases} from './view3d-water.js';
+import {GLINT_LEVELS, REFRACTION_ON, lostVariance, waterTable, wavePhases} from './view3d-water.js';
 import {OCEAN_VERTEX_SHADER, VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
 import {planeKey} from './view3d-planes.js';
+import {viewShare} from './view3d-reflect.js';
 
 /** The camera layer the water and panes are drawn on while the pass is on (the opaque pass draws layer 0). */
 export const WATER_LAYER = 1;
-const MODES = {terms: 2};
+const MODES = {terms: 2, glint: 3, mirror: 4};
 
 /** The property texture (depth and lit share) of a water mesh: the texture EXT_structural_metadata names for `depth`, or null. */
 function propertyTexture(mesh) {
@@ -79,9 +80,33 @@ export function tileFrame(positions, uvs, toWorld, origin) {
 }
 
 /**
+ * The slope variance the mip levels of a loaded normal map image lose (`lostVariance` of its pixels, read through a canvas), or [] where the
+ * image cannot be read (no widening). `document` is passed in so Node can test without one.
+ */
+export function normalVariance(image, document = globalThis.document) {
+  const width = image?.width, height = image?.height;
+  if (!document || !(width > 0) || width !== height) return [];
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', {willReadFrequently: true});
+  if (!context) return [];
+  let rgba;
+  try {
+    context.drawImage(image, 0, 0);
+    rgba = context.getImageData(0, 0, width, height).data;
+  } catch {
+    return [];
+  }
+  const rgb = new Uint8Array(width * height * 3);
+  for (let i = 0; i < width * height; i++) { rgb[3 * i] = rgba[4 * i]; rgb[3 * i + 1] = rgba[4 * i + 1]; rgb[3 * i + 2] = rgba[4 * i + 2]; }
+  return lostVariance(rgb, width);
+}
+
+/**
  * The pass's controller. `haze` is the haze controller (view3d-haze.js), whose look textures, region window and camera frame the water shares.
- * `adopt(root)` takes a tile's model once it is loaded and `release(root)` as it is disposed; `setNormal(texture)` the water normal map;
- * `setMode(true | false | 'terms')`; `update(engine)` before each frame. `active` is true while the pass draws.
+ * `adopt(root)` takes a tile's model once it is loaded and `release(root)` as it is disposed; `setNormal(texture, table)` the water normal map
+ * and its lost slope variance; `setMode(true | false | 'terms' | 'glint')`; `update(engine)` before each frame. `active` is true while the pass draws.
  */
 export function createWaterPass({haze, THREE}) {
   const U = value => ({value});
@@ -91,6 +116,7 @@ export function createWaterPass({haze, THREE}) {
     u_eyeToGrid: U(new THREE.Matrix3()), u_camLocal: U(new THREE.Vector3()), u_camRegion: U(new THREE.Vector2()), u_window: U(new THREE.Vector2()),
     u_void: U(0), u_voidCol: U(new THREE.Vector3(-2, 0, 0)), u_phase: U(new THREE.Vector2()), u_layer0: U(new THREE.Vector2()),
     u_layer1: U(new THREE.Vector2()), u_layer2: U(new THREE.Vector2()), u_refract: U(REFRACTION_ON), u_mode: U(1), u_background: U(new THREE.Vector3()),
+    u_glintVar: U(new Array(GLINT_LEVELS).fill(0)), u_glintLevels: U(0),
   };
   const meshes = new Set();
   let frustum = null, matrix, box, sphere; // made at the first `candidates` (the Node tests' stand-in THREE has none of them)
@@ -105,12 +131,19 @@ export function createWaterPass({haze, THREE}) {
   // side, read A, and bend fully.
   // The materials that bend the view (surfaces, panes, the ocean in the pass): the bend's code is compiled in only while refraction is on (REFRACT).
   const oceans = new Set();
-  const bends = material => { material.defines = shared.u_refract.value > 0 ? {REFRACT: 1} : {}; return material; };
+  // The mirror's code likewise only while a reflection tier other than 'off' is in force (MIRROR).
+  let mirroring = false;
+  const bends = material => {
+    material.defines = {...(shared.u_refract.value > 0 ? {REFRACT: 1} : {}), ...(mirroring ? {MIRROR: 1} : {})};
+    return material;
+  };
+  /** A material's own mirror uniforms: the mirror of its plane, its share and the height it was drawn at. */
+  const mirrorUniforms = () => ({mirrorColor: U(null), mirrorDepth: U(null), u_mirrorOn: U(0), u_mirrorHeight: U(0)});
   const make = (pane, propTex = null) => {
     const material = bends(new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX_SHADER, fragmentShader: fragmentShader(pane),
       side: THREE.DoubleSide, depthTest: true, depthWrite: true, transparent: false,
       uniforms: {...shared, u_propTex: U(propTex), u_bedTex: U(null), u_tile: U(new THREE.Vector3()), refrColor: U(null), refrDepth: U(null),
-        u_refrOn: U(pane ? 1 : 0)}}));
+        u_refrOn: U(pane ? 1 : 0), ...mirrorUniforms()}}));
     material.name = pane ? 'anax-water-pane' : 'anax-water';
     material.toneMapped = false;
     return material;
@@ -125,6 +158,12 @@ export function createWaterPass({haze, THREE}) {
     u.u_propTex.value = tile ? water.userData.anaxBed.depth : null;
     u.u_bedTex.value = tile ? water.userData.anaxBed.drape : null;
     u.u_tile.value.copy(tile ? water.userData.anaxTileLocal : zero);
+    // Its water's mirror, if that plane has one this frame.
+    const mirror = water?.userData.anaxMirror ?? null;
+    u.mirrorColor.value = mirror?.texture ?? null;
+    u.mirrorDepth.value = mirror?.depthTexture ?? null;
+    u.u_mirrorOn.value = mirror?.share ?? 0;
+    u.u_mirrorHeight.value = mirror?.height ?? 0;
     paneMaterial.uniformsNeedUpdate = true;
   }
 
@@ -182,7 +221,9 @@ export function createWaterPass({haze, THREE}) {
     oceanMaterial,
     get active() { return isOn(); },
     get requested() { return requested; },
-    get mode() { return mode === MODES.terms ? 'terms' : null; },
+    get mode() { return Object.keys(MODES).find(name => MODES[name] === mode) ?? null; },
+    /** The slope variance each mip level of the normal map averages away (`lostVariance`, measured from the map when it is set). */
+    get glintVariance() { return shared.u_glintVar.value.slice(0, shared.u_glintLevels.value); },
     get count() { return meshes.size; },
     /** Called for every tile's model once it is loaded (the renderer's `load-model`, after prepareModel tagged its meshes and the renderer recorded
      * the tile's own resources). A model never loaded (its parse was aborted) is never adopted. */
@@ -214,12 +255,20 @@ export function createWaterPass({haze, THREE}) {
         if (shader && shader !== paneMaterial) shader.dispose();
         if (mesh.userData.anaxBaked) mesh.material = mesh.userData.anaxBaked;
         if (mesh.userData.anaxPaneHook) mesh.onBeforeRender = mesh.userData.anaxPaneHook;
-        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook']) delete mesh.userData[key];
+        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxShare']) delete mesh.userData[key];
       });
     },
     /** The materials the pass made that are alive: the shared pane material and one per adopted surface (for the leak check). */
     get materials() { let n = 1; for (const mesh of meshes) if (mesh.userData.anaxWaterShader !== paneMaterial) n++; return n; },
-    setNormal(texture) { normal = texture; shared.u_normal.value = texture; apply(); },
+    /** The water normal map, and the slope variance its mip levels lose (`table`, from `normalVariance`; none: no widening). */
+    setNormal(texture, table = []) {
+      normal = texture;
+      shared.u_normal.value = texture;
+      const levels = Math.min(table.length, GLINT_LEVELS);
+      shared.u_glintVar.value = Array.from({length: GLINT_LEVELS}, (_, i) => (i < levels ? table[i] : 0));
+      shared.u_glintLevels.value = levels;
+      apply();
+    },
     /** Whether the view ray is bent (REFRACTION_ON by default). */
     get refraction() { return shared.u_refract.value > 0; },
     setRefraction(on) {
@@ -229,7 +278,36 @@ export function createWaterPass({haze, THREE}) {
       for (const mesh of meshes) if (mesh.userData.anaxWaterShader) bending.add(mesh.userData.anaxWaterShader);
       for (const material of bending) { bends(material); material.needsUpdate = true; }
     },
-    /** true (the pass), false (the tiles' own water), or 'terms' (the diagnostic: path, property depth, lit share). */
+    /** Whether the mirror's code is compiled in (a reflection tier other than 'off'). */
+    get mirroring() { return mirroring; },
+    setMirroring(on) {
+      if (mirroring === Boolean(on)) return;
+      mirroring = Boolean(on);
+      const all = new Set([paneMaterial, ...oceans]);
+      for (const mesh of meshes) if (mesh.userData.anaxWaterShader) all.add(mesh.userData.anaxWaterShader);
+      for (const material of all) { bends(material); material.needsUpdate = true; }
+    },
+    /** The ocean's own mirror uniforms (view3d-ocean.js merges them into its material's). */
+    mirrorUniforms,
+    /**
+     * Give each surface the mirror of its plane: `sourceFor(height)` {texture, depthTexture, share, height} or null (the sky alone). A pane
+     * reads its water's as it is drawn.
+     */
+    bindMirror(sourceFor) {
+      for (const mesh of meshes) {
+        if (mesh.userData.anaxKind !== 'water') continue;
+        const source = Number.isFinite(mesh.userData.anaxTop) ? sourceFor(mesh.userData.anaxTop) : null;
+        mesh.userData.anaxMirror = source;
+        const u = mesh.userData.anaxWaterShader?.uniforms;
+        if (!u) continue;
+        u.mirrorColor.value = source?.texture ?? null;
+        u.mirrorDepth.value = source?.depthTexture ?? null;
+        u.u_mirrorOn.value = source?.share ?? 0;
+        u.u_mirrorHeight.value = source?.height ?? 0;
+      }
+    },
+    /** true (the pass), false (the tiles' own water), 'terms' (the diagnostic: path, property depth, lit share) or 'glint' (the glitter, the lit share,
+     * the lobe's widening). */
     setMode(next) {
       requested = Boolean(next);
       mode = MODES[next] ?? 1;
@@ -301,9 +379,12 @@ export function createWaterPass({haze, THREE}) {
         box.copy(geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
         const height = (box.min.z + box.max.z) / 2;
         mesh.userData.anaxTop = height;
-        const distance = Math.max(0, sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld).distanceToPoint(camera.position));
+        sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld);
+        const distance = Math.max(0, sphere.distanceToPoint(camera.position));
+        // Its share of the view (the mirror goes to the most prominent water height).
+        const area = viewShare(sphere.radius, sphere.center.distanceTo(camera.position));
         const key = planeKey(height), was = byKey.get(key);
-        if (!was || distance < was.distance) byKey.set(key, {key, height, distance});
+        byKey.set(key, {key, height, distance: Math.min(distance, was?.distance ?? Infinity), area: area + (was?.area ?? 0)});
       }
       return [...byKey.values()];
     },
