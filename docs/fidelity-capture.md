@@ -92,6 +92,9 @@ The page side of each preset (headless Chrome, 1600 x 900, no panels) and the nu
 python3 eng/vendor-three.py                                    # once
 node --experimental-websocket eng/fidelity/capture-presets.mjs --maps MAPS --out artifacts/fidelity/page
 python3 eng/fidelity/measure.py compare --maps MAPS --preset land-down-1040-1010 --image artifacts/fidelity/firestorm/land-down-1040-1010.png
+# a water shot scored on base colour only: --sparkles leaves the 2D tile's baked glint out (pixels over --sparkle-threshold L* above the local median,
+# grown --sparkle-grow pixels for the JPEG halo); the same ground samples are dropped from both sides. Use it with the page's ?water=nosun
+python3 eng/fidelity/measure.py compare --maps MAPS --preset water-down-1010-1000 --image artifacts/fidelity/page/water-down-1010-1000.png --mask water --sparkles
 python3 eng/fidelity/measure.py water-pitch --shots artifacts/fidelity/page --reference artifacts/fidelity/firestorm --maps MAPS
 ```
 

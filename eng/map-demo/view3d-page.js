@@ -16,7 +16,7 @@ import {createTileset, skirtUniforms} from './view3d-tiles.js';
 import {wallBottom} from './view3d-wall.js';
 import {createWaterPass, normalVariance} from './view3d-water-pass.js';
 import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
-import {TIER_SETTINGS, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes} from './view3d-reflect.js';
+import {PANE_SLOTS, TIER_SETTINGS, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes, rankPanePlanes} from './view3d-reflect.js';
 import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, loadSummary, occupiedRegions, poseRecord, restorePose,
   nearestRegions, region, regionExtent, regionFlight, regionTops, regionsPollSeconds, reloadSeconds, toFragmentView} from './view3d-logic.js';
 import {anchorAtDepth, cameraPosition, constrainView, depthOf, easeOut, groundPoint, lerpView, maximumRange, projectToScreen} from './view3d-controls.js';
@@ -151,7 +151,8 @@ const syncBackground = () => { engine.background = haze.background; dirty = true
 // The water pass (ADR 0076): region water and its side panes drawn over the opaque pass's colour and depth. On by default, off with
 // /3d?water=off or `anax3d.setWater(false)` (the tiles' own baked water and opaque panes show); it needs a schema 3 look file and the normal map.
 const water = createWaterPass({haze, THREE});
-water.setMode(flags.water);
+// `?water=nosun` (W3): the water without the sun's specular, the seam check's switch (`anax3d.setWater('nosun')` likewise).
+water.setMode(params.get('water') === 'nosun' ? 'nosun' : flags.water);
 // Refraction (ADR 0076 amended): on by default (REFRACTION_ON); off with /3d?refraction=off or
 // `anax3d.setRefraction(false)`. The regions' water bends by the bed trace; the ocean bends only with its clipped source (below), not drawn by default.
 if (params.has('refraction')) water.setRefraction(params.get('refraction') !== 'off');
@@ -168,8 +169,11 @@ scene.add(ocean.mesh);
 let lastCandidates = [];
 // `?refractionPlanes=N` draws up to N planes a frame (default 0; at most MAX_PLANES): 1 bends the ocean through its clipped source.
 const planeCap = params.has('refractionPlanes') ? Math.min(MAX_PLANES, Math.max(0, Math.floor(Number(params.get('refractionPlanes')) || 0))) : 0;
+// The skirts' raw shader clips itself to the plane a per-plane pass keeps (null: none).
+const clipUniform = (u, plane) => (plane ? u.value.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant) : u.value.set(0, 0, 0, 0));
+const clipSkirts = (plane, under = null) => { clipUniform(skirtUniforms.u_clip, plane); clipUniform(skirtUniforms.u_clipUnder, under); };
 const refraction = createPlanePasses({THREE, engine, keep: 'below', cap: planeCap,
-  onClip: (height, keep) => skirtUniforms.u_clip.value.set(height ?? 0, height === null ? 0 : keep === 'below' ? 1 : -1)});
+  onClip: clipSkirts});
 // Reflections (ADR 0076 amended): the opaque scene drawn again for the ocean's plane and the most prominent other water height in view, from
 // the eye mirrored under each and kept above it, which the water reads in place of the sky where it has content. The quality ladder (view3d-reflect.js)
 // chooses the tier from the measured frame time: `best`, `full`, `reduced` or `off`; `?reflections=<tier>` or `anax3d.setReflections(<tier>)` pins it
@@ -177,7 +181,17 @@ const refraction = createPlanePasses({THREE, engine, keep: 'below', cap: planeCa
 let ladder = ladderState(params.get('reflections'), performance.now());
 let lastMirrors = [];
 const mirrors = createPlanePasses({THREE, engine, keep: 'above', mirror: true, cap: 0, scale: TIER_SETTINGS.full.scale,
-  onClip: (height, keep) => skirtUniforms.u_clip.value.set(height ?? 0, height === null ? 0 : keep === 'below' ? 1 : -1)});
+  onClip: clipSkirts});
+// The panes' mirrors (ADR 0076 amended): on the tiers that give panes their own (`best` and `full`), the vertical plane of each pane side the
+// eye is outside of, up to PANE_SLOTS a frame (the sides of a water box seen from outside), drawn side by side into one target the pane shader reads.
+// What the page's ocean hides is left out of them (`floor`).
+const paneMirrors = createPlanePasses({THREE, engine, keep: 'above', mirror: true, cap: 0, scale: TIER_SETTINGS.full.scale, slots: PANE_SLOTS,
+  onClip: clipSkirts, floor: () => (ocean.drawn === 'water' ? ocean.height : null)});
+let lastPanes = [];
+// The mirrors' cameras for the tile renderer, copies kept from frame to frame, and last frame's views.
+const tileCameras = [], cssSize = new THREE.Vector2();
+const tileCamera = offset => i => (tileCameras[offset + i] ??= new THREE.PerspectiveCamera());
+let mirrorViews = [];
 // The view's changes, so a drawn frame knows whether the camera moved since the last (the ladder drops only from frames it measured, and climbs once settled).
 let viewVersion = 0, sampledVersion = 0, lastDrawn = null;
 // The water the camera must stay above: a region's, or the ocean's over the void (the camera floor; the server's ocean tiles gave it).
@@ -280,7 +294,7 @@ setInterval(() => { adjustToGround(); adjustRestored(); }, 300);
 // Drawing: the tiles are brought up to date for the camera, then the scene is drawn. A frame is drawn when something changed, while tiles are
 // outstanding and shortly after, so an idle page costs nothing.
 function drawFrame() {
-  for (const layer of layers()) layer.update(camera, renderer);
+  for (const layer of layers()) layer.update(camera, renderer, mirrorViews);
   const view = state.view;
   haze.update(camera, cameraPosition(view), [view.x, view.y], engine.planes, engine.reversed);
   water.update(engine);
@@ -324,12 +338,30 @@ function drawFrame() {
     water.bindMirror(() => null);
     ocean.bindMirror(null);
   }
+  // The panes' own mirrors: the pane planes in view that the eye is outside of, on the tiers that draw them.
+  lastPanes = [];
+  if (drawWater && settings.panes > 0) {
+    const eye = cameraPosition(view);
+    lastPanes = rankPanePlanes({panes: water.paneCandidates(camera), eye, cap: settings.panes});
+    paneMirrors.setQuality({cap: settings.panes, scale: settings.scale});
+    paneMirrors.frame(lastPanes);
+    water.bindPaneMirrors(paneMirrors.drawnPlanes, paneMirrors.slots, paneMirrors.count ? paneMirrors.sourceForKey(paneMirrors.drawnPlanes[0].key) : null);
+    easing ||= paneMirrors.easing;
+  } else {
+    if (paneMirrors.targets) paneMirrors.release();
+    water.bindPaneMirrors([], PANE_SLOTS, null);
+  }
+  // The mirrors' cameras go to the tile renderer for the next frame: what stands behind the eye, which only a mirror shows, is loaded and drawn.
+  renderer.getSize(cssSize);
+  mirrorViews = [...(drawWater && settings.planes > 0 ? mirrors.mirrorViews(tileCamera(0), cssSize) : []),
+    ...(drawWater && settings.panes > 0 ? paneMirrors.mirrorViews(tileCamera(MAX_PLANES), cssSize) : [])];
   updateOverlays();
   engine.render(haze.material, drawWater ? water : null, bounds.on ? bounds : null);
   labels.update(point => projectToScreen(view, cameraShape(), point));
   stats.frames++;
   stats.refractionPlanes = drawWater && water.refraction ? refraction.count : 0;
   stats.mirrorPlanes = drawWater && settings.planes > 0 ? mirrors.count : 0;
+  stats.paneMirrors = drawWater && settings.panes > 0 ? paneMirrors.count : 0;
   dirty = easing;
 }
 // The animation loop draws when something changed, while tiles are outstanding and shortly after, and while the reflection ladder measures. A frame drawn
@@ -725,7 +757,8 @@ window.anax3d = Object.freeze({
   get water() { return {normalMap: look.normalName, on: water.active, requested: water.requested, mode: water.mode, values: Boolean(look.parsed?.water), meshes: water.count, materials: water.materials,
     glintVariance: water.glintVariance}; },
   /** true, false (the tiles' own baked water and opaque panes), 'terms' (red the path in the water / 64 m, 1 for none behind; green the property depth / 64 m; blue the lit share),
-   * or 'glint' (red the glitter's brightest channel in linear light, to 1; green the lit share; blue the lobe's widening, 1 - shipped alpha / widened alpha). */
+   * 'glint' (red the glitter's brightest channel in linear light, to 1; green the lit share; blue the lobe's widening, 1 - shipped alpha / widened alpha),
+   * or 'nosun' (W3: the water as drawn without the sun's specular, the glitter and a pane's glint; a measurement switch for the seam check). */
   setWater: on => { flags.water = Boolean(on); water.setMode(on); dirty = true; },
   // ADR 0076: the page-drawn ocean. `on` is true while it draws; `drawn` is 'water' (over the scene, in the water pass), 'flat' (the deep colour in
   // the opaque pass, with the water pass off) or 'none'; `height` is the index's ocean height; `origin` is the first region of the occupancy square;
@@ -744,7 +777,9 @@ window.anax3d = Object.freeze({
   get reflections() {
     const {tier, pinned, cost, costs} = ladder;
     return {tier, pinned, planes: lastMirrors.map(p => ({...p})), drawn: mirrors.count, shares: [...mirrors.shares], scale: TIER_SETTINGS[tier].scale,
-      frameMs: cost, costs: {...costs}};
+      frameMs: cost, costs: {...costs},
+      // The pane planes mirrored this frame and how many were drawn.
+      panes: lastPanes.map(p => ({...p})), panesDrawn: paneMirrors.count};
   },
   /** Pin a tier ('best', 'full', 'reduced', 'off'), or let the ladder choose ('auto' or null). */
   setReflections: tier => { ladder = pinLadder(ladder, tier); dirty = true; },

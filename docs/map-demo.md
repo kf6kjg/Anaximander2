@@ -220,7 +220,9 @@ the page builds under every terrain tile (border detection, wall building, the f
   lightness factor of the grid position alone (wavy layers from a few tenths of a metre to a few metres thick, plus fine grain, at most plus or minus 12 %;
   periodic over 1024 m, so continuous across tile and region seams). `/3d?strata=off` or
   `anax3d.setStrata(false)` draws the plain edge colour and gradient (`anax3d.strata` reports it). `anax3d.skirts` reports `bottom` (the wall bottom, metres), `built`
-  (walls made), `triangles` and `dropped` (server skirts left out). A terrain whose material has no picture (a test fixture) gets a single-sided copy of its own
+  (walls made), `triangles`, `dropped` (server skirts left out) and `boxesLowered`. Every node's bounding box, and a content's own box, is lowered to the
+  wall bottom as the renderer reads the node (`wallBoxPlugin`), so a coastal tile is not culled while its walls are in view: the server's
+  boxes start at the surface once it ships no skirts. A terrain whose material has no picture (a test fixture) gets a single-sided copy of its own
   material for its walls. `view3d-skirt.test.js` and `view3d-wall.test.js` pin the arithmetic and the geometry with golden vectors; `--only-3d` compares drawn
   pixels with the reference, checks the walls' geometry on a fixture (on the border, at the bottom and nowhere deeper, outward, one parent and its leaves), draws a
   cliff between two levels with no crack, and that the GL memory returns to its baseline after the tileset is rebuilt.
@@ -245,7 +247,11 @@ the page builds under every terrain tile (border detection, wall building, the f
   golden vectors from `WaterView`; `--only-3d` compares drawn pixels with it. `/3d?water=off` or
   `anax3d.setWater(false)` draws the tiles' own flat water colour and flat panes (ADR 0078); `anax3d.setWater('terms')` draws the diagnostic (red the path / 64 m,
   1 for nothing behind; green the property depth / 64 m; blue the lit share); `anax3d.setWater('glint')` the glitter (red its brightest channel, 1 at
-  1 and over; green the lit share; blue how far the lobe was widened, 1 - shipped alpha / widened alpha). `anax3d.water` reports `normalMap`, `on` (the
+  1 and over; green the lit share; blue how far the lobe was widened, 1 - shipped alpha / widened alpha). The glitter reads every water's waves with
+  the open sea's share of their slope (`GLINT_SLOPE`, the coast fade's floor), so the sun's bloom is the open ocean's compact disc near land and on
+  region water too, and its widened lobe carries the light of the sharp, clamped one (`glitter`). `/3d?water=nosun` or
+  `anax3d.setWater('nosun')` draws the water with the sun's specular off (glitter and pane glint), for measurement only: `measure-3d.mjs --seam`
+  uses it (the 2D tile still bakes its own straight-down glitter; threejs-port-W3.md). `anax3d.water` reports `normalMap`, `on` (the
   pass is drawing: it needs the look file's water values and the normal map), `requested`, `mode`, `values`, `meshes` and `glintVariance` (the slope
   variance each mip level of the loaded normal map averages away).
 - **Reflections** ([ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md), amended). What stands above the water (terrain, structures)
@@ -262,6 +268,17 @@ the page builds under every terrain tile (border detection, wall building, the f
   `tier`, `pinned`, `planes` (the planes ranked last frame), `drawn`, `shares`, `scale`, `frameMs` and `costs`; `stats.mirrorPlanes` counts the mirrors
   drawn. `anax3d.setWater('mirror')` draws the diagnostic (red the mirror's share in the reflection, green the reflected stretch / 256 m, blue the
   plane's share of the mirror). The mirror's render targets are released whenever the tier is `off`.
+  **Reflected haze.** The reflection and the reflected sky are hazed over the reflected leg, from the water to what it reflects, by the same walk through
+  the region columns and fog boxes as the haze pass (which hazes the eye's leg to the water), so a far shore fades and a fog box between the water and
+  what it reflects fogs it; with the haze off (`?aerial=off` or a haze diagnostic) the leg is not hazed. On `best` and `full` the panes (the open
+  sides of raised or lowered water) get mirrors of their own: the vertical plane of each pane side the eye is outside of, at most two (the sides of
+  a box seen from outside), drawn side by side into one target at the tier's resolution, each keeping only what lies on the side the pane faces and, with the ocean
+  drawn, above the ocean; on `reduced` and `off` a pane reflects the hazed sky (or,
+  where its water's mirror is drawn, reads that for the direction). The mirrors' cameras are also given to the tile renderer, so the tiles a mirror
+  sees (what stands behind the eye) are loaded and drawn. `anax3d.reflections` also reports `panes` (the pane planes mirrored: `axis` 0 for x, 1
+  for y, `coord`, `outward`) and `panesDrawn`; `stats.paneMirrors` counts them. `anax3d.setWater('legs')` draws the leg diagnostic (red the
+  reflected leg's transmittance to what the mirror shows, the whole leg's where it shows nothing; green the whole leg's, to the sky; blue the whole
+  leg's in-scatter, green channel).
 - **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md), drawn by the page as [ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md)).
   Outside every region the page draws bottomless water at the ocean's `height` itself (`view3d-ocean.js`, GLSL in `view3d-water-glsl.js`): a full-screen
   quad whose fragment shader intersects each pixel's ray with the plane at that height and writes the depth, out to the far plane. With the water pass on, it is drawn in the
@@ -386,7 +403,7 @@ the page builds under every terrain tile (border detection, wall building, the f
   flicker. `anax3d.stats.reversedDepth` says which is in use.
 - **Extension point:** `window.anax3d`: `THREE`, `renderer`, `scene`, `camera`, `gridToWorld(x, y, z)`, `getView()`/`setView()`, `setFov(deg)`,
   `fovy`, `pick(x, y)` (the nearest surface under a screen point, water included, from a one-pixel depth readback), `groundHeight(x, y)`, `requestRender()`, `resize()`,
-  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on | 'terms' | 'glint' | 'mirror')`, `ocean` and `setOcean(on | 'coast')`, `reflections` and `setReflections(tier | 'auto')`, `bounds` and `setBounds(on)`, `labels` and `setLabels(on)`, `directory`), an empty hidden
+  `bench(n)`, `stats`, the current `tiles` renderer, `aerial` and `setAerial(on | mode)`, `water` and `setWater(on | 'terms' | 'glint' | 'mirror' | 'legs' | 'nosun')`, `ocean` and `setOcean(on | 'coast')`, `reflections` and `setReflections(tier | 'auto')`, `bounds` and `setBounds(on)`, `labels` and `setLabels(on)`, `directory`), an empty hidden
   `#extension-panel`, and a `anax3d:ready` event on `window` once the first view is placed and the first tileset is on the scene (its tiles may still be loading; `data-tiles-busy`
   says). The page that pushes
   the viewer's limits and the 3D live layer will build on this; nothing live is drawn yet.
@@ -413,8 +430,9 @@ the page builds under every terrain tile (border detection, wall building, the f
 
   `--gpu` opens a window and leaves Chrome on the machine's GPU (the row names the WebGL renderer); the default is headless SwiftShader. `--reflections`
   takes tiers to pin (default `off`, which keeps SwiftShader numbers comparable; add `full` for the reflection cost), `--passes 3` repeats everything,
-  `--views` picks some views, `--seam --shots DIR` also takes the straight-down shots and scores them against the 2D tile with `eng/fidelity/measure.py`
-  (needs Pillow and numpy), and `--help` lists the rest. It stops only what it started and never writes into the map folder.
+  `--views` picks some views, `--seam --shots DIR` also takes the straight-down shots (with `?water=nosun`, the sun's specular off) and scores them
+  against the 2D tile with `eng/fidelity/measure.py` (needs Pillow and numpy; the water shots leave the tile's baked sparkles out of the score with
+  `compare --sparkles`, because glint is not compared between 2D and 3D; `--query aerial=off` also applies to these shots), and `--help` lists the rest. It stops only what it started and never writes into the map folder.
 
 ### 3D output conventions
 

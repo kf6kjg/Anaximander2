@@ -17,12 +17,17 @@
 
 /** The tiers, lowest first. */
 export const TIERS = ['off', 'reduced', 'full', 'best'];
-/** What each tier draws: the most mirror planes a frame, their size as a share of the drawing buffer, and whether planes other than the ocean's count. */
+/** The most vertical planes given a mirror of their own in a frame: from outside, a raised water box shows at most two sides. */
+export const PANE_SLOTS = 2;
+/**
+ * What each tier draws: the most horizontal mirror planes a frame, their size as a share of the drawing buffer, whether planes other than the ocean's
+ * count, and the most vertical pane planes with a mirror of their own (the lower tiers give panes the hazed sky).
+ */
 export const TIER_SETTINGS = {
-  off: {planes: 0, scale: 0, others: false},
-  reduced: {planes: 1, scale: 0.25, others: false},
-  full: {planes: 2, scale: 0.5, others: true},
-  best: {planes: 2, scale: 1, others: true},
+  off: {planes: 0, scale: 0, others: false, panes: 0},
+  reduced: {planes: 1, scale: 0.25, others: false, panes: 0},
+  full: {planes: 2, scale: 0.5, others: true, panes: PANE_SLOTS},
+  best: {planes: 2, scale: 1, others: true, panes: PANE_SLOTS},
 };
 export const START_TIER = 'off';
 /** A frame slower than this (ms) counts as slow. 30 frames a second. */
@@ -144,3 +149,61 @@ export function mirrorEye(point, eye, axes, h) {
 
 /** The mirror picture's texel (0..1) of a point in the mirror camera's eye space, `tan` the tangents of the half field of view; null behind it. */
 export const mirrorTexel = (q, tan) => (q[2] < 0 ? [0.5 + 0.5 * q[0] / (-q[2] * tan[0]), 0.5 + 0.5 * q[1] / (-q[2] * tan[1])] : null);
+
+// Mirrors for the vertical panes, the open sides of raised or lowered water at a region's edge. A pane lies in a plane x = c or y = c (a
+// region edge) and faces out of its region; the eye outside sees it and its reflection of what stands on the eye's side. Such a plane is mirrored as
+// the water's planes are, with the axis it is across in place of z: `axis` 0 is the plane x = coord, 1 the plane y = coord.
+
+/** The mirror camera's axes (right, up, back) for the vertical plane across `axis` (0: x, 1: y): the eye's axes reflected, right reversed. */
+export const paneMirrorAxes = (right, up, back, axis) => {
+  const f = v => v.map((c, k) => (k === axis ? -c : c));
+  return [f(right).map(c => -c), f(up), f(back)];
+};
+
+/** A grid point in the eye space of the mirror camera of the vertical plane {axis, coord}: G Mᵀ F (x − e′), F reversing the axis, e′ = F about it. */
+export function paneMirrorEye(point, eye, axes, plane) {
+  const mirrored = eye.map((c, k) => (k === plane.axis ? 2 * plane.coord - c : c));
+  const d = point.map((c, k) => c - mirrored[k]).map((c, k) => (k === plane.axis ? -c : c));
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return [-dot(axes[0], d), dot(axes[1], d), dot(axes[2], d)];
+}
+
+/** A pane plane's key: one per axis, coordinate (to the centimetre) and facing, as a number (choosePlanes of view3d-planes.js sorts by it). */
+export const paneKey = (axis, coord, outward) => (axis + 1) * 1e9 + (outward > 0 ? 5e8 : 0) + Math.round(coord * 100);
+
+/**
+ * The vertical planes of a pane mesh's triangles: `points(i)` gives vertex i in grid metres, `index` the triangles' vertex indices (or null: three in
+ * a row), `centre` a grid point inside the pane's region (its water), from which each plane faces away. Returns [{axis, coord, outward, lo, hi}], `lo`
+ * and `hi` the rectangle's corners [along, z] (along the edge: y for axis 0, x for axis 1). Triangles in no such plane are left out.
+ */
+export function panePlanesOf(points, count, index, centre) {
+  const planes = new Map();
+  const triangles = index ? index.length / 3 : count / 3;
+  for (let t = 0; t < triangles; t++) {
+    const p = [0, 1, 2].map(k => points(index ? index[3 * t + k] : 3 * t + k));
+    for (const axis of [0, 1]) {
+      const c = p[0][axis];
+      if (!p.every(q => Math.abs(q[axis] - c) < 0.01)) continue;
+      const coord = Math.round(c * 100) / 100, outward = coord >= centre[axis] ? 1 : -1, key = paneKey(axis, coord, outward);
+      const plane = planes.get(key) ?? {axis, coord, outward, lo: [Infinity, Infinity], hi: [-Infinity, -Infinity]};
+      for (const q of p) {
+        const along = q[1 - axis];
+        plane.lo = [Math.min(plane.lo[0], along), Math.min(plane.lo[1], q[2])];
+        plane.hi = [Math.max(plane.hi[0], along), Math.max(plane.hi[1], q[2])];
+      }
+      planes.set(key, plane);
+      break;
+    }
+  }
+  return [...planes.values()];
+}
+
+/**
+ * The pane planes a tier mirrors: `panes` the pane planes in view [{key, axis, coord, outward, area}] (one per key, `area` their share of
+ * the view), `eye` the eye's grid position. Only planes the eye is outside of (on the side the pane faces, by EYE_CLEARANCE) count: from inside the
+ * water or behind a pane its face is not seen as an outer face. The planes covering most of the view first, at most `cap`; their `distance` is the rank.
+ */
+export function rankPanePlanes({panes = [], eye, cap = PANE_SLOTS}) {
+  return panes.filter(p => (eye[p.axis] - p.coord) * p.outward >= EYE_CLEARANCE).sort((a, b) => b.area - a.area || a.key - b.key).slice(0, cap)
+    .map((p, i) => ({key: p.key, axis: p.axis, coord: p.coord, outward: p.outward, distance: i}));
+}

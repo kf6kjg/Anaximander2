@@ -44,6 +44,22 @@
   `'mirror'` mode, `candidates` with their view share), `view3d-ocean.js` (`bindMirror`), `view3d-page.js` (`?reflections=`, `anax3d.reflections`,
   `anax3d.setReflections`, `stats.mirrorPlanes`), `eng/demo.py`. Tests: `view3d-reflect.test.js`, `eng/test-demo-browser.mjs` (the reflections
   section; every other 3D view pins `reflections=off`)
+  Amended by the bloom amendment of 2026-12-17 (below): `view3d-water.js` (`GLINT_SLOPE`, `glintGain`, `glitter`,
+  `keptWavef`; `shadeOverScene`'s `glintSlope`, `raw` and `sun`), `view3d-water-glsl.js` (`w_glitter`, `w_glintGain`, the glitter on the layers kept
+  at `GLINT_SLOPE`, `u_sun`, `partlyCovered`, `silhouetteDepth`, `coveredColour` and the covered share's blend), `view3d-water-pass.js` (the `'nosun'`
+  mode), `view3d-page.js` (`?water=nosun`), `eng/measure-3d.mjs` (`--seam` with `?water=nosun`). Tests: `view3d-water.test.js` (the glitter's light
+  against a supersample, the slope and the switch), `view3d-ocean.test.js`, `eng/test-demo-browser.mjs` (the ocean check holds the pixels along the
+  skirt wall's bottom edge, no longer left out). The C# reference and its golden vectors are unchanged: the page's mirror keeps the glitter amendment's rule when
+  `glintSlope` is absent
+  Amended by the reflected-leg amendment of 2026-12-17 (below): `view3d-aerial.js` (`legPieces`, `legEyeDir`, `hazeLinear`,
+  `boxStretches` with its cut, `regionWindow`'s `regionRect`), `view3d-water-glsl.js` (`legWalk`, `legAway`, `legHazed`, `legEyeDir`, `w_linearOf`,
+  `mirrorReadAt`, the pane mirrors `paneMirrorEye`, `paneSlot`, `paneMirrorDir`, `paneRead`, mode 5), `view3d-reflect.js` (`PANE_SLOTS`,
+  `TIER_SETTINGS.panes`, `paneMirrorAxes`, `paneMirrorEye`, `paneKey`, `panePlanesOf`, `rankPanePlanes`), `view3d-planes.js` (vertical planes,
+  `PANE_CLIP`, `clipPlanes`, `slots`, `floor`, `sourceForKey`, `drawnPlanes`, `mirrorViews`; `choosePlanes` keeps a plane's fields), `view3d-water-pass.js`
+  (`paneCandidates`, `bindPaneMirrors`, the `LEGS` define, the `'legs'` mode), `view3d-tiles.js` (`update`'s mirror cameras), `view3d-skirt-glsl.js`
+  (`u_clip` as any plane, `u_clipUnder`), `view3d-page.js` (`anax3d.reflections.panes`, `panesDrawn`, `stats.paneMirrors`). Tests: `view3d-aerial.test.js`,
+  `view3d-reflect.test.js`, `view3d-planes.test.js` (`clipPlanes`), `eng/test-demo-browser.mjs` (the reflections section: the leg diagnostic against `legPieces`, the
+  pane mirror per tier)
 - Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
   page's skirts)
@@ -297,6 +313,87 @@ reflection stays where nothing stands above the water.
 - **Evidence.** Node golden vectors for the ladder (climb, hysteresis, backoff, pinning) and the mirror's geometry; the browser check's block
   reflected at the projection of its mirror image at `best` and `full` and not at `reduced` or `off`, and GL memory back to its baseline; shots
   per tier of the raised pool in 1010,1000, the pond in 1021,1001 and a coast, camera sweeps, and frame costs per tier.
+
+## Amendment 2026-12-17: one bloom, a glitter that conserves light, a seam without the sun, no line at wall edges
+
+The page only; the server, its tiles, the look file, 2D's E7 and the C# reference (`WaterView.Shade` and `ShadeOverScene` with their golden vectors)
+are unchanged, and no value is added to what ships.
+
+- **Why the bloom differed** (owner 2026-12-17: the open ocean's compact disc with a hot centre is right, the wide diffuse bloom near land and on
+  region water is not). The glitter read the wave normal after the coast fade: the open sea keeps `FAR_RIPPLE` (0.35) of the layers' slope, the
+  coast and region water keep all of it. With about 2.9 times the slope, the near-land lobe was about 2.9 times wider and about 8 times dimmer at
+  its peak, so it had no hot centre. Pinning the coast's glitter slope to 0.35 alone turned its bloom into the open ocean's. The normal-map scale,
+  mip level and the shading path were the same for both.
+- **The fix.** The glitter reads every water's layers with the open sea's share of their slope (`GLINT_SLOPE`, equal to `FAR_RIPPLE`), the
+  layers as they are before the coast fade, on the ocean too (the fade still shapes the sky reflection, refraction and fog), so the open
+  sea's glitter is unchanged in shape. Its lobe is widened by the variance lost at
+  that slope, as the glitter amendment says. The sparkle field near land and on region water is now as compact as the open sea's.
+- **Light conserved.** The glitter amendment's widened lobe was several times brighter than the clamped glitter it stands for: the base reflectance the look
+  ships is large, so most of a sharp lobe's light is lost to the per-texel clamp (10), which a wide lobe escapes. Now, per channel, the glitter
+  computes the light the sharp lobe keeps under the clamp (in slope space a lobe `k · D` carries `k`; once its peak passes the clamp `C` it keeps
+  `pi a^2 C (2 q - 1)`, `q = sqrt(k / (pi a^2 C))`) and gives the widened lobe an amplitude that carries the same (`glintGain`: the light itself
+  where the widened lobe stays under the clamp, else the amplitude whose clamped lobe keeps it). The masking term stays the sharp lobe's. The
+  widening stays, the boost is gone. Node vectors hold it within 10 % of a supersample of the unwidened clamped glitter over a seeded normal map
+  (two slopes, three sun heights, mip levels 1 to 3). Rendered at 4 times the resolution and box-filtered down, the page's glitter is 11 % and 7 %
+  above its supersample over the lobe at 600 m and 150 m. That figure is not the conservation test: the 4x render is itself widened (two mip levels
+  less) and clipped at display white.
+- **The seam without the sun.** `?water=nosun` (`setWater('nosun')`, the pass's `u_sun` at 0) drops the glitter and the pane's glint and
+  changes nothing else. It is a measurement switch: `measure-3d.mjs --seam` loads the page with it. **The water seam still fails** (2.94, 2.96
+  and 3.11 against Cesium's 0.266, 0.680 and 0.518). The 2D tile bakes E7's straight-down glitter (sparse sparkles), which the switch takes off
+  the page only. It is open for the owner, with the runs that ruled out the haze, refraction and the silhouette handling.
+- **The line at underwater wall edges.** A pixel the opaque pass covered only in part (the multisampled target A is cleared to the background at
+  alpha 0, so its resolve mixes the background in, alpha the covered share) was shaded as either all wall or all nothing. Where the resolved depth
+  was the clear value, the ocean showed the raw, unshaded wall (a dark dotted line). Where it was the wall, the background's colour leaked through
+  the water. Now such a pixel takes the nearest neighbouring depth behind the water (`silhouetteDepth`), un-mixes the background from the colour
+  (`coveredColour`), shades the covered share through its path and the rest as deep water, and blends the two by alpha. The 2026-12-16 amendment's
+  coast fix (the ocean filling a silhouette's uncovered share) is unchanged. The walls themselves (ADR 0077) are unchanged.
+- **Consequences.** The broad sparkle field near land (the glitter amendment's corner view, closer to Firestorm's) is narrower and dimmer; the open ocean's bloom is
+  smaller at the same sun (its half-power radius at 600 m from 212 to 125 px). The owner's target was the open sea's look, so both are accepted.
+- **Evidence.** The Node vectors above; the browser check holds the pixels along the wall's bottom edge between the path's colour and the deep one
+  (they were left out since ADR 0077); before and after shots of the open ocean and the coast at 600 m, the glint diagnostic, a low sun-facing view, the
+  supersample comparison, and the slab and pit walls.
+
+## Amendment 2026-12-17: the reflected leg hazed, mirrors for the panes, the mirrors' tiles
+
+The page only; the server, its tiles, the look file, the 2D output and the C# reference are unchanged, and no value is added to what ships. Owner
+2026-12-17: "water reflections look amazing"; what the reflections amendment drew is kept.
+
+- **The reflected leg's haze.** Light reflected by the water travels two legs: from what it reflects to the water, then from the water to the eye.
+  The haze pass (ADR 0064) hazes the second, which ends at the water's depth. The first is now hazed by the water shader with the haze pass's own
+  walk (`legWalk`, GLSL; `legPieces` of `view3d-aerial.js`, the same `boxStretches` as `pathPieces`) started at the water point along the reflected
+  ray: the region columns, their fog boxes (floor to water plus reach), parcel-split cells and the void's box, Beer-Lambert per box, the glow
+  term with the mirror camera's view direction (`legEyeDir`: the reflected ray as the eye reflected about the plane sees it). The walk is cut at
+  the mirror's distance: the pieces before the cut haze what the mirror shows, all of them haze the reflected sky. So a far reflected shore fades
+  as the real one does when seen from the water, a fog box between the water and what it reflects fogs the reflection, and no stretch is hazed
+  twice. The reflections amendment's single piece in the water's own box is gone. The leg is hazed only while the haze pass hazes: the walk is compiled in (the `LEGS`
+  define) only then, not with `?aerial=off` or a haze diagnostic, because SwiftShader pays for the walk's code on every water fragment even where a
+  uniform skips it. Consecutive pieces of one look are taken as one, and a leg outside the listed regions' rectangle heading away crosses the void's
+  box in one stretch (`legAway`, `regionRect`): the same light, at a fraction of the cost. The meniscus takes its face's leg (one walk a fragment).
+- **Mirrors for the panes.** On `best` and `full` (`TIER_SETTINGS.panes`, `PANE_SLOTS` 2), each vertical plane of a pane side the eye is outside
+  of (by 5 cm) gets a mirror: the mirror of the reflections amendment with the plane x = c or y = c in place of the water plane (`view3d-planes.js`; the camera reflected
+  across that axis, right reversed, the scene clipped to the side the pane faces, 5 cm off its plane so the wall under the pane is not mirrored,
+  and with the ocean drawn also to what lies above the ocean: no mirror draws the ocean's pass, so what it hides, the region walls hanging under it,
+  would show as dark slabs; `clipPlanes`, the skirt shader's second plane `u_clipUnder`).
+  The planes come from the pane meshes themselves (`panePlanesOf`, facing away from their water's middle), ranked by their share of the view; a
+  box seen from outside shows at most two sides, so two slots. Both are drawn side by side into one target at the tier's scale (one pair of
+  samplers for the pane shader, which is near WebGL's limit). The pane reads its plane's slot exactly where its reflection lies (the face is the
+  mirror's plane), and the meniscus along its own reflected ray. Without a pane mirror (lower tiers, a plane past the two, the eye inside) a pane
+  reflects the hazed sky, or reads its water's mirror for the direction as in the reflections amendment. A pane seen from inside or below keeps its total internal
+  reflection.
+- **What stands behind the eye.** The mirrors' cameras are also given to the tile renderer (`createTileset().update`'s mirror cameras, at the mirror's
+  picture size): a tile one of them sees is loaded and shown, so a mirror shows terrain behind the camera, which a pane's mirror mostly sees. The reflections amendment's
+  departure (the mirror drew only what the main view loaded) is withdrawn. 3DTilesRendererJS takes several cameras in one selection, so no second
+  tileset is needed; the main pass culls the extra tiles by its own frustum. The cameras given are copies whose projection is made again with the
+  ordinary depth convention: the renderer turns a camera's projection to reversed depth as it draws, a flag three.js's `copy` does not carry, and
+  the tile renderer builds each frustum by that flag, so a copied reversed projection culled every tile only a mirror sees.
+- **Cost.** SwiftShader, three passes: `full` over `off` is +6 to +17 % with the haze, against 0073's +4 to +18 % and a stop line of
+  twice that, so the pane mirrors ship on `best` and `full` (the fallback, `best` only, was not needed). The reflected leg's haze is outside the
+  tiers. It costs SwiftShader +24 to +38 % of the frame wherever the haze is on and nothing with it off. It has not been measured on a GPU.
+- **Evidence.** Node vectors: the leg equals the haze pass's walk from the water point (near pieces to the cut, near and far the whole), each metre
+  hazed once over the two legs, a fog box between fogs the reflection, `legEyeDir`, the pane mirror camera against the built camera, a box's pane
+  planes and their ranking. Browser check: the `'legs'` diagnostic at the reflected block and beside it against `legPieces` and `along` within 3
+  levels (after `apply` over the eye's own leg, as the haze pass hazes the diagnostic too); the fixture's west pane reflects a block behind the eye
+  on `best` and `full`, whose tile is shown for the mirror alone, and nothing on `reduced` and `off`, where that tile is not shown.
 
 ## Consequences
 

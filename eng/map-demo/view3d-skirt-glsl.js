@@ -35,7 +35,8 @@ precision highp sampler2D;
 uniform sampler2D map;
 uniform vec2 u_gridOffset;
 uniform float u_strata;
-uniform vec2 u_clip;
+uniform vec4 u_clip;
+uniform vec4 u_clipUnder;
 in vec2 vUv;
 in float vDepth;
 in vec3 vWorld;
@@ -104,7 +105,9 @@ void main() {
   grid -= PERIOD * floor(grid / PERIOD);
   float k = shade * (u_strata > 0.5 ? strata(grid, vWorld.z) : 1.0);
   fragColor = vec4(clamp(edge * k, 0.0, 1.0), 1.0);
-  // A per-plane pass (view3d-planes.js) keeps one side of a water plane: u_clip is (its height, 1 to keep what is below, -1 above, 0 for none). The
-  // built-in materials are clipped by the renderer's clipping planes; this raw shader clips itself, after the derivatives.
-  if (u_clip.y != 0.0 && (vWorld.z - u_clip.x) * u_clip.y > 0.0) discard;
+  // A per-plane pass (view3d-planes.js) keeps one side of a plane: u_clip is the renderer's clipping plane (its normal and constant, in the engine's
+  // world; what lies where its distance is negative goes), or all zero for none (a vertical pane's plane too). The built-in materials are
+  // clipped by the renderer's clipping planes; this raw shader clips itself, after the derivatives.
+  // u_clipUnder is a second such plane (a pane's mirror keeps what lies above the drawn ocean), or all zero.
+  if (dot(u_clip.xyz, vWorld) + u_clip.w < 0.0 || dot(u_clipUnder.xyz, vWorld) + u_clipUnder.w < 0.0) discard;
 }`;

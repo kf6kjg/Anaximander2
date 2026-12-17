@@ -45,6 +45,51 @@ export function wallBottom(parsed) {
 }
 
 /**
+ * A tileset node's oriented box (3D Tiles `boundingVolume.box`: centre, then the x, y and z half-axes, z up, in the frame of the node) with its
+ * bottom lowered to `bottom` (m, the same frame) when it lies higher, its top kept: the walls hang below the terrain to `bottom`, and a box that
+ * stopped at the surface would let the renderer cull a tile whose walls are in view (a low look at a coast from over the void). Returns a new array,
+ * or `box` itself when it already reaches `bottom`, is not a box of 12 finite numbers, or is tilted (a half-axis other than z with a vertical part,
+ * or a z half-axis with a horizontal one, which no server box has): only an upright box is changed.
+ */
+export function lowerBoxBottom(box, bottom) {
+  if (!Array.isArray(box) || box.length !== 12 || !box.every(Number.isFinite) || !Number.isFinite(bottom)) return box;
+  if (box[5] !== 0 || box[8] !== 0 || box[9] !== 0 || box[10] !== 0) return box;
+  const half = Math.abs(box[11]), top = box[2] + half, low = box[2] - half;
+  if (!(low > bottom)) return box;
+  const lowered = [...box];
+  lowered[2] = (top + bottom) / 2;
+  lowered[11] = (top - bottom) / 2;
+  return lowered;
+}
+
+/**
+ * The tileset plugin that lowers every node's box (and a content's own box) to the walls' `bottom` as the renderer reads the node, before it builds
+ * the volume it culls by (3DTilesRendererJS runs a plugin's `preprocessNode` inside its own, before the three.js renderer reads the box). A node under
+ * a `transform` that is not a pure translation is left as it is; a translation's height is taken off `bottom`. `lowered` counts the boxes changed.
+ */
+export function wallBoxPlugin(bottom) {
+  const plugin = {
+    name: 'ANAX_WALL_BOXES',
+    lowered: 0,
+    preprocessNode(tile, base, parent) {
+      const t = tile.transform;
+      // Column-major: a pure translation is the identity with (t[12], t[13], t[14]) added.
+      const translation = Array.isArray(t) && t.length === 16 && t.every((c, i) => i >= 12 && i < 15 ? Number.isFinite(c) : c === (i % 5 === 0 ? 1 : 0));
+      const own = !Array.isArray(t) ? 0 : translation ? t[14] : NaN;
+      const lift = (parent?.internal?.anaxLift ?? 0) + own;
+      tile.internal.anaxLift = lift;
+      if (!Number.isFinite(lift)) return;
+      for (const volume of [tile.boundingVolume, tile.content?.boundingVolume]) {
+        if (!volume?.box) continue;
+        const lowered = lowerBoxBottom(volume.box, bottom - lift);
+        if (lowered !== volume.box) { volume.box = lowered; plugin.lowered++; }
+      }
+    },
+  };
+  return plugin;
+}
+
+/**
  * The border of a triangle mesh as loops of vertex indices, each in the triangles' direction: an edge a -> b of a triangle belongs to the border when
  * no triangle holds b -> a. A loop is followed from its lowest starting vertex, so the order is the same for the same mesh; where two loops touch at
  * a vertex the chain takes the lowest unused edge. Degenerate triangles are ignored. Returns an array of arrays of vertex indices (each loop closed:

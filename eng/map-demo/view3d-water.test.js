@@ -4,7 +4,7 @@ import test from 'node:test';
 import {decodeLook, decodeWater, parseLookFile} from './view3d-aerial.js';
 import {BED_MAX_PATH, BED_REFINE, BED_STEPS, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, IOR, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_WIDTH, MIN_FORWARD,
   OCEAN_DEPTH, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, REFRACTION_ON, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, WALK_COLUMNS, bedLimit, bedRay,
-  GLINT_LEVELS, depthOf, edgeFade, exitShare, flatten, followWater, fresnel, glintAlpha, glintVariance, layerLod, leaveWater, lostAt, lostVariance, meniscusWeight, oceanSeen, refract, refractedRay, refractionNormal, shade, shadeOcean, shadeOverScene,
+  GLINT_LEVELS, GLINT_SLOPE, depthOf, edgeFade, exitShare, flatten, followWater, fresnel, glintAlpha, glintGain, glintVariance, glitter, keptWavef, punctual, layerLod, leaveWater, lostAt, lostVariance, meniscusWeight, oceanSeen, refract, refractedRay, refractionNormal, shade, shadeOcean, shadeOverScene,
   structureFirst, surfaceNormal, traceBed, waterPath, waterTable, wavePhases} from './view3d-water.js';
 import {VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
 
@@ -141,6 +141,99 @@ test('the glitter\'s lost slope variance matches the C# reference: the tables, t
   assert.ok(unlit >= 8 && widened >= 24, `the cases cover shadow (${unlit}) and widening (${widened})`);
 });
 
+// The widened glitter conserves the light of a supersample of the unwidened, clamped glitter. A seeded, smooth normal map (64 x 64
+// texels, slopes of 0.15 rms, as the shipped map's) is read as the GPU's box mipmaps read it at levels 1 to 3 (a pixel spans 2 to 8 texels a side), with
+// the open sea's slope (GLINT_SLOPE, what the page draws) and the full slope, at a high, a middle and a low sun. Over a fan of views covering the bloom (the half vector on a jittered grid of slopes), the sum of the widened lobe on each block's mean normal is compared with
+// the sum over the block's texels of the sharp lobe (`punctual`, the viewer's clamp of 10 included) divided by the texels a block holds.
+function seededNormalMap(size, seed) {
+  let state = seed;
+  const random = () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; };
+  const waves = Array.from({length: 16}, () => {
+    const kx = Math.round((random() - 0.5) * 12), ky = Math.round((random() - 0.5) * 12);
+    return {kx, ky, phase: random() * 2 * Math.PI, amplitude: 1 / Math.max(1, Math.hypot(kx, ky))};
+  });
+  const slopes = [];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    let sx = 0, sy = 0;
+    for (const w of waves) { const s = Math.cos(2 * Math.PI * (w.kx * x + w.ky * y) / size + w.phase) * w.amplitude; sx += s * w.kx; sy += s * w.ky; }
+    slopes.push([sx, sy]);
+  }
+  const rms = Math.sqrt(slopes.reduce((s, [a, b]) => s + a * a + b * b, 0) / slopes.length);
+  const rgb = new Uint8Array(size * size * 3);
+  slopes.forEach(([a, b], i) => {
+    const x = a / rms * 0.15, y = b / rms * 0.15;
+    [x, y, Math.sqrt(1 - x * x - y * y)].forEach((c, k) => { rgb[3 * i + k] = Math.round((c + 1) / 2 * 255); });
+  });
+  return {rgb, random};
+}
+
+test('the widened glitter carries the light of a supersample of the clamped sharp glitter, within 10 %', () => {
+  const water = looks[golden.void].water, size = 64;
+  const {rgb, random} = seededNormalMap(size, 11);
+  const table = lostVariance(rgb, size);
+  const texel = i => [rgb[3 * i] / 255 * 2 - 1, rgb[3 * i + 1] / 255 * 2 - 1, rgb[3 * i + 2] / 255 * 2 - 1];
+  const unitOf = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
+  const kept = (w, k) => unitOf([w[0] * k, w[1] * k, w[2]]);
+  const brightest = c => Math.max(...c);
+  const rows = [];
+  for (const keep of [GLINT_SLOPE, 1]) for (const elevation of [73, 30, 12]) {
+    const e = elevation * Math.PI / 180, light = [0, Math.cos(e), Math.sin(e)];
+    const half = 3 * Math.sqrt(table.at(-1)) * keep + 0.3, steps = 40, views = [];
+    for (let a = 0; a < steps; a++) for (let b = 0; b < steps; b++) {
+      const h = unitOf([((a + random()) / steps * 2 - 1) * half, ((b + random()) / steps * 2 - 1) * half, 1]);
+      const along = h[0] * light[0] + h[1] * light[1] + h[2] * light[2];
+      const toEye = h.map((c, i) => 2 * along * c - light[i]);
+      if (toEye[2] > 0.05) views.push(toEye);
+    }
+    const normals = Array.from({length: size * size}, (_, i) => kept(texel(i), keep));
+    let sharp = 0;
+    for (const toEye of views) for (const n of normals) sharp += brightest(punctual(n, toEye, light, water));
+    sharp /= size * size;
+    for (const level of [1, 2, 3]) {
+      const b = 2 ** level, wide = glintAlpha(water.alpha, table[level] * keep * keep);
+      let conserved = 0, before = 0;
+      for (let by = 0; by < size; by += b) for (let bx = 0; bx < size; bx += b) {
+        const mean = [0, 0, 0];
+        for (let j = by; j < by + b; j++) for (let i = bx; i < bx + b; i++) texel(j * size + i).forEach((c, k) => { mean[k] += c / (b * b); });
+        const n = kept(mean, keep);
+        for (const toEye of views) {
+          conserved += brightest(glitter(n, toEye, light, water, wide));
+          before += brightest(punctual(n, toEye, light, {...water, alpha: wide}));
+        }
+      }
+      const blocks = (size / b) ** 2;
+      rows.push({keep, elevation, level, ratio: conserved / blocks / sharp, before: before / blocks / sharp});
+    }
+  }
+  const off = rows.filter(r => !(Math.abs(r.ratio - 1) <= 0.1));
+  assert.deepEqual(off, [], 'every case within 10 %: ' + JSON.stringify(rows.map(r => [r.keep, r.elevation, r.level, r.ratio.toFixed(3)])));
+  // T7's finding, reproduced: the T5 lobe (no gain) was 2 to 13 times as bright as the supersample here.
+  assert.ok(rows.every(r => r.before > 1.8) && Math.max(...rows.map(r => r.before)) > 8, 'the T5 lobe was brighter: ' + JSON.stringify(rows.map(r => r.before.toFixed(1))));
+  // No widening, no gain; a lobe whose peak stays under the clamp keeps its light; a wider lobe never gains light.
+  assert.ok(Math.abs(glintGain(0.4, water.alpha, water.alpha) - 1) < 1e-12);
+  assert.ok(Math.abs(glintGain(1e-6, 0.01, 0.1) - 1) < 1e-12);
+  assert.ok(glintGain(0.4, 0.0063, 0.02) < 1 && glintGain(0.4, 0.0063, 0.2) < glintGain(0.4, 0.0063, 0.02));
+  assert.equal(glintGain(0, 0.01, 0.1), 1);
+  assert.equal(GLINT_SLOPE, FAR_RIPPLE);
+});
+
+test('the glitter reads the waves with the open sea\'s slope and the sun\'s specular can be switched off', () => {
+  const look = looks[golden.void], up = [0, 0, 1], tilt = [0.12, -0.05, 0.99];
+  const base = {view: [0.1, 0.3, -0.95], distance: 600, path: null, lit: 1, behind: [0, 0, 0], w1: tilt, w2: up, w3: [-0.04, 0.08, 0.996], glintVariance: 0.002};
+  // Without glintSlope the rule the C# golden vectors hold; with it, the kept slope and the conserved lobe.
+  const old = shadeOverScene(base, look, look.water, look, golden.sky);
+  const page = shadeOverScene({...base, glintSlope: GLINT_SLOPE}, look, look.water, look, golden.sky);
+  const unlit = shadeOverScene({...base, lit: 0}, look, look.water, look, golden.sky);
+  assert.notDeepEqual(page, old);
+  // sun 0: the colour without the glitter, as in shadow; the rest of the surface (sky, fog) unchanged.
+  assert.deepEqual(shadeOverScene({...base, glintSlope: GLINT_SLOPE, sun: 0}, look, look.water, look, golden.sky), unlit);
+  const pane = {view: [0.98, 0.2, -0.05], distance: 80, path: 3, lit: 1, behind: [0.5, 0.4, 0.3], w1: up, w2: up, w3: up, pane: true, normal: [-1, 0, 0]};
+  assert.deepEqual(shadeOverScene({...pane, sun: 0}, look, look.water, look, golden.sky), shadeOverScene({...pane, lit: 0}, look, look.water, look, golden.sky));
+  // The kept layers: with keep 1 each layer is only normalised.
+  const k = keptWavef(tilt, up, up, 0.5);
+  assert.ok(Math.abs(k[0] - 0.5 * 0.06 / Math.hypot(0.06, -0.025, 0.99)) < 1e-12);
+});
+
 test('a pane seen from below the surface: the walk ends at the top plane (WaterView.PathToTop) and the colour matches the reference', () => {
   assert.ok(golden.climbing.length >= 16);
   let worst = 0, worstPath = 0, walks = 0;
@@ -231,7 +324,8 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
     assert.ok(!text.includes('$' + '{'), 'every placeholder was filled');
     assert.equal(text.includes('#define PANE 1'), pane);
     assert.ok(text.includes(`uniform float u_glintVar[${GLINT_LEVELS}];`) && text.includes('uniform float u_glintLevels;'), 'the lost-variance table');
-    assert.ok(text.includes('w_punctual(normalize(wavef), -v,') && !text.includes('1.0 - vdu'), 'the glitter on the wave normal, not flattened');
+    assert.ok(text.includes('w_glitter(normalize(wg), -v, t1.xyz, t2.rgb, t1.w, alphaG) * t3.rgb * (lit * u_sun)') && !text.includes('1.0 - vdu'), 'the glitter on the wave normal with the open sea\'s slope (W3), not flattened toward up');
+    assert.ok(text.includes(`const float GLINT_SLOPE = ${GLINT_SLOPE};`) && text.includes('uniform float u_sun;') && text.includes('PANE_GLINT * u_sun'), 'the glitter\'s slope and the sun switch (W3)');
     assert.ok(text.includes('u_mode > 2.5'), 'the glint diagnostic view');
     assert.match(text, new RegExp(`const int WALK_COLUMNS = ${WALK_COLUMNS};`));
     assert.match(text, new RegExp(`const float MAX_PATH = ${MAX_PATH}\\.0;`));
@@ -252,7 +346,7 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
     assert.ok(text.includes('float depthTolerance(float z, vec2 nearFar, float reversed)') && text.includes('sceneZ < fragZ - depthTolerance(fragZ, u_nearFar, u_reversed)'));
     // One ray (owner 2026-12-16): the walk, the colour and the sky all follow the followed ray.
     assert.ok(text.includes('pathInWater(p, dir, top, scene, seen, sky, exitKind)') && text.includes('shows == SHOW_SKY ? w_skyOf(shownDir)')
-      && text.includes('airSample ? texture(sceneColor, at).rgb : texture(refrColor, at).rgb;'), 'one ray');
+      && text.includes('vec4 sampled = airSample ? texture(sceneColor, at) : texture(refrColor, at);'), 'one ray');
     // In the water the ray reads the refraction source; in the air (the second bend) A. The bend is mixed by the plane's share and the edge fade.
     assert.ok(text.includes('marchRay(refrDepth, vEye, fragZ, tEye, rate, span,') && text.includes('marchRay(sceneDepth, erEye, ez, bEye,')
       && text.includes('marchRay(refrDepth, erEye, ez, bEye,') && text.includes('float w = u_refrOn * edgeFade(crossAt);')

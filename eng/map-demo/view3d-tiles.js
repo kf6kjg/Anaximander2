@@ -8,7 +8,7 @@ import {MultipleContentsPlugin} from './view3d-multicontent.js';
 import {isOceanNode, oceanSkipPlugin} from './view3d-ocean.js';
 import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
-import {OLD_FLOOR, buildWalls} from './view3d-wall.js';
+import {OLD_FLOOR, buildWalls, wallBoxPlugin} from './view3d-wall.js';
 
 export const ERROR_TARGET = 8; // screen-space error in pixels at which a tile is refined: the Cesium page's maximumScreenSpaceError
 export const ANISOTROPY = 16;  // texture filtering for the drape seen at a low angle (the GPU's own limit applies)
@@ -21,8 +21,10 @@ export const WATER_ATTRIBUTE = '_anaxwater', PANE_ATTRIBUTE = '_anaxpane', SKIRT
 export const OCEAN_MARKER = 1.5; // a value above this on `_ANAXWATER` is an ocean primitive
 
 // The skirt material's uniforms, shared by every skirt: the engine origin modulo the strata's period (set by createTileset), and whether the strata draw.
-// `u_clip` is (a plane's height, 1 keep below / -1 keep above / 0 none) while a per-plane pass draws (view3d-planes.js).
-export const skirtUniforms = {u_gridOffset: {value: new THREE.Vector2()}, u_strata: {value: 1}, u_clip: {value: new THREE.Vector2()}};
+// `u_clip` is the clipping plane (normal, constant: the side where n.x + constant >= 0 is kept; all zero for none) while a per-plane pass draws (view3d-planes.js),
+// `u_clipUnder` a second one (a pane's mirror keeps what lies above the drawn ocean).
+export const skirtUniforms = {u_gridOffset: {value: new THREE.Vector2()}, u_strata: {value: 1}, u_clip: {value: new THREE.Vector4()},
+  u_clipUnder: {value: new THREE.Vector4()}};
 
 /**
  * The material that draws a skirt (ADR 0075): the drape read at the edge from a coarse mip, the depth gradient and the strata, per pixel
@@ -37,7 +39,8 @@ export function skirtMaterial(map, material = null) {
     return plain;
   }
   const result = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: SKIRT_VERTEX, fragmentShader: SKIRT_FRAGMENT, side: THREE.FrontSide,
-    uniforms: {map: {value: map}, u_gridOffset: skirtUniforms.u_gridOffset, u_strata: skirtUniforms.u_strata, u_clip: skirtUniforms.u_clip}});
+    uniforms: {map: {value: map}, u_gridOffset: skirtUniforms.u_gridOffset, u_strata: skirtUniforms.u_strata, u_clip: skirtUniforms.u_clip,
+      u_clipUnder: skirtUniforms.u_clipUnder}});
   result.name = 'anax-skirt';
   result.toneMapped = false;
   // The tile renderer disposes the textures it finds on a tile's materials, so the texture this one reads is named on it.
@@ -155,6 +158,10 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
   }]}));
   // The walls (ADR 0077) hang to `wallBottom`, one height for the whole tileset; `walls` counts what the page built and the server's skirts it dropped.
   const walls = {built: 0, dropped: 0, triangles: 0};
+  // Every node's box reaches down to the walls' bottom: the server's boxes start at the surface since ADR 0078 stopped shipping skirts, and a box
+  // that stops there would let the renderer cull a coastal tile whose walls are in view.
+  const boxes = wallBoxPlugin(wallBottom);
+  tiles.registerPlugin(boxes);
   tiles.registerPlugin({name: 'ANAX_MATERIALS', processTileModel: (root, tile) => prepareModel(root, {bottom: wallBottom, walls}, tile)});
   // The index text the page already fetched is the renderer's root: the tiles, the look file and the revision come from one
   // read, and the renderer makes no second request that could fail or see another index.
@@ -180,16 +187,25 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
     /** The server's ocean nodes the page dropped. */
     get oceanSkipped() { return oceanSkip?.skipped ?? 0; },
     /** The skirt walls the page built, the triangles in them and the server's skirt primitives it dropped, since the tileset was made. */
-    get walls() { return {bottom: wallBottom, ...walls}; },
+    get walls() { return {bottom: wallBottom, ...walls, boxesLowered: boxes.lowered}; },
     /** Requests queued or in flight, and tiles being decoded or whose children wait to be read (the node queue, review R-4): what the progress bar shows. */
     counts() {
       const s = tiles.stats, nodes = tiles.processNodeQueue;
       return {pending: s.queued + s.downloading, processing: s.parsing + (nodes ? nodes.items.length + nodes.currJobs : 0)};
     },
-    /** The camera's view of the tiles; call once per frame before drawing. */
-    update(camera, renderer) {
+    /**
+     * The camera's view of the tiles; call once per frame before drawing. `mirrors` [{camera, width, height}] are the mirrors' cameras: a
+     * tile in any of their views is loaded and shown too, at the detail their pictures' sizes ask for, so a mirror shows what stands behind the eye
+     * (a camera no longer listed is dropped).
+     */
+    update(camera, renderer, mirrors = []) {
+      for (const other of [...tiles.cameras]) if (other !== camera && !mirrors.some(m => m.camera === other)) tiles.deleteCamera(other);
       tiles.setCamera(camera);
       tiles.setResolutionFromRenderer(camera, renderer);
+      for (const view of mirrors) {
+        tiles.setCamera(view.camera);
+        tiles.setResolution(view.camera, view.width, view.height);
+      }
       tiles.update();
     },
     /** The grid height of the highest surface of the drawn tiles at (x, y), or null while none is drawn there. */

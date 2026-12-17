@@ -13,8 +13,10 @@
 //   --views LIST        a subset of land-down,pit,pond,coast,horizon (`none` for the seam shots alone)
 //   --out FILE          append JSON lines here (default: only the table is printed)
 //   --size WxH          window size (default 1600x900)
-//   --query STRING      extra page parameters, e.g. refraction=off
-//   --seam              also take the straight-down seam shots and score them against the 2D tile with eng/fidelity/measure.py (needs Pillow and numpy)
+//   --query STRING      extra page parameters, e.g. refraction=off (also on the seam shots, e.g. aerial=off to leave the haze out)
+//   --seam              also take the straight-down seam shots and score them against the 2D tile with eng/fidelity/measure.py (needs Pillow and numpy);
+//                       the page draws them with ?water=nosun (no sun specular) and the water shots leave the 2D tile's baked sparkles out of the score
+//                       (measure.py compare --sparkles; the owner, 2026-12-17: glint is not compared between 2D and 3D)
 //   --shots DIR         where the seam shots go (default: a temporary folder removed afterwards)
 //   --chrome PATH       the Chrome binary (default $ANAX_DEMO_CHROME or google-chrome)
 import {spawn, spawnSync} from 'node:child_process';
@@ -101,7 +103,7 @@ const kindOf = url => {
   return 'other';
 };
 
-async function startServer(maps) {
+export async function startServer(maps) {
   const demo = spawn('python3', [join(root, 'eng/demo.py'), '--maps', maps, '--no-database', '--port', '0'], {stdio: ['ignore', 'pipe', 'pipe'], cwd: root});
   const base = await new Promise((done, fail) => {
     const scan = chunk => { const found = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/); if (found) done(found[0]); };
@@ -114,7 +116,7 @@ async function startServer(maps) {
 }
 
 /** A cold Chrome (new profile, new process) with one page target: `call`, `evaluate` and the page's problems and network record. */
-async function launchBrowser(options) {
+export async function launchBrowser(options) {
   const profile = await mkdtemp(join(tmpdir(), 'anax-measure-'));
   const flags = ['--no-first-run', '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--remote-debugging-port=0',
     '--user-data-dir=' + profile, `--window-size=${options.size[0]},${options.size[1]}`, '--disable-features=CalculateNativeWinOcclusion'];
@@ -217,7 +219,7 @@ const pageProbe = `JSON.stringify({ready: document.body?.dataset.ready ?? '', pr
  * Waits for the tiles of the view the page was asked for. `settle` is the time from navigation to the last tile arriving, declared once the page has said
  * all tiles are loaded and nothing has arrived for `quiet` ms; `firstDraw` is the first frame the page drew.
  */
-async function waitSettled(browser, started, {quiet = 1500, limit = 180000} = {}) {
+export async function waitSettled(browser, started, {quiet = 1500, limit = 180000} = {}) {
   let firstDraw = null, last = null, lastChange = null;
   const state = {};
   while (performance.now() - started < limit) {
@@ -272,12 +274,13 @@ async function measureView(options, base, view, tier, pass) {
   }
 }
 
-// The seam shots: the canvas fills the window above the page's panels, the overlays are pinned off, and a preset spec is applied through `anax3dPresets`.
+// The seam shots: the canvas fills the window above the page's panels, the overlays are pinned off, the sun's specular is off (`?water=nosun`) and the water shots are
+// scored with the tile's baked sparkles left out (the owner: glint is not compared between 2D and 3D), so the check is of the base colour, and a preset spec is applied through `anax3dPresets`.
 async function seamShots(options, base, folder) {
   const browser = await launchBrowser(options);
   const taken = [];
   try {
-    await browser.call('Page.navigate', {url: `${base}/3d?bounds=off&labels=off&reflections=off`});
+    await browser.call('Page.navigate', {url: `${base}/3d?bounds=off&labels=off&reflections=off&water=nosun${options.query ? '&' + options.query : ''}`});
     const started = performance.now();
     for (let i = 0; i < 600 && await browser.evaluate("document.body?.dataset.ready") !== 'true'; i++) await sleep(100);
     const [w, h] = options.size;
@@ -309,7 +312,8 @@ function score(options, args) {
   const run = spawnSync('python3', [join(root, 'eng/fidelity/measure.py'), 'compare', '--maps', options.maps, ...args], {encoding: 'utf8', cwd: root});
   if (run.status !== 0) return {error: (run.stderr || run.stdout || 'measure.py failed').trim().split('\n').slice(-3).join(' | ')};
   const result = JSON.parse(run.stdout);
-  return {regionMeanDE: result.region_mean_de, cellMedianDE: result.cell_de?.median ?? null, cells: result.cells};
+  return {regionMeanDE: result.region_mean_de, cellMedianDE: result.cell_de?.median ?? null, cells: result.cells,
+    ...(result.sparkles ? {sparkleLeftOut: result.sparkles.left_out_fraction} : {})};
 }
 
 async function seam(options, base) {
@@ -321,13 +325,14 @@ async function seam(options, base) {
     const rows = [];
     for (const {name, path} of taken) {
       if (name === 'water-down-1010-1000') {
-        rows.push({kind: 'seam', name, mask: 'water', ...score(options, ['--preset', name, '--image', path, '--mask', 'water'])});
+        rows.push({kind: 'seam', name, mask: 'water', ...score(options, ['--preset', name, '--image', path, '--mask', 'water', '--sparkles'])});
       } else if (name === SEAM_LAND.preset) {
         rows.push({kind: 'seam', name, mask: 'land', ...score(options, ['--preset', SEAM_LAND.preset, '--image', path, '--mask', 'land'])});
       } else {
         const [, x, y] = name.split('-');
         const camera = JSON.stringify({region: [Number(x), Number(y)], eye: [128, 128, 4000], fov: 4});
-        for (const mask of ['water', 'land']) rows.push({kind: 'seam', name, mask, ...score(options, ['--preset', 'water-down-1010-1000', '--camera', camera, '--image', path, '--mask', mask])});
+        // The sparkle mask is for the water shots only: the land seam is scored as before.
+        for (const mask of ['water', 'land']) rows.push({kind: 'seam', name, mask, ...score(options, ['--preset', 'water-down-1010-1000', '--camera', camera, '--image', path, '--mask', mask, ...(mask === 'water' ? ['--sparkles'] : [])])});
       }
     }
     rows.push({kind: 'seam-problems', consoleErrors: problems.length, requestsFailed: failed.length, errorDetail: problems.slice(0, 3)});

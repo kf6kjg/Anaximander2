@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {DEPTH_STEP, MAX_FADE_DEPTH, OLD_FLOOR, TRANSMITTANCE_LIMIT, borderLoops, buildWalls, fadeDepth, wallBottom} from './view3d-wall.js';
+import {DEPTH_STEP, MAX_FADE_DEPTH, OLD_FLOOR, TRANSMITTANCE_LIMIT, borderLoops, buildWalls, fadeDepth, lowerBoxBottom, wallBottom, wallBoxPlugin} from './view3d-wall.js';
 import {FALLOFF} from './view3d-water.js';
 import {FORMAT, SKY_COLUMNS, SKY_ROWS, decodeWater, parseLookFile} from './view3d-aerial.js';
 
@@ -258,4 +258,56 @@ test('the wall of a mesh with more than 65535 vertices uses 32-bit indices', () 
   const walls = buildWalls({positions: mesh.positions, uvs: mesh.uvs, indices: mesh.indices, bottom: 0});
   assert.equal(walls.depths.length, 2 * 80002);
   assert.ok(walls.indices instanceof Uint32Array);
+});
+
+// Whether a point (grid metres, z up) lies in an oriented box, by its coordinates along each half-axis.
+const inBox = (box, point) => [3, 6, 9].every(k => {
+  const axis = box.slice(k, k + 3), length2 = axis.reduce((sum, c) => sum + c * c, 0);
+  return Math.abs(axis.reduce((sum, c, i) => sum + c * (point[i] - box[i]), 0)) <= length2 + 1e-9;
+});
+
+test('a tile\'s box reaches down to the walls\' bottom, so a coastal tile is not culled while its walls are in view', () => {
+  // A region tile's box as the server writes it once it ships no skirts: from the surface, about 20 m, to the tallest structure, 30 m.
+  const region = [128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 5];
+  const wallPoint = [0, 128, -60]; // on the region's west wall, under the ocean, seen from over the void
+  assert.ok(!inBox(region, wallPoint), 'the server\'s box leaves the wall out');
+  const lowered = lowerBoxBottom(region, -120);
+  assert.deepEqual(lowered, [128, 128, -45, 128, 0, 0, 0, 128, 0, 0, 0, 75]);
+  assert.ok(inBox(lowered, wallPoint) && inBox(lowered, [128, 128, 30]) && !inBox(lowered, [128, 128, 30.5]) && !inBox(lowered, [128, 128, -120.5]));
+  assert.deepEqual(region, [128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 5], 'the input is not changed');
+  // Already low enough, tilted, or not a box: as it was.
+  const low = [128, 128, -50, 128, 0, 0, 0, 128, 0, 0, 0, 80];
+  assert.equal(lowerBoxBottom(low, -120), low);
+  const tilted = [128, 128, 25, 128, 0, 10, 0, 128, 0, 0, 0, 5];
+  assert.equal(lowerBoxBottom(tilted, -120), tilted);
+  assert.equal(lowerBoxBottom([1, 2, 3], -120).length, 3);
+  // A negative z half-axis is the same box.
+  assert.deepEqual(lowerBoxBottom([0, 0, 25, 1, 0, 0, 0, 1, 0, 0, 0, -5], 0), [0, 0, 15, 1, 0, 0, 0, 1, 0, 0, 0, 15]);
+});
+
+test('the box plugin lowers every node and content box as the renderer reads it, under a translation too, and leaves a rotated node alone', () => {
+  const plugin = wallBoxPlugin(-120);
+  const node = (box, extra = {}) => ({boundingVolume: {box: [...box]}, internal: {}, ...extra});
+  const root = node([512, 512, 25, 512, 0, 0, 0, 512, 0, 0, 0, 5]);
+  plugin.preprocessNode(root, '', null);
+  assert.deepEqual(root.boundingVolume.box, [512, 512, -45, 512, 0, 0, 0, 512, 0, 0, 0, 75]);
+  // A child with a content box, under a translation of 100 m up: its local bottom is -220.
+  const lifted = node([128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 5], {transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 100, 1],
+    content: {uri: 'x.glb', boundingVolume: {box: [128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 5]}}});
+  plugin.preprocessNode(lifted, '', root);
+  assert.deepEqual(lifted.boundingVolume.box, [128, 128, -95, 128, 0, 0, 0, 128, 0, 0, 0, 125]);
+  assert.deepEqual(lifted.content.boundingVolume.box, [128, 128, -95, 128, 0, 0, 0, 128, 0, 0, 0, 125]);
+  // A rotated node, and everything under it, keeps its box.
+  const turned = node([128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 5], {transform: [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]});
+  plugin.preprocessNode(turned, '', root);
+  const under = node([128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 5]);
+  plugin.preprocessNode(under, '', turned);
+  assert.deepEqual([turned.boundingVolume.box[2], under.boundingVolume.box[2]], [25, 25]);
+  // A node with a sphere has nothing to lower.
+  plugin.preprocessNode({boundingVolume: {sphere: [0, 0, 0, 10]}, internal: {}}, '', root);
+  assert.equal(plugin.lowered, 3);
+  // With no look the bottom is the old floor: a box from 20 m reaches 0 m.
+  const flat = node([128, 128, 25, 128, 0, 0, 0, 128, 0, 0, 0, 5]);
+  wallBoxPlugin(OLD_FLOOR).preprocessNode(flat, '', null);
+  assert.deepEqual(flat.boundingVolume.box, [128, 128, 15, 128, 0, 0, 0, 128, 0, 0, 0, 15]);
 });

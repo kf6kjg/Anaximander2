@@ -124,14 +124,49 @@ def summary(values):
     return {"n": int(values.size), "mean": float(values.mean()), "median": float(np.median(values)), "p95": float(np.percentile(values, 95))}
 
 
-def compare_topdown(tile, shot, camera, heights, water_height, mask="land", step=0.5, cell=8.0, min_cell_fraction=0.5, box=None):
+def local_median(values, window):
+    """Median of each window x window neighbourhood of a 2D array (edges reflected); numpy only, in row blocks to bound memory."""
+    pad = window // 2
+    padded = np.pad(values, pad, mode="reflect")
+    out = np.empty_like(values)
+    for start in range(0, values.shape[0], 32):
+        blocks = np.lib.stride_tricks.sliding_window_view(padded[start:start + 32 + 2 * pad], (window, window))
+        out[start:start + 32] = np.median(blocks.reshape(*blocks.shape[:2], -1), axis=-1)
+    return out
+
+
+def sparkle_mask(tile, threshold=8.0, window=13, grow=3):
+    """Bool mask (tile resolution) of the glint a 2D tile bakes into its water: pixels whose L* is more than `threshold` above the median L*
+    of the window x window pixels round them (so the depth shading is not mistaken for glint), grown by `grow` pixels in every direction
+    (a square, Chebyshev radius) to take in the JPEG halo that spreads each sparkle into its neighbours. The owner's rule (2026-12-17) is that
+    glint is not compared between 2D and 3D, so a water check scores the base colour with these pixels left out."""
+    luma = srgb_to_lab(np.asarray(tile, dtype=np.float64))[..., 0]
+    bright = luma - local_median(luma, window) > threshold
+    grown = bright.copy()
+    padded = np.pad(bright, grow)
+    for dy in range(-grow, grow + 1):
+        for dx in range(-grow, grow + 1):
+            grown |= padded[grow + dy:grow + dy + bright.shape[0], grow + dx:grow + dx + bright.shape[1]]
+    return grown
+
+
+def mask_sample(mask, lx, ly):
+    """A tile-resolution bool mask (row 0 north, covers 256 m) looked up at region-local (lx, ly): the tile pixel containing each point."""
+    height, width = mask.shape
+    rows = np.clip(np.floor((REGION - ly) / REGION * height).astype(np.intp), 0, height - 1)
+    cols = np.clip(np.floor(lx / REGION * width).astype(np.intp), 0, width - 1)
+    return mask[rows, cols]
+
+
+def compare_topdown(tile, shot, camera, heights, water_height, mask="land", step=0.5, cell=8.0, min_cell_fraction=0.5, box=None, sparkles=None):
     """CIEDE2000 between a 2D tile and a straight-down (or any) shot of the same region, registered by the camera model.
 
     Each sample of a step-metre ground grid is looked up in the tile at (x, y) and in the shot at the pixel that sees the terrain point
     (x, y, height). Occlusion is ignored, so use views where nothing stands between the camera and the ground. mask: 'land' (terrain at or
     above the water), 'water' (below it) or 'all'. Returns region-mean colour error, per-pixel error, 8 m cell statistics and the detail
     energy of both sources on the covered grid. `box` [x0, y0, x1, y1] (region-local metres) limits the comparison, for instance to keep
-    prims out of it."""
+    prims out of it. `sparkles` (a dict of sparkle_mask's arguments, `{}` for its defaults) leaves the 2D tile's baked glint out of the
+    score: the ground samples under the sparkle mask are dropped, so the tile and the shot are scored over the same area."""
     lx, ly = ground_grid(step)
     ground = height_sample(heights, lx, ly)
     height_px, width_px = shot.shape[:2]
@@ -144,11 +179,16 @@ def compare_topdown(tile, shot, camera, heights, water_height, mask="land", step
     chosen = {"land": ~wet, "water": wet, "all": np.ones_like(wet)}[mask]
     if box is not None:
         chosen = chosen & (lx >= box[0]) & (lx < box[2]) & (ly >= box[1]) & (ly < box[3])
-    selected = visible & chosen
+    glint = mask_sample(sparkle_mask(tile, **sparkles), lx, ly) if sparkles is not None else np.zeros_like(chosen)
+    selected = visible & chosen & ~glint
     lab_tile, lab_shot = srgb_to_lab(tile_rgb), srgb_to_lab(shot_rgb)
     pixel = ciede2000(lab_tile, lab_shot)
     result = {"mask": mask, "step_m": step, "region_area_selected_m2": float(chosen.sum() * step * step),
               "visible_area_selected_m2": float(selected.sum() * step * step)}
+    if sparkles is not None:
+        counted = visible & chosen
+        result["sparkles"] = {**sparkles, "left_out_m2": float((counted & glint).sum() * step * step),
+                              "left_out_fraction": float((counted & glint).sum() / max(1, counted.sum()))}
     if not selected.any():
         return {**result, "region_mean_de": None, "pixel_de": summary([]), "cell_de": summary([]), "cells": 0}
     mean_tile, mean_shot = lab_tile[selected].mean(axis=0), lab_shot[selected].mean(axis=0)

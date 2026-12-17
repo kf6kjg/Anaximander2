@@ -1,4 +1,5 @@
 """Checks of the measurement code on synthetic inputs with known answers. Run: python3 -m unittest discover -s eng/fidelity -p 'test_*.py'"""
+import contextlib
 import io
 import json
 import struct
@@ -187,6 +188,80 @@ class CompareTests(unittest.TestCase):
     def test_deterministic(self):
         shot, _ = render(self.tile, self.camera, 320, 180)
         self.assertEqual(measure.dump(self.compare(shot)), measure.dump(self.compare(shot)))
+
+
+class SparkleTests(unittest.TestCase):
+    """The water seam scores base colour only, so the 2D tile's baked sparkles are left out of the score."""
+
+    def setUp(self):
+        # A 512 px tile of flat, depth-shaded water (a smooth gradient: the local median must not take it for glint), and the page's shot of the
+        # same water without sparkles; then the tile with a scatter of sparkles, each a bright core with a JPEG-like skirt.
+        ramp = np.linspace(60, 90, 512)
+        self.clean = np.stack([np.full((512, 512), 20.0), ramp[None, :] * np.ones((512, 1)), np.full((512, 512), 140.0)], axis=-1)
+        self.sparkly = self.clean.copy()
+        rng = np.random.default_rng(7)
+        self.centres = [(int(r), int(c)) for r, c in rng.integers(20, 492, size=(300, 2))]
+        for r, c in self.centres:
+            self.sparkly[r, c] = [255, 255, 235]
+            for dr, dc, weight in ((0, 1, 0.5), (0, -1, 0.5), (1, 0, 0.5), (-1, 0, 0.5), (1, 1, 0.25), (-1, -1, 0.25), (1, -1, 0.25), (-1, 1, 0.25)):
+                self.sparkly[r + dr, c + dc] = self.clean[r + dr, c + dc] * (1 - weight) + np.array([255, 255, 235]) * weight
+        self.camera = m.Camera(spec(eye=[128, 128, 300]))
+        self.heights = np.full((256, 256), -5.0)   # all under water at 0 m
+        self.shot, _ = render(self.clean, self.camera, 640, 360)
+
+    def score(self, tile, **extra):
+        return m.compare_topdown(tile, self.shot, self.camera, self.heights, 0.0, mask="water", **extra)
+
+    def test_the_mask_finds_every_sparkle_and_its_halo_and_nothing_else(self):
+        found = m.sparkle_mask(self.sparkly)
+        self.assertTrue(all(found[r + dr, c + dc] for r, c in self.centres for dr in (-3, 0, 3) for dc in (-3, 0, 3)))
+        # Away from every sparkle (more than the grown halo plus the median window) nothing is masked.
+        near = np.zeros_like(found)
+        for r, c in self.centres:
+            near[max(0, r - 12):r + 13, max(0, c - 12):c + 13] = True
+        self.assertFalse(found[~near].any())
+        # No more than the grown 3 x 3 blobs' area (9 x 9 each), and most of it (the blobs overlap a little).
+        self.assertLessEqual(found.sum(), len(self.centres) * 81)
+        self.assertGreater(found.sum(), len(self.centres) * 60)
+
+    def test_flat_water_and_its_depth_gradient_are_not_masked(self):
+        self.assertFalse(m.sparkle_mask(self.clean).any())
+        result = self.score(self.clean, sparkles={})
+        self.assertEqual(result["sparkles"]["left_out_m2"], 0.0)
+        self.assertEqual(result["visible_area_selected_m2"], self.score(self.clean)["visible_area_selected_m2"])
+        self.assertLess(result["region_mean_de"], 0.1)
+
+    def test_leaving_the_sparkles_out_scores_the_base_colour(self):
+        plain = self.score(self.sparkly)
+        masked = self.score(self.sparkly, sparkles={})
+        self.assertGreater(plain["region_mean_de"], 0.2)      # the sparkles show as a difference without the mask
+        self.assertLess(masked["region_mean_de"], 0.1)        # and are gone with it
+        self.assertLess(masked["region_mean_de"], plain["region_mean_de"] / 3)
+        self.assertGreater(masked["sparkles"]["left_out_m2"], 0.0)
+        self.assertLess(masked["sparkles"]["left_out_fraction"], 0.2)   # the mask leaves most of the water in
+        self.assertAlmostEqual(masked["visible_area_selected_m2"] + masked["sparkles"]["left_out_m2"], plain["visible_area_selected_m2"], delta=1.0)
+
+    def test_a_base_colour_difference_still_shows_with_the_sparkles_left_out(self):
+        darker = np.clip(self.shot - 12.0, 0, 255)
+        result = m.compare_topdown(self.sparkly, darker, self.camera, self.heights, 0.0, mask="water", sparkles={})
+        self.assertGreater(result["region_mean_de"], 2.0)
+
+    def test_without_the_option_the_score_is_unchanged(self):
+        self.assertNotIn("sparkles", self.score(self.sparkly))
+
+    def test_the_command_line_takes_the_option(self):
+        with tempfile.TemporaryDirectory() as folder:
+            parsed = []
+            original = measure.compare
+            measure.compare = lambda *args, **kwargs: parsed.append((args, kwargs)) or {}
+            try:
+                for extra in ([], ["--sparkles", "--sparkle-threshold", "10", "--sparkle-grow", "2"]):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        measure.main(["compare", "--maps", folder, "--preset", "water-down-1010-1000", "--image", "x.png", "--mask", "water", *extra])
+            finally:
+                measure.compare = original
+        self.assertIsNone(parsed[0][0][-1])
+        self.assertEqual(parsed[1][0][-1], {"threshold": 10.0, "window": 13, "grow": 2})
 
 
 class WaterTests(unittest.TestCase):

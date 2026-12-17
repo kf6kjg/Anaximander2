@@ -7,7 +7,8 @@ never writes to the map folder or contacts a grid. Needs Pillow and numpy.
 
   measure.py tile-stats  --maps DIR                          detail energy and band altitudes of every region's 2D tile
   measure.py compare     --maps DIR --preset NAME --image F  CIEDE2000 of a straight-down shot against the 2D tile or the 3D drape
-                                                             (--source tile|drape, --mask land|water|all; --camera JSON overrides preset fields)
+                                                             (--source tile|drape, --mask land|water|all; --camera JSON overrides preset fields;
+                                                             --sparkles leaves the tile's baked glint out of the score)
   measure.py water-pitch --shots DIR [--reference DIR] [--maps DIR]  mean colour of the preset's open-water patch per camera pitch
   measure.py depth-colour --maps DIR --region X,Y            the 2D tile's water colour by depth
   measure.py bed-contrast --spec FILE                        contrast of a bed feature at known depths, from a JSON list
@@ -111,7 +112,7 @@ def tile_stats(maps, regions=None):
     return out
 
 
-def compare(maps, preset, image, mask, label="", source="tile", box=None, camera=None):
+def compare(maps, preset, image, mask, label="", source="tile", box=None, camera=None, sparkles=None):
     spec = {**load_presets()[preset], **(camera or {})}  # `camera` overrides the preset's fields (for example a near-orthographic shot of another region)
     region = tuple(spec["region"])
     path = region_tile(maps, *region)
@@ -123,7 +124,7 @@ def compare(maps, preset, image, mask, label="", source="tile", box=None, camera
     # "tile": the published 2D map tile (haze and fog included). "drape": the 3D tileset's own terrain image, which has no haze, so a 3D
     # shot can be checked for rendering faithfulness apart from the 2D/3D lighting difference.
     reference = np.asarray(terrain.drape()) if source == "drape" else load_rgb(path)
-    result = metrics.compare_topdown(reference, shot, metrics.Camera(spec), terrain.heights(), terrain.water_height, mask=mask, box=box)
+    result = metrics.compare_topdown(reference, shot, metrics.Camera(spec), terrain.heights(), terrain.water_height, mask=mask, box=box, sparkles=sparkles)
     return {"preset": preset, "image": Path(image).name, "image_pixels": [shot.shape[1], shot.shape[0]], "label": label,
             "source": source, "box": box, **({"camera": camera} if camera else {}), **result}
 
@@ -204,6 +205,11 @@ def main(argv):
     p.add_argument("--mask", choices=("land", "water", "all"), default="land"); p.add_argument("--label", default="")
     p.add_argument("--source", choices=("tile", "drape"), default="tile", help="what the shot is compared with (default: the 2D tile)")
     p.add_argument("--box", help="x0,y0,x1,y1 in region-local metres: compare only inside this box")
+    p.add_argument("--sparkles", action="store_true",
+                   help="leave the 2D tile's baked glint out of the score (pixels well above the local water L*, grown for the JPEG halo; the same ground samples are dropped from the shot)")
+    p.add_argument("--sparkle-threshold", type=float, default=8.0, help="L* above the local median that counts as a sparkle (default 8)")
+    p.add_argument("--sparkle-window", type=int, default=13, help="side in tile pixels of the local-median window (default 13)")
+    p.add_argument("--sparkle-grow", type=int, default=3, help="tile pixels the sparkles are grown by, for the JPEG halo (default 3)")
     p.add_argument("--camera", help='JSON object overriding the preset\'s fields, e.g. \'{"region": [1010, 1000], "eye": [128, 128, 4000], "fov": 4}\'')
     p = sub.add_parser("water-pitch"); p.add_argument("--shots", required=True); p.add_argument("--reference"); p.add_argument("--maps")
     p = sub.add_parser("depth-colour"); p.add_argument("--maps", required=True); p.add_argument("--region", required=True, help="X,Y")
@@ -215,7 +221,8 @@ def main(argv):
         sys.stdout.write(dump(tile_stats(args.maps)))
     elif args.command == "compare":
         sys.stdout.write(dump(compare(args.maps, args.preset, args.image, args.mask, args.label, args.source, [float(v) for v in args.box.split(",")] if args.box else None,
-                                  json.loads(args.camera) if args.camera else None)))
+                                  json.loads(args.camera) if args.camera else None,
+                                  {"threshold": args.sparkle_threshold, "window": args.sparkle_window, "grow": args.sparkle_grow} if args.sparkles else None)))
     elif args.command == "water-pitch":
         sys.stdout.write(dump(water_pitch(args.shots, args.reference, args.maps)))
     elif args.command == "depth-colour":

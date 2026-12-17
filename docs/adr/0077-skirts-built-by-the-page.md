@@ -13,6 +13,9 @@
   vectors: the fade depth, the bottom rule, a region tile, a corner, a parent with a hole, an edge below the bottom, no look), `view3d-multicontent.test.js`,
   `eng/test-demo-browser.mjs --only-3d` (the walls' geometry on a fixture, a cliff between two levels with no crack, a parent and its leaves, the GL memory after
   rebuilds). Dev-grid shots and frame times, below
+  Amended by the amendment of 2026-12-17 (below): `view3d-wall.js` (`lowerBoxBottom`, `wallBoxPlugin`),
+  `view3d-tiles.js` (the plugin registered; `tileset.walls.boxesLowered`). Tests: `view3d-wall.test.js`, `eng/test-demo-browser.mjs --only-3d` (every
+  node's culling box reaches the bottom)
 - Extends: [0071](0071-best-effort-3d-tiles-compatibility.md) (generic clients lose what the page does better), [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md),
   [0075](0075-skirts-drawn-by-the-page.md) (the skirt material stands), [0076](0076-water-and-ocean-drawn-by-the-page.md) (the look's water values and the ocean's height the rule reads)
 - Supersedes: in part, [0058](0058-terrain-and-water-3d-tiles.md): the server writing skirts under every boundary edge of the surface. In part,
@@ -71,6 +74,16 @@ primitive until ADR 0078 drops it (and raises the `BakeVersion`); the `_ANAXSKIR
 **Ownership.** The walls' geometry and material are made in the renderer's `processTileModel` hook, so the renderer records them with the tile's own resources and disposes
 them with the tile; the drape they read is the terrain's own texture, which the renderer already tracks. The browser check rebuilds the tileset three times and
 requires the GL textures, geometries and programs to return to their baseline.
+
+## Amendment 2026-12-17: the boxes reach the walls' bottom
+
+The walls hang below the terrain to the bottom, but the renderer culls a tile by its node's box, which the server draws around what it ships. Once
+ADR 0078 stops shipping skirts, those boxes start at the surface (about 21 m on the development grid), so a coastal tile and its walls could be
+culled from a low view over the void while its walls are in view. As the renderer reads each node, the page lowers the bottom of
+the node's box, and of a content's own box, to the walls' bottom and keeps the top (`wallBoxPlugin`, a `preprocessNode` hook that runs before the
+three.js renderer builds the culling volume). A translation's height is taken into account, and a node under a rotation keeps its box (the server
+writes none). The page's own reads of the index (`regionTops`, the first view) are unchanged. No server change. The mechanism shows on the test
+fixture's boxes, which already start near the terrain, so the guard does not need R's output.
 
 ## Consequences
 

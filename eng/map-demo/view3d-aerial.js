@@ -114,15 +114,22 @@ export function along(pieces, dir, eyeDir) {
 export const inscatter = (additive, hdr) =>
   additive.map(c => hdr === 0 ? srgbToLinear(clamp(c * 2, 0, 1)) : srgbToLinear(Math.max(c * 2, 0)) * hdr);
 
+/**
+ * Linear light after a path's haze, before the display step (the middle of AerialHaze.Apply): `linear` channels times the path's transmittance
+ * (its red channel, as the reference does) plus the in-scatter at the surface look's HDR scale, clamped to 0..1. `haze` is `along`'s result.
+ */
+export function hazeLinear(linear, haze, hdr) {
+  const b = inscatter(haze.additive, hdr);
+  return linear.map((c, i) => {
+    const hazed = c * haze.transmittance[0] + b[i];
+    return clamp(Number.isNaN(hazed) ? 0 : hazed, 0, 1);
+  });
+}
+
 /** The displayed colour (channels 0..1) of a drawn colour after its path's haze (AerialHaze.Apply), `pieces` as `along` takes them. */
 export function apply(drawn, surface, pieces, dir, eyeDir) {
   const linear = drawn.map(c => srgbToLinear(toneInverse(surface, c)));
-  const {transmittance, additive} = along(pieces, dir, eyeDir);
-  const b = inscatter(additive, surface.hdr);
-  return linear.map((c, i) => {
-    const hazed = c * transmittance[0] + b[i];
-    return toneForward(surface, linearToSrgb(clamp(Number.isNaN(hazed) ? 0 : hazed, 0, 1)));
-  });
+  return hazeLinear(linear, along(pieces, dir, eyeDir), surface.hdr).map(c => toneForward(surface, linearToSrgb(c)));
 }
 
 const isInt = v => Number.isInteger(v);
@@ -274,46 +281,86 @@ export const boxTop = (parsed, region, look) => region.water + parsed.looks[look
  * its water height plus the look's reach. Columns with no region have no box; boxes past MAX_COLUMNS columns are left out.
  */
 export function pathPieces(parsed, cam, dir, drawn, seen = Number.isFinite(drawn)) {
-  const empty = voidBox(parsed);
-  const column = (cx, cy) => parsed.regions.get(`${cx},${cy}`) ?? empty;
-  if (!boundsOf.has(parsed)) boundsOf.set(parsed, boxBounds(parsed.regions.values(), empty));
-  const bounds = boundsOf.get(parsed);
+  const bounds = boundsFor(parsed);
   let dist = drawn, water = false;
   if (seen && dir[2] < 0) walkColumns(cam, dir, drawn, (cx, cy, s0, s1) => {
     if (beyond(bounds, cam, dir, cx, cy, s0)) return false;
-    const r = column(cx, cy);
+    const r = columnOf(parsed, cx, cy);
     if (!r) return true;
     const sw = (r.water - cam[2]) / dir[2];
     if (sw >= s0 && sw < s1) { dist = sw; water = true; return false; }
     return true;
   });
-  const pieces = [];
+  return {dist, water, pieces: boxStretches(parsed, cam, dir, dist).map(([look, a, b]) => [look, b - a])};
+}
+
+const columnOf = (parsed, cx, cy) => parsed.regions.get(`${cx},${cy}`) ?? voidBox(parsed);
+function boundsFor(parsed) {
+  if (!boundsOf.has(parsed)) boundsOf.set(parsed, boxBounds(parsed.regions.values(), voidBox(parsed)));
+  return boundsOf.get(parsed);
+}
+
+/**
+ * The fog boxes a ray from `cam` along unit `dir` crosses before `dist` (pathPieces' walk, the water plane aside), as stretches [look, a, b] in metres
+ * from `cam`, in order outward. `cut` splits the walk there: the stretch of a column on either side of the cut is split into its cell
+ * samples on its own, from the one budget, so the stretches before the cut are exactly those of a walk that ends at the cut.
+ */
+function boxStretches(parsed, cam, dir, dist, cut = Infinity) {
+  const empty = voidBox(parsed), bounds = boundsFor(parsed);
+  const stretches = [];
   let budget = SPLIT_BUDGET;
   const box = (r, look, a, b) => {
     const inside = clipToSlab(cam, dir, a, b, r.floor, boxTop(parsed, r, look));
-    if (inside) pieces.push([look, inside[1] - inside[0]]);
+    if (inside) stretches.push([look, inside[0], inside[1]]);
   };
+  // [s0, s1] either side of the cut (one part when the cut is outside it).
+  const sides = (s0, s1) => (cut > s0 && cut < s1 ? [[s0, cut], [cut, s1]] : [[s0, s1]]);
   let stopped = false;
   const reached = walkColumns(cam, dir, dist, (cx, cy, s0, s1) => {
     if (beyond(bounds, cam, dir, cx, cy, s0)) { stopped = true; return false; }
-    const r = column(cx, cy);
+    const r = columnOf(parsed, cx, cy);
     if (!r) return true;
-    if (!r.cells || budget <= 0) { box(r, r.common, s0, s1); return true; }
-    // The cells are sampled only where the ray is within the tallest box the region can have.
-    const span = clipToSlab(cam, dir, s0, s1, r.floor, r.water + 256);
-    if (!span) return true;
-    const length = span[1] - span[0], n = Math.max(1, Math.min(Math.ceil(length / 4), SPLIT_PIECES, budget));
-    budget -= n;
-    for (let k = 0; k < n; k++) {
-      const a = span[0] + k * length / n, b = span[0] + (k + 1) * length / n, m = (a + b) / 2;
-      box(r, lookAt(parsed, cam[0] + dir[0] * m, cam[1] + dir[1] * m), a, b);
+    for (const [a0, b0] of sides(s0, s1)) {
+      if (!r.cells || budget <= 0) { box(r, r.common, a0, b0); continue; }
+      // The cells are sampled only where the ray is within the tallest box the region can have.
+      const span = clipToSlab(cam, dir, a0, b0, r.floor, r.water + 256);
+      if (!span) continue;
+      const length = span[1] - span[0], n = Math.max(1, Math.min(Math.ceil(length / 4), SPLIT_PIECES, budget));
+      budget -= n;
+      for (let k = 0; k < n; k++) {
+        const a = span[0] + k * length / n, b = span[0] + (k + 1) * length / n, m = (a + b) / 2;
+        box(r, lookAt(parsed, cam[0] + dir[0] * m, cam[1] + dir[1] * m), a, b);
+      }
     }
     return true;
   });
   // The walk is bounded (MAX_COLUMNS): past it the ray is taken to run on through the void, so the far ocean and the sky above it
   // are hazed to the horizon.
-  if (empty && !stopped && reached < dist) box(empty, empty.common, reached, dist);
-  return {dist, water, pieces};
+  if (empty && !stopped && reached < dist) for (const [a0, b0] of sides(reached, dist)) box(empty, empty.common, a0, b0);
+  return stretches;
+}
+
+/**
+ * The haze of a reflected leg (ADR 0076 amended): the ray from the water point `origin` along the reflected ray `dir`, through the fog
+ * boxes it crosses, as the haze pass would walk it for an eye at the water point. `cut` is how far along it the mirror found what it reflects
+ * (Infinity: nothing, the sky); `near` are the pieces [look, metres] before the cut, which haze what the mirror shows, and `near` then `far` are the
+ * whole leg to the sky (to `limit`), which haze the reflected sky. The stretch from the eye to the water point is the haze pass's own, so a leg
+ * starts at the water and nothing is hazed twice.
+ */
+export function legPieces(parsed, origin, dir, cut = Infinity, limit = Infinity) {
+  const near = [], far = [];
+  for (const [look, a, b] of boxStretches(parsed, origin, dir, limit, cut)) (b <= cut ? near : far).push([look, b - a]);
+  return {near, far};
+}
+
+/**
+ * The eye-space direction the haze's glow term reads for a reflected leg: the leg seen by the mirror camera, which is the eye reflected about the
+ * mirror's plane (normal `n`, grid axes) with its right reversed (view3d-reflect.js). `axes` are the eye's [right, up, back]. For a flat mirror this is
+ * the eye's own view direction with its right component reversed.
+ */
+export function legEyeDir(dir, n, axes) {
+  const k = 2 * dot(dir, n), f = [dir[0] - k * n[0], dir[1] - k * n[1], dir[2] - k * n[2]];
+  return [-dot(axes[0], f), dot(axes[1], f), dot(axes[2], f)];
 }
 
 /** The look table: 16 RGBA float texels per look (ext + reach, light + hdr, 9 scatter knots, 17 tone points in 5 texels). */
@@ -361,7 +408,10 @@ export function regionWindow(parsed, origin) {
   const b = boxBounds(near, empty);
   // With the ocean's void in every column the boxes' rectangle is the whole window and more.
   const rect = empty ? [-1e9, -1e9, 1e9, 1e9] : near.length ? [b.rect[0] - origin[0], b.rect[1] - origin[1], b.rect[2] - origin[0], b.rect[3] - origin[1]] : [1, 1, 0, 0];
-  return {table, atlas, atlasSide: side, dropped, zRange: near.length || empty ? b.z : [1, -1], rect, voidColumn};
+  // The rectangle of the listed regions alone (window-relative; empty when none), outside which a reflected leg crosses only the void's box.
+  const listed = boxBounds(near);
+  const regionRect = near.length ? [listed.rect[0] - origin[0], listed.rect[1] - origin[1], listed.rect[2] - origin[0], listed.rect[3] - origin[1]] : [1, 1, 0, 0];
+  return {table, atlas, atlasSide: side, dropped, zRange: near.length || empty ? b.z : [1, -1], rect, regionRect, voidColumn};
 }
 
 /** The sky table as an RGBA byte texture, SKY_COLUMNS wide, row 0 the lowest elevation. */

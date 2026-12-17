@@ -8,7 +8,7 @@ import {createWaterPass, normalVariance, tileFrame} from './view3d-water-pass.js
 class Vec { constructor(...v) { this.v = v; } set(...v) { this.v = v; return this; } copy(o) { this.v = [...(o.v ?? [])]; return this; } }
 const disposed = new Set();
 class Material { constructor(params) { Object.assign(this, params); } dispose() { disposed.add(this); } }
-const THREE = {Vector2: Vec, Vector3: Vec, Matrix3: Vec, RawShaderMaterial: Material, DataTexture: class { dispose() {} }, GLSL3: '300 es', DoubleSide: 2,
+const THREE = {Vector2: Vec, Vector3: Vec, Vector4: Vec, Matrix3: Vec, RawShaderMaterial: Material, DataTexture: class { dispose() {} }, GLSL3: '300 es', DoubleSide: 2,
   NearestFilter: 0, NoColorSpace: '', RGBAFormat: 0, FloatType: 0};
 const haze = {parsed: () => null, textures: null, onWindow() {}, frame: () => ({})};
 

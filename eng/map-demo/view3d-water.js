@@ -137,6 +137,60 @@ export const glintVariance = (lost, keep = 1) => keep * keep * 0.25 * lost.reduc
 /** The glitter's GGX alpha widened by a lost slope variance: sqrt(alpha^2 + variance). */
 export const glintAlpha = (alpha, variance) => Math.sqrt(alpha * alpha + Math.max(Number.isFinite(variance) ? variance : 0, 0));
 
+// ADR 0076 amended. One bloom: the owner chose the open sea's sun bloom (2026-12-17: a compact bright disc with a hot centre fading
+// into glitter). Near land and on a region's water the bloom was wider and without a centre because the coast fade gives those waves their full slope
+// (`keep` 1) where the open sea keeps FAR_RIPPLE of it, and the glitter's width is the slope's. So the glitter everywhere reads the waves with the open sea's
+// slope, GLINT_SLOPE, while the sky's reflection, the refraction and the visible waves keep the coast fade. A design value, not a viewer constant.
+/** The share of the waves' slope the sun's glitter reads, everywhere: the open sea's (FAR_RIPPLE). */
+export const GLINT_SLOPE = FAR_RIPPLE;
+
+/**
+ * The glitter's light conserved. The viewer clamps each texel's specular at PUNCTUAL_CLAMP, so a mirror-sharp lobe (alpha) loses the light of its
+ * peak, and a supersample of the fine glitter is that much dimmer than the widened lobe (alpha' = `wide`) T5 drew: 4 to 10 times at a low sun. The gain
+ * makes the widened lobe carry the light the clamped sharp lobe carries. In slope space the lobe is k P22(s), with k the specular's amplitude (Fresnel
+ * times the masking over 4 n.v) and P22 integrating to 1, so its light is k. Clamped at C, a lobe whose peak k / (pi a^2) passes C keeps
+ * pi a^2 C (2 q - 1), with q = sqrt(k / (pi a^2 C)) (the clamped disc and the tail outside it); else all of k. The widened lobe is given the amplitude
+ * whose own clamped light equals the sharp lobe's: the same rule solved for k. With no widening the gain is 1. Returns the factor on k.
+ */
+export function glintGain(k, alpha, wide) {
+  if (!(k > 0) || !(alpha > 0) || !(wide > 0)) return 1;
+  const light = (amplitude, a) => {
+    const cap = Math.PI * a * a * PUNCTUAL_CLAMP;
+    return amplitude <= cap ? amplitude : cap * (2 * Math.sqrt(amplitude / cap) - 1);
+  };
+  const target = light(k, alpha), cap = Math.PI * wide * wide * PUNCTUAL_CLAMP;
+  const amplitude = target <= cap ? target : cap * ((target / cap + 1) / 2) ** 2;
+  return amplitude / k;
+}
+
+/**
+ * The page's glitter: `punctual` with GGX alpha `wide` (the lobe widened by the lost slope, `glintAlpha`) and each channel's amplitude scaled by
+ * `glintGain` against the shipped alpha, so averaged over the pixels its lobe covers it carries the light of a supersample of the unwidened, clamped glitter.
+ */
+export function glitter(normal, toEye, light, water, wide) {
+  const half = unit(add(light, toEye));
+  const nDotL = clamp(dot(normal, light), 0.001, 1), nDotV = clamp(Math.abs(dot(normal, toEye)), 0.001, 1);
+  const nDotH = clamp(dot(normal, half), 0, 1), vDotH = clamp(dot(toEye, half), 0, 1);
+  const f0 = water.base;
+  const r90 = clamp(Math.max(...f0) * 25, 0, 1);
+  const schlick = Math.pow(1 - vDotH, 5);
+  // The masking is the sharp lobe's (its facets are the ones lit), the distribution the widened one's.
+  const s2 = water.alpha * water.alpha, r2 = wide * wide;
+  const g = 2 * nDotL / (nDotL + Math.sqrt(s2 + (1 - s2) * nDotL * nDotL)) * (2 * nDotV / (nDotV + Math.sqrt(s2 + (1 - s2) * nDotV * nDotV)));
+  const f = (nDotH * r2 - nDotH) * nDotH + 1;
+  const d = r2 / (Math.PI * f * f);
+  return f0.map(c => {
+    const k = (c + (r90 - c) * schlick) * g / (4 * nDotV);
+    return clamp(k * glintGain(k, water.alpha, wide) * d, 0, PUNCTUAL_CLAMP);
+  });
+}
+
+/** `wavef` of the three layers with each one's slope scaled by `keep` (the sum of `flatten`ed layers, as the ocean shades them). */
+export const keptWavef = (w1, w2, w3, keep) => {
+  const k = w => unit([w[0] * keep, w[1] * keep, w[2]]);
+  return scale(add(add(k(w1), scale(k(w2), 0.4)), scale(k(w3), 0.6)), 0.5);
+};
+
 /**
  * The water at one fragment over a flat bed (WaterView.Shade): `input` {view (unit, eye to surface, grid axes), distance, depth, lit, bed (displayed),
  * w1, w2, w3}; `look` the surface cell's aerial values, `water` its water values, `voidLook` the grid default's, `sky` the look file's table.
@@ -561,8 +615,10 @@ export function followWater(input, scene) {
  * infinitely deep), lit, behind (the displayed colour the opaque pass drew at the sample, or the sky along the ray), w1, w2, w3, pane (a side
  * pane: an open face of the water with a flat surface: no waves, only the Fresnel reflection of the sky, a faint sun specular and the meniscus),
  * normal (a pane's face normal facing the eye; the view's reverse when absent), meniscus (the meniscus's share, `meniscusWeight`), glintVariance (the
- * slope variance the surface's mip level averaged away, `glintVariance`; 0 when absent)}. Returns the
- * displayed colour, written over the scene as it is.
+ * slope variance the surface's mip level averaged away, `glintVariance`; 0 when absent), glintSlope (the share of the layers' slope the
+ * glitter reads, GLINT_SLOPE on the page; absent: the earlier glitter, which the C# golden vectors hold), raw ([r1, r2, r3], the layers
+ * before the coast fade flattened them, which the glitter reads with `glintSlope`; w1, w2, w3 when absent) and sun (the sun's specular's share,
+ * 0 for `?water=nosun`; 1 when absent)}. Returns the displayed colour, written over the scene as it is.
  */
 export function shadeOverScene(input, look, water, voidLook, sky) {
   const v = input.view;
@@ -578,7 +634,7 @@ export function shadeOverScene(input, look, water, voidLook, sky) {
     const n = given ? unit(given) : scale(v, -1);
     const f = Math.min(fresnel(-dot(v, n)), PANE_REFLECT_CAP);
     const radiance = radianceOf(reflectAbout(v, n));
-    const lit = clamp(Number.isNaN(input.lit) ? 0 : input.lit, 0, 1);
+    const lit = clamp(Number.isNaN(input.lit) ? 0 : input.lit, 0, 1) * (input.sun === undefined ? 1 : clamp(input.sun, 0, 1));
     const glint = punctual(n, scale(v, -1), water.light, water).map((c, i) => c * water.sunlit[i] * lit * PANE_GLINT);
     extra = [0, 1, 2].map(i => fog[i] * inScatter * (1 - f) + radiance[i] * f + glint[i]);
     through = transmittance * (1 - f);
@@ -598,9 +654,13 @@ export function shadeOverScene(input, look, water, voidLook, sky) {
     const radiance = radianceOf(reflectAbout(v, n));
     // The glitter: on the wave normal itself, not flattened toward up with distance, its lobe widened by the slope the pixel's mip level
     // averaged away (`glintVariance`, 0 when absent).
-    const lit = clamp(input.lit, 0, 1);
-    const widened = {...water, alpha: glintAlpha(water.alpha, input.glintVariance ?? 0)};
-    const glint = punctual(unit(wavef), scale(v, -1), water.light, widened).map((c, i) => c * water.sunlit[i] * lit);
+    const lit = clamp(input.lit, 0, 1) * (input.sun === undefined ? 1 : clamp(input.sun, 0, 1));
+    // With `glintSlope` the glitter reads the layers with that share of their slope (GLINT_SLOPE on the page) and conserves the
+    // clamped sharp lobe's light (`glitter`); without it, T5's rule, which the C# reference's golden vectors hold. `sun` 0 turns the sun's specular off.
+    const wide = glintAlpha(water.alpha, input.glintVariance ?? 0);
+    const glint = (Number.isFinite(input.glintSlope)
+      ? glitter(unit(keptWavef(...(input.raw ?? [w1, w2, w3]), input.glintSlope)), scale(v, -1), water.light, water, wide)
+      : punctual(unit(wavef), scale(v, -1), water.light, {...water, alpha: wide})).map((c, i) => c * water.sunlit[i] * lit);
     extra = [0, 1, 2].map(i => fog[i] * inScatter * (1 - k) + radiance[i] * k * dy + glint[i]);
     through = transmittance * (1 - k);
   }

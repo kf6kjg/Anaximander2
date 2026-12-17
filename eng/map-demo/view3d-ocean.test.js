@@ -117,7 +117,7 @@ test('the ocean\'s GLSL is the water shader with a plane for its surface: the sa
     // The ocean is excluded from region cells, the coast fade reads the nine cells around the fragment and the waves flatten with it.
     assert.ok(text.includes('if (occupied(u_camRegion + floor(p.xy / 256.0))) discard;'));
     assert.ok(text.includes('for (int j = -1; j <= 1; j++)') && text.includes(`1.0 - smoothstep(0.0, ${COAST_METRES}.0, coast)`));
-    assert.ok(text.includes(`float keep = ${FAR_RIPPLE} + ${1 - FAR_RIPPLE} * ripple;`) && text.includes('flatten(w_wave('));
+    assert.ok(text.includes(`float keep = ${FAR_RIPPLE} + ${1 - FAR_RIPPLE} * ripple;`) && text.includes('vec3 w1 = flatten(r1, keep), w2 = flatten(r2, keep), w3 = flatten(r3, keep);'));
     for (const name of ['u_occ', 'u_occOrigin', 'u_oceanHeight', 'u_oceanMode']) assert.match(text, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);
     assert.ok(text.includes('in vec2 vNdc;') && !text.includes('in vec3 vEye;') && !text.includes('u_propTex'), 'a full-screen quad, no property texture');
     assert.ok(text.includes('int look = voidLook;'), 'the ocean is seen under the void look');
@@ -126,7 +126,7 @@ test('the ocean\'s GLSL is the water shader with a plane for its surface: the sa
   const shaded = fragmentShader('ocean'), flat = fragmentShader('flat');
   // Over the scene: it reads the opaque colour and depth, follows the bent ray through them and drops fragments behind the opaque scene.
   assert.ok(shaded.includes('uniform sampler2D sceneDepth;') && shaded.includes('pathInWater(p, dir, top, scene, seen, sky, exitKind)')
-    && shaded.includes('airSample ? texture(sceneColor, at).rgb : texture(refrColor, at).rgb;'));
+    && shaded.includes('vec4 sampled = airSample ? texture(sceneColor, at) : texture(refrColor, at);'));
   // Its own plane's refraction source; where its pixel is a silhouette over land, nothing behind it in the water.
   assert.ok(shaded.includes('uniform sampler2D refrDepth;') && shaded.includes('bool drawnW = zW < NODEPTH * 0.5 && !front;'));
   assert.ok(shaded.includes('bool front = drawn && sceneZ < fragZ - depthTolerance(fragZ, u_nearFar, u_reversed);') && shaded.includes('if (front && sceneSeen.a > 254.5 / 255.0) discard;'));

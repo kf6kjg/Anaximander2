@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {ATLAS_SLOTS, CELLS, MAX_COLUMNS, SPLIT_BUDGET, SPLIT_PIECES, WINDOW, apply, decodeLook, horizonColour, lookAt, lookTable, parseLookFile,
+import {ATLAS_SLOTS, CELLS, MAX_COLUMNS, SPLIT_BUDGET, SPLIT_PIECES, WINDOW, along, apply, decodeLook, hazeLinear, legEyeDir, legPieces, horizonColour, lookAt, lookTable, parseLookFile,
   pathPieces, regionWindow, skyTable, toneForward, toneInverse, walkColumns, beyond, boxBounds, clipToSlab, boxTop, voidBox} from './view3d-aerial.js';
 
 // Made by the C# reference (UnitTests.Eep.AerialLookTests); the mirror must reproduce it.
@@ -230,6 +230,19 @@ test('the region window marks the void as an ocean column (-3) or as nothing (-2
   assert.deepEqual(at(wet, 5, 5), [1, 20, -1, 10], 'the listed region keeps its own texel');
   assert.ok(wet.rect[0] <= -1e8 && wet.rect[2] >= 1e8);
   assert.deepEqual(wet.voidColumn, [-3, 20, 20]);
+  // The listed regions' own rectangle, whatever the void; outside it and heading away a reflected leg meets only the void's box (the
+  // shader then takes the rest of the leg as one stretch of it).
+  assert.deepEqual(wet.regionRect, [5, 5, 5, 5]);
+  assert.deepEqual(dry.regionRect, dry.rect);
+  assert.deepEqual(regionWindow(parseLookFile({...file, regions: []}), origin).regionRect, [1, 1, 0, 0]);
+  const parsed = oceanFile();
+  for (const dir of [[-0.9, 0.3, 0.3], [0.2, -0.95, 0.24], [-0.7, -0.7, 0.14]]) {
+    const l = Math.hypot(...dir), unit = dir.map(c => c / l), from = [999 * 256 + 30, 1000 * 256 + 40, 20];
+    const {near, far} = legPieces(parsed, from, unit);
+    assert.ok(near.length > 0 && far.length === 0 && near.every(([look]) => look === parsed.void), JSON.stringify(near));
+    const total = near.reduce((sum, [, metres]) => sum + metres, 0);
+    assert.ok(Math.abs(total - (voidBox(parsed).top - 20) / unit[2]) < 1e-6, 'one void stretch from the water to the void box top');
+  }
 });
 
 test('with an ocean the void ends a sightline at its plane and hazes the sky above it', () => {
@@ -254,4 +267,88 @@ test('with an ocean the void ends a sightline at its plane and hazes the sky abo
   assert.equal(level.pieces.at(-1)[1], Infinity, 'and the tail runs to the horizon');
   // Rising above the box top the sightline ends at once.
   assert.deepEqual(pathPieces(parsed, [990 * 256, 1000 * 256, 20 + reach + 50], unit([1, 0, 0.1]), Infinity).pieces, []);
+});
+
+// ADR 0076 amended: the reflected leg's haze. The haze pass hazes the eye's leg, from the eye to the water; the water hazes the leg it
+// reflects, from the water to what the mirror shows or to the sky, by the same walk as the haze pass would make from an eye at the water point.
+const hazeOf = (parsed, pieces, dir, eyeDir) => along(pieces.map(([i, length]) => [parsed.looks[i], length]), dir, eyeDir);
+
+test('a reflected leg is the haze pass\'s walk from the water point: a far shore fades as the real one does seen from the surface', () => {
+  let cases = 0;
+  for (const parsed of [oceanFile(), walkFile()]) {
+    for (const [origin, dir, cut] of [
+      [[990 * 256 + 100, 1000 * 256 + 100, 20], unit([1, 0.02, 0.04]), 2700],   // over the void, toward the fog region 2.6 km away
+      [[999 * 256 + 200, 1000 * 256 + 3, 20], unit([1, 0.01, 0.01]), 400],      // across the fog region and into the split region
+      [[1000 * 256 + 40, 1000 * 256 + 128, 20], unit([0.3, -0.2, 0.5]), 60],    // inside the fog box, a short leg
+      [[1001 * 256 + 10, 1000 * 256 + 2, 20], unit([0.05, 1, 0.02]), 150],      // along the split region's cells, cut inside them
+    ]) {
+      const leg = legPieces(parsed, origin, dir, cut);
+      // What the mirror shows at `cut` is hazed exactly as the haze pass hazes a surface `cut` away for an eye at the water point.
+      assert.deepEqual(leg.near, pathPieces(parsed, origin, dir, cut, false).pieces, JSON.stringify({origin, dir, cut}));
+      // The sky: the whole leg, whose haze is the haze pass's for the sky seen from the water point (the cut only splits a piece in two, or
+      // samples a split column's cells on either side of it).
+      const whole = pathPieces(parsed, origin, dir, Infinity, false).pieces, eyeDir = [0, 0, -1];
+      const a = hazeOf(parsed, [...leg.near, ...leg.far], dir, eyeDir), b = hazeOf(parsed, whole, dir, eyeDir);
+      const split = parsed.regions.get('1001,1000')?.cells && Math.abs(sum(whole) - sum([...leg.near, ...leg.far])) < 1e-9;
+      for (let c = 0; c < 3; c++) {
+        assert.ok(Math.abs(a.transmittance[c] - b.transmittance[c]) <= (split ? 0.01 : 1e-12) &&
+          Math.abs(a.additive[c] - b.additive[c]) <= (split ? 0.05 : 1e-9) * Math.max(1, b.additive[c]), JSON.stringify({a, b, origin, dir}));
+      }
+      assert.ok(Math.abs(sum(whole) - sum([...leg.near, ...leg.far])) < 1e-9 || sum(whole) === Infinity, 'the same metres in boxes');
+      cases++;
+    }
+  }
+  assert.equal(cases, 8);
+  // The far shore fades: over 2.6 km of the default look the reflected land keeps under nine tenths of its light, and the haze adds to it.
+  const parsed = oceanFile(), dir = unit([1, 0.02, 0.04]);
+  const far = hazeOf(parsed, legPieces(parsed, [990 * 256 + 100, 1000 * 256 + 100, 20], dir, 2700).near, dir, [0, 0, -1]);
+  assert.ok(far.transmittance[0] < 0.9 && far.additive.every(c => c > 0), JSON.stringify(far));
+  const shore = hazeLinear([0.05, 0.1, 0.03], far, 0);
+  assert.ok(shore.every((c, k) => c > [0.05, 0.1, 0.03][k]), 'a dark shore is lifted toward the haze: ' + shore);
+});
+
+test('the eye\'s leg ends at the water and the reflected leg starts there, so every metre of the broken path is hazed once', () => {
+  const parsed = walkFile(), fog = parsed.looks[1];
+  const eye = [1000 * 256 + 20, 1000 * 256 + 128, 120], water = [1000 * 256 + 100, 1000 * 256 + 128, 20];
+  const toWater = Math.hypot(water[0] - eye[0], water[2] - eye[2]), v = unit(water.map((c, k) => c - eye[k]));
+  // The haze pass: the eye's leg ends at the water plane.
+  const first = pathPieces(parsed, eye, v, toWater + 5);
+  assert.equal(first.water, true);
+  assert.ok(Math.abs(first.dist - toWater) < 1e-9 && first.pieces.length === 1 && Math.abs(first.pieces[0][1] - toWater) < 1e-9, JSON.stringify(first));
+  // The water: the reflected leg starts at the water and runs 80 m to what the mirror shows.
+  const r = [v[0], v[1], -v[2]], leg = legPieces(parsed, water, r, 80);
+  assert.deepEqual(leg.near.map(([look, l]) => [look, Math.round(l * 1e9) / 1e9]), [[1, 80]]);
+  // Together they are the unfolded straight path (the mirror image seen through the water) inside the one box, each metre once.
+  const total = hazeOf(parsed, [...first.pieces, ...leg.near], v, [0, 0, -1]);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(total.transmittance[c] - Math.exp(-fog.ext[c] * (toWater + 80))) < 1e-12);
+  const eyeLeg = hazeOf(parsed, first.pieces, v, [0, 0, -1]), reflected = hazeOf(parsed, leg.near, r, [0, 0, -1]);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(total.transmittance[c] - eyeLeg.transmittance[c] * reflected.transmittance[c]) < 1e-15);
+});
+
+test('a fog box between the water and what it reflects fogs the reflection, by the length the reflected leg spends inside it', () => {
+  const parsed = oceanFile(), dir = unit([1, 0, 0.02]), origin = [999 * 256 + 200, 1000 * 256 + 128, 20];
+  // Region 1000 (the fog look) spans 56 to 312 m along the leg; what the mirror shows 600 m out is beyond it, and at 50 m is in front of it.
+  const through = legPieces(parsed, origin, dir, 600), before = legPieces(parsed, origin, dir, 50);
+  const fogLength = through.near.filter(([look]) => look === 1).reduce((t, [, l]) => t + l, 0);
+  assert.ok(Math.abs(fogLength - 256 / dir[0]) < 1e-9, String(fogLength));
+  assert.ok(before.near.every(([look]) => look === parsed.void));
+  const fogged = hazeOf(parsed, through.near, dir, [0, 0, -1]), clear = hazeOf(parsed, before.near, dir, [0, 0, -1]);
+  assert.ok(fogged.transmittance[0] < 1e-6 && clear.transmittance[0] > 0.99, JSON.stringify({fogged, clear}));
+  // A dark object behind the fog shows as the fog's own colour.
+  const shown = hazeLinear([0, 0, 0], fogged, 0), fogAlone = hazeLinear([0, 0, 0], hazeOf(parsed, [[1, 1e6]], dir, [0, 0, -1]), 0);
+  assert.ok(shown.every((c, k) => Math.abs(c - fogAlone[k]) < 0.02 * fogAlone[k] + 1e-6), JSON.stringify({shown, fogAlone}));
+});
+
+test('the glow term of a reflected leg reads the mirror camera\'s view: the eye\'s own direction with its right reversed', () => {
+  const heading = 0.7, pitch = -0.4;
+  const forward = [Math.sin(heading) * Math.cos(pitch), Math.cos(heading) * Math.cos(pitch), Math.sin(pitch)];
+  const right = unit([forward[1], -forward[0], 0]), up = [right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
+    right[0] * forward[1] - right[1] * forward[0]], back = forward.map(c => -c);
+  const dotp = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const own = [dotp(right, forward), dotp(up, forward), dotp(back, forward)];
+  for (const n of [[0, 0, 1], [1, 0, 0], [0, -1, 0]]) {
+    const k = 2 * dotp(forward, n), r = forward.map((c, i) => c - k * n[i]);
+    const seen = legEyeDir(r, n, [right, up, back]);
+    assert.ok(Math.abs(seen[0] + own[0]) < 1e-12 && Math.abs(seen[1] - own[1]) < 1e-12 && Math.abs(seen[2] - own[2]) < 1e-12, JSON.stringify({n, seen, own}));
+  }
 });
