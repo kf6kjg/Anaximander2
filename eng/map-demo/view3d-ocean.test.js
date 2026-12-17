@@ -86,11 +86,13 @@ test('the page recognises the server\'s ocean nodes by their marker or their nam
   const far = {content: {uri: 'ocean-far-0123456789abcdef.glb'}, extras: {anaximander: {ocean: {kind: 'far', source: 'a'}}}};
   const plain = {content: {uri: 'ocean-0123456789abcdef.glb'}, extras: {anaximander: {ocean: {kind: 'plain'}}}};
   const byName = {content: {uri: '3d/ocean-ring-1-2-0123456789abcdef.glb'}};
-  for (const node of [ring, far, plain, byName]) assert.equal(isOceanNode(node), true, JSON.stringify(node));
+  const plainByName = {content: {uri: '3d/ocean-0123456789abcdef.glb'}};
+  for (const node of [ring, far, plain, byName, plainByName]) assert.equal(isOceanNode(node), true, JSON.stringify(node));
   // The root's own `ocean` holds only the height; a region's tile, and an odd name, are not ocean nodes.
   assert.equal(isOceanNode({extras: {anaximander: {ocean: {height: 20}, environment: 'e'}}}), false);
   assert.equal(isOceanNode({content: {uri: '1-1000-1000-0123456789abcdef.glb'}}), false);
   assert.equal(isOceanNode({content: {uri: 'ocean-ring-1-2-short.glb'}}), false);
+  assert.equal(isOceanNode({content: {uri: 'ocean-0123456789abcde.glb'}}), false);
   assert.equal(isOceanNode(null), false);
   const plugin = oceanSkipPlugin();
   const node = {...ring, internal: {hasContent: true, hasRenderableContent: true, hasUnrenderableContent: false}};

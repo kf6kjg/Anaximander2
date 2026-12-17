@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import {TilesRenderer} from '3d-tiles-renderer/three';
 import {GLTFExtensionsPlugin} from '3d-tiles-renderer/three/plugins';
 import {MultipleContentsPlugin} from './view3d-multicontent.js';
-import {oceanSkipPlugin} from './view3d-ocean.js';
+import {isOceanNode, oceanSkipPlugin} from './view3d-ocean.js';
 import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
 import {OLD_FLOOR, buildWalls} from './view3d-wall.js';
@@ -13,10 +13,10 @@ import {OLD_FLOOR, buildWalls} from './view3d-wall.js';
 export const ERROR_TARGET = 8; // screen-space error in pixels at which a tile is refined: the Cesium page's maximumScreenSpaceError
 export const ANISOTROPY = 16;  // texture filtering for the drape seen at a low angle (the GPU's own limit applies)
 
-// Primitive markers (docs/map-demo.md, 3D output conventions): `_ANAXWATER` is 1 on a region's water and 2 (plus a ripple strength) on an ocean
-// primitive; `_ANAXPANE` marks a water side pane; `_ANAXSKIRT` marks the server's skirt primitive, which the page does not draw (ADR 0077: it builds its own
-// walls) and is the name of the depth attribute of the walls it builds (metres below the column's top, ADR 0075). three's glTF loader lower-cases custom
-// attribute names.
+// Primitive markers (docs/map-demo.md, 3D output conventions): `_ANAXWATER` is 1 on a region's water (a value above 1.5 marked a ring or far ocean primitive of
+// the layout before ADR 0078; the plain ocean has no marker and is known by its tileset node); `_ANAXPANE` marks a water side pane; `_ANAXSKIRT` marks the
+// skirt primitive of the layout before ADR 0077 and 0078, which the page never draws (it builds its own walls) and is the name of the depth attribute of the
+// walls it builds (metres below the column's top, ADR 0075). three's glTF loader lower-cases custom attribute names.
 export const WATER_ATTRIBUTE = '_anaxwater', PANE_ATTRIBUTE = '_anaxpane', SKIRT_ATTRIBUTE = '_anaxskirt';
 export const OCEAN_MARKER = 1.5; // a value above this on `_ANAXWATER` is an ocean primitive
 
@@ -79,6 +79,9 @@ function buildWallMesh(terrain, bottom) {
   return mesh;
 }
 
+/** The display value (0..1) of a linear one: the server writes a flat colour as a glTF `baseColorFactor`, which is linear, and the page's materials hold display values. */
+const toDisplay = c => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+
 /**
  * Called for every tile's model as it is parsed (`tile` is the tile; a tile with several contents parses each in turn, and `tile.internal.anaxContent` is
  * the index of the one being parsed, see view3d-multicontent.js): texture values pass through raw (display values), water and panes are tagged for later
@@ -89,6 +92,7 @@ function buildWallMesh(terrain, bottom) {
  */
 export function prepareModel(root, options = {}, tile = null) {
   const bottom = options.bottom ?? OLD_FLOOR, counts = options.walls ?? {built: 0, dropped: 0, triangles: 0};
+  const oceanNode = isOceanNode(tile);
   const meshes = [];
   root.traverse(mesh => { if (mesh.isMesh) meshes.push(mesh); });
   const dropped = [];
@@ -97,10 +101,16 @@ export function prepareModel(root, options = {}, tile = null) {
     if (marker) mesh.userData.anaxKind = marker.array[0] >= OCEAN_MARKER ? 'ocean' : 'water';
     else if (mesh.geometry.getAttribute(PANE_ATTRIBUTE)) mesh.userData.anaxKind = 'pane';
     else if (mesh.geometry.getAttribute(SKIRT_ATTRIBUTE)) { dropped.push(mesh); continue; }
+    else if (oceanNode) mesh.userData.anaxKind = 'ocean'; // R's plain ocean tile has no marker: its node says what it is
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const material of materials) {
       material.toneMapped = false;
       if (material.map) { material.map.colorSpace = THREE.NoColorSpace; material.map.anisotropy = ANISOTROPY; }
+      // A flat colour (ADR 0078: the water, its panes and the plain ocean have no picture) is linear in the file and a display value here.
+      else if (mesh.userData.anaxKind && material.color && !material.userData.anaxDisplayed) {
+        material.color.r = toDisplay(material.color.r); material.color.g = toDisplay(material.color.g); material.color.b = toDisplay(material.color.b);
+        material.userData.anaxDisplayed = true;
+      }
     }
   }
   // The terrain: the first mesh of the first content, unmarked. Found before the server's skirt goes, which follows it in the glb.

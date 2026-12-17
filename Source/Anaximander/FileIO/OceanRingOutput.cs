@@ -96,23 +96,14 @@ namespace Anaximander {
 		internal sealed record Result(IReadOnlySet<(int X, int Y)> Ring, IReadOnlySet<(int X, int Y)> Live, IReadOnlySet<(int X, int Y)> Changed, int Drawn);
 
 		/// <summary>
-		/// What the 3D ocean is made from (ADR 0070): the ring tiles of ours that exist as regular files, as the 2D output wrote them, and
-		/// the far ocean tile, keyed by a hash of its bytes; the far key is null when there is no far tile file. Nothing at a position the ring
-		/// does not own is read, so an operator's tile never reaches the 3D output.
+		/// What the 3D ocean is made from (ADR 0078): the far ocean tile as the 2D output wrote it, keyed by a hash of its bytes; the key is null
+		/// when there is no far tile file. The ring tiles are no longer read: the 3D ocean is one plain tile of the far tile's mean colour.
 		/// </summary>
 		internal RegionTilesetOutput.OceanInput ThreeDInput() {
-			var ring = new List<RegionTilesetOutput.OceanRingSource>();
-			foreach (var entry in _owned.Values) {
-				if (entry.Name != _writer.TileFileName(entry.X, entry.Y, 1)) continue;
-				string path = Path.Combine(_writer.TileFolder, entry.Name);
-				if (Inspect(path) != Kind.Regular) continue;
-				ring.Add(new RegionTilesetOutput.OceanRingSource(entry.X, entry.Y, entry.Mask, $"{entry.Scheme}|{entry.Format}|{entry.Key}",
-					() => SkiaSharp.SKBitmap.Decode(path) ?? throw new InvalidDataException($"'{path}' is not an image")));
-			}
 			string far = Path.Combine(_writer.TileFolder, _writer.OceanTileFileName);
-			if (Inspect(far) != Kind.Regular) return new RegionTilesetOutput.OceanInput(ring, null, null);
+			if (Inspect(far) != Kind.Regular) return new RegionTilesetOutput.OceanInput(null, null);
 			byte[] bytes = File.ReadAllBytes(far);
-			return new RegionTilesetOutput.OceanInput(ring, Anaximander.Tiles3D.Tileset.Hash(bytes),
+			return new RegionTilesetOutput.OceanInput(Anaximander.Tiles3D.Tileset.Hash(bytes),
 				() => SkiaSharp.SKBitmap.Decode(bytes) ?? throw new InvalidDataException("the far ocean tile is not an image"));
 		}
 

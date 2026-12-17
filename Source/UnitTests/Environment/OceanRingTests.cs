@@ -320,7 +320,7 @@ public class OceanRingTests {
 
     /// <summary>
     /// The coast fade's vectors: the weight at distances from the coast, and the ripple strength the server shipped at the vertices of its ring tiles
-    /// (<see cref="OceanMesh.Ring"/>: one minus the weight of the distance to the neighbouring regions) for a small grid of regions with a gap, a
+    /// (one minus the weight of the distance to the neighbouring regions) for a small grid of regions with a gap, a
     /// corner, a diagonal and an island; and the far tile's, which is 0. The page computes the same per pixel from an occupancy texture.
     /// </summary>
     internal static byte[] Golden() {
@@ -339,42 +339,30 @@ public class OceanRingTests {
             w.WriteStartArray("regions");
             foreach (var (x, y) in regions.Order()) { w.WriteStartArray(); w.WriteNumberValue(x); w.WriteNumberValue(y); w.WriteEndArray(); }
             w.WriteEndArray();
-            // [east, north, ripple] in the grid frame (metres): every fourth vertex of the 16 m grid of each ring tile (64 m apart, the tile's edges included).
+            // [east, north, ripple] in the grid frame (metres): every fourth vertex of a 16 m grid over each ring tile (64 m apart, the tile's edges included).
+            // The server no longer ships ring tiles (ADR 0078); the page still draws the fade, so the reference is the weight at each point.
             w.WriteStartArray("ring");
             foreach (var tile in OceanRing.Positions(regions).Order()) {
-                var mesh = OceanMesh.Ring(tile, OceanRingOutput.Mask(tile, regions));
-                int n = 256 / OceanMesh.RingStep;
-                for (int j = 0; j <= n; j += 4)
-                    for (int i = 0; i <= n; i += 4) {
-                        var v = mesh.Vertices[j * (n + 1) + i];
+                var neighbours = OceanRing.Neighbours(tile, regions);
+                for (int j = 0; j <= 256; j += 64)
+                    for (int i = 0; i <= 256; i += 64) {
+                        double east = tile.X * 256d + i, north = tile.Y * 256d + j;
+                        double weight = neighbours.Length == 0 ? 1 : OceanRing.Weight(OceanRing.Distance(east, north, neighbours));
                         w.WriteStartArray();
-                        w.WriteNumberValue(mesh.OriginEast + v.East); w.WriteNumberValue(mesh.OriginNorth + v.North); w.WriteNumberValue(Math.Round(mesh.Ripple[j * (n + 1) + i], 9));
+                        w.WriteNumberValue(east); w.WriteNumberValue(north); w.WriteNumberValue(Math.Round((double)(float)(1 - weight), 9));
                         w.WriteEndArray();
                     }
             }
             w.WriteEndArray();
-            // The far tile: ripple 0 everywhere, at cells two or more from a region.
-            var far = OceanMesh.Far(regions.Concat(OceanRing.Positions(regions)).ToHashSet());
+            // Far away (two or more cells from a region) the ripple is 0.
             w.WriteStartArray("far");
             foreach (var (x, y) in new[] { (1006.0, 1006.0), (990.5, 1000.25), (1000.0, 1010.0), (1010.0, 995.0) }) {
-                w.WriteStartArray(); w.WriteNumberValue(x * 256); w.WriteNumberValue(y * 256); w.WriteNumberValue(far.Ripple[0]); w.WriteEndArray();
+                w.WriteStartArray(); w.WriteNumberValue(x * 256); w.WriteNumberValue(y * 256); w.WriteNumberValue(0); w.WriteEndArray();
             }
             w.WriteEndArray();
             w.WriteEndObject();
         }
         return stream.ToArray();
-    }
-
-    [Test]
-    public void TheFarTilesRippleIsZeroAndTheRingsFallsFromOneAtTheCoastToZeroAt256Metres() {
-        var regions = new HashSet<(int X, int Y)> { (1000, 1000) };
-        var far = OceanMesh.Far(regions.Concat(OceanRing.Positions(regions)).ToHashSet());
-        Assert.That(far.Ripple, Is.All.EqualTo(0f));
-        var ring = OceanMesh.Ring((999, 1000), OceanRingOutput.Mask((999, 1000), regions));
-        int n = 256 / OceanMesh.RingStep;
-        Assert.That(ring.Ripple[8 * (n + 1) + n], Is.EqualTo(1f), "on the region's edge");
-        Assert.That(ring.Ripple[8 * (n + 1) + 0], Is.EqualTo(0f), "256 m from it");
-        Assert.That(ring.Ripple[8 * (n + 1) + n / 2], Is.EqualTo((float)(1 - OceanRing.Weight(128))).Within(1e-6), "128 m from it");
     }
 
     [Test]

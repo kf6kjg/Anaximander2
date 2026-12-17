@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {decodeLook, decodeWater, parseLookFile} from './view3d-aerial.js';
-import {BED_MAX_PATH, BED_REFERENCE, BED_REFINE, BED_STEPS, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, IOR, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_WIDTH, MIN_FORWARD,
-  OCEAN_DEPTH, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, REFRACTION_ON, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, WALK_COLUMNS, bedLimit, bedRay, bedTrust,
+import {BED_MAX_PATH, BED_REFINE, BED_STEPS, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, IOR, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_WIDTH, MIN_FORWARD,
+  OCEAN_DEPTH, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, REFRACTION_ON, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, WALK_COLUMNS, bedLimit, bedRay,
   GLINT_LEVELS, depthOf, edgeFade, exitShare, flatten, followWater, fresnel, glintAlpha, glintVariance, layerLod, leaveWater, lostAt, lostVariance, meniscusWeight, oceanSeen, refract, refractedRay, refractionNormal, shade, shadeOcean, shadeOverScene,
   structureFirst, surfaceNormal, traceBed, waterPath, waterTable, wavePhases} from './view3d-water.js';
 import {VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
@@ -23,37 +23,6 @@ test('the page mirror reproduces the C# reference water for every golden case', 
     worst = Math.max(worst, Math.abs(result.alpha - c.alpha));
   }
   assert.ok(worst <= 1e-9, `worst difference ${worst}`);
-});
-
-test('the page mirror reproduces the C# reference water for every golden case with a scene path', () => {
-  assert.ok(golden.paths.length >= 48);
-  let worst = 0, trusted = 0, untrusted = 0;
-  for (const c of golden.paths) {
-    const look = looks[c.look];
-    const result = shade({view: c.view, distance: c.distance, depth: c.depth, lit: c.lit, path: c.path, bed: c.bed, w1: c.w1, w2: c.w2, w3: c.w3},
-      look, look.water, looks[golden.void], golden.sky);
-    for (let i = 0; i < 3; i++) worst = Math.max(worst, Math.abs(result.target[i] - c.target[i]), Math.abs(result.color[i] - c.color[i]));
-    worst = Math.max(worst, Math.abs(result.alpha - c.alpha));
-    const flat = Math.max(c.depth, 0.1) / Math.max(-c.view[2], 0.02);
-    if (bedTrust(c.path, Math.min(Math.max(flat, 0.1), 4096), c.view) > 0.5) trusted++; else untrusted++;
-  }
-  assert.ok(worst <= 1e-9, `worst difference ${worst}`);
-  assert.ok(trusted > 3 && untrusted > 3, `the cases cover both: ${trusted} trusted, ${untrusted} not`);
-});
-
-test('the bed picture is trusted only where it is what is seen, and otherwise a mid grey is assumed', () => {
-  assert.equal(BED_REFERENCE, 0.5);
-  const down = [0, 0, -1], oblique = [0, Math.SQRT1_2, -Math.SQRT1_2];
-  assert.equal(bedTrust(5, 5, down), 1);
-  assert.equal(bedTrust(0.5, 14, down), 0);
-  assert.equal(bedTrust(30, 14, down), 0);
-  assert.equal(bedTrust(14 * Math.SQRT2, 14 * Math.SQRT2, oblique), 0);
-  assert.ok(Math.abs(bedTrust(0.2, 0.2, oblique) - 1) < 1e-9);
-  // A dark footprint in the bed picture changes nothing where the path went elsewhere.
-  const look = looks[golden.void], up = [0, 0, 1];
-  const at = bed => shade({view: down, distance: 60, depth: 13.5, lit: 1, path: 0.5, bed, w1: up, w2: up, w3: up}, look, look.water, look, golden.sky);
-  const dark = at([0.2, 0.17, 0.12]), plain = at([0.4, 0.34, 0.24]);
-  for (let i = 0; i < 3; i++) assert.ok(Math.abs(dark.target[i] - plain.target[i]) < 1e-12 && Math.abs(dark.color[i] - plain.color[i]) < 1e-12);
 });
 
 test('the page mirror reproduces the C# reference ocean for every golden case', () => {

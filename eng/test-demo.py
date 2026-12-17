@@ -331,6 +331,10 @@ class DemoTests(unittest.TestCase):
         # A structure content (ADR 0060) is served like a terrain one.
         status, headers, _ = self.request("/3d/1-1000-1001-structure-fedcba9876543210.glb")
         self.assertEqual((status, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"))
+        # The one plain ocean tile (ADR 0078): a glb named by its hash, served like a terrain content.
+        (folder / "ocean-0123456789abcdef.glb").write_bytes(b"glTF ocean")
+        status, headers, _ = self.request("/3d/ocean-0123456789abcdef.glb")
+        self.assertEqual((status, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"))
         # The look file of ADR 0064: JSON, content-addressed.
         (folder / "environment-00112233445566aa.json").write_bytes(b'{"format":"anaximander-aerial"}')
         status, headers, data = self.request("/3d/environment-00112233445566aa.json")
@@ -421,6 +425,8 @@ class DemoTests(unittest.TestCase):
         (folder / "1-1-1-0123456789ABCDEF.glb").write_bytes(b"upper hash")
         (folder / "1-1-1-structures-0123456789abcdef.glb").write_bytes(b"not the structure name")
         (folder / "1-1-1-0123456789abcdef-structure.glb").write_bytes(b"not the structure name")
+        (folder / "ocean-0123456789abcde.glb").write_bytes(b"short hash")
+        (folder / "ocean-plain-0123456789abcdef.glb").write_bytes(b"not the ocean name")
         (folder / "tileset.json.bak").write_bytes(b"backup")
         (folder / "environment-0123456789abcde.json").write_bytes(b"short hash")
         (folder / "environment-0123456789abcdef.json.tmp").write_bytes(b"temporary")
@@ -436,6 +442,7 @@ class DemoTests(unittest.TestCase):
         (folder / "1-6-7-0123456789abcdef.glb").symlink_to(self.private)
         hostile = ["/3d/", "/3d/operator.glb", "/3d/1-1-1-0123456789abcde.glb", "/3d/1-1-1-0123456789ABCDEF.glb",
                    "/3d/1-1-1-structures-0123456789abcdef.glb", "/3d/1-1-1-0123456789abcdef-structure.glb",
+                   "/3d/ocean-0123456789abcde.glb", "/3d/ocean-plain-0123456789abcdef.glb",
                    "/3d/tileset.json.bak", "/3d/environment-0123456789abcde.json", "/3d/environment-0123456789abcdef.json.tmp",
                    "/3d/environment-0123456789abcdef.glb", "/3d/environment-fedcba9876543210.json", "/3d/.hidden.glb", "/3d/9-1-1-0123456789abcdef.glb.tmp",
                    "/3d/water-normal-0123456789abcde.png", "/3d/water-normal-0123456789abcdef.jpg", "/3d/water-normal-fedcba9876543210.png",

@@ -7,39 +7,21 @@ namespace Anaximander.Tiles3D {
 	/// <summary>One vertex in a tile's own frame: metres east, north and up from its south-west corner at height 0, and its drape coordinates.</summary>
 	internal readonly record struct TileVertex(double East, double North, double Up, double U, double V);
 
-	/// <summary>One skirt vertex in a tile's own frame (ADR 0075): metres east, north and up from the tile's south-west corner, the drape coordinate of the
-	/// edge point it hangs from (the same at the top and the bottom of a column), and its depth in metres below that column's edge top (0 at the top).</summary>
-	internal readonly record struct SkirtVertex(double East, double North, double Up, double U, double V, double Depth);
-
 	/// <summary>
 	/// A tile's geometry (ADR 0058): one vertex list shared by the terrain primitive (the simplified surface) and, in a region tile, the water
-	/// primitive (one quad at the water height), and the skirts' own vertex list (ADR 0075). Everything is double until the glTF
-	/// writer stores float32.
+	/// primitive (one quad at the water height). The server writes no skirts (ADR 0077, 0078): the page builds its own. Everything is double until
+	/// the glTF writer stores float32.
 	/// </summary>
 	internal sealed class TileMesh {
 		/// <summary>Samples per grid side: 2^8 + 1, one per metre in a region and its 257th repeating the 256th.</summary>
 		internal const int GridSize = 257;
 		/// <summary>The largest vertical error a region tile's simplified terrain may have, in metres; a parent at zoom z allows 2^(z-1) times it.</summary>
 		internal const double BaseMaxError = 0.25;
-		/// <summary>The height skirts hang to where the terrain is above it, in metres (ADR 0070): the bottom edges of neighbouring regions
-		/// and levels line up there. Where the terrain at an edge vertex drops below it (the simulator stores negative terrain: console commands, a
-		/// float RAW import and a lowered area are unclamped) that vertex's skirt follows the terrain, <see cref="SkirtBelow"/> lower.</summary>
-		internal const double SkirtFloor = 0.0;
-		/// <summary>How far under its own edge vertex a skirt hangs where that is lower than <see cref="SkirtFloor"/>, in metres.</summary>
-		internal const double SkirtBelow = 1.0;
-
-		/// <summary>The height one skirt vertex hangs to, per vertex and not per region (owner, 2026-12-16): <c>min(0, top - 1)</c> for an edge vertex
-		/// whose terrain is at <paramref name="top"/>.</summary>
-		internal static double SkirtBottom(double top) => Math.Min(SkirtFloor, top - SkirtBelow);
-
 		internal List<TileVertex> Vertices { get; } = new();
 		internal List<int> Terrain { get; } = new();
-		/// <summary>The skirts' own vertices (ADR 0075), a top and a bottom for each edge point, and their triangles (indices into <see cref="SkirtVertices"/>).</summary>
-		internal List<SkirtVertex> SkirtVertices { get; } = new();
-		internal List<int> Skirt { get; } = new();
 		internal List<int> Water { get; } = new();
 		/// <summary>The water's side panes (ADR 0068): vertical fillers where the water stands above what lies across a
-		/// region edge, their texture coordinates in the depth ramp (<see cref="PaneRamp"/>).</summary>
+		/// region edge. They carry no texture coordinates: a pane is a flat colour in the file (ADR 0078) and the page draws its own.</summary>
 		internal List<int> Panes { get; } = new();
 		/// <summary>The tile's width in metres (256 * 2^(zoom-1)).</summary>
 		internal double Size { get; }
@@ -52,12 +34,11 @@ namespace Anaximander.Tiles3D {
 		/// <summary>The maximum vertical error allowed at a zoom level.</summary>
 		internal static double MaxError(int zoom) => BaseMaxError * Math.Pow(2, zoom - 1);
 
-		/// <summary>The lowest and highest Up of every vertex, skirts included; (0, 0) for an empty mesh.</summary>
+		/// <summary>The lowest and highest Up of every vertex; (0, 0) for an empty mesh.</summary>
 		internal (double Min, double Max) HeightRange() {
 			if (Vertices.Count == 0) return (0, 0);
 			double min = double.PositiveInfinity, max = double.NegativeInfinity;
 			foreach (var v in Vertices) { min = Math.Min(min, v.Up); max = Math.Max(max, v.Up); }
-			foreach (var v in SkirtVertices) { min = Math.Min(min, v.Up); max = Math.Max(max, v.Up); }
 			return (min, max);
 		}
 
@@ -70,7 +51,7 @@ namespace Anaximander.Tiles3D {
 
 		/// <summary>
 		/// A region tile: the terrain's 256 x 256 heights as a 257-sample grid (the last row and column repeat the 256th, so the mesh reaches the
-		/// region's edge), simplified within <see cref="BaseMaxError"/>, with skirts; and the water quad at the region's water height. Drape
+		/// region's edge), simplified within <see cref="BaseMaxError"/>; and the water quad at the region's water height. Drape
 		/// coordinates follow the renderer's pixel for each sample in a <paramref name="drapeWidth"/> x <paramref name="drapeHeight"/> drape
 		/// (u east, v down from the north edge).
 		/// </summary>
@@ -96,7 +77,7 @@ namespace Anaximander.Tiles3D {
 
 		/// <summary>
 		/// Adds the simplified surface of a <see cref="GridSize"/> grid (NaN = no content) whose samples are <paramref name="spacing"/> metres
-		/// apart, starting at the tile's south-west corner, and skirts below every boundary edge of what was emitted (ADR 0075: their own vertices).
+		/// apart, starting at the tile's south-west corner. No skirts: the page builds the walls under the surface's border (ADR 0077).
 		/// </summary>
 		/// <param name="uv">The drape coordinates of a point (metres east, north); null maps the tile's square onto the unit square.</param>
 		internal void AddSurface(double[] heights, double spacing, double maxError, Func<double, double, (double U, double V)> uv = null) {
@@ -113,46 +94,7 @@ namespace Anaximander.Tiles3D {
 				index.Add(grid, Vertices.Count - 1);
 				return Vertices.Count - 1;
 			}
-			// An edge used by exactly one emitted triangle is a boundary, kept in that triangle's direction.
-			var edges = new Dictionary<(int, int), (int From, int To)>();
-			void Edge(int from, int to) {
-				var key = from < to ? (from, to) : (to, from);
-				if (!edges.Remove(key)) edges.Add(key, (from, to));
-			}
-			foreach (var (a, b, c) in triangles) {
-				Terrain.Add(Vertex(a)); Terrain.Add(Vertex(b)); Terrain.Add(Vertex(c));
-				Edge(a, b); Edge(b, c); Edge(c, a);
-			}
-			// Sorted so the same grid always gives the same bytes.
-			var boundary = new List<(int From, int To)>(edges.Values);
-			boundary.Sort();
-			// The surface runs counter-clockwise, so the outside of a boundary edge from -> to is on its right; the wall faces outward.
-			// A top and bottom pair at a surface vertex is shared by the walls that meet there, so a staircase boundary costs one pair per vertex.
-			var shared = new Dictionary<(double, double), int>();
-			foreach (var (from, to) in boundary) AddWall(Vertices[index[from]], Vertices[index[to]], uv, shared);
-		}
-
-		/// <summary>
-		/// Adds the skirt under the surface edge <paramref name="from"/> to <paramref name="to"/> (ADR 0075, partly superseding ADR 0074): one quad, whose
-		/// top is the surface edge and whose bottom hangs to <see cref="SkirtBottom"/> of each end's own top, so a wall always has height. Every vertex
-		/// carries the drape coordinate of the edge point (the same at the top and the bottom: the page reads the edge's colour from it) and its depth
-		/// below its column's top. The depth is linear in the wall's plane, so interpolating it across the quad is exact. The ends are shared with the
-		/// walls that meet there, so a staircase boundary costs one top and one bottom per surface vertex.
-		/// </summary>
-		private void AddWall(TileVertex from, TileVertex to, Func<double, double, (double U, double V)> uv, Dictionary<(double, double), int> shared) {
-			int Column(TileVertex v) {
-				if (shared.TryGetValue((v.East, v.North), out int known)) return known;
-				var (u, w) = uv(v.East, v.North);
-				int top = SkirtVertices.Count;
-				SkirtVertices.Add(new SkirtVertex(v.East, v.North, v.Up, u, w, 0));
-				SkirtVertices.Add(new SkirtVertex(v.East, v.North, SkirtBottom(v.Up), u, w, v.Up - SkirtBottom(v.Up)));
-				shared[(v.East, v.North)] = top;
-				return top;
-			}
-			int fromTop = Column(from), toTop = Column(to), fromLow = fromTop + 1, toLow = toTop + 1;
-			// The winding of the quad this replaces: the outside is on the right of from -> to.
-			Skirt.Add(toTop); Skirt.Add(fromTop); Skirt.Add(fromLow);
-			Skirt.Add(toTop); Skirt.Add(fromLow); Skirt.Add(toLow);
+			foreach (var (a, b, c) in triangles) { Terrain.Add(Vertex(a)); Terrain.Add(Vertex(b)); Terrain.Add(Vertex(c)); }
 		}
 
 		/// <summary>Adds the water quad over the whole tile at <paramref name="height"/> metres.</summary>
@@ -188,10 +130,10 @@ namespace Anaximander.Tiles3D {
 		/// Adds the panes along one straight edge: at each point the water at <paramref name=water/> stands
 		/// over <paramref name=floor/>, the higher of this side's terrain and what lies across the edge (the neighbour's terrain or water, or
 		/// <see cref="DefaultWaterHeight"/> over the void). A segment gets a pane where the drop at either end passes <see cref="PaneThreshold"/>;
-		/// a pane spans from the water down to the floor, never above the water. Each vertex's texture coordinate is (<paramref name="u"/>, its
-		/// depth below the water in the ramp, <see cref="PaneRamp.V"/>). Returns how many segments were added.
+		/// a pane spans from the water down to the floor, never above the water. Its vertices have no drape coordinate (ADR 0078).
+		/// Returns how many segments were added.
 		/// </summary>
-		internal int AddPanes(IReadOnlyList<(double East, double North)> points, IReadOnlyList<double> floor, double water, double u) {
+		internal int AddPanes(IReadOnlyList<(double East, double North)> points, IReadOnlyList<double> floor, double water) {
 			if (points.Count != floor.Count) throw new ArgumentException("One floor per point.", nameof(floor));
 			if (!double.IsFinite(water)) return 0;
 			double Bottom(int k) => double.IsFinite(floor[k]) ? Math.Min(floor[k], water) : water;
@@ -205,8 +147,8 @@ namespace Anaximander.Tiles3D {
 				int first = Vertices.Count;
 				for (int p = k0; p <= k; ++p) {
 					double bottom = Bottom(p);
-					Vertices.Add(new TileVertex(points[p].East, points[p].North, water, u, PaneRamp.V(0)));
-					Vertices.Add(new TileVertex(points[p].East, points[p].North, bottom, u, PaneRamp.V(water - bottom)));
+					Vertices.Add(new TileVertex(points[p].East, points[p].North, water, 0, 0));
+					Vertices.Add(new TileVertex(points[p].East, points[p].North, bottom, 0, 0));
 				}
 				for (int p = 0; p < k - k0; ++p) {
 					int top0 = first + 2 * p, low0 = top0 + 1, top1 = top0 + 2, low1 = top0 + 3;
@@ -222,7 +164,7 @@ namespace Anaximander.Tiles3D {
 		/// terrain (<paramref name="heights"/>, the <see cref="GridSize"/> grid of <see cref="ForRegion"/>) and <paramref name="across"/>, what lies
 		/// across the edge at each of its 257 samples (east, west, north, south; <see cref="DrapeWater.Across"/>).
 		/// </summary>
-		internal int AddRegionPanes(double[] heights, double water, double[][] across, double u) {
+		internal int AddRegionPanes(double[] heights, double water, double[][] across) {
 			if (across == null) return 0;
 			if (across.Length != 4 || across.Any(a => a?.Length != GridSize)) throw new ArgumentException("Four edges of 257 samples.", nameof(across));
 			int added = 0;
@@ -234,7 +176,7 @@ namespace Anaximander.Tiles3D {
 					points.Add((x, y));
 					floor.Add(Math.Max(heights[y * GridSize + x], across[edge][s]));
 				}
-				added += AddPanes(points, floor, water, u);
+				added += AddPanes(points, floor, water);
 			}
 			return added;
 		}
@@ -293,7 +235,7 @@ namespace Anaximander.Tiles3D {
 		}
 
 		/// <summary>
-		/// Samples a published child's visible surface (the highest of its terrain and water triangles; skirts are vertical and add nothing) into
+		/// Samples a published child's visible surface (the highest of its terrain and water triangles; a tile of the old layout also holds skirts, which the reader leaves out) into
 		/// <paramref name="grid"/> (<see cref="GridSize"/> per side, <paramref name="spacing"/> metres apart): the child's south-west corner is at
 		/// (<paramref name="offsetEast"/>, <paramref name="offsetNorth"/>) metres of the grid. Samples it does not cover are left as they are.
 		/// </summary>

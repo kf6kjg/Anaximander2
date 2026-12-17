@@ -58,7 +58,7 @@ namespace Anaximander.Tiles3D {
 	/// content key, its neighbour mask and this layout's version; the far tile's picture and the cells it leaves out), so an unchanged tile is not
 	/// made again; <c>Area</c> is its extent in the grid frame, metres.
 	/// </summary>
-	internal sealed record OceanTile(string Name, bool Far, int X, int Y, string Source, Extent Area);
+	internal sealed record OceanTile(string Name, string Source, Extent Area);
 
 	/// <summary>A horizontal extent in a node's frame, metres east and north.</summary>
 	internal readonly record struct Extent(double MinX, double MinY, double MaxX, double MaxY) {
@@ -101,28 +101,23 @@ namespace Anaximander.Tiles3D {
 		/// <summary>Whether a name is one of our water normal map names.</summary>
 		internal static bool IsWaterNormalName(string name) => name != null && WaterNormalFileName.IsMatch(name);
 
+		private static readonly Regex OceanPlainFileName = new(@"^ocean-(?<h>[0-9a-f]{16})\.glb\z", RegexOptions.CultureInvariant);
+		// Names of the layout before ADR 0078 (ADR 0070, superseded in part by 0078): no longer written, but still ours, so that cleanup removes them once the
+		// index stops naming them and the retention time has passed.
 		private static readonly Regex OceanRingFileName = new(@"^ocean-ring-(?<x>0|[1-9][0-9]{0,9})-(?<y>0|[1-9][0-9]{0,9})-(?<h>[0-9a-f]{16})\.glb\z", RegexOptions.CultureInvariant);
 		private static readonly Regex OceanFarFileName = new(@"^ocean-far-(?<h>[0-9a-f]{16})\.glb\z", RegexOptions.CultureInvariant);
 
-		/// <summary>An ocean ring tile's name for these bytes (ADR 0070): <c>ocean-ring-&lt;x&gt;-&lt;y&gt;-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
-		internal static string OceanRingNameFor(int x, int y, ReadOnlySpan<byte> content) => string.Create(CultureInfo.InvariantCulture, $"ocean-ring-{x}-{y}-{Hash(content)}.glb");
+		/// <summary>The plain ocean tile's name for these bytes (ADR 0078): <c>ocean-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
+		internal static string OceanPlainNameFor(ReadOnlySpan<byte> content) => $"ocean-{Hash(content)}.glb";
 
-		/// <summary>The far ocean tile's name for these bytes: <c>ocean-far-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
-		internal static string OceanFarNameFor(ReadOnlySpan<byte> content) => $"ocean-far-{Hash(content)}.glb";
+		/// <summary>Whether a name is our plain ocean tile name.</summary>
+		internal static bool IsOceanPlainName(string name) => name != null && OceanPlainFileName.IsMatch(name);
 
-		/// <summary>The grid position an ocean ring tile name belongs to, or null when it is not one of ours.</summary>
-		internal static (int X, int Y)? ParseOceanRingName(string name) {
-			if (name == null) return null;
-			var match = OceanRingFileName.Match(name);
-			return match.Success && int.TryParse(match.Groups["x"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int x)
-				&& int.TryParse(match.Groups["y"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int y) ? (x, y) : null;
-		}
+		/// <summary>Whether a name is one of the superseded ocean ring or far tile names (ADR 0070): never written now, still removed by cleanup.</summary>
+		internal static bool IsSupersededOceanName(string name) => name != null && (OceanRingFileName.IsMatch(name) || OceanFarFileName.IsMatch(name));
 
-		/// <summary>Whether a name is our far ocean tile name.</summary>
-		internal static bool IsOceanFarName(string name) => name != null && OceanFarFileName.IsMatch(name);
-
-		/// <summary>Whether a name is one of our ocean tile names, ring or far.</summary>
-		internal static bool IsOceanName(string name) => ParseOceanRingName(name) != null || IsOceanFarName(name);
+		/// <summary>Whether a name is one of our ocean tile names: the plain tile, or a ring or far tile of an earlier layout.</summary>
+		internal static bool IsOceanName(string name) => IsOceanPlainName(name) || IsSupersededOceanName(name);
 
 		/// <summary>Every name cleanup may ever remove: a content name of ours (terrain or structure), a look file name, a water normal map name or an ocean tile name.</summary>
 		internal static bool IsOwnedName(string name) => ParseOwnedName(name) != null || IsEnvironmentName(name) || IsWaterNormalName(name) || IsOceanName(name);
@@ -167,6 +162,7 @@ namespace Anaximander.Tiles3D {
 			if (!match.Success) match = StructureContentName.Match(name);
 			if (!match.Success) match = EnvironmentFileName.Match(name);
 			if (!match.Success) match = WaterNormalFileName.Match(name);
+			if (!match.Success) match = OceanPlainFileName.Match(name);
 			if (!match.Success) match = OceanRingFileName.Match(name);
 			return (match.Success ? match : OceanFarFileName.Match(name)).Groups["h"].Value;
 		}
@@ -195,10 +191,10 @@ namespace Anaximander.Tiles3D {
 		/// </summary>
 		/// <param name="environment">The look file's name, written as the root's <c>extras.anaximander.environment</c>; null for none.</param>
 		/// <param name="waterNormal">The water normal map's name (ADR 0068), the root's <c>extras.anaximander.waterNormal</c>; null for none.</param>
-		/// <param name="ocean">The ocean tiles (ADR 0070): children of the root beside the region tree, named by the root's <c>extras.anaximander.ocean</c>; null for none.</param>
+		/// <param name="ocean">The plain ocean tile (ADR 0078): a child of the root beside the region tree, its height named by the root's <c>extras.anaximander.ocean</c>; null for none.</param>
 		internal static byte[] Write(IReadOnlyDictionary<NodeKey, TileEntry> nodes, int maxZoom, string environment = null, string waterNormal = null,
 				IReadOnlyList<OceanTile> ocean = null) {
-			ocean = ocean is { Count: > 0 } ? ocean.OrderBy(t => t.Far).ThenBy(t => t.Y).ThenBy(t => t.X).ThenBy(t => t.Name, StringComparer.Ordinal).ToList() : null;
+			ocean = ocean is { Count: > 0 } ? ocean.OrderBy(t => t.Name, StringComparer.Ordinal).ToList() : null;
 			// Each node's box covers its contents as they are and its descendants' boxes: nothing is assumed to reach past the square.
 			var ranges = new Dictionary<NodeKey, (double Min, double Max)>();
 			var extents = new Dictionary<NodeKey, Extent>();
@@ -261,8 +257,7 @@ namespace Anaximander.Tiles3D {
 					writer.WriteString("refine", "REPLACE");
 					writer.WriteStartObject("content"); writer.WriteString("uri", tile.Name); writer.WriteEndObject();
 					writer.WriteStartObject("extras"); writer.WriteStartObject("anaximander"); writer.WriteStartObject("ocean");
-					writer.WriteString("kind", tile.Far ? "far" : "ring");
-					if (!tile.Far) { writer.WriteNumber("x", tile.X); writer.WriteNumber("y", tile.Y); }
+					writer.WriteString("kind", "plain");
 					writer.WriteString("source", tile.Source);
 					writer.WriteEndObject(); writer.WriteEndObject(); writer.WriteEndObject();
 					writer.WriteEndObject();
@@ -335,9 +330,10 @@ namespace Anaximander.Tiles3D {
 		private static readonly Regex OceanSource = new(@"^[0-9a-z.\-]{1,200}\z", RegexOptions.CultureInvariant);
 
 		/// <summary>
-		/// The ocean tiles of an index written by <see cref="Write"/>: each child of the root whose content is one of our ocean tile
-		/// names, with its recorded kind, position and source and the extent its transform and box give. Anything else about a child is ignored; an
-		/// unreadable document gives none.
+		/// The plain ocean tile of an index written by <see cref="Write"/>: each child of the root whose content is our plain ocean tile
+		/// name, with its recorded source and the extent its transform and box give. Anything else about a child is ignored, the ring and far tiles of
+		/// an index from before ADR 0078 included (they are not carried into the next index; <see cref="ReadOceanNames"/> keeps them protected until the
+		/// commit that stops naming them, and cleanup removes them later); an unreadable document gives none.
 		/// </summary>
 		internal static List<OceanTile> ReadOcean(ReadOnlySpan<byte> json) {
 			var found = new List<OceanTile>();
@@ -348,7 +344,7 @@ namespace Anaximander.Tiles3D {
 					if (tile.ValueKind != JsonValueKind.Object || !tile.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Object
 						|| !content.TryGetProperty("uri", out var uri) || uri.ValueKind != JsonValueKind.String) continue;
 					string name = uri.GetString();
-					if (!IsOceanName(name) || !tile.TryGetProperty("extras", out var extras) || extras.ValueKind != JsonValueKind.Object
+					if (!IsOceanPlainName(name) || !tile.TryGetProperty("extras", out var extras) || extras.ValueKind != JsonValueKind.Object
 						|| !extras.TryGetProperty("anaximander", out var ours) || ours.ValueKind != JsonValueKind.Object
 						|| !ours.TryGetProperty("ocean", out var ocean) || ocean.ValueKind != JsonValueKind.Object
 						|| !ocean.TryGetProperty("source", out var source) || source.ValueKind != JsonValueKind.String || !OceanSource.IsMatch(source.GetString())
@@ -357,11 +353,31 @@ namespace Anaximander.Tiles3D {
 					double west = transform[12].GetDouble(), south = transform[13].GetDouble(), halfX = Math.Abs(box[3].GetDouble()), halfY = Math.Abs(box[7].GetDouble());
 					if (!double.IsFinite(west) || !double.IsFinite(south) || !double.IsFinite(halfX) || !double.IsFinite(halfY)) continue;
 					var area = new Extent(west, south, west + 2 * halfX, south + 2 * halfY);
-					if (ParseOceanRingName(name) is { } position) found.Add(new OceanTile(name, false, position.X, position.Y, source.GetString(), area));
-					else found.Add(new OceanTile(name, true, 0, 0, source.GetString(), area));
+					found.Add(new OceanTile(name, source.GetString(), area));
 				}
 			}
 			catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { found.Clear(); }
+			return found;
+		}
+
+		/// <summary>
+		/// Every ocean tile name an index lists as a child of its root (ADR 0078): the plain tile and the ring and far tiles of an index from before
+		/// ADR 0078. Those are not reusable (see <see cref="ReadOcean"/>) but the index still names them, so they are protected until an index stops
+		/// naming them. Names only; an unreadable document gives none.
+		/// </summary>
+		internal static List<string> ReadOceanNames(ReadOnlySpan<byte> json) {
+			var found = new List<string>();
+			try {
+				using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
+				if (!document.RootElement.TryGetProperty("root", out var root) || !root.TryGetProperty("children", out var children) || children.ValueKind != JsonValueKind.Array) return found;
+				foreach (var tile in children.EnumerateArray()) {
+					if (tile.ValueKind != JsonValueKind.Object || !tile.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Object
+						|| !content.TryGetProperty("uri", out var uri) || uri.ValueKind != JsonValueKind.String) continue;
+					string name = uri.GetString();
+					if (IsOceanName(name) && !found.Contains(name)) found.Add(name);
+				}
+			}
+			catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { found.Clear(); }
 			return found;
 		}
 

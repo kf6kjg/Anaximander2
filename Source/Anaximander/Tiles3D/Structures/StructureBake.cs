@@ -144,8 +144,10 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <remarks>6: ADR 0068: structures under the water plane are kept (the ground is the terrain alone), and a region tile with water
 		/// carries the view-dependent water layout, so every region is baked and drawn again once. 7: the look values a tile carries (the water panes' colour ramp)
 		/// are jittered per value under a private salt (ADR 0069), so every region is baked and drawn again once. 8: the skirts are their own primitive,
-		/// coloured from the drape's edge (ADR 0074), so every region tile is drawn again once. 9: the skirts carry the drape's edge coordinate and a depth, and the page draws them (ADR 0075), so every region tile is drawn again once.</remarks>
-		internal const int BakeVersion = 9;
+		/// coloured from the drape's edge (ADR 0074), so every region tile is drawn again once. 9: the skirts carry the drape's edge coordinate and a depth, and the page draws them (ADR 0075), so every region tile is drawn again once.
+		/// 10: ADR 0078: a tile has no skirts, no baked water picture and no <c>bed</c> property, its water and panes are one flat colour, and the ocean is one
+		/// plain tile, so every region and parent is baked and drawn again once.</remarks>
+		internal const int BakeVersion = 10;
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can

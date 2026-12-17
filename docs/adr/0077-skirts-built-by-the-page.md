@@ -9,7 +9,7 @@
   `eng/map-demo/view3d-wall.js` (`fadeDepth`, `wallBottom`, `borderLoops`, `buildWalls`: the geometry, engine-free), `view3d-tiles.js` (`prepareModel` drops the
   server's skirt mesh and adds the walls; `skirtMaterial(map, material)`; `createTileset({wallBottom})`; `tileset.walls`), `view3d-multicontent.js` (`tile.internal.anaxContent`,
   the index of the content being parsed), `view3d-page.js` (`wallBottom(look.parsed)`, `anax3d.skirts`), `view3d-water.js` (`FALLOFF` exported). **No server change:**
-  the server still ships its skirt primitive and its `_ANAXSKIRT` attribute, which the page ignores; ADR 0078 stops shipping them. Tests: `view3d-wall.test.js` (golden
+  the server still shipped its skirt primitive and its `_ANAXSKIRT` attribute, which the page ignored; [0078](0078-3d-output-trimmed-for-the-reference-page.md) has since stopped shipping them. Tests: `view3d-wall.test.js` (golden
   vectors: the fade depth, the bottom rule, a region tile, a corner, a parent with a hole, an edge below the bottom, no look), `view3d-multicontent.test.js`,
   `eng/test-demo-browser.mjs --only-3d` (the walls' geometry on a fixture, a cliff between two levels with no crack, a parent and its leaves, the GL memory after
   rebuilds). Dev-grid shots and frame times, below

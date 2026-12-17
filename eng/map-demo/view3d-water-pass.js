@@ -29,20 +29,10 @@ function propertyTexture(mesh) {
   return null;
 }
 
-/** The texture EXT_structural_metadata names for a water mesh's `bed` (the drape, unmipmapped), or null. */
-function bedPropertyTexture(mesh) {
-  const metadata = mesh.userData.structuralMetadata;
-  for (const accessor of metadata?.textureAccessors ?? []) {
-    const index = accessor.definition?.properties?.bed?.index;
-    if (Number.isInteger(index) && metadata.textures?.[index]) return metadata.textures[index];
-  }
-  return null;
-}
-
 /**
- * What a water mesh's tile gives the bed trace: the drape (the terrain's own picture, mipmapped, read at the bed's hit; else the property
- * texture's `bed`) and the property texture (the depth). The terrain is the mesh beside the water in the tile's glb that is neither water, a pane, the
- * ocean nor a wall. Null without a property texture.
+ * What a water mesh's tile gives the bed trace: the drape (the terrain's own picture, mipmapped, read at the bed's hit) and the property
+ * texture (the depth). The terrain is the mesh beside the water in the tile's glb that is neither water, a pane, the ocean nor a wall. Null without a
+ * property texture or a drape: the server writes no `bed` property any more (ADR 0078), so a tile whose terrain has no picture has no bed to read.
  */
 function bedOf(mesh) {
   const depth = propertyTexture(mesh);
@@ -53,7 +43,6 @@ function bedOf(mesh) {
     const material = Array.isArray(sibling.material) ? sibling.material[0] : sibling.material;
     if (material?.map) { drape = material.map; break; }
   }
-  drape ??= bedPropertyTexture(mesh);
   return drape ? {depth, drape} : null;
 }
 

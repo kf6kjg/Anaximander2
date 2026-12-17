@@ -66,10 +66,14 @@ namespace Anaximander {
 		private string _environment;
 		// The water normal map the published index names, or null.
 		private string _waterNormal;
-		// The ocean tiles the published index names (ADR 0070); empty when none.
+		// The plain ocean tile the published index names (ADR 0078), which a commit may reuse; empty when none. An index from before ADR 0078 names
+		// ring and far tiles instead: they are not reusable, so they appear in no entry here but are protected through _oceanNamed.
 		private List<OceanTile> _oceanCurrent = new();
-		// The far ocean picture's JPEG, kept by the key of the 2D ocean tile it was made from (it is encoded again only when that changes).
-		private (string Key, byte[] Jpeg)? _farPicture;
+		// Every ocean tile name the published index lists, the plain tile and those of earlier layouts (ring, far): all protected until an index stops
+		// naming them, then kept for the retention time from that commit.
+		private IReadOnlyCollection<string> _oceanNamed = Array.Empty<string>();
+		// The plain ocean's colour, kept by the key of the 2D ocean tile it was made from (it is measured again only when that changes).
+		private (string Key, (byte R, byte G, byte B) Colour)? _farColour;
 		private int _warned;
 
 		/// <summary>The default of <c>[Tiles3D] RetainHours</c>.</summary>
@@ -102,8 +106,8 @@ namespace Anaximander {
 		internal string Folder => _folder;
 		/// <summary>The grid's default frame, the look file's void look (ADR 0066): the one most recently resolved; the built-in default when unset.</summary>
 		internal Func<Eep.EnvironmentFrame> GridDefault { get; init; }
-		/// <summary>The 3D ocean's inputs (ADR 0070), asked for at each commit: the 2D ocean ring tiles that exist and the far ocean tile, or null
-		/// for no 3D ocean (environments disabled). With none set there is no ocean.</summary>
+		/// <summary>The 3D ocean's input (ADR 0078), asked for at each commit: the 2D far ocean tile, or null for no 3D ocean (environments
+		/// disabled). With none set there is no ocean.</summary>
 		internal Func<OceanInput> Ocean { get; init; }
 		/// <summary>The installation's look salt (ADR 0069), which keys the look values' jitter; needed once a region with an environment is staged or a
 		/// look file written. Never published or logged.</summary>
@@ -151,7 +155,7 @@ namespace Anaximander {
 		private void SeedUnreferenced() {
 			if (!Usable() || !Directory.Exists(_folder)) return;
 			long now = _clock.GetTimestamp();
-			var named = Named(_current, _environment, _waterNormal, _oceanCurrent);
+			var named = Named(_current, _environment, _waterNormal, _oceanNamed);
 			try {
 				foreach (string path in Directory.EnumerateFiles(_folder)) {
 					string name = Path.GetFileName(path);
@@ -163,9 +167,9 @@ namespace Anaximander {
 		}
 
 		/// <summary>Every name an index names: terrain and structure contents, and its look file.</summary>
-		private static HashSet<string> Named(IReadOnlyDictionary<NodeKey, TileEntry> nodes, string environment, string waterNormal, IEnumerable<OceanTile> ocean = null) {
+		private static HashSet<string> Named(IReadOnlyDictionary<NodeKey, TileEntry> nodes, string environment, string waterNormal, IEnumerable<string> ocean = null) {
 			var named = new HashSet<string>(StringComparer.Ordinal);
-			if (ocean != null) foreach (var tile in ocean) named.Add(tile.Name);
+			if (ocean != null) foreach (string name in ocean) named.Add(name);
 			if (environment != null) named.Add(environment);
 			if (waterNormal != null) named.Add(waterNormal);
 			foreach (var entry in nodes.Values) {
@@ -188,6 +192,7 @@ namespace Anaximander {
 				_environment = Tileset.ReadEnvironmentName(bytes);
 				_waterNormal = Tileset.ReadWaterNormalName(bytes);
 				_oceanCurrent = Tileset.ReadOcean(bytes);
+				_oceanNamed = Tileset.ReadOceanNames(bytes);
 				ReadLooks(nodes);
 				return nodes;
 			}
@@ -369,9 +374,9 @@ namespace Anaximander {
 		}
 
 		/// <summary>
-		/// The water primitive's picture (ADR 0068): the drape's baked water on submerged texels; every other texel takes the colour of
-		/// the nearest submerged one (a breadth-first fill, 4-neighbour, in a fixed order), so neither filtering nor mipmaps bring land colours into
-		/// the water's edge and the flat fill costs little in the JPEG.
+		/// A picture's texels outside the submerged ones filled from them (ADR 0068): every other texel takes the colour of the nearest
+		/// submerged one (a breadth-first fill, 4-neighbour, in a fixed order), so neither filtering nor mipmaps bring land values into the water's edge.
+		/// Since ADR 0078 only the water property image is filled; the baked water picture is not shipped.
 		/// </summary>
 		internal static SKBitmap WaterImage(SKBitmap drape, bool[] submerged) {
 			int width = drape.Width, height = drape.Height;
@@ -393,52 +398,59 @@ namespace Anaximander {
 			return image;
 		}
 
-		/// <summary>A parent's composed water picture and property image, made when a child has water; disposed with the composition.</summary>
+		/// <summary>A parent's composed water property image, made when a child has water; disposed with the composition.</summary>
 		private sealed class ParentWater : IDisposable {
-			internal SKBitmap Picture { get; set; }
 			internal SKBitmap Property { get; set; }
-			public void Dispose() { Picture?.Dispose(); Property?.Dispose(); }
+			public void Dispose() => Property?.Dispose();
 		}
 
-		/// <summary>A region tile with view-dependent water: the bed, the water picture and the property image; and the water's side
-		/// panes where it stands above what lies across an edge (review W1-1), coloured from the region's common look.</summary>
+		/// <summary>The mean of a picture's texels, as display bytes (the colour of the flat water, ADR 0078). With <paramref name="inside"/>, only the
+		/// texels it marks. Null when no texel is counted.</summary>
+		internal static (byte R, byte G, byte B)? MeanColour(SKBitmap bitmap, bool[] inside = null) {
+			long red = 0, green = 0, blue = 0, count = 0;
+			for (int y = 0; y < bitmap.Height; ++y)
+				for (int x = 0; x < bitmap.Width; ++x) {
+					if (inside != null && !inside[y * bitmap.Width + x]) continue;
+					var c = bitmap.GetPixel(x, y);
+					red += c.Red; green += c.Green; blue += c.Blue; ++count;
+				}
+			return count == 0 ? null : MeanOf(new[] { (red, green, blue, count) });
+		}
+
+		/// <summary>The mean colour of sums: each entry holds the sum of its texels' channels and their count; the result is the channel's total over the total count.</summary>
+		private static (byte R, byte G, byte B) MeanOf(IEnumerable<(long Red, long Green, long Blue, long Count)> sums) {
+			long red = 0, green = 0, blue = 0, count = 0;
+			foreach (var (r, g, b, n) in sums) { red += r; green += g; blue += b; count += n; }
+			byte Mean(long total) => (byte)Math.Clamp((total + count / 2) / count, 0, 255);
+			return (Mean(red), Mean(green), Mean(blue));
+		}
+
+		/// <summary>A region tile with view-dependent water: the bed, the water's flat colour (the mean of the drape's baked water on the
+		/// submerged texels, ADR 0078) and the property image; and the water's side panes where it stands above what lies across an edge (ADR 0068),
+		/// in the same flat colour.</summary>
 		private static byte[] WaterTile(TileMesh mesh, SKBitmap drape, DrapeWater water, DataReader.Terrain terrain, Eep.AerialRegion aerial) {
-			using var picture = WaterImage(drape, water.Submerged);
-			byte[] ramp = null;
-			if (aerial != null && water.Across != null && mesh.AddRegionPanes(TileMesh.RegionHeights(terrain), terrain.WaterHeight, water.Across, PaneRamp.U(0, 1)) > 0)
-				ramp = PaneRamp.Encode(new[] { aerial.CommonLook() });
-			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), EncodeDrape(picture), EncodeProperty(water.Width, water.Height, water.Depth, water.Lit), ramp);
+			// Panes only where the tile has a look (as before ADR 0078, when the look coloured their ramp).
+			if (aerial != null && water.Across != null) mesh.AddRegionPanes(TileMesh.RegionHeights(terrain), terrain.WaterHeight, water.Across);
+			var colour = MeanColour(drape, water.Submerged) ?? throw new InvalidDataException("A water tile has no submerged texel.");
+			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), colour, EncodeProperty(water.Width, water.Height, water.Depth, water.Lit));
 		}
 
 		/// <summary>
-		/// A parent's water side panes (review W1-1): along each side of every region cell with water, where the water stands
-		/// above what lies across (the neighbour region's water from its look file entry, or <see cref="TileMesh.DefaultWaterHeight"/> where no
-		/// region is published, and the parent's own surface at the edge), coloured from each region's common look. Returns the ramp, or null when
-		/// nothing was added.
+		/// A parent's water side panes: along each side of every region cell with water and a look, where the water
+		/// stands above what lies across (the neighbour region's water from its look file entry, or <see cref="TileMesh.DefaultWaterHeight"/> where no
+		/// region is published, and the parent's own surface at the edge). They are flat-coloured in the file (ADR 0078), so no look colours them. Returns
+		/// how many pane segments were added.
 		/// </summary>
-		internal static byte[] AddParentPanes(NodeKey parent, TileMesh mesh, double[] heights, double[] waterCells, int cells,
+		internal static int AddParentPanes(NodeKey parent, TileMesh mesh, double[] heights, double[] waterCells, int cells,
 				IReadOnlyDictionary<NodeKey, TileEntry> next) {
-			if (cells < 1 || cells > TileMesh.GridSize - 1) return null;
+			if (cells < 1 || cells > TileMesh.GridSize - 1) return 0;
 			int n = (TileMesh.GridSize - 1) / cells;
 			double spacing = parent.Size / (TileMesh.GridSize - 1);
 			Eep.AerialRegion RegionAt(int i, int j) => next.TryGetValue(new NodeKey(1, parent.X + i, parent.Y + j), out var e) ? e.Aerial : null;
-			var looks = new List<Eep.AerialLook>();
-			var cellLook = new int[cells * cells];
-			Array.Fill(cellLook, -1);
-			for (int j = 0; j < cells; ++j)
-				for (int i = 0; i < cells; ++i) {
-					if (double.IsNaN(waterCells[j * cells + i]) || RegionAt(i, j) is not { } own) continue;
-					var look = own.CommonLook();
-					int column = looks.IndexOf(look);
-					if (column < 0) { column = looks.Count; looks.Add(look); }
-					cellLook[j * cells + i] = column;
-				}
-			if (looks.Count == 0) return null;
 			int added = 0;
 			for (int j = 0; j < cells; ++j)
 				for (int i = 0; i < cells; ++i) {
-					int column = cellLook[j * cells + i];
-					if (column < 0) continue;
+					if (double.IsNaN(waterCells[j * cells + i]) || RegionAt(i, j) == null) continue;
 					double water = waterCells[j * cells + i];
 					for (int edge = 0; edge < 4; ++edge) {
 						var (di, dj) = edge switch { 0 => (1, 0), 1 => (-1, 0), 2 => (0, 1), _ => (0, -1) };
@@ -454,10 +466,10 @@ namespace Anaximander {
 							double ground = heights[gy * TileMesh.GridSize + gx];
 							floor.Add(double.IsNaN(ground) ? level : Math.Max(ground, level));
 						}
-						added += mesh.AddPanes(points, floor, water, PaneRamp.U(column, looks.Count));
+						added += mesh.AddPanes(points, floor, water);
 					}
 				}
-			return added > 0 ? PaneRamp.Encode(looks) : null;
+			return added;
 		}
 
 		/// <summary>Whether texel (<paramref name="px"/>, <paramref name="py"/>) of a parent's <paramref name="pixels"/>-wide picture (row 0 north)
@@ -591,8 +603,9 @@ namespace Anaximander {
 			// Parent last: every file it names is complete on disk.
 			AtomicFile.Write(_index, stream => stream.Write(index), cancellationToken);
 			string oldEnvironment = _environment, oldWaterNormal = _waterNormal;
-			var oldOcean = _oceanCurrent;
+			var oldOcean = _oceanNamed;
 			_oceanCurrent = ocean ?? new List<OceanTile>();
+			_oceanNamed = _oceanCurrent.Select(t => t.Name).ToList();
 			_current = next;
 			_environment = environment;
 			_waterNormal = waterNormal;
@@ -602,7 +615,7 @@ namespace Anaximander {
 			_rebuildPending = false;
 			// Retention clock: what the new index names is protected; what it superseded starts its clock now.
 			long now = _clock.GetTimestamp();
-			var named = Named(next, environment, waterNormal, _oceanCurrent);
+			var named = Named(next, environment, waterNormal, _oceanNamed);
 			foreach (string name in named) _unreferencedSince.Remove(name);
 			foreach (string name in Named(old, oldEnvironment, oldWaterNormal, oldOcean))
 				if (!named.Contains(name)) _unreferencedSince.TryAdd(name, now);
@@ -684,21 +697,18 @@ namespace Anaximander {
 			}
 		}
 
-		/// <summary>The version of the ocean tiles' layout, in each tile's source: a tile of another layout is made again.</summary>
-		internal const int OceanLayout = 1;
+		/// <summary>The version of the plain ocean tile's layout, in its source: a tile of another layout is made again.</summary>
+		internal const int OceanLayout = 2;
 
-		/// <summary>The cells a 2D ocean ring tile is made from: its position and neighbour mask, a key of everything else its picture
-		/// depends on, and a loader for the picture as the 2D output wrote it.</summary>
-		internal sealed record OceanRingSource(int X, int Y, int Mask, string Key, Func<SKBitmap> Load);
-
-		/// <summary>What the 3D ocean is made from: the ring tiles that exist, and the far tile's key and loader.</summary>
-		internal sealed record OceanInput(IReadOnlyList<OceanRingSource> Ring, string FarKey, Func<SKBitmap> LoadFar);
+		/// <summary>What the 3D ocean is made from (ADR 0078): the 2D far ocean tile, keyed by a hash of its bytes, and a loader for its picture. The
+		/// key is null when there is no far tile file.</summary>
+		internal sealed record OceanInput(string FarKey, Func<SKBitmap> LoadFar);
 
 		/// <summary>
-		/// The 3D ocean's tiles for this commit (ADR 0070): a ring tile for each 2D ring tile that exists at a position that is not a
-		/// region, and the far tile around everything occupied. A tile whose source is the published tile's, and whose file is still there, is
-		/// kept as it is; the others are written under their content names (not yet named by any index). A picture that cannot be read leaves that
-		/// ring position to the far tile, with a warning. Null with no look file, no ocean input or no far tile.
+		/// The plain 3D ocean tile for this commit (ADR 0078): one tile of flat rectangles over every 256 m cell within 32 km of the regions that
+		/// is not a region, in the 2D far ocean tile's mean colour. A tile whose source (the far tile's key, the regions, the layout) is the published
+		/// one's and whose file is still there is kept as it is; otherwise it is written under its content name (not yet named by any index). Null with no
+		/// look file, no ocean input, no far tile or no regions.
 		/// </summary>
 		private List<OceanTile> BuildOcean(Dictionary<NodeKey, TileEntry> next, IReadOnlySet<(int X, int Y)> members, string environment, CancellationToken cancellationToken) {
 			if (environment == null || Ocean == null) return null;
@@ -706,54 +716,22 @@ namespace Anaximander {
 			if (input == null || input.FarKey == null || input.LoadFar == null) return null;
 			var regions = new HashSet<(int X, int Y)>(members);
 			foreach (var key in next.Keys) if (key.Zoom == 1) regions.Add((key.X, key.Y));
-			var old = _oceanCurrent.Where(t => !t.Far).GroupBy(t => (t.X, t.Y)).ToDictionary(g => g.Key, g => g.First());
-			var tiles = new List<OceanTile>();
-			var occupied = new HashSet<(int X, int Y)>(regions);
-			byte[] property = EncodeProperty(1, 1, new byte[] { 255 }, new byte[] { 255 });
-			// Only positions that are ring positions now (a held-back stale tile of the 2D ring is not one) and have a drawn neighbour mask.
-			var allowed = Eep.OceanRing.Positions(regions);
-			foreach (var ring in input.Ring.OrderBy(r => r.Y).ThenBy(r => r.X)) {
-				cancellationToken.ThrowIfCancellationRequested();
-				var position = (ring.X, ring.Y);
-				if (regions.Contains(position) || !allowed.Contains(position) || ring.Mask == 0) continue;
-				string source = Tileset.Hash(System.Text.Encoding.UTF8.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-					$"ocean-ring/{OceanLayout}/{DrapeDensity.EncodingId}/{DrapeDensity.JpegQuality}/{ring.Mask}/{ring.Key}")));
-				var area = new Extent(ring.X * 256d, ring.Y * 256d, ring.X * 256d + 256, ring.Y * 256d + 256);
-				if (old.TryGetValue(position, out var known) && known.Source == source && IsPublished(known.Name)) { tiles.Add(known); occupied.Add(position); continue; }
-				byte[] bytes;
-				try {
-					using var picture = ring.Load();
-					bytes = Glb.WriteOcean(OceanMesh.Ring(position, ring.Mask), EncodeDrape(picture), property, false);
-				}
-				catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NullReferenceException) {
-					// The far tile covers this position instead.
-					LOG.Warn($"The 3D ocean tile at {ring.X},{ring.Y} cannot be made from the 2D ring tile ({e.Message}); the far ocean covers it.");
-					continue;
-				}
-				// A name taken by an operator's entry, or a write failure, fails the commit as any other owned name does.
-				string name = WriteOwned(Tileset.OceanRingNameFor(ring.X, ring.Y, bytes), bytes, "ocean tile", cancellationToken);
-				tiles.Add(new OceanTile(name, false, ring.X, ring.Y, source, area));
-				occupied.Add(position);
+			var plain = OceanMesh.Plain(regions);
+			if (plain == null) return null;
+			var cells = regions.OrderBy(p => p.Y).ThenBy(p => p.X).SelectMany(p => System.Text.Encoding.ASCII.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{p.X},{p.Y};")));
+			string source = Tileset.Hash(System.Text.Encoding.UTF8.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+				$"ocean-plain/{OceanLayout}/{input.FarKey}/{Tileset.Hash(cells.ToArray())}")));
+			var area = new Extent(plain.OriginEast, plain.OriginNorth, plain.OriginEast + plain.Width, plain.OriginNorth + plain.HeightAcross);
+			var known = _oceanCurrent.FirstOrDefault();
+			if (known != null && known.Source == source && IsPublished(known.Name)) return new List<OceanTile> { known };
+			if (_farColour is not { } cached || cached.Key != input.FarKey) {
+				using var picture = input.LoadFar();
+				_farColour = (input.FarKey, MeanColour(picture) ?? throw new InvalidDataException("The far ocean tile has no pixels."));
 			}
-			var far = OceanMesh.Far(occupied);
-			if (far != null) {
-				var cells = occupied.OrderBy(p => p.Y).ThenBy(p => p.X).SelectMany(p => System.Text.Encoding.ASCII.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{p.X},{p.Y};")));
-				string source = Tileset.Hash(System.Text.Encoding.UTF8.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-					$"ocean-far/{OceanLayout}/{DrapeDensity.EncodingId}/{DrapeDensity.JpegQuality}/{input.FarKey}/{Tileset.Hash(cells.ToArray())}")));
-				var area = new Extent(far.OriginEast, far.OriginNorth, far.OriginEast + far.Width, far.OriginNorth + far.HeightAcross);
-				var known = _oceanCurrent.FirstOrDefault(t => t.Far);
-				if (known != null && known.Source == source && IsPublished(known.Name)) tiles.Add(known);
-				else {
-					if (_farPicture is not { } cached || cached.Key != input.FarKey) {
-						using var picture = input.LoadFar();
-						_farPicture = (input.FarKey, EncodeDrape(picture));
-					}
-					byte[] bytes = Glb.WriteOcean(far, _farPicture.Value.Jpeg, property, true);
-					string name = WriteOwned(Tileset.OceanFarNameFor(bytes), bytes, "ocean tile", cancellationToken);
-					tiles.Add(new OceanTile(name, true, 0, 0, source, area));
-				}
-			}
-			return tiles.Count == 0 ? null : tiles;
+			byte[] bytes = Glb.WritePlainOcean(plain, _farColour.Value.Colour);
+			// A name taken by an operator's entry, or a write failure, fails the commit as any other owned name does.
+			string name = WriteOwned(Tileset.OceanPlainNameFor(bytes), bytes, "ocean tile", cancellationToken);
+			return new List<OceanTile> { new OceanTile(name, source, area) };
 		}
 
 		/// <summary>
@@ -811,12 +789,13 @@ namespace Anaximander {
 			int present = 0;
 			// The children's published structures, kept as loaded: expanded only if the parent is baked.
 			var structures = new List<StructureBake.ParentPart>();
-			// A child with view-dependent water gives the parent water rectangles at its own water height and its water and
-			// property pictures; the drape above is then the composed bed. Made only when a child has water, so other parents keep their bytes.
+			// ADR 0068: a child with view-dependent water gives the parent water rectangles at its own water height, its property
+			// picture and (ADR 0078) one flat water colour, the mean of the children's; the drape above is then the composed bed. Made only when a child has water, so other parents keep their bytes.
 			int cells = (int)Math.Round(parent.Size / 256);
 			var waterCells = new double[cells * cells];
 			Array.Fill(waterCells, double.NaN);
 			using var pictures = new ParentWater();
+			var waterColours = new List<(long Red, long Green, long Blue, long Count)>();
 			using (var canvas = new SKCanvas(drape))
 			using (var paint = new SKPaint { BlendMode = SKBlendMode.Src }) {
 				foreach (var child in parent.Children()) {
@@ -866,23 +845,19 @@ namespace Anaximander {
 						canvas.DrawImage(source, target, sampling, paint);
 						if (content.HasWater) {
 							TileMesh.MarkWater(content, waterCells, cells, east, north);
-							if (pictures.Picture == null) {
-								// The composed bed so far stands in on the quadrants of earlier children without water (they have no water rectangle).
-								pictures.Picture = drape.Copy() ?? throw new InvalidDataException("Cannot copy the drape.");
+							if (pictures.Property == null) {
 								pictures.Property = new SKBitmap(drape.Info);
 								pictures.Property.Erase(SKColors.Black);
 							}
-							using var waterImage = SKBitmap.Decode(content.WaterImage) ?? throw new IOException($"3D tile {entry.Name}: its water picture cannot be decoded.");
+							// The flat water colour of the tile; a tile written before ADR 0078 has its baked water picture instead, whose mean stands in.
+							if (content.WaterColour is { } own) waterColours.Add((own.R, own.G, own.B, 1));
+							else {
+								using var oldPicture = SKBitmap.Decode(content.WaterImage) ?? throw new IOException($"3D tile {entry.Name}: its water picture cannot be decoded.");
+								if (MeanColour(oldPicture) is { } mean) waterColours.Add((mean.R, mean.G, mean.B, 1));
+							}
 							using var propertyImage = SKBitmap.Decode(content.PropertyImage) ?? throw new IOException($"3D tile {entry.Name}: its water property image cannot be decoded.");
-							using (var waterCanvas = new SKCanvas(pictures.Picture)) using (var waterSource = SKImage.FromBitmap(waterImage))
-								waterCanvas.DrawImage(waterSource, target, waterImage.Width > 2 * half ? Imaging.AreaSampling : Imaging.Sampling, paint);
 							using (var propertyCanvas = new SKCanvas(pictures.Property)) using (var propertySource = SKImage.FromBitmap(propertyImage))
 								propertyCanvas.DrawImage(propertySource, target, propertyImage.Width > 2 * half ? Imaging.AreaSampling : Imaging.Sampling, paint);
-						}
-						else if (pictures.Picture != null) {
-							// An earlier child had water: this one's picture stands in on its quadrant (it has no water rectangle there).
-							using var waterCanvas = new SKCanvas(pictures.Picture);
-							waterCanvas.DrawImage(source, target, sampling, paint);
 						}
 					}
 					present++;
@@ -890,20 +865,18 @@ namespace Anaximander {
 			}
 			if (present == 0) return null;
 			var presentQuadrants = parent.Children().Select(next.ContainsKey).ToArray();
-			// The water picture was copied before this.
 			ExtendIntoEmptyQuadrants(drape, presentQuadrants);
 			var mesh = new TileMesh(parent.Size);
 			mesh.AddSurface(heights, spacing, TileMesh.MaxError(parent.Zoom));
 			if (mesh.Terrain.Count == 0) return null;
 			byte[] bytes;
-			if (pictures.Picture != null && mesh.AddWaterCells(waterCells, cells) > 0) {
-				// Texels outside the water cells (dry quadrants and dry regions) take the nearest water texel's picture and properties, so neither
-				// filtering nor mipmaps bring land into a child's water edge (review W1-5).
+			if (pictures.Property != null && waterColours.Count > 0 && mesh.AddWaterCells(waterCells, cells) > 0) {
+				// Texels outside the water cells (dry quadrants and dry regions) take the nearest water texel's properties, so neither filtering nor
+				// mipmaps bring land into a child's water edge. The water is one flat colour: the mean of the children's.
 				var inWater = WaterTexels(waterCells, cells, _drapePixels);
-				using var picture = WaterImage(pictures.Picture, inWater);
 				using var property = WaterImage(pictures.Property, inWater);
-				byte[] ramp = AddParentPanes(parent, mesh, heights, waterCells, cells, next);
-				bytes = Glb.WriteWater(mesh, EncodeDrape(drape), EncodeDrape(picture), EncodePropertyBitmap(property), ramp);
+				AddParentPanes(parent, mesh, heights, waterCells, cells, next);
+				bytes = Glb.WriteWater(mesh, EncodeDrape(drape), MeanOf(waterColours), EncodePropertyBitmap(property));
 			}
 			else bytes = Glb.Write(mesh, EncodeDrape(drape));
 			var composedEntry = WriteContent(parent, mesh, bytes, cancellationToken);

@@ -1,12 +1,11 @@
-// View-dependent water on the 3D page (ADR 0068). A region tile with water carries a bed picture under an unlit water primitive that
-// shows the baked water (what any 3D Tiles client draws); this module holds the arithmetic of the shader that draws, over the bed the
+// View-dependent water on the 3D page (ADR 0068). A region tile with water carries a bed picture under an unlit water primitive of one flat
+// colour (what any 3D Tiles client draws; ADR 0078); this module holds the arithmetic of the shader that draws, over the bed the
 // terrain already drew, the viewer's water for the actual view: E1's fog along the view path in the water (Beer-Lambert, no refraction), the
 // viewer's fresnel from the shipped reflectance table, the grid default's sky reflected about the wave normal, and the glitter. Waves come from
 // the normal map the renderer generates (3d/water-normal-<hash>.png), at time 0. The pure functions mirror
 // Source/Anaximander/Environment/WaterView.cs and are checked against its golden vectors (testdata/water-golden.json). On the three.js page
 // (ADR 0076) the water is drawn by its own pass over the colour and depth of the opaque pass: `shadeOverScene` (WaterView.ShadeOverScene)
-// and `waterPath` are what its GLSL (view3d-water-glsl.js) computes; `shade` with its blend and bed trust is the Cesium-era page's, kept with its
-// vectors until the renderer drops `bed`. Values come only from the look file's integer codes (schema 3) and the tile's property texture; no environment setting.
+// and `waterPath` are what its GLSL (view3d-water-glsl.js) computes; `shade` with its blend is the 2D water's straight-down reference, kept with its vectors. Values come only from the look file's integer codes (schema 3) and the tile's property texture; no environment setting.
 
 import {ATLAS_SIDE, CELLS, SKY_COLUMNS, SKY_ROWS, WINDOW, linearToSrgb, lookTable, regionWindow, skyTable, srgbToLinear, toneForward,
   toneInverse} from './view3d-aerial.js';
@@ -22,10 +21,6 @@ const WATER_TEXELS = 7;
 // weight), are opaque, and the water under them is bottomless (depth OCEAN_DEPTH). The waves flatten to FAR_RIPPLE at zero strength so the open
 // sea keeps a faint ripple rather than a mirror; the value is a design choice, not a viewer constant.
 export const OCEAN_DEPTH = 4096, FAR_RIPPLE = 0.35;
-// The bed colour assumed where the bed picture does not stand for what is behind the water, and the thresholds of bedTrust: the relative
-// difference between the path to the scene behind and the flat-bed path (full trust below the first, none above the second), and the sideways
-// run of that path in metres (a bed texel is 0.25 m; shadow edges are blurred over about a metre).
-export const BED_REFERENCE = 0.5, TRUST_LENGTH = [0.05, 0.3], TRUST_LATERAL = [0.25, 1.5], TRUST_MIN_FLAT = 0.5;
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -41,20 +36,6 @@ export function flatten(w, ripple) {
 }
 
 const smoothstep = (lo, hi, x) => { const t = clamp((x - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t); };
-
-/**
- * How far the bed picture at the surface point (the property texture's `bed`) stands for the colour the page really has behind the water there
- * (0..1), once the scene depth is known: 1 where the view ray reaches the bed about as far as a flat bed under the point would put it, and
- * nearly straight down (the bed texel under the point is then the one seen); 0 where it hits something else (a pit wall, a submerged object) or
- * runs far sideways. The blend is exact at the bed colour it assumes; where the assumption fails the page assumes BED_REFERENCE (a mid grey)
- * instead, which leaves the water's own effect right and lets whatever is behind show through linearly, instead of a shadow's footprint in the
- * bed picture lighting or darkening the surface.
- */
-export function bedTrust(l, flat, v) {
-  const mismatch = Math.abs(l - flat) / Math.max(flat, TRUST_MIN_FLAT);
-  const lateral = l * Math.hypot(v[0], v[1]);
-  return (1 - smoothstep(TRUST_LENGTH[0], TRUST_LENGTH[1], mismatch)) * (1 - smoothstep(TRUST_LATERAL[0], TRUST_LATERAL[1], lateral));
-}
 
 /** The depth a property code (0..1) stands for: 64 (code)^2 metres. */
 export const depthOf = code01 => DEPTH_RANGE * code01 * code01;
@@ -157,18 +138,14 @@ export const glintVariance = (lost, keep = 1) => keep * keep * 0.25 * lost.reduc
 export const glintAlpha = (alpha, variance) => Math.sqrt(alpha * alpha + Math.max(Number.isFinite(variance) ? variance : 0, 0));
 
 /**
- * The page's water at one fragment (WaterView.Shade): `input` {view (unit, eye to surface, grid axes), distance, depth, lit, bed (displayed),
+ * The water at one fragment over a flat bed (WaterView.Shade): `input` {view (unit, eye to surface, grid axes), distance, depth, lit, bed (displayed),
  * w1, w2, w3}; `look` the surface cell's aerial values, `water` its water values, `voidLook` the grid default's, `sky` the look file's table.
  * Returns {target, alpha, color}: the displayed colour over the bed `bed`, and the blend that gives it there.
  */
 export function shade(input, look, water, voidLook, sky) {
   const v = input.view;
-  // The path in the water: the true length along the view ray to the opaque surface behind (`input.path`, from the scene depth), or the
-  // flat-bed length from the depth under the surface point where the page cannot read the scene depth.
-  const flat = clamp(Math.max(input.depth, MIN_THICKNESS) / Math.max(-v[2], MIN_DOWN), MIN_THICKNESS, MAX_PATH);
-  const l = Number.isFinite(input.path) ? clamp(input.path, MIN_THICKNESS, MAX_PATH) : flat;
-  // How far the bed picture's colour under the surface point stands for what is seen behind the surface (bedTrust).
-  const trust = Number.isFinite(input.path) ? bedTrust(l, flat, v) : 1;
+  // The path in the water: the flat-bed length from the depth under the surface point.
+  const l = clamp(Math.max(input.depth, MIN_THICKNESS) / Math.max(-v[2], MIN_DOWN), MIN_THICKNESS, MAX_PATH);
   const kd = water.thick, ks = 1 / Math.max(water.light[0], LIGHT_CLAMP);
   const inScatter = Math.pow(Math.min(kd / (kd + ks) * (1 - Math.pow(FALLOFF, (kd + ks) * l)), 1), IN_SCATTER_EXPONENT);
   const transmittance = Math.pow(FALLOFF, l * kd);
@@ -191,7 +168,7 @@ export function shade(input, look, water, voidLook, sky) {
     const linear = through * srgbToLinear(toneInverse(look, clamp(bed, 0, 1))) + e;
     return toneForward(look, linearToSrgb(clamp(Number.isNaN(linear) ? 0 : linear, 0, 1)));
   };
-  const b0 = input.bed.map(c => BED_REFERENCE + (c - BED_REFERENCE) * trust);
+  const b0 = input.bed;
   const target = [0, 1, 2].map(i => displayed(b0[i], extra[i]));
   const slopeOf = (bed, e) => {
     const lo = Math.max(bed - SLOPE_STEP, 0), hi = Math.min(bed + SLOPE_STEP, 1);

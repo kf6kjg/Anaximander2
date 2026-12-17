@@ -84,7 +84,7 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task AWaterTileHasTheBedTheBakedWaterBlendedAndItsPropertyTexture() {
+		public async Task AWaterTileHasTheBedAFlatWaterColourAndItsPropertyTexture() {
 			var terrain = Fixtures.Terrain(Shore, water: 21);
 			using var drape = await RenderDrape(terrain);
 			var output = new RegionTilesetOutput(_folder.FullName, 1, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
@@ -97,7 +97,8 @@ namespace UnitTests.Rendering {
 			Assert.That(content.Primitives, Has.Count.EqualTo(1), "the terrain alone; the water has its own vertices");
 			Assert.That(content.WaterIndices, Has.Length.EqualTo(6));
 			Assert.That(Glb.DrapeMime(content.Image), Is.EqualTo("image/jpeg"));
-			Assert.That(Glb.DrapeMime(content.WaterImage), Is.EqualTo("image/jpeg"));
+			Assert.That(content.WaterImage, Is.Null, "no baked water picture (ADR 0078): the water is one flat colour");
+			Assert.That(content.WaterColour, Is.Not.Null);
 			Assert.That(Glb.DrapeMime(content.PropertyImage), Is.EqualTo("image/png"));
 			var root = Json(bytes, out var document);
 			using (document) {
@@ -106,16 +107,18 @@ namespace UnitTests.Rendering {
 				var materials = root.GetProperty("materials");
 				Assert.That(materials[0].TryGetProperty("alphaMode", out _), Is.False, "the bed is opaque");
 				Assert.That(materials[1].GetProperty("alphaMode").GetString(), Is.EqualTo("BLEND"));
-				Assert.That(materials[1].TryGetProperty("baseColorFactor", out _), Is.False, "alpha 1: the baked water as it is");
+				var factor = materials[1].GetProperty("pbrMetallicRoughness").GetProperty("baseColorFactor").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+				Assert.That(factor[3], Is.EqualTo(1), "alpha 1: the water's own flat colour");
+				Assert.That(materials[1].GetProperty("pbrMetallicRoughness").TryGetProperty("baseColorTexture", out _), Is.False, "no baked water texture");
+				Assert.That(root.GetProperty("textures").GetArrayLength(), Is.EqualTo(2), "the bed as drawn and the property image");
 				var water = root.GetProperty("meshes")[0].GetProperty("primitives")[1];
 				Assert.That(water.GetProperty("attributes").TryGetProperty(Glb.WaterAttribute, out _), Is.True);
 				var properties = root.GetProperty("extensions").GetProperty("EXT_structural_metadata").GetProperty("propertyTextures")[0].GetProperty("properties");
-				// The blend's reference is the bed image itself, through its own texture entry and the property sampler (review W1-4).
+				// The property schema carries depth and lit only: the bed property is gone (ADR 0078).
+				Assert.That(properties.TryGetProperty("bed", out _), Is.False);
 				var textures = root.GetProperty("textures");
-				int bedTexture = properties.GetProperty("bed").GetProperty("index").GetInt32();
-				Assert.That(textures[bedTexture].GetProperty("source").GetInt32(), Is.EqualTo(0));
 				var samplers = root.GetProperty("samplers");
-				foreach (string property in new[] { "depth", "lit", "bed" }) {
+				foreach (string property in new[] { "depth", "lit" }) {
 					var sampler = samplers[textures[properties.GetProperty(property).GetProperty("index").GetInt32()].GetProperty("sampler").GetInt32()];
 					Assert.That(sampler.GetProperty("minFilter").GetInt32(), Is.AnyOf(9728, 9729), property + ": nearest or linear, no mipmaps");
 					Assert.That(sampler.GetProperty("magFilter").GetInt32(), Is.AnyOf(9728, 9729), property);
@@ -126,10 +129,8 @@ namespace UnitTests.Rendering {
 				string text = root.GetRawText();
 				Assert.That(System.Text.RegularExpressions.Regex.IsMatch(text, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"), Is.False);
 			}
-			// The baked water picture is the drape on the water; the land beyond it takes the nearest water texel.
-			using var picture = SKBitmap.Decode(content.WaterImage);
 			using var bedPicture = SKBitmap.Decode(content.Image);
-			Assert.That(picture.Width, Is.EqualTo(64));
+			Assert.That(bedPicture.Width, Is.EqualTo(64));
 			// Deterministic: the same drape gives the same bytes.
 			using var again = await RenderDrape(terrain);
 			var second = new RegionTilesetOutput(Path.Combine(_folder.FullName, "again"), 1, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
@@ -137,6 +138,121 @@ namespace UnitTests.Rendering {
 			second.StageRegion(1000, 1000, terrain, again.Bitmap, null, CancellationToken.None, EnvironmentField.Uniform(EnvironmentFrame.Default), again.Water);
 			second.Commit(Set((1000, 1000)), true, true, null, CancellationToken.None);
 			Assert.That(second.Current.Values.Single().Name, Is.EqualTo(name));
+		}
+
+		// The mean of a picture's texels the way the spec says it, not through the production helper: channel sums over the counted texels, rounded half up.
+		private static (byte R, byte G, byte B) Mean(SKBitmap picture, bool[] inside) {
+			long r = 0, g = 0, b = 0, n = 0;
+			for (int y = 0; y < picture.Height; ++y)
+				for (int x = 0; x < picture.Width; ++x) {
+					if (inside != null && !inside[y * picture.Width + x]) continue;
+					var c = picture.GetPixel(x, y);
+					r += c.Red; g += c.Green; b += c.Blue; ++n;
+				}
+			return ((byte)((r + n / 2) / n), (byte)((g + n / 2) / n), (byte)((b + n / 2) / n));
+		}
+
+		private static (byte R, byte G, byte B) MeanOfColours(params (byte R, byte G, byte B)[] colours) =>
+			((byte)((colours.Sum(c => c.R) + colours.Length / 2) / colours.Length), (byte)((colours.Sum(c => c.G) + colours.Length / 2) / colours.Length), (byte)((colours.Sum(c => c.B) + colours.Length / 2) / colours.Length));
+
+		private static void Repaint(DirectBitmap drape, SKColor colour) {
+			for (int y = 0; y < drape.Bitmap.Height; ++y)
+				for (int x = 0; x < drape.Bitmap.Width; ++x)
+					if (drape.Water.Submerged[y * drape.Bitmap.Width + x]) drape.Bitmap.SetPixel(x, y, colour);
+		}
+
+		[Test]
+		public async Task TheWaterColourIsTheMeanOfTheDrapeOverTheSubmergedTexelsAndAParentsIsTheMeanOfItsChildrens() {
+			var low = Fixtures.Terrain(Shore, water: 21);
+			var high = Fixtures.Terrain(Shore, water: 23.5);
+			using var a = await RenderDrape(low, 32);
+			using var b = await RenderDrape(high, 32);
+			// The region's own mean first, with the drape as rendered.
+			var rendered = Mean(a.Bitmap, a.Water.Submerged);
+			var single = new RegionTilesetOutput(Path.Combine(_folder.FullName, "single"), 1, 32) { LookSalt = UnitTests.Eep.TestSalt.Value };
+			Directory.CreateDirectory(Path.Combine(_folder.FullName, "single"));
+			single.StageRegion(1000, 1000, low, a.Bitmap, null, CancellationToken.None, EnvironmentField.Uniform(EnvironmentFrame.Default), a.Water);
+			single.Commit(Set((1000, 1000)), true, true, null, CancellationToken.None);
+			Assert.That(Glb.Read(File.ReadAllBytes(Path.Combine(_folder.FullName, "single", Tileset.FolderName, single.Current.Values.Single().Name))).WaterColour, Is.EqualTo(rendered),
+				"the mean of the drape over the submerged texels");
+			// Distinct water colours, and different submerged areas (the higher water covers more of the shore), so that an area-weighted mean would differ.
+			Repaint(a, new SKColor(200, 40, 10));
+			Repaint(b, new SKColor(20, 100, 250));
+			int areaA = a.Water.Submerged.Count(v => v), areaB = b.Water.Submerged.Count(v => v);
+			Assert.That(areaB, Is.GreaterThan(areaA), "the fixture's areas differ");
+			var output = new RegionTilesetOutput(_folder.FullName, 2, 32) { LookSalt = UnitTests.Eep.TestSalt.Value };
+			var field = EnvironmentField.Uniform(EnvironmentFrame.Default);
+			output.StageRegion(1000, 1000, low, a.Bitmap, null, CancellationToken.None, field, a.Water);
+			output.StageRegion(1001, 1000, high, b.Bitmap, null, CancellationToken.None, field, b.Water);
+			Assert.That(output.Commit(Set((1000, 1000), (1001, 1000)), true, true, null, CancellationToken.None).Failed, Is.False);
+			GlbContent Tile(NodeKey key) => Glb.Read(File.ReadAllBytes(Path.Combine(Folder3D, output.Current[key].Name)));
+			var colourA = Tile(new NodeKey(1, 1000, 1000)).WaterColour;
+			var colourB = Tile(new NodeKey(1, 1001, 1000)).WaterColour;
+			Assert.That(colourA, Is.EqualTo(((byte)200, (byte)40, (byte)10)));
+			Assert.That(colourB, Is.EqualTo(((byte)20, (byte)100, (byte)250)));
+			Assert.That(Tile(new NodeKey(2, 1000, 1000)).WaterColour, Is.EqualTo(MeanOfColours(colourA.Value, colourB.Value)),
+				"a parent's colour is the plain mean of its children's, each counting once whatever its water area (ADR 0078)");
+		}
+
+		private static byte[] BakeVersion9Tile() => File.ReadAllBytes(Path.Combine(TestContext.CurrentContext.TestDirectory, "tiles3d-bake9-fixtures", "water-region-bake9.glb"));
+
+		// The mean of the fixture's baked water picture (a JPEG; the submerged texels' own mean was 138, 106, 85 before the picture was filled and compressed), pinned so that a change to the reader or to the mean shows.
+		private static readonly (byte R, byte G, byte B) BakeVersion9WaterMean = (146, 111, 85);
+
+		[Test]
+		public void ATileOfBakeVersion9IsReadWithItsSkirtSkippedAndItsBakedWaterPictureKept() {
+			var content = Glb.Read(BakeVersion9Tile());
+			Assert.That(content.HasWater, Is.True);
+			// The skirt primitive of the file has 8 vertices of its own beside the 4 of the terrain: the reader reads past it.
+			Assert.That(content.VertexCount, Is.EqualTo(4), "the terrain's vertices only");
+			Assert.That(content.Primitives, Has.Count.EqualTo(1));
+			Assert.That(content.WaterColour, Is.Null, "a tile of that layout has a baked picture, not a colour");
+			Assert.That(content.WaterImage, Is.Not.Null.And.Not.Empty);
+			Assert.That(content.PaneIndices, Is.Not.Null.And.Not.Empty, "the pane primitive, with its texture coordinates and ramp texture, is still read");
+			Assert.That(content.PropertyImage, Is.Not.Null.And.Not.Empty, "the depth and lit image, found through the property texture that also names a bed property");
+			// The tile's own water, as the composer sees it, is its baked picture's mean (the stand-in for the missing flat colour).
+			using var picture = SKBitmap.Decode(content.WaterImage);
+			Assert.That(RegionTilesetOutput.MeanColour(picture), Is.EqualTo(BakeVersion9WaterMean));
+		}
+
+		[Test]
+		public async Task AParentIsComposedFromAPublishedTileOfTheOlderLayoutAndRetentionKeepsWhatTheOldIndexNamed() {
+			var clock = new ManualClock();
+			Directory.CreateDirectory(Folder3D);
+			// The folder as an upgrade finds it: BakeVersion 9's water tile at (1000,1000), a ring tile and a far tile, and the index naming all three.
+			byte[] old = BakeVersion9Tile();
+			var key = new NodeKey(1, 1000, 1000);
+			string tile = Tileset.NameFor(key, old);
+			File.WriteAllBytes(Path.Combine(Folder3D, tile), old);
+			string ring = "ocean-ring-999-1000-0123456789abcdef.glb", far = "ocean-far-fedcba9876543210.glb";
+			File.WriteAllText(Path.Combine(Folder3D, ring), "old ring"); File.WriteAllText(Path.Combine(Folder3D, far), "old far");
+			var (min, max) = TileMesh.ForRegion(Fixtures.Terrain(Shore, water: 21), 16, 16).HeightRange();
+			var area = new Extent(1000 * 256d - 256, 1000 * 256d, 1000 * 256d, 1001 * 256d);
+			File.WriteAllBytes(Index, Tileset.Write(new System.Collections.Generic.Dictionary<NodeKey, TileEntry> { [key] = new TileEntry(tile, min, max) }, 1, null, null,
+				new[] { new OceanTile(ring, "ring-source", area), new OceanTile(far, "far-source", area) }));
+
+			// The upgrade run: the startup render takes longer than the retention time, then the first commit stages the neighbour and composes the parent.
+			var output = new RegionTilesetOutput(_folder.FullName, 2, 16, Day, clock) { LookSalt = UnitTests.Eep.TestSalt.Value };
+			clock.Advance(Day + TimeSpan.FromHours(1));
+			using var fresh = await RenderDrape(Fixtures.Terrain(Shore, water: 21), 16);
+			Repaint(fresh, new SKColor(20, 100, 250));
+			output.StageRegion(1001, 1000, Fixtures.Terrain(Shore, water: 21), fresh.Bitmap, null, CancellationToken.None, EnvironmentField.Uniform(EnvironmentFrame.Default), fresh.Water);
+			Assert.That(output.Commit(Set((1000, 1000), (1001, 1000)), true, true, null, CancellationToken.None).Failed, Is.False);
+			Assert.That(output.Current[key].Name, Is.EqualTo(tile), "the old tile is carried over unchanged");
+			var parent = Glb.Read(File.ReadAllBytes(Path.Combine(Folder3D, output.Current[new NodeKey(2, 1000, 1000)].Name)));
+			Assert.That(parent.HasWater, Is.True, "the older child counts as a water child");
+			Assert.That(parent.WaterColour, Is.EqualTo(MeanOfColours(BakeVersion9WaterMean, (20, 100, 250))), "the older child contributes its baked picture's mean");
+			Assert.That(parent.WaterImage, Is.Null, "the parent is in the current layout");
+			Assert.That(File.Exists(Path.Combine(Folder3D, ring)) && File.Exists(Path.Combine(Folder3D, far)), Is.True, "named by the index until this commit, so kept");
+			// From this commit on they are superseded: kept for the retention time, then removed.
+			clock.Advance(Day - TimeSpan.FromMinutes(1));
+			output.BeginUpdate();
+			output.Commit(Set((1000, 1000), (1001, 1000)), true, true, null, CancellationToken.None);
+			Assert.That(File.Exists(Path.Combine(Folder3D, ring)) && File.Exists(Path.Combine(Folder3D, far)), Is.True, "still within the retention time of the commit that stopped naming them");
+			clock.Advance(TimeSpan.FromMinutes(2));
+			output.BeginUpdate();
+			output.Commit(Set((1000, 1000), (1001, 1000)), true, true, null, CancellationToken.None);
+			Assert.That(File.Exists(Path.Combine(Folder3D, ring)) || File.Exists(Path.Combine(Folder3D, far)), Is.False);
 		}
 
 		[Test]
@@ -186,32 +302,15 @@ namespace UnitTests.Rendering {
 			var mesh = new TileMesh(256);
 			var points = new (double, double)[] { (0, 0), (0, 1), (0, 2), (0, 3), (0, 4) };
 			// Drops of 0.1, 0.2 (left open), then 11 m, then a floor above the water (no pane under it, never above the water).
-			int added = mesh.AddPanes(points, new[] { 20.9, 20.8, 10, 30, 30 }, 21, 0.5);
+			int added = mesh.AddPanes(points, new[] { 20.9, 20.8, 10, 30, 30 }, 21);
 			Assert.That(added, Is.EqualTo(2), "the segments that touch the 11 m drop");
 			Assert.That(mesh.Panes, Has.Count.EqualTo(12));
 			var used = mesh.Panes.Distinct().Select(i => mesh.Vertices[i]).ToList();
 			Assert.That(used.Max(v => v.Up), Is.EqualTo(21));
 			Assert.That(used.Min(v => v.Up), Is.EqualTo(10));
 			Assert.That(used.Where(v => v.North == 3).Min(v => v.Up), Is.EqualTo(21), "a floor above the water is clamped to it");
-			// The texture runs down the ramp by depth.
-			Assert.That(used.Single(v => v.North == 2 && v.Up == 10).V, Is.EqualTo(PaneRamp.V(11)).Within(1e-12));
-			Assert.That(used.Where(v => v.Up == 21).All(v => v.V == PaneRamp.V(0)), Is.True);
 			// The same level across (the void at the default height with water at 20.2 m): nothing.
-			Assert.That(new TileMesh(256).AddPanes(points, new[] { 20d, 20, 20, 20, 20 }, 20.2, 0.5), Is.Zero);
-		}
-
-		[Test]
-		public void TheRampFadesTheFogColourWithDepthOnly() {
-			var look = AerialLook.Derive(EnvironmentFrame.Default, UnitTests.Eep.TestSalt.Value);
-			var top = PaneRamp.Displayed(look, 0);
-			var deep = PaneRamp.Displayed(look, 30);
-			Assert.That(deep.X + deep.Y + deep.Z, Is.LessThan(top.X + top.Y + top.Z), "darker with depth");
-			Assert.That(PaneRamp.Displayed(look, 30), Is.EqualTo(deep), "deterministic");
-			using var ramp = SKBitmap.Decode(PaneRamp.Encode(new[] { look, AerialLook.Derive(UnitTests.Eep.TestFrames.DenseFog(), UnitTests.Eep.TestSalt.Value) }));
-			Assert.That((ramp.Width, ramp.Height), Is.EqualTo((2, PaneRamp.Rows)));
-			var first = ramp.GetPixel(0, 0);
-			Assert.That(first.Red, Is.EqualTo((byte)Math.Round(top.X * 255, MidpointRounding.AwayFromZero)));
-			Assert.That(ramp.GetPixel(0, 120), Is.Not.EqualTo(first));
+			Assert.That(new TileMesh(256).AddPanes(points, new[] { 20d, 20, 20, 20, 20 }, 20.2), Is.Zero);
 		}
 
 		[Test]
@@ -235,8 +334,6 @@ namespace UnitTests.Rendering {
 			Assert.That(points.Max(p => p.Up), Is.EqualTo(21));
 			Assert.That(points.Min(p => p.Up), Is.EqualTo(15).Within(1e-4), "down to the neighbour's water");
 			Assert.That(points.Max(p => p.North), Is.LessThan(115), "only where the shore is below the water");
-			using var ramp = SKBitmap.Decode(content.RampImage);
-			Assert.That((ramp.Width, ramp.Height), Is.EqualTo((1, PaneRamp.Rows)));
 			var root = Json(bytes, out var document);
 			using (document) {
 				var pane = root.GetProperty("meshes")[0].GetProperty("primitives")[2];
@@ -244,6 +341,8 @@ namespace UnitTests.Rendering {
 				var material = root.GetProperty("materials")[pane.GetProperty("material").GetInt32()];
 				Assert.That(material.TryGetProperty("alphaMode", out _), Is.False, "opaque: a pane sorts by depth in every client");
 				Assert.That(material.GetProperty("extensions").TryGetProperty("KHR_materials_unlit", out _), Is.True);
+				Assert.That(material.GetProperty("pbrMetallicRoughness").TryGetProperty("baseColorTexture", out _), Is.False, "a flat colour: no ramp texture (ADR 0078)");
+				Assert.That(pane.GetProperty("attributes").TryGetProperty("TEXCOORD_0", out _), Is.False);
 				Assert.That(pane.TryGetProperty("extensions", out _), Is.False, "no property texture: the page's water shader leaves the panes alone");
 			}
 		}
@@ -266,19 +365,16 @@ namespace UnitTests.Rendering {
 			Assert.That(ups.Max(), Is.EqualTo(23.5f));
 			Assert.That(ups.Min(), Is.GreaterThanOrEqualTo(TileMesh.DefaultWaterHeight - 1e-4), "never below the level across");
 			Assert.That(ups.Distinct().Intersect(new[] { 21f, 23.5f }).Count(), Is.EqualTo(2), "each region's own water at the top");
-			using (var ramp = SKBitmap.Decode(content.RampImage)) Assert.That(ramp.Width, Is.EqualTo(1), "one look");
-			// Review W1-5: the missing north-east quadrant of the water picture and properties takes water texels, never land.
-			using var picture = SKBitmap.Decode(content.WaterImage);
+			// The missing north-east quadrant of the properties takes water texels, never land.
 			using var property = SKBitmap.Decode(content.PropertyImage);
-			var waterColours = new System.Collections.Generic.HashSet<SKColor>();
 			var depths = new System.Collections.Generic.HashSet<byte>();
-			for (int y = 16; y < 32; ++y) for (int x = 0; x < 32; ++x) { waterColours.Add(picture.GetPixel(x, y)); depths.Add(property.GetPixel(x, y).Red); }
-			for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) { waterColours.Add(picture.GetPixel(x, y)); depths.Add(property.GetPixel(x, y).Red); }
+			for (int y = 16; y < 32; ++y) for (int x = 0; x < 32; ++x) depths.Add(property.GetPixel(x, y).Red);
+			for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) depths.Add(property.GetPixel(x, y).Red);
 			int strangers = 0;
 			for (int y = 0; y < 16; ++y)
 				for (int x = 16; x < 32; ++x)
-					if (!waterColours.Contains(picture.GetPixel(x, y)) || !depths.Contains(property.GetPixel(x, y).Red)) ++strangers;
-			// The JPEG round trip of the picture can invent a few colours; the land's green would be every texel of the quadrant.
+					if (!depths.Contains(property.GetPixel(x, y).Red)) ++strangers;
+			// The land's depth would be every texel of the quadrant.
 			Assert.That(strangers, Is.LessThan(16 * 16 / 4));
 		}
 

@@ -12,7 +12,7 @@ The sections below give the detail and the evidence; the linked ADRs are the aut
 - **Lights, shadows, projectors.** Sun (else moon) shadows come from a per-render height field of the picture's own top surface, swept along the light direction ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)); they remove the direct term only. Prim lights (PCode 9 only, at most 128 per render, not plants) have their own query. A light with a non-null light image is a **projector**: a textured frustum light with its own 256 x 256 depth-map shadow over the visible opaque triangles, never the height field ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)).
 - **Plants.** Trees (PCode 255, 111) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)).
 - **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
-- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step, at 0.25 m per texel as a JPEG ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), [0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file, and with environments enabled the page draws view-dependent water over the bed while plain glTF viewers keep the baked water ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)). 2D output is unchanged.
+- **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step, at 0.25 m per texel as a JPEG ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), [0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file, and with environments enabled the page draws view-dependent water over the bed while plain glTF viewers see flat water and a flat ocean, with no skirts ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md), [0078](adr/0078-3d-output-trimmed-for-the-reference-page.md)). 2D output is unchanged.
 - **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts.
 
 ## Overview
@@ -190,48 +190,34 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   geographic: a viewer chooses where to put it (in three.js, a group matrix such as an east-north-up frame at any point).
   glTF content is y up, as 3D Tiles expects.
 - **Region tile.** The 256 x 256 height doubles as a 257 x 257 grid reaching the region's edge, simplified by RTIN with every sample within
-  0.25 m of its triangle, and an opaque water quad at the region's water height; the skirts are a primitive of their own, described next. The surface and the
-  water quad both use one unlit
-  (`KHR_materials_unlit`) material whose texture is the drape (an embedded JPEG), so the water shows the 2D map's water look and hides the terrain under it.
-  With environments enabled and water in the region ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)) the tile has two
-  textured primitives instead: the terrain textured with the **bed** (the same drape with the submerged ground lit but not fogged and no water surface),
-  and the water quad with its own material (`alphaMode` `BLEND`, alpha 1: a plain glTF viewer still shows today's baked water), the
-  `_ANAXWATER` marker attribute, and `EXT_structural_metadata` (used, not required) with a lossless property texture (PNG: depth code,
-  sunlit fraction) and the bed colour read from the bed image (the property texture's entries use a linear sampler without mipmaps).
-  Depth codes are `round(255 sqrt(min(d, 64) / 64))` metres. Where the water stands more than 0.25 m above what lies across a region edge
-  (the neighbour's terrain or water, or 20 m, the default water height, over the void), a third primitive, the **side panes** (`_ANAXPANE`),
-  closes the side from the water down to that level: opaque and unlit, coloured only by the water fog fading with depth (a depth ramp PNG from
-  the look file's values), no waves. Where the levels are about the same nothing is added; the opaque ocean (below) covers the void side of such
-  an edge. Environments disabled and dry regions keep the single-material tile.
-- **Skirts (the server's; the page ignores them, and ADR 0078 drops them).** [ADR 0077](adr/0077-skirts-built-by-the-page.md): the demo page no longer
-  draws the skirt primitive described next. As each terrain tile loads it builds its own walls from the border of the terrain mesh, hung to one depth for the whole
-  grid (the ocean's height less the fade depth of the default look's water, 120 m under the sea on the development grid, not these 0 m floors), and leaves out
-  every mesh that has `_ANAXSKIRT`. Until ADR 0078 removes the primitive from the output, a generic client still shows it and the page ignores it; after that a
-  generic client has no skirts, so the cracks between levels of detail and the paper edge of a region beside the void show there (accepted under
-  [ADR 0071](adr/0071-best-effort-3d-tiles-compatibility.md)). What follows is what the server ships today.
-- **Skirts** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md), after [ADR 0074](adr/0074-outward-skirts-as-a-darkening-cross-section.md),
-  [ADR 0072](adr/0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md) and
-  [ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). Below every boundary edge of the surface
-  (a region's four sides; a parent's too, and the edges of its missing children) hangs a vertical wall, the last primitive of the tile, with its own vertices.
-  Its top is the surface edge and each vertex hangs to `min(0 m, its edge vertex's terrain height - 1 m)` (0 m everywhere except where the
-  edge terrain is below 1 m, which the server allows). Walls face outward, and the material is unlit and single-sided like the terrain's, so the back of a
-  wall is culled and a ray from inside a region passes the land edge and reaches the ocean. A wall is one quad per surface edge, two vertices at each
-  surface vertex on the edge (a top and a bottom, shared by the walls that meet there). Each vertex carries `TEXCOORD_0`, the **drape coordinate of the edge
-  point** it hangs from (the same at its top and its bottom), and `_ANAXSKIRT`, one float32: its **depth in metres below its column's edge top** (0 at the top,
-  the wall's height at the bottom). The material is the terrain's own picture (the bed in a tile with water), so a generic client shows the edge texel's colour
-  down the wall. The look is the page's: it reads the drape at the edge from a coarse mip (a few metres of edge averaged), darkens it by `1 - 0.65 * min(depth,
-  20 m) / 20 m` (35 % of the edge colour from 20 m down; absolute metres, so a 5 m wall is only 16 % darker at its foot) and adds faint strata from grid
-  coordinates alone (docs/map-demo.md, view3d-skirt.js). The tile carries no baked colour and no data beyond the drape already shipped. A tile's height range
-  includes the skirts. Tiles made before this record are drawn again (`BakeVersion` 9).
-- **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md)). With environments enabled the tileset also has flat ocean water at
-  20 m (the default water height) outside every region, as children of the root beside the region tree: `ocean-ring-<x>-<y>-<hash16>.glb`, one
-  256 m square for each position the 2D ring draws ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)), textured with
-  that ring tile's picture (a JPEG q85 copy), and `ocean-far-<hash16>.glb`, rectangles out to 128 region widths (about 32 km) past the grid except
-  over regions and ring tiles, textured with the repeating far tile. Each is one opaque, unlit, double-sided primitive with `_ANAXWATER` (2 plus a
-  ripple strength: 1 at a region's edge, 0 from 256 m, as the ring's weight) and the same lossless property texture as a water primitive
-  (`EXT_structural_metadata`, used and not required), so a generic client draws the ring and far pictures and ignores the rest, and the root's
-  `extras.anaximander.ocean` holds the height. The names are owned like the others: written before the index, kept 24 h after the index stops
-  naming them, removed only from an authoritative snapshot. Environments disabled, no look file or no ring: no ocean tiles.
+  0.25 m of its triangle, and an opaque water quad at the region's water height. There are **no skirts** ([ADR 0078](adr/0078-3d-output-trimmed-for-the-reference-page.md),
+  The page builds its walls, [ADR 0077](adr/0077-skirts-built-by-the-page.md)); the surface mesh ends at the region's edge, so a generic client shows the
+  cracks between levels of detail and the paper edge beside the void (accepted under [ADR 0071](adr/0071-best-effort-3d-tiles-compatibility.md)). The surface and the
+  water quad both use one unlit (`KHR_materials_unlit`) material whose texture is the drape (an embedded JPEG), so the water shows the 2D map's water look and hides the
+  terrain under it. With environments enabled and water in the region ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)) the tile has two
+  primitives instead: the terrain textured with the **bed** (the same drape with the submerged ground lit but not fogged and no water surface), and the water quad
+  with its own material (`alphaMode` `BLEND`, alpha 1) whose picture is **one flat colour**, `baseColorFactor`, the mean of the drape over the region's submerged
+  texels (a plain glTF viewer shows flat water, not the 2D map's water; ADR 0078), the `_ANAXWATER` marker attribute, and `EXT_structural_metadata` (used, not required)
+  with a lossless property texture (PNG: `depth` code and `lit` sunlit fraction; the unmipmapped linear sampler is its own; the page reads the bed from the terrain's drape
+  and the schema has no `bed`). Depth codes are `round(255 sqrt(min(d, 64) / 64))` metres. Where the water stands more than 0.25 m above what lies across a region edge
+  (the neighbour's terrain or water, or 20 m, the default water height, over the void), a third primitive, the **side panes** (`_ANAXPANE`), closes the side from the
+  water down to that level: opaque, unlit, no texture and no texture coordinates, the flat colour of the water (no baked depth ramp). Where the levels are about the
+  same nothing is added; the ocean (below) covers the void side of such an edge. Environments disabled and dry regions keep the single-material tile. A parent's water
+  colour is the mean of its water children's colours, equal weights.
+- **Skirts (removed from the output).** Until [ADR 0078](adr/0078-3d-output-trimmed-for-the-reference-page.md) (`BakeVersion` 10) a tile also carried a skirt
+  primitive (`_ANAXSKIRT`, [ADR 0074](adr/0074-outward-skirts-as-a-darkening-cross-section.md), [0075](adr/0075-skirts-drawn-by-the-page.md)). The demo page has built its own
+  walls since [ADR 0077](adr/0077-skirts-built-by-the-page.md): as each terrain tile loads it builds them from the border of the terrain mesh, hung to one depth for the whole
+  grid (the ocean's height less the fade depth of the default look's water, 120 m under the sea on the development grid). A tile's height range is now the surface's and
+  the water's; the bounding box no longer reaches 0 m. The page still removes a mesh that has `_ANAXSKIRT` from output made before ADR 0078, and the reader skips such a
+  primitive.
+- **Ocean** ([ADR 0070](adr/0070-the-3d-ocean-and-a-common-skirt-floor.md), trimmed by [ADR 0078](adr/0078-3d-output-trimmed-for-the-reference-page.md)). With
+  environments enabled the tileset also has **one plain ocean tile**, a child of the root beside the region tree: `ocean-<hash16>.glb`, rectangles of flat water at 20 m
+  (the default water height) over every cell that is not a region (the 2D ring's cells included), out to 128 region widths (about 32 km) past the grid. It is one
+  opaque, unlit, double-sided primitive with positions only: no texture, no texture coordinates, no marker and no property texture, one constant colour in
+  `baseColorFactor`, the mean of the 2D far ocean tile's picture. Its node has `extras.anaximander.ocean.kind = "plain"` and a `source` hash; the root's
+  `extras.anaximander.ocean` holds the `height`. The 3D ring tiles (`ocean-ring-<x>-<y>-<hash16>.glb`) and far tile (`ocean-far-<hash16>.glb`) of ADR 0070 are no longer
+  written; the 2D ocean ring is unchanged. The names are owned like the others: written before the index, kept 24 h after the index stops naming them (the superseded
+  ring and far files too, once), removed only from an authoritative snapshot. Environments disabled, no look file or no regions: no ocean tile.
 - **Drape.** The same renderer and passes as the region tile, called with no prims, at a constant 0.25 m per texel (1024 px for the region's 256 m)
   whatever `PixelScale` is, stored as a JPEG at quality 85 ([ADR 0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md)): terrain colour, water fog, light grade
   (sun or moon, hillshade, night, prim lights), shadows of the terrain on itself, wavelets on water. The overhead haze is left out because a 3D
@@ -302,8 +288,8 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
   file; owned, retained and cleaned up like it. On the 3D page a custom shader confined to the water primitives evaluates the 2D map's
   water (E1 fog and E7 surface, three static wave layers) for the real view from the shipped values, the depth and lit codes and the bed,
   and blends over the bed so straight down it reproduces the 2D water (development grid measurements in ADR 0068). The fog runs along the view
-  ray to the scene depth the opaque pass drew behind the surface, and the bed picture's colour is used only where that is the bed the ray
-  reaches (ADR 0070). No refraction displacement, no animation; the camera is kept above the water.
+  ray to the scene depth the opaque pass drew behind the surface (the page's own scene pass, ADR 0076); since ADR 0078 the tiles ship no baked water
+  picture and no `bed` property, so the page reads the bed from the terrain's drape and a generic client sees flat water. No animation.
 - **Size.** The region-leaf drape is 1024 px at any `PixelScale` and JPEG q85, so a region tile is about 0.1 to 0.7 MB (development grid; ADR 0067 has the
   numbers), and the drape work per region update is about four times that of a 512 px drape. Parents follow `PixelScale` squared.
 

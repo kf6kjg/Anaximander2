@@ -170,7 +170,7 @@ namespace UnitTests.Rendering {
 		// Mesh and glTF ------------------------------------------------------------------------------------------------------------------------
 
 		[Test]
-		public void RegionMeshCoversTheRegionInItsOwnFrameWithSkirtsAndWater() {
+		public void RegionMeshCoversTheRegionInItsOwnFrameAndWater() {
 			var terrain = Fixtures.Terrain(Hill, water: 21.5);
 			var mesh = TileMesh.ForRegion(terrain, 512, 512);
 			Assert.That(mesh.Size, Is.EqualTo(256));
@@ -180,7 +180,7 @@ namespace UnitTests.Rendering {
 			double lowest = Enumerable.Range(0, 256).SelectMany(x => Enumerable.Range(0, 256).Select(y => Hill(x, y))).Min();
 			double highest = Enumerable.Range(0, 256).SelectMany(x => Enumerable.Range(0, 256).Select(y => Hill(x, y))).Max();
 			var (min, max) = mesh.HeightRange();
-			Assert.That(min, Is.EqualTo(TileMesh.SkirtBottom(lowest)).Within(1e-12), "the hill stands above 1 m, so every skirt hangs to 0");
+			Assert.That(min, Is.EqualTo(lowest).Within(0.5), "the lowest point is the terrain's own (no skirts hang below it, ADR 0078)");
 			Assert.That(max, Is.LessThanOrEqualTo(highest).And.GreaterThan(highest - 0.5), "the summit within the simplification's error");
 			// The terrain's own heights reach the mesh as doubles: every surface vertex is a sample.
 			foreach (var v in mesh.Vertices.Where(v => v.Up > min + 1e-9 && mesh.Water.All(i => mesh.Vertices[i] != v)))
@@ -290,7 +290,7 @@ namespace UnitTests.Rendering {
 			var box = east.GetProperty("boundingVolume").GetProperty("box").EnumerateArray().Select(v => v.GetDouble()).ToArray();
 			// The square: no structure reaches past it, and nothing is grown by a constant.
 			Assert.That(box[0], Is.EqualTo(128)); Assert.That(box[3], Is.EqualTo(128)); Assert.That(box[7], Is.EqualTo(128));
-			Assert.That(box[2] - box[11], Is.EqualTo(TileMesh.SkirtFloor).Within(1e-9), "the box's bottom is the common skirt floor (ADR 0070), below the water quad at 21 m");
+			Assert.That(box[2] - box[11], Is.EqualTo(21).Within(1e-9), "the box's bottom is the lowest vertex of the mesh, the water quad at 21 m: no skirts hang below it (ADR 0078)");
 			Assert.That(box[2] + box[11], Is.EqualTo(30).Within(1e-9));
 			// The parent reads its children back: its surface spans both regions and its drape has both colours in the southern half.
 			var parent = Glb.Read(File.ReadAllBytes(Path.Combine(Folder3D, uris.Single(u => u.StartsWith("2-")))));

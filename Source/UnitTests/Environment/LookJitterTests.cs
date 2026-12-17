@@ -142,9 +142,9 @@ public class LookJitterTests {
     }
 
     [Test]
-    public void TwoFreshStoresOfOneConfigurationGiveOneSaltAndOnePaneRampByteForByte() {
+    public void TwoFreshStoresOfOneConfigurationGiveOneSaltAndOneLookKeyByteForByte() {
         // Two renders of the same grid and configuration, each into its own disposable processed store, must write the same look values and the same
-        // water side-pane ramp (the owner's repeatability report, 2026-12-16: a store used to draw its own random salt, so the two differed by a level).
+        // look key (the owner's repeatability report, 2026-12-16: a store used to draw its own random salt, so the two differed by a level).
         var one = Directory.CreateTempSubdirectory("anax-salt-fresh-a-");
         var two = Directory.CreateTempSubdirectory("anax-salt-fresh-b-");
         var three = Directory.CreateTempSubdirectory("anax-salt-fresh-c-");
@@ -157,7 +157,6 @@ public class LookJitterTests {
                 var a = AerialLook.Derive(frame, first);
                 var b = AerialLook.Derive(frame, second);
                 Assert.That(b.Key, Is.EqualTo(a.Key));
-                Assert.That(Anaximander.Tiles3D.PaneRamp.Encode(new[] { b }), Is.EqualTo(Anaximander.Tiles3D.PaneRamp.Encode(new[] { a })));
             }
             Assert.That(AerialSky.Table(EnvironmentFrame.Default, second), Is.EqualTo(AerialSky.Table(EnvironmentFrame.Default, first)));
             // Another configuration is another salt.

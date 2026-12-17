@@ -206,13 +206,14 @@ function skirtTile({color, height, checker = [0, 0, 0]}) {
   return Buffer.concat([header, glbChunk('JSON', padded), glbChunk('BIN\0', bin)]);
 }
 
-// A region tile with view-dependent water in the renderer's shape (ADR 0068): a flat bed at `bedHeight` showing the bed picture, and
-// the water primitive at `waterHeight` with its own vertices, the marker attribute, the baked water picture (blended, alpha 1) and the
-// EXT_structural_metadata property texture (depth and sun share in a PNG, the bed from the bed texture). With `pane` the west edge has a
-// side pane from the bed to the water: its own primitive with the `_ANAXPANE` marker and an opaque dark picture, as the renderer's baked pane ramp.
+// A region tile with view-dependent water in the renderer's shape (ADR 0068, trimmed by ADR 0078): a flat bed at `bedHeight` showing the
+// bed picture, and the water primitive at `waterHeight` with its own vertices, the marker attribute, a flat base colour (`baked`, display bytes; the file
+// holds it linear, blended, alpha 1) and the EXT_structural_metadata property texture (depth and sun share in a PNG). With `pane` the west edge
+// has a side pane from the bed to the water: its own primitive with the `_ANAXPANE` marker, no texture coordinates and a flat opaque colour.
 // `bed` is a colour, or a function of the 64 x 64 bed picture's texel (a pattern, so where the water's ray reads the bed shows).
 function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, pane = null}) {
-  const images = [typeof bed === 'function' ? png(64, 64, bed) : png(4, 4, () => [...bed, 255]),png(4, 4, () => [...baked, 255]), png(4, 4, () => [depthCode, lit, 0, 255]), png(4, 4, () => [...(pane ?? [0, 0, 0]), 255])];
+  const images = [typeof bed === 'function' ? png(64, 64, bed) : png(4, 4, () => [...bed, 255]), png(4, 4, () => [depthCode, lit, 0, 255])];
+  const linear = bytes => [...bytes.map(c => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }), 1];
   const parts = [];
   let offset = 0;
   const views = [];
@@ -230,22 +231,24 @@ function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, pane = n
   // The pane: east 0, north 0 to 256, from the bed up to the water (y up: east, up, -north).
   const paneQuad = () => { const b = Buffer.alloc(48); [[0, bedHeight], [256, bedHeight], [256, waterHeight], [0, waterHeight]].forEach(([n, up], i) => [0, up, -n].forEach((v, j) => b.writeFloatLE(v, i * 12 + j * 4))); return b; };
   const pp = pane && accessor(add(paneQuad(), 34962), 4, 'VEC3', 5126, {min: [0, bedHeight, -256], max: [0, waterHeight, 0]});
-  const pt = pane && accessor(add(uv(), 34962), 4, 'VEC2', 5126), pm = pane && accessor(add(marker(), 34962), 4, 'SCALAR', 5126);
+  const pm = pane && accessor(add(marker(), 34962), 4, 'SCALAR', 5126);
   const pi = pane && accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
   const imageViews = images.map(image => add(image));
   const material = (texture, blend) => ({pbrMetallicRoughness: {baseColorTexture: {index: texture}, metallicFactor: 0, roughnessFactor: 1},
     ...(blend ? {alphaMode: 'BLEND'} : {}), doubleSided: true, extensions: {KHR_materials_unlit: {}}});
+  const flat = (colour, blend) => ({pbrMetallicRoughness: {baseColorFactor: linear(colour), metallicFactor: 0, roughnessFactor: 1},
+    ...(blend ? {alphaMode: 'BLEND'} : {}), doubleSided: true, extensions: {KHR_materials_unlit: {}}});
   const property = type => ({type, componentType: 'UINT8', normalized: true});
   const json = Buffer.from(JSON.stringify({
     asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit', 'EXT_structural_metadata'],
-    extensions: {EXT_structural_metadata: {schema: {id: 'anaximander_water', classes: {water: {properties: {depth: property('SCALAR'), lit: property('SCALAR'), bed: property('VEC3')}}}},
-      propertyTextures: [{class: 'water', properties: {depth: {index: 2, texCoord: 0, channels: [0]}, lit: {index: 2, texCoord: 0, channels: [1]}, bed: {index: 0, texCoord: 0, channels: [0, 1, 2]}}}]}},
+    extensions: {EXT_structural_metadata: {schema: {id: 'anaximander_water', classes: {water: {properties: {depth: property('SCALAR'), lit: property('SCALAR')}}}},
+      propertyTextures: [{class: 'water', properties: {depth: {index: 1, texCoord: 0, channels: [0]}, lit: {index: 1, texCoord: 0, channels: [1]}}}]}},
     scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
     meshes: [{primitives: [{attributes: {POSITION: tp, TEXCOORD_0: tt}, indices: ti, material: 0},
       {attributes: {POSITION: wp, TEXCOORD_0: wt, _ANAXWATER: wm}, indices: wi, material: 1, extensions: {EXT_structural_metadata: {propertyTextures: [0]}}},
-      ...(pane ? [{attributes: {POSITION: pp, TEXCOORD_0: pt, _ANAXPANE: pm}, indices: pi, material: 2}] : [])]}],
-    materials: [material(0, false), material(1, true), material(3, false)],
-    textures: [0, 1, 2, 3].map(source => ({sampler: 0, source})),
+      ...(pane ? [{attributes: {POSITION: pp, _ANAXPANE: pm}, indices: pi, material: 2}] : [])]}],
+    materials: [material(0, false), flat(baked, true), flat(pane ?? [0, 0, 0], false)],
+    textures: [0, 1].map(source => ({sampler: 0, source})),
     samplers: [{magFilter: 9729, minFilter: 9729, wrapS: 33071, wrapT: 33071}],
     images: imageViews.map(bufferView => ({bufferView, mimeType: 'image/png'})),
     accessors, bufferViews: views, buffers: [{byteLength: offset}],
@@ -1418,7 +1421,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       // The page-drawn ocean (ADR 0076): outside every region the page draws the water at the ocean's height itself, with the water pass's own
       // shader, and skips the server's ocean nodes (the root's `ocean` height and nodes marked `extras.anaximander.ocean.kind`). Region 1000 here has a bed at
       // 0 m under water at 20 m (deep, so the region's water and the bottomless ocean look alike), no pane, and region 1001 is land; the ocean's height is 20 m.
-      // The fixture index also carries a ring and a far ocean node with real content, which the page must not fetch.
+      // The fixture index also carries the one plain ocean node (ADR 0078) with real content, which the page must not fetch.
       const oceanLooks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook],
         regions: [{x: 1000, y: 1000, floor: 0, water: 20 * 256, cells: [0, 4096]}, {x: 1001, y: 1000, floor: 40 * 256, water: 20 * 256, cells: [0, 4096]}]}));
       const oceanLookName = `environment-${createHash('sha256').update(oceanLooks).digest('hex').slice(0, 16)}.json`;
@@ -1428,16 +1431,14 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       const deepName = `1-1000-1000-${createHash('sha256').update(deepGlb).digest('hex').slice(0, 16)}.glb`;
       await writeFile(join(folder, deepName), deepGlb);
       const oceanBytes = ramp([0.1, 0.2, 0.9], 0, 256);
-      const ringName = `ocean-ring-999-1000-${createHash('sha256').update(oceanBytes).digest('hex').slice(0, 16)}.glb`;
-      const farName = `ocean-far-${createHash('sha256').update(oceanBytes).digest('hex').slice(0, 16)}.glb`;
-      await writeFile(join(folder, ringName), oceanBytes);
-      await writeFile(join(folder, farName), oceanBytes);
+      const plainName = `ocean-${createHash('sha256').update(oceanBytes).digest('hex').slice(0, 16)}.glb`;
+      await writeFile(join(folder, plainName), oceanBytes);
       const oceanIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
       oceanIndex.root.children[0].content = {uri: deepName};
       oceanIndex.root.extras = {anaximander: {environment: oceanLookName, waterNormal: normalName, ocean: {height: 20}}};
       const oceanNode = (name, mark, x, y) => ({transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1], geometricError: 0, refine: 'REPLACE', content: {uri: name},
         boundingVolume: {box: [128, 128, 20, 128, 0, 0, 0, 128, 0, 0, 0, 0.5]}, extras: {anaximander: {ocean: mark}}});
-      oceanIndex.root.children.push(oceanNode(ringName, {kind: 'ring', x: 999, y: 1000, source: 'fixture'}, 999 * 256, 1000 * 256), oceanNode(farName, {kind: 'far', source: 'fixture'}, 0, 0));
+      oceanIndex.root.children.push(oceanNode(plainName, {kind: 'plain', source: 'fixture'}, 0, 0));
       await writeIndex(oceanIndex);
       const oceanEvents = page.events.length;
       // The frame the page drew, and the plane at the ocean's height along each pixel's ray (grid metres; j counts from the bottom, as GL reads).
@@ -1486,7 +1487,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       await until(async () => await field('allTilesLoaded') === 'true', 'the ocean view loaded');
       await until(async () => (await evaluate('anax3d.water')).on, 'the water pass on');
       const oceanState = await evaluate('anax3d.ocean');
-      assert.deepEqual([oceanState.on, oceanState.requested, oceanState.drawn, oceanState.height, oceanState.skipped], [true, true, 'water', 20, 2], JSON.stringify(oceanState));
+      assert.deepEqual([oceanState.on, oceanState.requested, oceanState.drawn, oceanState.height, oceanState.skipped], [true, true, 'water', 20, 1], JSON.stringify(oceanState));
       await delay(500);
       const seam = JSON.parse(await evaluate(SEAM));
       assert.ok(seam.n > 100, 'the seam view has pixel pairs across the region edge: ' + JSON.stringify(seam));
@@ -1618,7 +1619,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       await evaluate('anax3d.setAerial(false)');
       await delay(500);
       const offState = await evaluate('anax3d.ocean');
-      assert.deepEqual([offState.drawn, offState.skipped, (await evaluate('anax3d.water')).on], ['flat', 2, false], JSON.stringify(offState));
+      assert.deepEqual([offState.drawn, offState.skipped, (await evaluate('anax3d.water')).on], ['flat', 1, false], JSON.stringify(offState));
       const FLAT = `(async () => { ${OCEAN_FRAME}
         const first = look.looks[0], values = first.water;
         const kd = values.thick, ks = 1 / Math.max(values.light[0], 0.3);
@@ -1638,7 +1639,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       assert.deepEqual(oceanLater.filter(event => event.method === 'Network.responseReceived' && event.params.response.status >= 400).map(event => event.params.response.url), []);
       assert.equal(oceanLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
       assert.deepEqual(oceanLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
-      console.log(`The page drew the ocean itself and skipped the server's two ocean nodes (no ocean tile fetched): across the region edge ${seam.n} pixel pairs differed by ${seam.seam.toFixed(2)} ` +
+      console.log(`The page drew the ocean itself and skipped the server's plain ocean node (no ocean tile fetched): across the region edge ${seam.n} pixel pairs differed by ${seam.seam.toFixed(2)} ` +
         `(${seam.same.toFixed(2)} between neighbours, worst ${seam.worst}; without the ocean ${noOcean.seam.toFixed(1)}), ${coastline.n} coastline columns had no bright pixel (worst ${coastline.worst} over the land and ocean beside them), ` +
         `it reached the horizon row ${top} of ${horizon.rows}, the coast fade matched ` +
         `OceanRing.Weight on ${coast.n} pixels (worst ${coast.worst.toFixed(1)} of 255; 0, 128, 256 m: ${[0, 128, 256].map(m => coast.marks[m][1].toFixed(0)).join(', ')}), the open sea matched the water reference ` +

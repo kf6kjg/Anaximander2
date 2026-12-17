@@ -202,45 +202,6 @@ public class WaterViewTests {
         Assert.That(Slope(WaterView.Flatten(w1, 0)), Is.EqualTo(Slope(w1) * WaterView.FarRipple).Within(1e-12));
     }
 
-    /// <summary>Owner reports 2026-12-16 (regions 1021,1001 and 1010,1000): the bed picture under the surface point must not light or darken the
-    /// surface where the view ray reaches something else behind it.</summary>
-    [Test]
-    public void TheBedPictureIsTrustedOnlyWhereItIsWhatIsSeen() {
-        var down = new Vec3(0, 0, -1);
-        var oblique = new Vec3(0, 0.7071, -0.7071);
-        // Straight down onto the bed the flat path gives: whole trust. A path to something much nearer (a submerged cube's top) or farther (a pit's far wall): none.
-        Assert.That(WaterView.BedTrust(5, 5, down), Is.EqualTo(1));
-        Assert.That(WaterView.BedTrust(5.1, 5, down), Is.EqualTo(1).Within(0.05));
-        Assert.That(WaterView.BedTrust(0.5, 14, down), Is.EqualTo(0));
-        Assert.That(WaterView.BedTrust(30, 14, down), Is.EqualTo(0));
-        // A path that runs sideways by more than a bed texel's neighbourhood: none, however well its length matches.
-        Assert.That(WaterView.BedTrust(14 * Math.Sqrt(2), 14 * Math.Sqrt(2), oblique), Is.EqualTo(0));
-        Assert.That(WaterView.BedTrust(0.2, 0.2, oblique), Is.EqualTo(1).Within(1e-9));
-
-        // The shadow footprint in a bed picture (a dark square under a cube) over water whose view ray hits the cube's lighter top: with the footprint
-        // trusted the surface would be much lighter than the same water over a plain bed, because the blend was made for the dark footprint.
-        var frame = EnvironmentFrame.Default;
-        var look = AerialLook.Derive(frame, TestSalt.Value).Decode();
-        var water = WaterLook.Derive(frame, TestSalt.Value).Decode();
-        var sky = AerialSky.Table(frame, TestSalt.Value);
-        var up = WaterSurface.Up;
-        var cubeTop = new Vec3(0.8, 0.3, 0.2);
-        // What the page shows is alpha C + (1 - alpha) B over the drawn colour B behind it.
-        Vec3 Shown(Vec3 bedPicture, Vec3 drawn, double path) {
-            var r = WaterView.Shade(new WaterView.Inputs(down, 60, 13.5, 1, bedPicture, up, up, up, path), look, water, look, sky);
-            return r.Color * r.Alpha + drawn * (1 - r.Alpha);
-        }
-        var plain = new Vec3(0.4, 0.34, 0.24);
-        var footprint = new Vec3(0.2, 0.17, 0.12);
-        double lightened = Shown(footprint, cubeTop, 0.5).X - Shown(plain, cubeTop, 0.5).X;
-        Assert.That(Math.Abs(lightened), Is.LessThan(1e-9), "the cube's top shows the same whatever the bed picture under it holds");
-        // With the flat path (the bed is what is seen) a dark footprint stays dark.
-        Assert.That(Shown(footprint, footprint, 13.5).X, Is.LessThan(Shown(plain, plain, 13.5).X));
-        // And the blend stays exact at the bed where it is trusted.
-        var trusted = WaterView.Shade(new WaterView.Inputs(down, 60, 13.5, 1, footprint, up, up, up, 13.5), look, water, look, sky);
-        Assert.That(AerialLookTests.DeltaE76(trusted.Color * trusted.Alpha + footprint * (1 - trusted.Alpha), trusted.Target), Is.LessThan(0.01));
-    }
-
     /// <summary>ADR 0076: over the scene the opaque pass drew, with the path to it and its colour, the water is <see cref="WaterView.Shade"/>'s
     /// target wherever that path is the flat bed's and the colour behind is the bed's (so straight down it is the 2D water), with no blend. Its
     /// glitter matches where the Cesium-era flattening does nothing (30 degrees down or steeper) and is compared in shadow elsewhere.</summary>
@@ -282,12 +243,10 @@ public class WaterViewTests {
             var behind = new Vec3(0.55, 0.45, 0.3);
             Vec3 Pane(double path, Vec3 seen, double lit = 1, Vec3? w = null) =>
                 WaterView.ShadeOverScene(new WaterView.SceneInputs(side, 80, path, lit, seen, w ?? w1, w ?? w2, w ?? w3, Pane: true), look, water, look, sky);
-            // Infinitely deep: whatever is behind, the deep colour, which is the baked ramp's colour at the surface (the bottomless water colour) under the
+            // Infinitely deep: whatever is behind, the deep colour, the bottomless water colour under the
             // pane's own reflection of the sky (a flat interface reflects 2 % straight on), and not black.
             var deep = Pane(double.PositiveInfinity, behind);
             Assert.That((deep - Pane(double.NaN, new Vec3(1, 1, 1))).Length, Is.LessThan(1e-12), name);
-            var ramp = Anaximander.Tiles3D.PaneRamp.Displayed(codes, 0);
-            Assert.That((Pane(double.PositiveInfinity, behind, 0) - ramp).Length, Is.LessThan(0.2), $"{name}: the ramp's colour under a faint reflection");
             Assert.That((Pane(WaterView.MaxPath, new Vec3(0, 0, 0)) - deep).Length, Is.LessThan(1e-6), name);
             var fog = water.Fog;
             if (fog.X + fog.Y + fog.Z > 0.05) Assert.That(deep.X + deep.Y + deep.Z, Is.GreaterThan(0.01), $"{name}: the deep colour is the water's, not black");
@@ -613,28 +572,6 @@ public class WaterViewTests {
                 w.WriteStartObject();
                 w.WriteNumber("look", index);
                 Vec("view", view); w.WriteNumber("distance", distance); w.WriteNumber("depth", depth); w.WriteNumber("lit", lit); Vec("bed", bed);
-                Vec("w1", w1); Vec("w2", w2); Vec("w3", w3);
-                Vec("target", result.Target); w.WriteNumber("alpha", Math.Round(result.Alpha, 12)); Vec("color", result.Color);
-                w.WriteEndObject();
-            }
-            w.WriteEndArray();
-            // The path along the view ray to the scene behind (read from the scene depth), with the bed picture trusted by BedTrust.
-            w.WriteStartArray("paths");
-            for (int c = 0; c < 48; ++c) {
-                int index = c % looks.Count;
-                double pitch = c % 6 == 0 ? Math.PI / 2 : 0.1 + random.NextDouble() * (Math.PI / 2 - 0.1), heading = random.NextDouble() * 2 * Math.PI;
-                var view = new Vec3(Math.Round(Math.Sin(heading) * Math.Cos(pitch), 9), Math.Round(Math.Cos(heading) * Math.Cos(pitch), 9), Math.Round(-Math.Sin(pitch), 9));
-                double distance = Math.Round(Math.Pow(10, 1 + random.NextDouble() * 3), 6), depth = Math.Round(random.NextDouble() * 30, 6), lit = Math.Round(random.NextDouble(), 6);
-                // Every third case sees what the flat bed gives (trusted), the others something nearer or farther.
-                double flat = Math.Clamp(Math.Max(depth, WaterView.MinThickness) / Math.Max(-view.Z, WaterView.MinDown), WaterView.MinThickness, WaterView.MaxPath);
-                double path = Math.Round(c % 3 == 0 ? flat : flat * (0.05 + random.NextDouble() * 2), 6);
-                var bed = new Vec3(random.Next(256) / 255d, random.Next(256) / 255d, random.Next(256) / 255d);
-                Vec3 Normal() { var n = RandomNormal(random, 0.3); return new Vec3(Math.Round(n.X, 9), Math.Round(n.Y, 9), Math.Round(n.Z, 9)); }
-                var w1 = Normal(); var w2 = Normal(); var w3 = Normal();
-                var result = WaterView.Shade(new WaterView.Inputs(view, distance, depth, lit, bed, w1, w2, w3, path), looks[index].Decode(), looks[index].Water.Decode(), voidLook, sky);
-                w.WriteStartObject();
-                w.WriteNumber("look", index);
-                Vec("view", view); w.WriteNumber("distance", distance); w.WriteNumber("depth", depth); w.WriteNumber("lit", lit); w.WriteNumber("path", path); Vec("bed", bed);
                 Vec("w1", w1); Vec("w2", w2); Vec("w3", w3);
                 Vec("target", result.Target); w.WriteNumber("alpha", Math.Round(result.Alpha, 12)); Vec("color", result.Color);
                 w.WriteEndObject();

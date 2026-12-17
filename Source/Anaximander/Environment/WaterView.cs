@@ -72,31 +72,9 @@ internal static class WaterView {
     /// <param name="Depth">Metres of water under the surface point.</param>
     /// <param name="Lit">The sun's unshadowed share at the surface (0..1).</param>
     /// <param name="Bed">The bed's displayed colour under the surface point (0..1 per channel).</param>
-    /// <param name="Path">Metres of water along the view ray, from the surface point to the opaque surface behind it (the page reads it from the
-    /// scene depth, as the viewer does), or NaN where the page cannot (nothing was drawn behind: the flat-bed path from <c>Depth</c> is used and the bed
-    /// picture is trusted whole).</param>
-    internal readonly record struct Inputs(Vec3 View, double Distance, double Depth, double Lit, Vec3 Bed, Vec3 W1, Vec3 W2, Vec3 W3, double Path = double.NaN);
-
-    /// <summary>The bed colour assumed where the bed picture does not stand for what is seen behind the water (<see cref="BedTrust"/> 0).</summary>
-    internal const double BedReference = 0.5;
-    /// <summary>The thresholds of <see cref="BedTrust"/>: the path's relative difference from the flat-bed path (trusted below the first, not above the second),
-    /// the path's sideways run in metres, and the floor of the flat path it is measured against.</summary>
-    internal static readonly double[] TrustLength = { 0.05, 0.3 }, TrustLateral = { 0.25, 1.5 };
-    internal const double TrustMinFlat = 0.5;
+    internal readonly record struct Inputs(Vec3 View, double Distance, double Depth, double Lit, Vec3 Bed, Vec3 W1, Vec3 W2, Vec3 W3);
 
     private static double Smoothstep(double lo, double hi, double x) { double t = Math.Clamp((x - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t); }
-
-    /// <summary>How far the bed picture at the surface point (the property texture's <c>bed</c>) stands for the colour the page really has behind the water
-    /// there (0..1), once the scene depth is known: 1 where the view ray reaches the bed about as far as a flat bed under the point would put it, and nearly
-    /// straight down (the bed texel under the point is then the one seen); 0 where it hits something else (a pit wall, a submerged object) or runs far
-    /// sideways. The blend is exact at the bed colour it assumes; where the assumption fails the page assumes <see cref="BedReference"/> instead, which leaves
-    /// the water's own effect right and lets whatever is behind show through linearly, instead of a shadow's footprint in the bed picture lighting or
-    /// darkening the surface (owner report 2026-12-16, regions 1021,1001 and 1010,1000).</summary>
-    internal static double BedTrust(double path, double flat, Vec3 view) {
-        double mismatch = Math.Abs(path - flat) / Math.Max(flat, TrustMinFlat);
-        double lateral = path * Math.Sqrt(view.X * view.X + view.Y * view.Y);
-        return (1 - Smoothstep(TrustLength[0], TrustLength[1], mismatch)) * (1 - Smoothstep(TrustLateral[0], TrustLateral[1], lateral));
-    }
 
     /// <summary>
     /// One fragment of the three.js page's water pass (ADR 0076), which reads the colour and depth the opaque pass drew instead of a bed
@@ -602,7 +580,7 @@ internal static class WaterView {
     /// unflattened wave normal, its lobe widened by <see cref="SceneInputs.GlintVariance"/>; for a pane a flat interface:
     /// the Fresnel reflection of the sky (<see cref="Fresnel"/>, capped at <see cref="PaneReflectCap"/>), the sun's specular at <see cref="PaneGlint"/>
     /// and the meniscus (the sky reflected about a normal halfway between the face and up). The result is the displayed colour itself, written over the
-    /// scene (no blend, so no bed picture and no <see cref="BedTrust"/>). Straight down onto the bed, with the flat-bed path and the bed's colour behind,
+    /// scene (no blend, so no bed picture). Straight down onto the bed, with the flat-bed path and the bed's colour behind,
     /// it is <see cref="Shade"/>'s target, the 2D water. Test-facing: nothing in the renderer calls it.
     /// </summary>
     internal static Vec3 ShadeOverScene(SceneInputs input, AerialValues look, WaterValues water, AerialValues voidLook, byte[] sky) {
@@ -650,7 +628,7 @@ internal static class WaterView {
 
     /// <summary>Steps 1 to 5 of <see cref="Shade"/> for a path of <paramref name="l"/> metres: the linear light the surface adds (fog in-scatter,
     /// reflected sky, glitter) and the share of what is behind that comes through. With <paramref name="glintVariance"/> (the three.js page)
-    /// the glitter is on the unflattened wave normal with its lobe widened by that variance; without it (the Cesium-era blend, kept until ADR 0078)
+    /// the glitter is on the unflattened wave normal with its lobe widened by that variance; without it (the blend of <see cref="Shade"/>, kept as the straight-down reference of the 2D water)
     /// the normal is flattened toward up with distance as the viewer does.</summary>
     private static (Vec3 Add, double Through) Surface(Vec3 v, double distance, double l, double lit, Vec3 w1, Vec3 w2, Vec3 w3, WaterValues water,
         AerialValues voidLook, byte[] sky, double? glintVariance = null) {
@@ -692,16 +670,14 @@ internal static class WaterView {
         var v = input.View;
         // 1. E1 along the view path.
         double flat = Math.Clamp(Math.Max(input.Depth, MinThickness) / Math.Max(-v.Z, MinDown), MinThickness, MaxPath);
-        double l = double.IsFinite(input.Path) ? Math.Clamp(input.Path, MinThickness, MaxPath) : flat;
-        double trust = double.IsFinite(input.Path) ? BedTrust(l, flat, v) : 1;
+        double l = flat;
         // 2 to 4: fresnel, the reflected sky and the glitter; 5. linear, then displayed.
         var (add, through) = Surface(v, input.Distance, l, input.Lit, input.W1, input.W2, input.W3, water, voidLook, sky);
         double Displayed(double bed, double extra) {
             double linear = through * WaterFog.SrgbToLinear(look.ToneInverse(Math.Clamp(bed, 0, 1))) + extra;
             return look.ToneForward(WaterFog.LinearToSrgb(Math.Clamp(double.IsNaN(linear) ? 0 : linear, 0, 1)));
         }
-        var reference = new Vec3(BedReference, BedReference, BedReference);
-        var b0 = reference + (input.Bed - reference) * trust;
+        var b0 = input.Bed;
         var target = new Vec3(Displayed(b0.X, add.X), Displayed(b0.Y, add.Y), Displayed(b0.Z, add.Z));
         double Slope(double bed, double extra) {
             double lo = Math.Max(bed - SlopeStep, 0), hi = Math.Min(bed + SlopeStep, 1);
