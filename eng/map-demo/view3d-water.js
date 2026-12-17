@@ -463,6 +463,129 @@ export function structureFirst(cross, q, b, bed) {
   return b.kind !== 'hit' || cross < b.s;
 }
 
+// The structure field (ADR 0076 amended). Per water plane the page draws the submerged structures from straight above and from straight
+// below (view3d-field.js) into a height field of square texels: per texel the top and bottom heights of what stands there under the plane, and the colour
+// seen from above. The bent ray is traced through it with FIELD_STEPS linear steps over its stretch inside the structures' bounding box, the first step
+// inside a column refined by FIELD_REFINE bisections. A hit through a column's top (or bottom) takes the column's colour; through its side, the
+// colour shaded by the side's facing (`structureShade`, SIDE_AMBIENT the share of light that does not depend on the facing: a design choice, not a
+// viewer constant). It replaces the screen-space structure march used before, which lost structures behind occluders and off the screen.
+export const FIELD_STEPS = 32, FIELD_REFINE = 6, SIDE_AMBIENT = 0.4;
+
+/**
+ * The stretch [a, b] of a ray from `start` along `dir` within `box` {x0, y0, z0, x1, y1, z1} (grid metres) and [0, end]; `axis` the box face it
+ * entered through at a (0 x, 1 y, 2 z; -1 where the ray starts inside). Empty when b <= a.
+ */
+export function fieldSpan(start, dir, box, end) {
+  let a = 0, b = Number.isFinite(end) ? end : Infinity, axis = -1;
+  const lo = [box.x0, box.y0, box.z0], hi = [box.x1, box.y1, box.z1];
+  for (let k = 0; k < 3; k++) {
+    if (dir[k] === 0) { if (start[k] < lo[k] || start[k] > hi[k]) return {a: 0, b: 0, axis}; continue; }
+    const t1 = (lo[k] - start[k]) / dir[k], t2 = (hi[k] - start[k]) / dir[k];
+    const near = Math.min(t1, t2), far = Math.max(t1, t2);
+    if (near > a) { a = near; axis = k; }
+    b = Math.min(b, far);
+  }
+  return {a, b, axis};
+}
+
+/**
+ * The texel of the field a grid point falls in, [i, j, level], or null outside its squares. A field has one or two levels {x0, y0, texel, n}: a
+ * fine square near the eye and a coarse one over the plane's water in view. The first that holds the point is read.
+ */
+export function fieldTexel(field, x, y) {
+  for (let level = 0; level < field.levels.length; level++) {
+    const f = field.levels[level];
+    const i = Math.floor((x - f.x0) / f.texel), j = Math.floor((y - f.y0) / f.texel);
+    if (i >= 0 && j >= 0 && i < f.n && j < f.n) return [i, j, level];
+  }
+  return null;
+}
+
+/** Whether the grid point q lies in a column of the field (from its bottom to its top). */
+export function inColumn(field, q) {
+  const t = fieldTexel(field, q[0], q[1]);
+  return t !== null && q[2] <= field.top(t[2], t[0], t[1]) && q[2] >= field.bottom(t[2], t[0], t[1]);
+}
+
+/**
+ * The outward normal of a column's side at grid point q, whose texel is `size` metres: against the first moment of what the field holds at q's height
+ * over the FIELD_NORMAL_REACH-texel square around it (each place inside weighs its offset), so a slanted or round side, drawn in the texels' steps, is
+ * shaded by its run rather than its steps; `fallback` (an axis normal) where the moment is too small to say.
+ */
+export const FIELD_NORMAL_REACH = 2;
+export function fieldNormal(field, q, size, fallback) {
+  let gx = 0, gy = 0;
+  for (let b = -FIELD_NORMAL_REACH; b <= FIELD_NORMAL_REACH; b++) {
+    for (let a = -FIELD_NORMAL_REACH; a <= FIELD_NORMAL_REACH; a++) {
+      if (inColumn(field, [q[0] + a * size, q[1] + b * size, q[2]])) { gx += a; gy += b; }
+    }
+  }
+  const l = Math.hypot(gx, gy);
+  return l > 0.5 ? [-gx / l, -gy / l, 0] : fallback;
+}
+
+/**
+ * The trace of a ray in the water through the structure field: from `start` (grid metres) along the unit `dir`, to `end` metres (the bed's
+ * hit, or the ray's limit). `field` {levels, box, top(level, i, j), bottom(level, i, j)}: its squares [{x0, y0, texel, n}] (the south-west corner,
+ * texel side and texels per side, grid metres; `fieldTexel`), the submerged structures' bounds {x0, y0, z0, x1, y1, z1} (null: nothing to meet), and a
+ * texel's top and bottom grid heights (-Infinity and Infinity where it holds nothing). Only the stretch inside `box` is stepped. Returns {kind: 'none'} or {kind: 'hit', s, point, texel, face ('top', 'bottom' or 'side'),
+ * normal}: s metres along, the texel whose colour shows, and the face's outward normal (a side's from `fieldNormal`).
+ */
+export function traceField(start, dir, field, end) {
+  if (!field.box) return {kind: 'none'};
+  const span = fieldSpan(start, dir, field.box, end);
+  if (!(span.b > span.a)) return {kind: 'none'};
+  const point = s => add(start, scale(dir, s));
+  const vertical = () => (dir[2] < 0 ? {face: 'top', normal: [0, 0, 1]} : {face: 'bottom', normal: [0, 0, -1]});
+  const hit = (s, how) => ({kind: 'hit', s, point: point(s), texel: fieldTexel(field, ...point(s).slice(0, 2)), ...how});
+  const sideOf = (s, k) => {
+    const q = point(s), t = fieldTexel(field, q[0], q[1]), size = field.levels[t[2]].texel;
+    const axisNormal = [k === 0 ? -Math.sign(dir[0]) : 0, k === 1 ? -Math.sign(dir[1]) : 0, 0];
+    // Read a texel's side below the top's and above the bottom's few centimetres of unevenness, else a tilted top's steps would turn the side.
+    const z = Math.max(Math.min(q[2], field.top(t[2], t[0], t[1]) - size), Math.min(field.bottom(t[2], t[0], t[1]) + size, q[2]));
+    return {face: 'side', normal: fieldNormal(field, [q[0], q[1], z], size, axisNormal)};
+  };
+  if (inColumn(field, point(span.a))) return hit(span.a, span.axis === 0 || span.axis === 1 ? sideOf(span.a, span.axis) : vertical());
+  let lo = span.a;
+  for (let k = 1; k <= FIELD_STEPS; k++) {
+    const s = span.a + (span.b - span.a) * k / FIELD_STEPS;
+    if (!inColumn(field, point(s))) { lo = s; continue; }
+    let hi = s;
+    for (let r = 0; r < FIELD_REFINE; r++) {
+      const mid = (lo + hi) / 2;
+      if (inColumn(field, point(mid))) hi = mid; else lo = mid;
+    }
+    // Through the top (or bottom) where the last point outside lies above the top (below the bottom) of the column entered, less one texel's side,
+    // whichever texel it lies over: a top crossed near a texel boundary, or a step of a few centimetres between texels of one tilted face, is not taken
+    // for a side. Else through a side: the texel boundary crossed last.
+    const a = point(lo), b = point(hi);
+    const ta = fieldTexel(field, a[0], a[1]), tb = fieldTexel(field, b[0], b[1]);
+    const lip = field.levels[tb[2]].texel;
+    if (dir[2] < 0 ? a[2] > field.top(tb[2], tb[0], tb[1]) - lip : a[2] < field.bottom(tb[2], tb[0], tb[1]) + lip) return hit(hi, vertical());
+    const f = field.levels[tb[2]];
+    const crossing = k2 => {
+      if ((ta && ta[2] === tb[2] && ta[k2] === tb[k2]) || dir[k2] === 0) return -Infinity;
+      const edge = (k2 === 0 ? f.x0 : f.y0) + f.texel * (dir[k2] > 0 ? tb[k2] : tb[k2] + 1);
+      return (edge - start[k2]) / dir[k2];
+    };
+    return hit(hi, sideOf(hi, crossing(0) >= crossing(1) ? 0 : 1));
+  }
+  return {kind: 'none'};
+}
+
+/**
+ * The light a structure's face gets against its top's: the column's colour is what is seen from above, so a side takes it scaled by
+ * (SIDE_AMBIENT + (1 - SIDE_AMBIENT) max(n . light, 0)) / (SIDE_AMBIENT + (1 - SIDE_AMBIENT) max(light.z, 0)), at most 2. `light` is the unit
+ * direction toward the sun (the look's), `normal` the face's.
+ */
+export function structureShade(normal, light) {
+  const lit = c => SIDE_AMBIENT + (1 - SIDE_AMBIENT) * Math.max(c, 0);
+  return Math.min(lit(dot(normal, light)) / lit(light[2]), 2);
+}
+
+/** A displayed colour (0..1) under `structureShade`'s factor, applied in linear light. */
+export const shadedColour = (colour, factor) => colour.map(c => linearToSrgb(Math.min(srgbToLinear(c) * factor, 1)));
+
 /**
  * The ray a region's water follows behind a fragment with the bed trace (ADR 0076 amended): the view ray bent at the interface (as
  * `refractedRay`), traced against the tile's bed (`traceBed`), and marched through `sceneAlong` (the opaque depth) only for a structure standing
@@ -474,7 +597,7 @@ export function structureFirst(cross, q, b, bed) {
  * camera ray (its pixel) and `bed` the hit's nearest point of the tile, whose colours the shown colour mixes by the share; a share of 0 is the
  * unbent ray alone.
  */
-export function bedRay(input, sceneAlong, bed) {
+export function bedRay(input, sceneAlong, bed, field = null) {
   const v = input.view, d = input.distance, forward = input.forward, eye = input.eye;
   const relative = {...input, top: input.top - eye[2]};
   if (input.on === false || input.on === 0) return refractedRay(relative, sceneAlong);
@@ -484,8 +607,15 @@ export function bedRay(input, sceneAlong, bed) {
   if (!n || !(dot(v, n) < -1e-3)) n = input.pane ? scale(v, -1) : UP;
   const t = refract(v, n), p = scale(v, d), start = add(eye, p);
   const b = traceBed(start, t, bed, bedLimit(start, t, input.top));
+  const far = b.kind === 'exit' ? traceBed(start, t, bed, bedLimit(start, t, input.top), false) : null;
+  if (field) {
+    // The structure field, traced to the bed's hit (read on past the tile's edge where the trace leaves it), the nearer hit winning. The
+    // field spans the plane's tiles in view, so a structure beyond the tile's edge is met as it is (no edge fade).
+    const end = b.kind === 'hit' ? b.s : far?.kind === 'hit' ? far.s : bedLimit(start, t, input.top);
+    const f = traceField(start, t, field, end);
+    if (f.kind === 'hit') return {dir: t, scene: f.s, sample: unit(add(f.point, scale(eye, -1))), structure: f, refracted: true, reason: 'structure', traced: b.kind};
+  }
   if (b.kind === 'exit') {
-    const far = traceBed(start, t, bed, bedLimit(start, t, input.top), false);
     const share = far.kind === 'hit' ? exitShare(far.point, bed) : 0;
     if (!(share > 0)) return {dir: v, scene: scene0, sample: v, refracted: false, reason: 'edge', traced: 'exit', share: 0};
     const dir = share >= 1 ? t : unit(add(scale(v, 1 - share), scale(t, share)));
@@ -494,7 +624,8 @@ export function bedRay(input, sceneAlong, bed) {
     return {dir, scene, sample: v, bed: edge, share, refracted: true, reason: 'edge', traced: 'exit'};
   }
   const rate = dot(t, forward);
-  if (rate >= MIN_FORWARD) {
+  // Without the field (the C# reference's rule): the screen-space march for a structure standing on the bed.
+  if (!field && rate >= MIN_FORWARD) {
     let span = MARCH_REACH * (Number.isFinite(scene0) ? scene0 * dot(v, n) / dot(t, n) : d);
     if (t[2] > 0) span = Math.min(span, Math.max((input.top - start[2]) / t[2], 0));
     const m = march(p, fragZ, t, rate, span, sceneAlong, STRUCTURE_STEPS, STRUCTURE_REFINE);
@@ -543,9 +674,13 @@ export const oceanSeen = (dir, distance, voidLook, sky) =>
  * `input` as for `refractedRay` with `eye` (grid metres), `top` (the grid height of the fragment column's water) and `ocean` (the ocean's height, or
  * null); `scene` {sceneAlong, sceneBelow (as sceneAlong, for the scene clipped at the water's plane, which the ray in the water reads: the page's
  * refraction source; sceneAlong when absent), waterIn (as for `waterPath`), exitNormal(point) (the surface's upward unit normal at a grid point on the
- * top plane), voidAt(cx, cy) (true where a column holds no region)}; `input.sceneZ` is then sceneBelow's at the fragment. Returns {path (Infinity: infinitely deep), seen, behind: {sample} (the camera ray whose
- * pixel shows), {sky} (the direction of the sky shown) or {ocean: {dir, distance}} or null, ray (refractedRay's), bend (leaveWater's or null), and
- * after a second bend `march` (the kind of the march in the air or of the reflected ray) and, totally reflected, `inside` (where its walk ended)}.
+ * top plane), voidAt(cx, cy) (true where a column holds no region), bed (as for `bedRay`) and field (the plane's structure field, as for
+ * `traceField`; with it a structure is found by the field, not the march, in the bent and the totally reflected ray)}; `input.sceneZ` is then
+ * sceneBelow's at the fragment. Returns {path (Infinity: infinitely deep), seen, behind: {sample} (the camera ray whose
+ * pixel shows), {bed} (a bed point), {structure} (traceField's hit), {sky} (the direction of the sky shown) or {ocean: {dir, distance}} or null, ray (refractedRay's), bend (leaveWater's or null), and
+ * after a second bend `march` (the kind of the march in the air or of the reflected ray) and, totally reflected, `inside` (where its walk ended);
+ * where the ray leaves the water into the air, through the top or an open face, `air` {from, dir, length}: the leg beyond, from where it
+ * leaves to what it meets (Infinity: the sky), which the page hazes from there as the haze pass would (the haze pass hazes the eye's stretch to the water)}.
  */
 export function followWater(input, scene) {
   const {sceneAlong, waterIn, exitNormal, voidAt} = scene;
@@ -553,21 +688,25 @@ export function followWater(input, scene) {
   const sceneBelow = scene.sceneBelow ?? sceneAlong;
   // A region's water traces its bent ray against the tile's bed (`bedRay`); the ocean and a client without the bed march the scene.
   const bed = scene.bed ?? null;
+  // The plane's structure field (`traceField`), where the page drew one; without it, the march finds structures (the C# reference's rule).
+  const field = bed ? scene.field ?? null : null;
   const eye = input.eye, forward = input.forward, ocean = Number.isFinite(input.ocean) ? input.ocean : null;
-  const ray = bed ? bedRay(input, sceneBelow, bed) : refractedRay({...input, top: input.top - eye[2]}, sceneBelow);
+  const ray = bed ? bedRay(input, sceneBelow, bed, field) : refractedRay({...input, top: input.top - eye[2]}, sceneBelow);
   const start = add(eye, scale(input.view, input.distance));
   // What a ray shows where it leaves through an open face (or ends with nothing behind): `from` the point it was walked from, `before` the
   // distance from the eye to there, `walk` its walk, `along` and `what` what was found along it ({sample}: a camera ray's pixel, or {bed}: the
   // grid point of the bed, whose colour is the tile's drape there; with `share` too, the edge fade: the bed's colour mixed with the sample's).
+  // `air` {from, dir, length} is the leg in the air beyond an open face (length Infinity: to the sky), which the page hazes from there.
   const beyond = (from, before, dir, walk, along, what) => {
     if (walk.exit === 'scene') return {seen: true, behind: what};
     if (walk.exit !== 'face') return {seen: false, behind: null};
+    const leaves = add(from, scale(dir, walk.path)), air = length => ({air: {from: leaves, dir, length}});
     if (ocean !== null && dir[2] < 0) {
       const h = (ocean - from[2]) / dir[2], x = add(from, scale(dir, h));
-      if (h >= walk.path && !(along <= h) && voidAt(Math.floor(x[0] / 256), Math.floor(x[1] / 256))) return {seen: true, behind: {ocean: {dir, distance: before + h}}};
+      if (h >= walk.path && !(along <= h) && voidAt(Math.floor(x[0] / 256), Math.floor(x[1] / 256))) return {seen: true, behind: {ocean: {dir, distance: before + h}}, ...air(h - walk.path)};
     }
-    if (Number.isFinite(along)) return {seen: true, behind: what};
-    if (ocean !== null && dir[2] >= 0) return {seen: true, behind: {sky: dir}};
+    if (Number.isFinite(along)) return {seen: true, behind: what, ...air(along - walk.path)};
+    if (ocean !== null && dir[2] >= 0) return {seen: true, behind: {sky: dir}, ...air(Infinity)};
     return {seen: false, behind: null};
   };
   // The edge fade (bedRay's 'edge'): the bed's colour mixed with the unbent ray's pixel by the share.
@@ -575,12 +714,14 @@ export function followWater(input, scene) {
   const walk = waterPath(start, ray.dir, input.top, ray.scene, waterIn);
   const off = input.on === false || input.on === 0;
   if (walk.exit !== 'top') {
-    const shown = beyond(start, input.distance, ray.dir, walk, ray.scene, ray.bed ? edgeOr({bed: ray.bed}) : {sample: ray.sample});
+    const shown = beyond(start, input.distance, ray.dir, walk, ray.scene, ray.structure ? {structure: ray.structure} : ray.bed ? edgeOr({bed: ray.bed}) : {sample: ray.sample});
     return {path: shown.seen ? walk.path : Infinity, ...shown, ray, bend: null};
   }
   // Refraction off: the T3 rule, the ray leaves unbent (what was drawn along it, or the sky).
-  if (off) return {path: walk.path, seen: true, behind: Number.isFinite(ray.scene) ? {sample: ray.sample} : {sky: ray.dir}, ray, bend: null};
-  const e = add(start, scale(ray.dir, walk.path)), er = add(e, scale(eye, -1));
+  const leaves = add(start, scale(ray.dir, walk.path));
+  if (off) return {path: walk.path, seen: true, behind: Number.isFinite(ray.scene) ? {sample: ray.sample} : {sky: ray.dir}, ray, bend: null,
+    air: {from: leaves, dir: ray.dir, length: Number.isFinite(ray.scene) ? ray.scene - walk.path : Infinity}};
+  const e = leaves, er = add(e, scale(eye, -1));
   const bend = leaveWater(ray.dir, exitNormal(e));
   const along2 = bend.reflected ? sceneBelow : sceneAlong;
   const ez = dot(er, forward), rate = dot(bend.dir, forward), eZ = along2(unit(er));
@@ -590,7 +731,8 @@ export function followWater(input, scene) {
   if (!bend.reflected) {
     // Into the air: what the bent ray meets above the water, else the sky along it.
     const hit = q && !(q[2] < er[2] - planeTolerance(m.z));
-    return {path: walk.path, seen: true, behind: hit ? {sample: m.crossSample} : {sky: bend.dir}, ray, bend, march: m.kind};
+    return {path: walk.path, seen: true, behind: hit ? {sample: m.crossSample} : {sky: bend.dir}, ray, bend, march: m.kind,
+      air: {from: e, dir: bend.dir, length: hit ? m.cross : Infinity}};
   }
   // Totally reflected: on inside the water from the top plane, to what the march meets under the plane, a side exit, or the deep colour.
   const hit = q && !(q[2] > er[2] + planeTolerance(m.z));
@@ -598,7 +740,14 @@ export function followWater(input, scene) {
   // With the bed, the reflected ray is traced against it too: the bed's hit unless a structure stands nearer; the march alone where the
   // trace leaves the tile.
   const b2 = bed ? traceBed(e, bend.dir, bed, bedLimit(e, bend.dir, input.top)) : null;
-  if (b2 && b2.kind !== 'exit') {
+  const f2 = field ? traceField(e, bend.dir, field, b2?.kind === 'hit' ? b2.s : bedLimit(e, bend.dir, input.top)) : null;
+  if (f2?.kind === 'hit') {
+    along = f2.s;
+    what = {structure: f2};
+  } else if (b2 && b2.kind !== 'exit' && field) {
+    along = b2.kind === 'hit' ? b2.s : Infinity;
+    what = b2.kind === 'hit' ? {bed: b2.point} : {sample: null};
+  } else if (b2 && b2.kind !== 'exit') {
     if (!(hit && structureFirst(m.cross, add(eye, q), b2, bed))) {
       along = b2.kind === 'hit' ? b2.s : Infinity;
       what = b2.kind === 'hit' ? {bed: b2.point} : {sample: null};

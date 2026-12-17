@@ -125,9 +125,18 @@ export function createWaterPass({haze, THREE}) {
   // The mirror's code likewise only while a reflection tier other than 'off' is in force (MIRROR), and the reflected leg's haze
   // only while the haze pass hazes (LEGS): SwiftShader pays for the walk's code on every water fragment even where a uniform skips it.
   let mirroring = false, legs = false;
+  // The structure field's trace likewise only in a material whose plane has a field this frame (FIELD; `anaxFielded`, set by bindField):
+  // three.js keeps each variant's program, so a plane gaining or losing its field switches programs without compiling again.
   const bends = material => {
-    material.defines = {...(shared.u_refract.value > 0 ? {REFRACT: 1} : {}), ...(mirroring ? {MIRROR: 1} : {}), ...(legs ? {LEGS: 1} : {})};
+    material.defines = {...(shared.u_refract.value > 0 ? {REFRACT: 1} : {}), ...(mirroring ? {MIRROR: 1} : {}), ...(legs ? {LEGS: 1} : {}),
+      ...(material.userData?.anaxFielded ? {FIELD: 1} : {})};
     return material;
+  };
+  const fielded = (material, on) => {
+    if (!material.userData || Boolean(material.userData.anaxFielded) === on) return;
+    material.userData.anaxFielded = on;
+    bends(material);
+    material.needsUpdate = true;
   };
   /** Every material of the pass that shades water, for a change of its defines. */
   const shaders = () => {
@@ -135,13 +144,28 @@ export function createWaterPass({haze, THREE}) {
     for (const mesh of meshes) if (mesh.userData.anaxWaterShader) all.add(mesh.userData.anaxWaterShader);
     return all;
   };
+  /** A material's structure field: its plane's field, the square (camera-region-local) and the structures' bounds; texel 0 for none. */
+  const fieldUniforms = () => ({u_fieldTop: U(null), u_fieldBottom: U(null), u_field: U(new THREE.Vector4()), u_fieldFar: U(new THREE.Vector4()),
+    u_fieldLo: U(new THREE.Vector4()), u_fieldHi: U(new THREE.Vector3())});
+  /** Set a material's field uniforms from `field` (view3d-field.js `sourceFor`) or null. */
+  const setField = (u, field) => {
+    const rx = shared.u_camRegion.value.x * 256, ry = shared.u_camRegion.value.y * 256;
+    u.u_fieldTop.value = field?.top ?? null;
+    u.u_fieldBottom.value = field?.bottom ?? null;
+    if (!field) { u.u_field.value.set(0, 0, 0, 0); u.u_fieldFar.value.set(0, 0, 0, 0); return; }
+    const {levels: [first, second], box, height} = field;
+    u.u_field.value.set(first.x0 - rx, first.y0 - ry, first.texel, first.n);
+    if (second) u.u_fieldFar.value.set(second.x0 - rx, second.y0 - ry, second.texel, second.n);
+    else u.u_fieldFar.value.set(0, 0, 0, 0);
+    u.u_fieldLo.value.set(box.x0 - rx, box.y0 - ry, box.z0, height);
+    u.u_fieldHi.value.set(box.x1 - rx, box.y1 - ry, box.z1);
+  };
   /** A material's own mirror uniforms: the mirror of its plane, its share and the height it was drawn at. */
   const mirrorUniforms = () => ({mirrorColor: U(null), mirrorDepth: U(null), u_mirrorOn: U(0), u_mirrorHeight: U(0)});
   const make = (pane, propTex = null) => {
     const material = bends(new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX_SHADER, fragmentShader: fragmentShader(pane),
       side: THREE.DoubleSide, depthTest: true, depthWrite: true, transparent: false,
-      uniforms: {...shared, u_propTex: U(propTex), u_bedTex: U(null), u_tile: U(new THREE.Vector3()), refrColor: U(null), refrDepth: U(null),
-        u_refrOn: U(pane ? 1 : 0), ...mirrorUniforms(),
+      uniforms: {...shared, u_propTex: U(propTex), u_bedTex: U(null), u_tile: U(new THREE.Vector3()), ...fieldUniforms(), ...mirrorUniforms(),
         // The panes' own mirrors (bindPaneMirrors), side by side in mirrorColor and mirrorDepth while u_paneMirror is 1.
         ...(pane ? {u_paneMirror: U(0), u_panePlane: U(Array.from({length: PANE_SLOTS}, () => new THREE.Vector4()))} : {})}}));
     material.name = pane ? 'anax-water-pane' : 'anax-water';
@@ -158,6 +182,8 @@ export function createWaterPass({haze, THREE}) {
     u.u_propTex.value = tile ? water.userData.anaxBed.depth : null;
     u.u_bedTex.value = tile ? water.userData.anaxBed.drape : null;
     u.u_tile.value.copy(tile ? water.userData.anaxTileLocal : zero);
+    // Its water's plane's structure field.
+    setField(u, water?.userData.anaxField ?? null);
     // The panes' own mirrors while any is drawn, else its water's mirror, if that plane has one this frame.
     const mirror = paneAtlas ?? water?.userData.anaxMirror ?? null;
     u.mirrorColor.value = mirror?.texture ?? null;
@@ -276,7 +302,7 @@ export function createWaterPass({haze, THREE}) {
         if (shader && shader !== paneMaterial) shader.dispose();
         if (mesh.userData.anaxBaked) mesh.material = mesh.userData.anaxBaked;
         if (mesh.userData.anaxPaneHook) mesh.onBeforeRender = mesh.userData.anaxPaneHook;
-        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxShare', 'anaxPanePlanes']) delete mesh.userData[key];
+        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxShare', 'anaxPanePlanes', 'anaxField']) delete mesh.userData[key];
       });
     },
     /** The materials the pass made that are alive: the shared pane material and one per adopted surface (for the leak check). */
@@ -389,12 +415,10 @@ export function createWaterPass({haze, THREE}) {
     bind(target) {
       shared.sceneColor.value = target.texture;
       shared.sceneDepth.value = target.depthTexture;
-      paneMaterial.uniforms.refrColor.value = target.texture;
-      paneMaterial.uniforms.refrDepth.value = target.depthTexture;
     },
     /**
-     * The planes of the region water surfaces in view: [{key, height, distance}], one per plane key, at the nearest distance from the
-     * camera to a surface at that height. A surface is in view when it and its ancestors are visible and its bounds meet the camera's frustum.
+     * The planes of the region water surfaces in view: [{key, height, distance, area, water}], one per plane key, at the nearest distance from the
+     * camera to a surface at that height (`area` its share of the view; `water` the box of its surfaces, grid metres). A surface is in view when it and its ancestors are visible and its bounds meet the camera's frustum.
      */
     candidates(camera) {
       if (!frustum) { frustum = new THREE.Frustum(); matrix = new THREE.Matrix4(); box = new THREE.Box3(); sphere = new THREE.Sphere(); }
@@ -409,13 +433,17 @@ export function createWaterPass({haze, THREE}) {
         if (!frustum.intersectsObject(mesh)) continue;
         box.copy(geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
         const height = (box.min.z + box.max.z) / 2;
+        // The water's square in grid metres (the structure field covers the plane's water in view).
+        const own = {x0: box.min.x + gridOrigin.x, y0: box.min.y + gridOrigin.y, x1: box.max.x + gridOrigin.x, y1: box.max.y + gridOrigin.y};
         mesh.userData.anaxTop = height;
         sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld);
         const distance = Math.max(0, sphere.distanceToPoint(camera.position));
         // Its share of the view (the mirror goes to the most prominent water height).
         const area = viewShare(sphere.radius, sphere.center.distanceTo(camera.position));
         const key = planeKey(height), was = byKey.get(key);
-        byKey.set(key, {key, height, distance: Math.min(distance, was?.distance ?? Infinity), area: area + (was?.area ?? 0)});
+        const water = was?.water ? {x0: Math.min(was.water.x0, own.x0), y0: Math.min(was.water.y0, own.y0), x1: Math.max(was.water.x1, own.x1),
+          y1: Math.max(was.water.y1, own.y1)} : own;
+        byKey.set(key, {key, height, distance: Math.min(distance, was?.distance ?? Infinity), area: area + (was?.area ?? 0), water});
       }
       return [...byKey.values()];
     },
@@ -461,18 +489,23 @@ export function createWaterPass({haze, THREE}) {
       }
     },
     /**
-     * Give each surface the refraction source of its plane: `sourceFor(height)` {texture, depthTexture, share} or null (no source: the unbent ray,
-     * read from A). `target` is the opaque target A.
+     * Give each surface the structure field of its plane: `sourceFor(height)` (view3d-field.js) or null (no field: the bed alone). A
+     * pane reads its water's as it is drawn. Call after `update` (the camera's region).
      */
-    bindRefraction(target, sourceFor) {
+    bindField(sourceFor) {
+      let any = false;
       for (const mesh of meshes) {
+        if (mesh.userData.anaxKind !== 'water') continue;
+        const field = Number.isFinite(mesh.userData.anaxTop) ? sourceFor(mesh.userData.anaxTop) : null;
+        mesh.userData.anaxField = field;
+        any ||= Boolean(field);
         const material = mesh.userData.anaxWaterShader;
-        if (!material || material === paneMaterial) continue;
-        const source = Number.isFinite(mesh.userData.anaxTop) ? sourceFor(mesh.userData.anaxTop) : null;
-        material.uniforms.refrColor.value = source?.texture ?? target.texture;
-        material.uniforms.refrDepth.value = source?.depthTexture ?? target.depthTexture;
-        material.uniforms.u_refrOn.value = source?.share ?? 0;
+        if (!material) continue;
+        setField(material.uniforms, field);
+        fielded(material, Boolean(field));
       }
+      // The panes share one material: it traces while any plane has a field (a pane whose water has none meets nothing).
+      fielded(paneMaterial, any);
     },
   };
 }

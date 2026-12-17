@@ -11,9 +11,9 @@
 // sun's lit share); a pane (`PANE` defined) has none.
 import {ATLAS_SIDE, CELLS, MAX_COLUMNS, SKY_COLUMNS, SKY_ROWS, SPLIT_BUDGET, SPLIT_PIECES, WINDOW} from './view3d-aerial.js';
 import {DEPTH_TOLERANCE_GLSL} from './view3d-logic.js';
-import {COAST_METRES, OCCUPANCY_SIDE} from './view3d-ocean.js';
+import {COAST_METRES, OCEAN_BEND_FAR, OCEAN_BEND_NEAR, OCCUPANCY_SIDE} from './view3d-ocean.js';
 import {MIRROR_REACH, MIRROR_WAVE, PANE_SLOTS} from './view3d-reflect.js';
-import {BED_MAX_PATH, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, GLINT_LEVELS, GLINT_SLOPE, IOR, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
+import {BED_MAX_PATH, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, FIELD_NORMAL_REACH, FIELD_REFINE, FIELD_STEPS, SIDE_AMBIENT, GLINT_LEVELS, GLINT_SLOPE, IOR, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
   MENISCUS_WIDTH, MIN_FORWARD, MIN_THICKNESS, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, WALK_COLUMNS,
   WARP} from './view3d-water.js';
 
@@ -62,10 +62,22 @@ ${pane ? '#define PANE 1' : ''}
 ${ocean ? '#define OCEAN 1' : ''}
 ${flat ? '#define FLAT 1' : ''}
 ${flat ? '' : `uniform sampler2D sceneColor;
-uniform sampler2D sceneDepth;
-uniform sampler2D refrColor; // the refraction source (view3d-planes.js): the opaque scene clipped at this water's plane, or A where it has none
+uniform sampler2D sceneDepth;`}
+${ocean && !flat ? `uniform sampler2D refrColor; // the refraction source (view3d-planes.js): the opaque scene clipped at the ocean's plane, or A where it has none
 uniform sampler2D refrDepth;
-uniform float u_refrOn;      // the share of the bend this water's plane gets (0..1: eased in and out as it gains or loses a clipped source)`}
+uniform float u_refrOn;      // the share of the bend the plane's clipped source gets (0..1: eased in and out as it gains or loses one; 0: none)` : ''}
+${!ocean ? `// A region's water reads A in the water too (its structures come from the structure field, not a clipped source's march), which keeps
+// the shader's samplers within WebGL's 16.
+#define refrColor sceneColor
+#define refrDepth sceneDepth
+// The structure field of this water's plane (view3d-field.js): from above, the colour and the top's height under the plane; from below
+// (its rows north to south), the bottom's.
+uniform sampler2D u_fieldTop;
+uniform sampler2D u_fieldBottom;
+uniform vec4 u_field;      // the fine square's south-west corner (camera-region-local), its texel (m) and texels a side; texel 0: no field
+uniform vec4 u_fieldFar;   // the coarse square's, beside it in the textures (texel 0: none)
+uniform vec4 u_fieldLo;    // the submerged structures' bounds: west, south (camera-region-local), lowest (grid); the plane's height
+uniform vec3 u_fieldHi;    // east, north, highest` : ''}
 uniform sampler2D u_lookTex;
 uniform sampler2D u_waterTex;
 uniform sampler2D u_regionTex;
@@ -130,10 +142,11 @@ const float DEPTH_RANGE = ${f(DEPTH_RANGE)};
 const int BED_STEPS = ${BED_STEPS};
 const int BED_REFINE = ${BED_REFINE};
 const float BED_MAX_PATH = ${f(BED_MAX_PATH)};
-const float STRUCTURE_LIFT = ${f(STRUCTURE_LIFT)};
 const float EXIT_FADE = ${f(EXIT_FADE)};
-const int STRUCTURE_STEPS = ${STRUCTURE_STEPS};
-const int STRUCTURE_REFINE = ${STRUCTURE_REFINE};
+const int FIELD_STEPS = ${FIELD_STEPS};
+const int FIELD_REFINE = ${FIELD_REFINE};
+const int FIELD_NORMAL_REACH = ${FIELD_NORMAL_REACH};
+const float SIDE_AMBIENT = ${f(SIDE_AMBIENT)};
 const float GLINT_SLOPE = ${f(GLINT_SLOPE)};
 ${pane ? '// A pane bent at a face that does not face the eye is not bent: its normal is then the view\'s reverse.\n#define UNBENT (-v)' : '// A surface whose wave normal does not face the eye is bent at the flat water.\n#define UNBENT vec3(0.0, 0.0, 1.0)'}
 
@@ -662,6 +675,28 @@ vec3 legHazed(vec3 lin, vec3 T, vec3 A, int s) {
   return lin;
 #endif
 }
+// A pane's reflected leg's walk and, where its view ray leaves the water into the air (airLeg >= 0), the walk of the leg beyond,
+// from where it leaves to what it meets or the sky, with the eye's own view of its direction (the haze pass hazes the eye's stretch to the water, so no
+// stretch is hazed twice): one legWalk in a loop run a second time only there, so the walk's code is in the shader once. WALKS(dir, eyeDir) sets Tn,
+// An, Tf, Af for the reflected leg along dir and hazes behind over the leg in the air. Only the panes walk the leg in the air: on SwiftShader the
+// loop cost the surfaces and the ocean a tenth of the frame wherever the haze is on, and a surface's ray seldom leaves its water into the air.
+#ifdef LEGS
+#define WALKS(rDir, rEye) { \
+    int walks = airLeg >= 0.0 && shows != SHOW_NONE ? 2 : 1; \
+    for (int w = 0; w < walks; w++) { \
+      bool air = w == 1; \
+      vec3 tn, an, tf, af; \
+      legWalk(air ? airFrom : p, air ? airDir : rDir, air ? NODEPTH : (mirrorSeen.a > 0.0 ? mirrorAlong : NODEPTH), air ? max(airLeg, 0.0) : NODEPTH, \
+        air ? transpose(u_eyeToGrid) * airDir : rEye, tn, an, tf, af); \
+      if (air) { \
+        vec3 hz = legHazed(w_linearOf(look, behind), tf, af, look); \
+        behind = vec3(w_toneForward(look, w_l2s(hz.r)), w_toneForward(look, w_l2s(hz.g)), w_toneForward(look, w_l2s(hz.b))); \
+      } else { Tn = tn; An = an; Tf = tf; Af = af; } \
+    } \
+  }
+#else
+#define WALKS(rDir, rEye) legWalk(p, rDir, NODEPTH, NODEPTH, rEye, Tn, An, Tf, Af);
+#endif
 // A displayed colour as linear light through look s's display step.
 vec3 w_linearOf(int s, vec3 shown) {
   return vec3(w_s2l(w_toneInverse(s, shown.r)), w_s2l(w_toneInverse(s, shown.g)), w_s2l(w_toneInverse(s, shown.b)));
@@ -707,12 +742,100 @@ float exitShare(vec3 q) {
   float beyond = max(max(max(u_tile.x - q.x, q.x - u_tile.x - u_tile.z), max(u_tile.y - q.y, q.y - u_tile.y - u_tile.z)), 0.0);
   return 1.0 - smoothstep(0.0, EXIT_FADE, beyond);
 }
-// structureFirst of view3d-water.js: a structure hit at q, cross metres along the ray, is taken over the bed trace when nearer and, inside the tile,
-// standing more than STRUCTURE_LIFT above the bed.
-bool structureFirst(float cross, vec3 q, int kind, float bedS, float top) {
-  bool inside = q.x >= u_tile.x && q.x <= u_tile.x + u_tile.z && q.y >= u_tile.y && q.y <= u_tile.y + u_tile.z;
-  if (inside && !(q.z > bedHeight(q.xy, top) + STRUCTURE_LIFT)) return false;
-  return kind != B_HIT || cross < bedS;
+// The structure field: traceField, fieldNormal and structureShade of view3d-water.js. Its two squares (the fine one near the eye, then the
+// coarse one) lie side by side in the textures, n texels each. The texel (i, j, level) of a point; false outside both.
+bool fieldTexel(vec2 xy, out ivec3 t) {
+  vec2 c = floor((xy - u_field.xy) / u_field.z);
+  t = ivec3(c, 0);
+  if (c.x >= 0.0 && c.y >= 0.0 && c.x < u_field.w && c.y < u_field.w) return true;
+  if (!(u_fieldFar.z > 0.0)) return false;
+  c = floor((xy - u_fieldFar.xy) / u_fieldFar.z);
+  t = ivec3(c, 1);
+  return c.x >= 0.0 && c.y >= 0.0 && c.x < u_fieldFar.w && c.y < u_fieldFar.w;
+}
+float fieldTopAt(ivec3 t) { return u_fieldLo.w + texelFetch(u_fieldTop, ivec2(t.x + t.z * int(u_field.w), t.y), 0).a; }
+float fieldBottomAt(ivec3 t) { return u_fieldLo.w + texelFetch(u_fieldBottom, ivec2(t.x + t.z * int(u_field.w), int(u_field.w) - 1 - t.y), 0).r; }
+// Whether a point lies in a column, from its bottom to its top; the bottom is read only under a top.
+bool inColumn(vec3 q) { ivec3 t; return fieldTexel(q.xy, t) && q.z <= fieldTopAt(t) && q.z >= fieldBottomAt(t); }
+vec3 fieldNormal(vec3 q, float size, vec3 fallback) {
+  vec2 g = vec2(0.0);
+  for (int b = -FIELD_NORMAL_REACH; b <= FIELD_NORMAL_REACH; b++) {
+    for (int a = -FIELD_NORMAL_REACH; a <= FIELD_NORMAL_REACH; a++) {
+      if (inColumn(q + vec3(float(a) * size, float(b) * size, 0.0))) g += vec2(a, b);
+    }
+  }
+  float l = length(g);
+  return l > 0.5 ? vec3(-g / l, 0.0) : fallback;
+}
+// The ray's stretch inside the structures' bounds (fieldSpan): [a, b] and the face it entered through (0 x, 1 y, 2 z, -1 from inside).
+vec2 fieldSpan(vec3 o, vec3 d, float end, out int axis) {
+  float a = 0.0, b = end;
+  axis = -1;
+  vec3 lo = u_fieldLo.xyz, hi = u_fieldHi;
+  for (int k = 0; k < 3; k++) {
+    if (d[k] == 0.0) { if (o[k] < lo[k] || o[k] > hi[k]) return vec2(0.0); continue; }
+    float t1 = (lo[k] - o[k]) / d[k], t2 = (hi[k] - o[k]) / d[k];
+    if (min(t1, t2) > a) { a = min(t1, t2); axis = k; }
+    b = min(b, max(t1, t2));
+  }
+  return vec2(a, b);
+}
+const int F_NONE = 0, F_HIT = 1;
+// The hit's distance s, texel and face normal (outward: up through a top, down through a bottom; a side's the axis normal of the texel boundary
+// crossed, which fieldColour turns to fieldNormal's: done once, for the hit shown). Without FIELD (no field for this material's plane this frame) it
+// meets nothing and the trace's code is left out: SwiftShader pays for code on every fragment even where a uniform skips it.
+int traceField(vec3 o, vec3 d, float end, out float s, out ivec3 texel, out vec3 normal) {
+  s = 0.0;
+  texel = ivec3(0);
+  normal = vec3(0.0, 0.0, 1.0);
+#ifndef FIELD
+  return F_NONE;
+#else
+  if (!(u_field.z > 0.0)) return F_NONE;
+  int axis;
+  vec2 span = fieldSpan(o, d, end, axis);
+  if (!(span.y > span.x)) return F_NONE;
+  vec3 vertical = vec3(0.0, 0.0, d.z < 0.0 ? 1.0 : -1.0);
+  int side = -2;   // -2 none; -1 through the top or bottom; 0 or 1 a side across x or y
+  float lo = span.x, hi = span.x;
+  if (inColumn(o + d * span.x)) side = axis == 0 || axis == 1 ? axis : -1;
+  else {
+    for (int k = 1; k <= FIELD_STEPS; k++) {
+      float sk = span.x + (span.y - span.x) * float(k) / float(FIELD_STEPS);
+      if (!inColumn(o + d * sk)) { lo = sk; continue; }
+      hi = sk;
+      for (int r = 0; r < FIELD_REFINE; r++) { float mid = (lo + hi) * 0.5; if (inColumn(o + d * mid)) hi = mid; else lo = mid; }
+      ivec3 ta, tb;
+      vec3 qa = o + d * lo;
+      bool inA = fieldTexel(qa.xy, ta);
+      fieldTexel((o + d * hi).xy, tb);
+      vec4 f = tb.z == 0 ? u_field : u_fieldFar;
+      if (d.z < 0.0 ? qa.z > fieldTopAt(tb) - f.z : qa.z < fieldBottomAt(tb) + f.z) { side = -1; break; }
+      bool same = inA && ta.z == tb.z;
+      float cx = (same && ta.x == tb.x) || d.x == 0.0 ? -NODEPTH : (f.x + f.z * float(d.x > 0.0 ? tb.x : tb.x + 1) - o.x) / d.x;
+      float cy = (same && ta.y == tb.y) || d.y == 0.0 ? -NODEPTH : (f.y + f.z * float(d.y > 0.0 ? tb.y : tb.y + 1) - o.y) / d.y;
+      side = cx >= cy ? 0 : 1;
+      break;
+    }
+  }
+  if (side == -2) return F_NONE;
+  s = hi;
+  fieldTexel((o + d * s).xy, texel);
+  normal = side < 0 ? vertical : vec3(side == 0 ? -sign(d.x) : 0.0, side == 1 ? -sign(d.y) : 0.0, 0.0);
+  return F_HIT;
+#endif
+}
+// The colour a hit at q shows: the column's, seen from above, shaded in linear light by the face's light against the top's (structureShade); a side's
+// normal is fieldNormal's, read below the top's and above the bottom's few centimetres of unevenness (as traceField of view3d-water.js).
+vec3 fieldColour(ivec3 t, vec3 normal, vec3 q) {
+  if (normal.z == 0.0) {
+    float size = t.z == 0 ? u_field.z : u_fieldFar.z;
+    normal = fieldNormal(vec3(q.xy, max(min(q.z, fieldTopAt(t) - size), min(fieldBottomAt(t) + size, q.z))), size, normal);
+  }
+  vec3 light = texelFetch(u_lookTex, ivec2(1, w_lookAt(q)), 0).xyz;
+  float k = min((SIDE_AMBIENT + (1.0 - SIDE_AMBIENT) * max(dot(normal, light), 0.0)) / (SIDE_AMBIENT + (1.0 - SIDE_AMBIENT) * max(light.z, 0.0)), 2.0);
+  vec3 c = clamp(texelFetch(u_fieldTop, ivec2(t.x + t.z * int(u_field.w), t.y), 0).rgb, 0.0, 1.0);
+  return vec3(w_l2s(min(w_s2l(c.r) * k, 1.0)), w_l2s(min(w_s2l(c.g) * k, 1.0)), w_l2s(min(w_s2l(c.b) * k, 1.0)));
 }
 `}
 
@@ -848,8 +971,11 @@ ${flat ? `  // Drawn flat into the opaque pass (the water pass is off): bottomle
   float sceneW0 = drawnW ? max(dist * (zW / max(fragZ, 1.0e-6) - 1.0), 0.0) : NODEPTH;
   // REFRACT is defined only while refraction is on (compiled out, the unused march still cost SwiftShader about 15 % of a frame).
 #ifdef REFRACT
-  // A region's water with its bed bends whether or not its plane has a clipped source (the bed needs none); the march alone needs one.
-  bool on = u_refract > 0.0 && (u_refrOn > 0.0${ocean ? '' : ' || u_tile.z > 0.0'});
+${ocean ? `  // The ocean bends where its plane has a clipped source (?refractionPlanes) and, without one, near land: within OCEAN_BEND_NEAR m of a
+  // region fully, fading out at ${COAST_METRES} m, marching A with the hits above its plane refused (the unbent ray there). Farther out nothing lies under it.
+  float refrShare = u_refrOn > 0.0 ? u_refrOn : coast >= NODEPTH * 0.5 ? 0.0 : 1.0 - smoothstep(${f(OCEAN_BEND_NEAR)}, ${f(OCEAN_BEND_FAR)}, coast);
+  bool on = u_refract > 0.0 && refrShare > 0.0;` : `  // A region's water bends where its tile has a bed, tracing the bed and its plane's structure field.
+  bool on = u_refract > 0.0 && u_tile.z > 0.0;`}
 #else
   const bool on = false;
 #endif
@@ -861,6 +987,10 @@ ${flat ? `  // Drawn flat into the opaque pass (the water pass is off): bottomle
   bool fromBed = false;
   vec2 bedXY = p.xy;
   float bedShare = 1.0;
+  // Where a structure shows: the field's colour at fieldAt, shaded by the face's normal fieldN, at the grid point fieldQ.
+  bool fromField = false;
+  ivec3 fieldAt = ivec3(0);
+  vec3 fieldN = vec3(0.0, 0.0, 1.0), fieldQ = p;
   if (on) {
 #ifdef PANE
     vec3 bentAt = normal;
@@ -873,39 +1003,33 @@ ${flat ? `  // Drawn flat into the opaque pass (the water pass is off): bottomle
     vec3 tEye = transpose(u_eyeToGrid) * t;
     float rate = -tEye.z;
     bool traced = false;
-${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against the tile's bed; the clipped source marched only for a structure standing on the bed, the
-    // nearer taken. A march lost behind an occluder the camera cannot see past leaves the bed's hit standing. Where the trace leaves the tile first,
-    // the march alone (below).
+${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against the tile's bed and the plane's structure field, the nearer taken; where
+    // the bed's trace leaves the tile first, the edge fade.
     if (u_tile.z > 0.0) {
-      float bS;
-      vec3 bQ;
-      int bKind = traceBed(p, t, top, bedLimit(p, t, top), true, bS, bQ);
-      if (bKind != B_EXIT) {
+      float bS, fS, sS;
+      vec3 bQ, fQ, sN;
+      ivec3 sT;
+      float limit = bedLimit(p, t, top);
+      int bKind = traceBed(p, t, top, limit, true, bS, bQ);
+      int fKind = bKind == B_EXIT ? traceBed(p, t, top, limit, false, fS, fQ) : B_NONE;
+      // The plane's structure field, traced to the bed's hit (read on past the tile's edge where the trace leaves it), the nearer winning.
+      if (traceField(p, t, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT) {
         traced = true;
         dir = t;
-        bool structure = false;
-        if (rate >= MIN_FORWARD) {
-          float span = MARCH_REACH * (drawnW ? sceneW0 * dot(v, bentAt) / dot(t, bentAt) : dist);
-          if (t.z > 0.0) span = min(span, max((top - p.z) / t.z, 0.0));
-          vec2 hitAt, crossAt;
-          float hitZ, cross;
-          int mk = marchWith(refrDepth, vEye, fragZ, tEye, rate, span, STRUCTURE_STEPS, STRUCTURE_REFINE, hitAt, hitZ, cross, crossAt);
-          if (mk == M_HIT) {
-            vec3 q = gridAt(hitAt, hitZ);
-            if (!(t.z < 0.0 && q.z > top + planeTolerance(hitZ)) && structureFirst(cross, q, bKind, bS, top)) { structure = true; scene = cross; at = crossAt; }
-          }
-        }
-        if (!structure) {
-          scene = bKind == B_HIT ? bS : NODEPTH;
-          fromBed = bKind == B_HIT;
-          bedXY = bQ.xy;
-        }
+        scene = sS;
+        fromField = true;
+        fieldAt = sT;
+        fieldN = sN;
+        fieldQ = p + t * sS;
+      } else if (bKind != B_EXIT) {
+        traced = true;
+        dir = t;
+        scene = bKind == B_HIT ? bS : NODEPTH;
+        fromBed = bKind == B_HIT;
+        bedXY = bQ.xy;
       } else {
         // The edge fade (bedRay's 'edge'): the bed read on past the tile's edge, the bend's share falling to the unbent ray EXIT_FADE metres beyond it.
         traced = true;
-        float fS;
-        vec3 fQ;
-        int fKind = traceBed(p, t, top, bedLimit(p, t, top), false, fS, fQ);
         float share = fKind == B_HIT ? exitShare(fQ) : 0.0;
         if (share > 0.0) {
           dir = normalize(mix(v, t, share));
@@ -916,7 +1040,7 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
         }
       }
     }
-`}    if (!traced && rate >= MIN_FORWARD && u_refrOn > 0.0) {
+`}${ocean ? `    if (!traced && rate >= MIN_FORWARD) {
       float span = MARCH_REACH * (drawnW ? sceneW0 * dot(v, bentAt) / dot(t, bentAt) : dist);
       if (t.z > 0.0) span = min(span, max((top - p.z) / t.z, 0.0));
       vec2 hitAt, crossAt;
@@ -926,24 +1050,40 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
         if (!(t.z < 0.0 && heightAt(hitAt, hitZ) > top + planeTolerance(hitZ))) {
           // The bend's share (the reference's share times its fade): eased with the plane's source, and faded out toward the screen's edge, where the
           // march would soon leave the screen, so the view slides to the unbent ray instead of switching to it.
-          float w = u_refrOn * edgeFade(crossAt);
+          float w = refrShare * edgeFade(crossAt);
           dir = normalize(mix(v, t, w));
           scene = drawnW ? mix(sceneW0, cross, w) : cross;
           vec3 shownEye = normalize(mix(normalize(vEye), normalize(vEye + tEye * cross), w));
           bool onShown;
           at = screenOf(shownEye, onShown);
         }
-      } else if (m == M_NOTHING || (m == M_LOST && t.z > 0.0)) { dir = normalize(mix(v, t, u_refrOn)); scene = NODEPTH; at = mix(uv, hitAt, u_refrOn); }
+      } else if (m == M_NOTHING || (m == M_LOST && t.z > 0.0)) { dir = normalize(mix(v, t, refrShare)); scene = NODEPTH; at = mix(uv, hitAt, refrShare); }
     }
-  }
+` : ''}  }
   bool seen, sky;
   int exitKind;
   float l = pathInWater(p, dir, top, scene, seen, sky, exitKind);
   float path = l, shownAt = 0.0;
   vec3 shownDir = dir;
   int shows;
-  if (exitKind != X_TOP) shows = beyondOf(p, dist, dir, exitKind, l, scene, shownAt);
-  else if (!on) { shows = scene < NODEPTH * 0.5 ? SHOW_SAMPLE : SHOW_SKY; airSample = true; }
+  // Where the ray leaves the water into the air (through the top, or a pane's face), its leg beyond, from where it leaves to what it meets
+  // (airLeg metres; NODEPTH: the sky), is hazed as the haze pass would haze it from there; the haze pass hazes the eye's stretch to the water, so no
+  // stretch is hazed twice. airLeg < 0: the ray does not leave into the air.
+  vec3 airFrom = p, airDir = dir;
+  float airLeg = -1.0;
+  if (exitKind != X_TOP) {
+    shows = beyondOf(p, dist, dir, exitKind, l, scene, shownAt);
+    if (exitKind == X_FACE && shows != SHOW_NONE) {
+      airFrom = p + dir * l;
+      airLeg = shows == SHOW_SEA ? shownAt - dist - l : shows == SHOW_SAMPLE ? scene - l : NODEPTH;
+    }
+  }
+  else if (!on) {
+    shows = scene < NODEPTH * 0.5 ? SHOW_SAMPLE : SHOW_SKY;
+    airSample = true;
+    airFrom = p + dir * l;
+    airLeg = shows == SHOW_SAMPLE ? scene - l : NODEPTH;
+  }
   else {
     // The second bend (leaveWater): Snell's law from the water into the air at the surface's normal where the ray leaves, or total reflection.
     vec3 e = p + dir * l, er = e - u_camLocal;
@@ -977,6 +1117,9 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
       airSample = true;
       fromBed = false;
       if (hit) at = crossAt;
+      airFrom = e;
+      airDir = b;
+      airLeg = hit ? cross : NODEPTH;
     } else {
       // Totally reflected: on inside the water from the top plane, to what the march meets under the plane, a side exit, or the deep colour.
       bool hit = m == M_HIT && !(qz > e.z + planeTolerance(hitZ));
@@ -984,10 +1127,19 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
       fromBed = false;
 ${ocean ? '' : `      // With the bed the reflected ray is traced against it too: the bed's hit unless a structure stands nearer.
       if (u_tile.z > 0.0) {
-        float b2S;
-        vec3 b2Q;
+        float b2S, s2;
+        vec3 b2Q, n2;
+        ivec3 t2;
         int b2 = traceBed(e, b, top, bedLimit(e, b, top), true, b2S, b2Q);
-        if (b2 != B_EXIT && !(hit && structureFirst(cross, gridAt(hitAt, hitZ), b2, b2S, top))) {
+        // The structure field first, then the bed; the march stands only where the bed's trace leaves the tile.
+        if (traceField(e, b, b2 == B_HIT ? b2S : bedLimit(e, b, top), s2, t2, n2) == F_HIT) {
+          hit = false;
+          along = s2;
+          fromField = true;
+          fieldAt = t2;
+          fieldN = n2;
+          fieldQ = e + b * s2;
+        } else if (b2 != B_EXIT) {
           hit = false;
           along = b2 == B_HIT ? b2S : NODEPTH;
           fromBed = b2 == B_HIT;
@@ -1000,6 +1152,11 @@ ${ocean ? '' : `      // With the bed the reflected ray is traced against it too
       if (hit) at = crossAt;
       shows = beyondOf(e, dist + l, b, exit2, l2, along, shownAt);
       path = l + l2;
+      if (exit2 == X_FACE && shows != SHOW_NONE) {
+        airFrom = e + b * l2;
+        airDir = b;
+        airLeg = shows == SHOW_SEA ? shownAt - dist - l - l2 : shows == SHOW_SAMPLE ? along - l2 : NODEPTH;
+      }
     }
   }
   seen = shows != SHOW_NONE;
@@ -1024,6 +1181,11 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
     vec3 bedSeen = textureGrad(u_bedTex, bedUv(bedXY), vec2(gx.x, -gx.y) * grow, vec2(gy.x, -gy.y) * grow).rgb;
 #endif
     behind = mix(behind, bedSeen, bedShare);
+    cover = 1.0;
+  }
+  // A structure seen: the field's colour at the hit, shaded by its face.
+  if (shows == SHOW_SAMPLE && fromField) {
+    behind = fieldColour(fieldAt, fieldN, fieldQ);
     cover = 1.0;
   }
 `}
@@ -1057,7 +1219,7 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
 #endif
   // The sky and what the mirror shows, hazed over the reflected leg (the haze pass hazes the leg from the eye to the pane).
   vec3 Tn, An, Tf, Af;
-  legWalk(p, rf, mirrorSeen.a > 0.0 ? mirrorAlong : NODEPTH, NODEPTH, legEyeDir(rf, face), Tn, An, Tf, Af);
+  WALKS(rf, legEyeDir(rf, face))
   vec3 faceSky = legHazed(w_radiance(voidLook, rf), Tf, Af, voidLook);
   if (mirrorSeen.a > 0.0) {
     int seenLook = w_lookAt(p + rf * mirrorAlong);

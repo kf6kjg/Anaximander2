@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {COAST_METRES, OCCUPANCY_SIDE, OCEAN_MODES, coastDistance, createOcean, isOceanNode, needsRebuild, occupancyOrigin, occupancyTable, oceanRipple, oceanSkipPlugin,
-  oceanWeight, waveKeep} from './view3d-ocean.js';
+  OCEAN_BEND_FAR, OCEAN_BEND_NEAR, oceanBendShare, oceanWeight, waveKeep} from './view3d-ocean.js';
 import {FAR_RIPPLE, flatten} from './view3d-water.js';
 import {OCEAN_VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
 
@@ -194,4 +194,18 @@ test('the ocean controller builds the occupancy square around the view, follows 
   assert.deepEqual([ocean.drawn, ocean.height], ['none', null]);
   ocean.dispose();
   assert.ok(made.every(m => m.gone));
+});
+
+// The ocean bends near land: fully within OCEAN_BEND_NEAR of a region, fading to none by OCEAN_BEND_FAR; its shader marches the scene there
+// (the opaque pass's own target, no clipped source unless ?refractionPlanes=1 asks for it).
+test('the ocean bends near land and not far out, and its shader marches only where it bends', () => {
+  assert.equal(oceanBendShare(0), 1);
+  assert.equal(oceanBendShare(OCEAN_BEND_NEAR), 1);
+  assert.equal(oceanBendShare(OCEAN_BEND_FAR), 0);
+  assert.equal(oceanBendShare(Infinity), 0);
+  const mid = oceanBendShare((OCEAN_BEND_NEAR + OCEAN_BEND_FAR) / 2);
+  assert.ok(mid > 0.4 && mid < 0.6 && OCEAN_BEND_NEAR < OCEAN_BEND_FAR && OCEAN_BEND_FAR <= COAST_METRES);
+  const text = fragmentShader('ocean');
+  assert.ok(text.includes(`1.0 - smoothstep(${OCEAN_BEND_NEAR}.0, ${OCEAN_BEND_FAR}.0, coast)`) && text.includes('bool on = u_refract > 0.0 && refrShare > 0.0;'));
+  assert.ok(text.includes('uniform sampler2D refrColor;') && !text.includes('u_fieldTop'), 'the ocean reads no structure field');
 });

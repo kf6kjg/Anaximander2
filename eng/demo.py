@@ -52,6 +52,7 @@ STATIC.update({"view3d-water-glsl.js", "view3d-water-pass.js"})  # the water pas
 STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy and the skipped server nodes (ADR 0076)
 STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
 STATIC.add("view3d-reflect.js")  # reflections: the quality ladder, the mirror planes and their geometry (ADR 0076)
+STATIC.add("view3d-field.js")  # the structure fields: submerged structures as height fields the bent ray is traced through (ADR 0076)
 STATIC.update({"region-directory.js", "layer-settings.js"})  # the region directory and layer switches the Leaflet, Classic and 3D pages share
 STATIC.update({"view3d-bounds.js", "view3d-labels.js", "view3d-occlusion.js"})  # the 3D page's region bounds and labels (ADR 0073 amended; the tags' terrain line of sight)
 STATIC.add("view3d-stats.js")  # the frame-time readout behind /3d?stats, fetched only then

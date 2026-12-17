@@ -10,6 +10,7 @@ import {isOceanNode, oceanSkipPlugin} from './view3d-ocean.js';
 import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
 import {OLD_FLOOR, buildWalls, wallBoxPlugin} from './view3d-wall.js';
+import {STRUCTURE_LAYER} from './view3d-field.js';
 
 export const ERROR_TARGET = 8; // screen-space error in pixels at which a tile is refined: the Cesium page's maximumScreenSpaceError
 export const ANISOTROPY = 16;  // texture filtering for the drape seen at a low angle (the GPU's own limit applies)
@@ -126,6 +127,12 @@ export function prepareModel(root, options = {}, tile = null) {
     mesh.geometry.dispose();
     for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) material.dispose();
     counts.dropped++;
+  }
+  // The structures: every other unmarked mesh, also on the structure fields' layer (view3d-field.js), which draws them alone.
+  for (const mesh of meshes) {
+    if (mesh === terrain || mesh.userData.anaxKind || dropped.includes(mesh)) continue;
+    mesh.userData.anaxStructure = true;
+    mesh.layers.enable(STRUCTURE_LAYER);
   }
   if (terrain && !terrain.userData.anaxKind) {
     terrain.userData.anaxTerrain = true; // what the region tags' line of sight reads: terrain only, never structures, water or walls

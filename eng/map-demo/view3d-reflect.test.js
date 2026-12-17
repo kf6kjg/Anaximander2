@@ -243,7 +243,8 @@ test('the reflected leg\'s walk is compiled in only with LEGS, and small: one ca
     const calls = name => source.split(name + '(').length - 2; // less the definition
     assert.deepEqual(['legBox', 'legSpan', 'legFlush'].map(calls), [1, 1, 2], `${kind}: one call site each (legFlush: in legBox and at the end)`);
     assert.equal(walk.split('columnAt(').length - 1, 1, `${kind}: one column read in the walk`);
-    assert.equal(calls('legWalk'), 2, `${kind}: one walk a fragment, in the pane's branch or the surface's (#ifdef PANE; the meniscus takes the face's)`);
+    // The pane's walk is the WALKS macro, defined with LEGS (one call in a loop run again for the leg in the air) and without.
+    assert.equal(calls('legWalk'), 3, `${kind}: one walk a fragment, in the pane's branch or the surface's (#ifdef PANE; the meniscus takes the face's)`);
     assert.match(source, /vec3 legHazed\(vec3 lin, vec3 T, vec3 A, int s\) \{\n#ifdef LEGS\n/);
   }
   assert.doesNotMatch(fragmentShader('flat'), /legWalk/);

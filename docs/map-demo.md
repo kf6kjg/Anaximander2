@@ -235,12 +235,21 @@ the page builds under every terrain tile (border detection, wall building, the f
   deep and shows the water's own colour. **Refraction is on by default** (`?refraction=off` or `anax3d.setRefraction(false)` draws the unbent
   ray): the view ray is **bent by Snell's law** (`IOR` 1.333) at the surface's leaned wave normal (half the glint's slope) or at a pane's face and
   **traced against the tile's bed** (the water's top less the property texture's depth; 16 quadratically spaced steps and 5 bisections), whose colour is
-  read from the tile's drape at the hit, so the bed shows even where the camera cannot see it. The opaque depth is marched (4 steps, 2 bisections) only
-  for something standing on the bed, taken where it is nearer; a march lost behind an occluder leaves the bed standing. Where the trace leaves the tile,
+  read from the tile's drape at the hit, so the bed shows even where the camera cannot see it. **Submerged structures** are traced with the
+  bed, the nearer hit winning: per water plane in view (at most 3, nearest first) the page draws the tiles' structure meshes (every mesh that is not
+  terrain, water, a pane or a skirt; camera layer 2) straight down from the plane and straight up from 80 m under it into a **structure field**
+  (`view3d-field.js`): per texel the colour seen from above and the top and bottom heights under the plane, a post standing out of the water cut at the
+  plane. Two squares of 1024 texels: a fine one around the eye (its texel about two pixels' footprint at the eye's height over the plane) and a coarse one
+  over the plane's water in view; texels are powers of two of metres on whole texels, so nothing shimmers as the camera moves. A hit through a column's
+  top takes its colour, through a side the colour shaded by the side's facing. Nothing marches the screen's depth for structures any more, so they keep
+  their shape behind occluders and off the screen (`anax3d.refraction.fields`, `structures`, `stats.structureFields`; `anax3d.readStructureField(height)` reads a field back for
+  checks). Where the trace leaves the tile,
   the bend fades to the unbent ray over 4 m. Where the ray reaches the top plane from below it is bent again into the air or totally reflected back into
-  the water. The ocean is bottomless and stays unbent by default: `?refractionPlanes=1` draws its clipped refraction source (`view3d-planes.js`, the
-  opaque scene drawn again with a clip plane at its height) and bends it through that (`anax3d.refraction`, `stats.refractionPlanes`). A pane over the
-  void shows the ocean beyond it. The surface
+  the water. Where it leaves the water into the air (through the top or a pane), the leg beyond is hazed from there as the haze pass would haze it.
+  The ocean is bottomless and **bends near land**: within 32 m of a region, fading out by 64 m, its bent ray is marched through the scene
+  (what lies under it there is a region's walls and what is seen past them), so it lines up with the bent region water beside it; farther out it is
+  unbent. `?refractionPlanes=1` draws its clipped refraction source instead (`view3d-planes.js`, the opaque scene drawn again with a clip plane at its
+  height) and bends it everywhere through that (`anax3d.refraction`, `stats.refractionPlanes`). A pane over the void shows the ocean beyond it. The surface
   keeps 0068's waves, sky reflection and glint. A pane is a flat interface with no waves: the bent path's fog over what is behind (nearly clear for a sliver,
   the deep colour for a long path or nothing behind; never black), the air-water Fresnel reflection of the sky (2 % straight on, rising at grazing), a faint
   sun specular and a thin meniscus line along its top edge. `view3d-water.js` holds the arithmetic (`refractedRay`, `shadeOverScene`, `waterPath`) with

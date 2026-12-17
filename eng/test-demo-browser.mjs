@@ -121,9 +121,9 @@ function ramp(color, height, size = 256) {
 
 // A structure content in the renderer's shape (ADR 0060): an unlit mesh coloured per vertex (COLOR_0), here one closed box
 // 56 m square and 60 m tall in the middle of the region, so it stands out of either ramp.
-function block(color) {
+function block(color, top = 60) {
   const corners = [];
-  for (const up of [0, 60]) for (const [east, north] of [[100, 100], [156, 100], [156, 156], [100, 156]]) corners.push([east, up, -north]);
+  for (const up of [0, top]) for (const [east, north] of [[100, 100], [156, 100], [156, 156], [100, 156]]) corners.push([east, up, -north]);
   // Counter-clockwise seen from outside in the y-up frame: bottom, top, then the four walls.
   const faces = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
   const positions = Buffer.alloc(corners.length * 12), colors = Buffer.alloc(corners.length * 4), indices = Buffer.alloc(faces.length * 6);
@@ -134,7 +134,7 @@ function block(color) {
     meshes: [{primitives: [{attributes: {POSITION: 0, COLOR_0: 1}, indices: 2, material: 0}]}],
     materials: [{pbrMetallicRoughness: {baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 1}, doubleSided: true,
       extensions: {KHR_materials_unlit: {}}}],
-    accessors: [{bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [100, 0, -156], max: [156, 60, -100]},
+    accessors: [{bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [100, 0, -156], max: [156, top, -100]},
       {bufferView: 1, componentType: 5121, normalized: true, count: 8, type: 'VEC4'},
       {bufferView: 2, componentType: 5123, count: faces.length * 3, type: 'SCALAR'}],
     bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 96, target: 34962}, {buffer: 0, byteOffset: 96, byteLength: 32, target: 34962},
@@ -1294,6 +1294,71 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     await evaluate('anax3d.setWater(true)');
     const dry = await sampled(0.58);
     assert.ok(dry[1] > dry[0] + 60 && dry[1] > dry[2] + 60, 'the land beside it is green: ' + dry);
+    // A submerged structure seen through the water keeps its shape. The water tile's node gets a structure block (56 m square, 0 to 16 m,
+    // standing through the bed at 10 m, its top 4 m under the water at 20 m) as a second content, seen from 40 m looking 45 degrees down. Its structure
+    // field holds it (top 16 m, bottom 0, its colour; nothing in front of it), and its image through the water, found as what changes when the
+    // structures are hidden, is whole: no more than a few connected pieces and no holes, at three camera places half a metre apart, the same size
+    // within 15% (the earlier screen-space march broke a post into shards and a box's edges into streaks as the camera moved).
+    {
+      const shell = block(magenta, 16);
+      const shellName = `1-1000-1000-structure-${createHash('sha256').update(shell).digest('hex').slice(0, 16)}.glb`;
+      await writeFile(join(folder, shellName), shell);
+      const withBlock = JSON.parse(JSON.stringify(waterIndex));
+      const node = withBlock.root.children[0];
+      node.contents = [{uri: tileName}, {uri: shellName}];
+      delete node.content;
+      node.boundingVolume = {box: [128, 128, 30, 128, 0, 0, 0, 128, 0, 0, 0, 30]};
+      await writeIndex(withBlock);
+      await goto(base + '/3d?reload=600&reflections=off&bounds=off&labels=off&camera=1000,1000,128,60,40,0,45', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the submerged block view loaded');
+      const fieldState = await until(async () => { const r = await evaluate('anax3d.refraction'); return r.structures > 0 && r.fields.length === 1 && r; },
+        'the structure field drawn for the water plane');
+      const held = JSON.parse(await evaluate(`(() => {
+        const f = anax3d.readStructureField(anax3d.refraction.fields[0].height);
+        const at = (x, y) => { for (let level = 0; level < f.levels.length; level++) { const l = f.levels[level], i = Math.floor((x - l.x0) / l.texel), j = Math.floor((y - l.y0) / l.texel);
+          if (i >= 0 && j >= 0 && i < l.n && j < l.n) return {top: f.top(level, i, j), bottom: f.bottom(level, i, j), colour: f.colour(level, i, j), texel: l.texel}; } return null; };
+        const inside = at(256128, 256128), outside = at(256128, 256090);
+        return JSON.stringify({height: f.height, inside, outside: outside && {top: outside.top === -Infinity ? null : outside.top, texel: outside.texel}});
+      })()`));
+      assert.ok(Math.abs(held.height - 20) < 0.01 && Math.abs(held.inside.top - 16) < 0.05 && Math.abs(held.inside.bottom) < 0.05
+        && held.inside.colour.every((c, k) => Math.abs(c - magenta[k]) < 0.02) && held.outside?.texel > 0 && held.outside.top === null,
+        'the field holds the block under the plane, cut at it, and nothing beside it: ' + JSON.stringify({held, fields: fieldState.fields}));
+      // One camera place an evaluation (each draws two frames under SwiftShader).
+      const start = JSON.parse(await evaluate('JSON.stringify(anax3d.getView())')), pieces = [];
+      for (const dx of [0, 0.5, 1]) pieces.push(JSON.parse(await evaluate(`(() => {
+        const {renderer, scene} = anax3d;
+        const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        const structures = [];
+        scene.traverse(m => { if (m.isMesh && m.userData.anaxStructure) structures.push(m); });
+        anax3d.setView({x: ${start.x} + ${dx}});
+        const shown = grab();
+        for (const m of structures) m.visible = false;
+        const hidden = grab();
+        for (const m of structures) m.visible = true;
+        // What the block changes: its own pixels above the water and its image through it.
+        const mask = new Uint8Array(w * h);
+        for (let k = 0; k < w * h; k++) { const a = 4 * k;
+          mask[k] = Math.abs(shown[a] - hidden[a]) > 24 || Math.abs(shown[a + 1] - hidden[a + 1]) > 24 || Math.abs(shown[a + 2] - hidden[a + 2]) > 24 ? 1 : 0; }
+        const label = new Int32Array(w * h).fill(-1);
+        const flood = (k0, value, id) => { const stack = [k0]; label[k0] = id; let n = 0, edge = false;
+          while (stack.length) { const k = stack.pop(); n++; const x = k % w, y = (k - x) / w; if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge = true;
+            if (x > 0 && label[k - 1] < 0 && mask[k - 1] === value) { label[k - 1] = id; stack.push(k - 1); }
+            if (x < w - 1 && label[k + 1] < 0 && mask[k + 1] === value) { label[k + 1] = id; stack.push(k + 1); }
+            if (y > 0 && label[k - w] < 0 && mask[k - w] === value) { label[k - w] = id; stack.push(k - w); }
+            if (y < h - 1 && label[k + w] < 0 && mask[k + w] === value) { label[k + w] = id; stack.push(k + w); } }
+          return {n, edge}; };
+        const parts = [], holes = [];
+        for (let k = 0; k < w * h; k++) if (label[k] < 0) { const r = flood(k, mask[k], k); if (mask[k]) parts.push(r.n); else if (!r.edge) holes.push(r.n); }
+        parts.sort((a, b) => b - a);
+        return JSON.stringify({parts: parts.slice(0, 8), count: parts.length, holes});
+      })()`)));
+      await evaluate(`anax3d.setView({x: ${start.x}})`);
+      assert.ok(pieces.every(p => p.parts[0] > 2000 && p.count <= 3 && p.holes.every(n => n <= 2)) &&
+        pieces.every(p => Math.abs(p.parts[0] - pieces[0].parts[0]) < 0.15 * pieces[0].parts[0]),
+        'the submerged block keeps its shape through the water, whole and steady as the camera moves: ' + JSON.stringify(pieces));
+      await writeIndex(waterIndex);
+    }
     // A region edge (the band check, ADR 0076): from 40 m over region 1000, 60 m in from its west edge, looking west 30 degrees down. Near the edge the
     // bent ray leaves the water through the open west face into the void before it reaches the bed: nothing lies behind, so the water is infinitely deep
     // (its own colour), not a bright band of what lies past the edge.

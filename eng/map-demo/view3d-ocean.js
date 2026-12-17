@@ -8,6 +8,20 @@ import {FAR_RIPPLE} from './view3d-water.js';
 
 /** The width of the coast fade in metres: the ripple strength falls from 1 at a region's edge to 0 at this distance (OceanRing.Radius x 256 m). */
 export const COAST_METRES = 256;
+/**
+ * The ocean's bend near land (ADR 0076 amended): with no clipped source of its plane, the ocean bends its view ray within OCEAN_BEND_NEAR
+ * metres of a region, fading the bend out by OCEAN_BEND_FAR (`oceanBendShare`). Only there does anything lie under it to be seen: a region's walls,
+ * which stand at its edge, and what the ray meets past them, so the ocean's view lines up with the bent region water beside it. Farther out the
+ * bottomless water shows its own colour, and the march that finds what the bent ray meets is not paid for (on SwiftShader it cost the pit's view,
+ * all near-land ocean within 256 m, a fifth of its frame).
+ */
+export const OCEAN_BEND_NEAR = 32, OCEAN_BEND_FAR = 64;
+/** The share of the bend the ocean takes at `distance` metres from the nearest region (Infinity: none near). */
+export const oceanBendShare = distance => {
+  if (!Number.isFinite(distance)) return 0;
+  const t = Math.min(Math.max((distance - OCEAN_BEND_NEAR) / (OCEAN_BEND_FAR - OCEAN_BEND_NEAR), 0), 1);
+  return 1 - t * t * (3 - 2 * t);
+};
 /** The occupancy texture's side in regions (R8, 512 x 512 = 256 KB around the view), and how far the view may drift from its middle before it is rebuilt. */
 export const OCCUPANCY_SIDE = 512, REBUILD_DRIFT = OCCUPANCY_SIDE / 4;
 

@@ -16,6 +16,7 @@ import {createTileset, skirtUniforms} from './view3d-tiles.js';
 import {wallBottom} from './view3d-wall.js';
 import {createWaterPass, normalVariance} from './view3d-water-pass.js';
 import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
+import {createFieldPasses} from './view3d-field.js';
 import {PANE_SLOTS, TIER_SETTINGS, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes, rankPanePlanes} from './view3d-reflect.js';
 import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, loadSummary, occupiedRegions, poseRecord, restorePose,
   nearestRegions, region, regionExtent, regionFlight, regionTops, regionsPollSeconds, reloadSeconds, toFragmentView} from './view3d-logic.js';
@@ -188,6 +189,20 @@ const mirrors = createPlanePasses({THREE, engine, keep: 'above', mirror: true, c
 const paneMirrors = createPlanePasses({THREE, engine, keep: 'above', mirror: true, cap: 0, scale: TIER_SETTINGS.full.scale, slots: PANE_SLOTS,
   onClip: clipSkirts, floor: () => (ocean.drawn === 'water' ? ocean.height : null)});
 let lastPanes = [];
+// The structure fields (ADR 0076 amended): the submerged structures under each water plane in view (nearest first, up to FIELD_PLANES),
+// drawn from above and below into a height field the region water traces its bent ray through with the bed. `?refraction=off` draws none.
+const fields = createFieldPasses({THREE, engine});
+const fieldCorners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+function cameraRays() {
+  camera.updateMatrixWorld();
+  const m = camera.matrixWorld.elements, tanY = Math.tan(camera.fov * Math.PI / 360), tanX = tanY * camera.aspect;
+  const eye = [m[12] + origin.x, m[13] + origin.y, m[14]];
+  const corners = fieldCorners.map(([x, y]) => {
+    const d = [0, 1, 2].map(k => m[k] * x * tanX + m[4 + k] * y * tanY - m[8 + k]), l = Math.hypot(...d);
+    return d.map(c => c / l);
+  });
+  return {eye, corners};
+}
 // The mirrors' cameras for the tile renderer, copies kept from frame to frame, and last frame's views.
 const tileCameras = [], cssSize = new THREE.Vector2();
 const tileCamera = offset => i => (tileCameras[offset + i] ??= new THREE.PerspectiveCamera());
@@ -308,9 +323,13 @@ function drawFrame() {
   // The region surfaces' planes in view, with each surface's height (`anaxTop`), for refraction's plane list and the mirror's.
   const regionPlanes = drawWater && (water.refraction || settings.planes > 0) ? water.candidates(camera) : [];
   if (!drawWater || !water.refraction) {
-    water.bindRefraction(engine.target, () => null);
     ocean.bindRefraction(engine.target, null);
+    water.bindField(() => null);
   } else {
+    // The structure fields of the region planes in view.
+    const {eye, corners} = cameraRays();
+    fields.frame(regionPlanes, eye, corners, 2 * Math.tan(camera.fov * Math.PI / 360) / Math.max(1, engine.size.y));
+    water.bindField(fields.sourceFor);
     // The planes in view: only the ocean's, while it draws over the scene. A region surface traces its bent ray to its own bed and
     // marches A for what stands on it, so it needs no clipped source of its own (`water.candidates` still finds each surface's height); one at the
     // ocean's height shares the ocean's source.
@@ -318,7 +337,6 @@ function drawFrame() {
     if (ocean.drawn === 'water') candidates.push({key: planeKey(ocean.height), height: ocean.height, distance: Math.abs(camera.position.z - ocean.height)});
     lastCandidates = candidates;
     refraction.frame(candidates);
-    water.bindRefraction(engine.target, refraction.sourceFor);
     ocean.bindRefraction(engine.target, ocean.drawn === 'water' ? refraction.sourceFor(ocean.height) : null);
     easing = refraction.easing;
   }
@@ -361,6 +379,7 @@ function drawFrame() {
   labels.update(point => projectToScreen(view, cameraShape(), point), {sight: labels.requested ? current?.terrainSight(cameraPosition(view)) : null, stamp: () => `${viewVersion}|${current?.terrainStamp}`});
   stats.frames++;
   stats.refractionPlanes = drawWater && water.refraction ? refraction.count : 0;
+  stats.structureFields = drawWater && water.refraction ? fields.count : 0;
   stats.mirrorPlanes = drawWater && settings.planes > 0 ? mirrors.count : 0;
   stats.paneMirrors = drawWater && settings.panes > 0 ? paneMirrors.count : 0;
   dirty = easing || labels.pending; // a tag's terrain verdict that waits out its 100 ms interval wants one more frame
@@ -583,7 +602,7 @@ async function buildTileset(wait, rootText) {
   const skipOcean = Boolean(look.parsed?.water && look.parsed.ocean !== null);
   const layer = createTileset({url: TILESET_URL, origin, rootText, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full', skipOcean,
     wallBottom: wallBottom(look.parsed),
-    onModel: root => water.adopt(root), onDispose: root => water.release(root)});
+    onModel: root => { water.adopt(root); fields.adopt(root); }, onDispose: root => { water.release(root); fields.release(root); }});
   layer.rootLoaded = false;
   layer.failed = null;
   layer.busy = true;
@@ -768,7 +787,12 @@ window.anax3d = Object.freeze({
   /** true, false, or 'coast' (red the ripple strength, green the distance to the nearest region / 256 m, blue 1 where a region is near). */
   setOcean: on => { ocean.setMode(on); dirty = true; },
   /** The refraction sources of the last frame: whether refraction is on, the planes in view [{key, height, distance}], how many were drawn and their shares. */
-  get refraction() { return {on: water.refraction, candidates: lastCandidates.map(c => ({...c})), drawn: refraction.count, shares: [...refraction.shares]}; },
+  // `fields` the structure fields drawn last frame [{height, levels: [{x0, y0, texel, n}] (near first), box}] (grid metres), `structures`
+  // the structure meshes held.
+  get refraction() { return {on: water.refraction, candidates: lastCandidates.map(c => ({...c})), drawn: refraction.count, shares: [...refraction.shares],
+    fields: fields.fields, structures: fields.structures}; },
+  /** The structure field drawn last frame for the water plane at `height`, read back (slow; for checks), or null: view3d-field.js `read`. */
+  readStructureField: height => fields.read(height),
   /** Bend the view ray at the water (the default), or not. */
   setRefraction: on => { water.setRefraction(on); dirty = true; },
   // ADR 0076: reflections. `tier` is the quality in force ('best', 'full', 'reduced' or 'off'), `pinned` the tier pinned by `?reflections=` or

@@ -60,6 +60,16 @@
   (`u_clip` as any plane, `u_clipUnder`), `view3d-page.js` (`anax3d.reflections.panes`, `panesDrawn`, `stats.paneMirrors`). Tests: `view3d-aerial.test.js`,
   `view3d-reflect.test.js`, `view3d-planes.test.js` (`clipPlanes`), `eng/test-demo-browser.mjs` (the reflections section: the leg diagnostic against `legPieces`, the
   pane mirror per tier)
+  Amended by the submerged-structures amendment of 2026-12-17 (below): `eng/map-demo/view3d-field.js` (new: `footprint`,
+  `overlap`, `fieldFrame`, `nearFrame`, `structureBox`, `createFieldPasses` with `read`; `FIELD_SIZE`, `FIELD_MIN_TEXEL`, `FIELD_REACH`, `FIELD_PLANES`,
+  `FIELD_DEPTH`, `STRUCTURE_LAYER`), `view3d-water.js` (`fieldSpan`, `fieldTexel`, `inColumn`, `fieldNormal`, `traceField`, `structureShade`,
+  `shadedColour`, `FIELD_STEPS`, `FIELD_REFINE`, `FIELD_NORMAL_REACH`, `SIDE_AMBIENT`; `bedRay` and `followWater` with `scene.field`; `followWater`'s
+  `air`), `view3d-water-glsl.js` (the field's trace and colour, the `FIELD` define, no structure march, the ocean's near-land bend, `WALKS`),
+  `view3d-water-pass.js` (`bindField`, the field's uniforms; no region refraction source), `view3d-ocean.js` (`OCEAN_BEND_NEAR`, `OCEAN_BEND_FAR`,
+  `oceanBendShare`), `view3d-tiles.js` (structure meshes on `STRUCTURE_LAYER`), `view3d-page.js` (`anax3d.refraction.fields`, `structures`,
+  `anax3d.readStructureField`, `stats.structureFields`), `eng/demo.py`. The C# reference and its golden vectors are unchanged: without a field the
+  page's mirror keeps the refraction amendment's rule. Tests: `view3d-field.test.js` (new), `view3d-water.test.js`, `view3d-ocean.test.js`, `view3d-reflect.test.js`,
+  `eng/test-demo-browser.mjs` (a submerged block: its field, and its image through the water whole and steady)
 - Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
   page's skirts)
@@ -395,6 +405,46 @@ The page only; the server, its tiles, the look file, the 2D output and the C# re
   levels (after `apply` over the eye's own leg, as the haze pass hazes the diagnostic too); the fixture's west pane reflects a block behind the eye
   on `best` and `full`, whose tile is shown for the mirror alone, and nothing on `reduced` and `off`, where that tile is not shown.
 
+## Amendment 2026-12-17: submerged structures in the trace, the ocean bent near land, the leg through a pane hazed
+
+The page only; the server, its tiles, the look file, the 2D output and the C# reference are unchanged. Owner 2026-12-17: the bed trace fixed the
+off-screen bed, but submerged structures still came through the bent ray by the refraction amendment's screen-space march and broke up in motion (the pond's posts into
+blue shards, the pink cube's edges into red streaks).
+
+- **The structure field** (the first route considered; no vendored code). Per water plane in view (nearest first, at most `FIELD_PLANES` 3 a frame) the
+  page draws the tiles' structure meshes (every mesh `prepareModel` does not mark as terrain, water, pane, skirt or wall; also on camera layer
+  `STRUCTURE_LAYER` 2) with two orthographic cameras over the plane's water in view: down from the plane, writing the colour the opaque pass draws
+  (material colour, picture and vertex colours, display values) and the top's height under the plane, and up from `FIELD_DEPTH` 80 m under it,
+  writing the bottom's. Where the camera at the plane first sees a back face it is inside the solid, so the column reaches the plane: a post
+  standing out of the water is cut there. Each target holds two squares of 1024 texels side by side: a fine one ahead of the eye (its texel the
+  least power of two of metres over two pixels' footprint at the eye's height above the plane, at least 1/32 m) and a coarse one over the plane's
+  water in view (within 256 m of the eye). Texels are powers of two of metres and squares start on whole texels, with hysteresis, so the field does
+  not shimmer as the camera moves.
+- **The trace.** The bent ray (and the totally reflected one) is traced through the field to the bed's hit, the nearer winning
+  (`traceField`): `FIELD_STEPS` 32 linear steps over its stretch inside the submerged structures' bounding box, the first step inside a column
+  refined by `FIELD_REFINE` 6 bisections. A hit whose last point outside lies above the top (below the bottom) of the column entered, less one
+  texel, is through the top (bottom) and takes the column's colour; else through a side, which takes the colour shaded in linear light by
+  `(SIDE_AMBIENT + (1 - SIDE_AMBIENT) max(n.l, 0)) / (SIDE_AMBIENT + (1 - SIDE_AMBIENT) max(l.z, 0))` (at most 2; `SIDE_AMBIENT` 0.4, a design
+  choice, not a viewer constant), its normal from the first moment of what the field holds at the hit's height over the 5 x 5 texels around it
+  (`FIELD_NORMAL_REACH` 2): a slanted or round side drawn in texel steps is shaded by its run. The refraction amendment's screen-space march for structures, its
+  `structureFirst` rule and constants are gone from the shader; the JS mirror keeps them for the C# golden vectors (no field). The field's code is
+  compiled into a material only while its plane has a field (the `FIELD` define; three.js keeps both programs), because SwiftShader pays for
+  code on every fragment even where a uniform skips it.
+- **The ocean bends near land.** Without a clipped source the ocean marches its bent ray through the scene within `OCEAN_BEND_NEAR` 32 m of a
+  region, fading out by `OCEAN_BEND_FAR` 64 m (`oceanBendShare`), so what is seen through it beside a region (the region's walls and what lies
+  past them) lines up with the bent region water. Farther out it is unbent: nothing lies under it there, and the march over all the near-land ocean
+  (256 m) cost the pit's view a fifth of its frame on SwiftShader. `?refractionPlanes=1` still bends it everywhere through its clipped source.
+- **The leg through a pane, hazed** (owner-approved addition). Where a pane's view ray leaves the water into the air (through the top after the
+  second bend, or through another pane), the leg beyond, from where it leaves to what it meets or the sky, is hazed by the reflected-leg amendment's walk from there
+  (`legWalk`, `legHazed`) with the eye's own view of its direction; the haze pass hazes the eye's stretch to the water, so each metre is hazed
+  once (`followWater`'s `air` gives the leg). The pane's one walk runs in a loop a second time only there (`WALKS`). The surfaces and the ocean keep
+  the reflected-leg amendment's single walk: the same loop cost them a tenth of the frame on SwiftShader wherever the haze is on, and a surface's ray seldom leaves its
+  water into the air.
+- **Cost and evidence**: Node vectors: the field's squares, the trace against analytic
+  blocks (top, side, bottom, a post thinner than the coarse texel met in the fine square, a tilted top not taken for walls, the moment normal of a
+  slanted wall), the bent ray taking a structure behind what the screen shows, the ocean's bend share, the leg in the air meeting the water's
+  stretches end to end. Browser check: a submerged block's field and its image through the water, whole and steady as the camera moves.
+
 ## Consequences
 
 - `PaneRamp` is unused by the page while the pass draws (only `?water=off` and generic clients show it). ADR 0078 retires it with the baked
@@ -413,3 +463,7 @@ The page only; the server, its tiles, the look file, the 2D output and the C# re
   `waterPath`: straight down, at a region edge (no band) and through the pane (a sliver nearly clear, the sky through the path to the top plane above the
   eye, not uniform, deep where nothing is behind, never black), in both
   the shaded and the terms modes.
+- Cost of each step on software WebGL (1600 x 900, haze on, the five views of [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md)'s gate): the
+  ocean +35 to +71 % of a frame, the bent ray against the bed +10 to +22 % (+13 to +40 % with a clipped second source, which therefore went), the widened glitter
+  +1 to +8 %, the `full` mirrors +6 to +17 %, the bent ray through structures +18 % at the pond and +3 % at the pit. The whole page draws in 4.1 to 8.4 ms on
+  an RTX 4070 Ti.
