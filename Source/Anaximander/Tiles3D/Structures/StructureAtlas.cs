@@ -114,7 +114,7 @@ namespace Anaximander.Tiles3D.Structures {
 			for (int p = 0; p < pages.Count; ++p) images.Add(Fill(pages[p].Width, pages[p].Height, pageColours[p], pageOwned[p], charts, p, cancellationToken));
 
 			// Split vertices per chart, texture coordinates in page texels, triangles grouped by page in chart order.
-			var vertexOf = new Dictionary<long, int>();
+			var vertexOf = new Dictionary<long, int>(Decimator.MixedKey.Instance);
 			var outPositions = new List<double>();
 			var uvs = new List<double>();
 			var pageTriangles = new List<int>[pages.Count];
@@ -166,7 +166,7 @@ namespace Anaximander.Tiles3D.Structures {
 			var p = new List<double>(positions);
 			var tri = new List<int>(indices);
 			long EdgeKey(int a, int b) => (long)Math.Min(a, b) << 32 | (uint)Math.Max(a, b);
-			var edges = new Dictionary<long, List<int>>();
+			var edges = new Dictionary<long, List<int>>(Decimator.MixedKey.Instance);
 			void Link(int t) {
 				for (int k = 0; k < 3; ++k) {
 					long key = EdgeKey(tri[3 * t + k], tri[3 * t + (k + 1) % 3]);
@@ -236,7 +236,7 @@ namespace Anaximander.Tiles3D.Structures {
 		private static List<Chart> BuildCharts(double[] positions, int[] indices, Vec3[] normals, double texel, CancellationToken cancellationToken) {
 			int triangles = normals.Length;
 			// Edge adjacency: each undirected edge's triangles, in triangle order.
-			var edges = new Dictionary<long, List<int>>();
+			var edges = new Dictionary<long, List<int>>(Decimator.MixedKey.Instance);
 			long EdgeKey(int a, int b) => (long)Math.Min(a, b) << 32 | (uint)Math.Max(a, b);
 			for (int t = 0; t < triangles; ++t)
 				for (int k = 0; k < 3; ++k) {
@@ -246,7 +246,7 @@ namespace Anaximander.Tiles3D.Structures {
 				}
 			var assigned = new bool[triangles];
 			var charts = new List<Chart>();
-			var claimed = new HashSet<long>();
+			var claimed = new HashSet<long>(Decimator.MixedKey.Instance);
 			var centres = new List<(int I, int J)>();
 			var queue = new Queue<int>();
 			var queued = new HashSet<int>();

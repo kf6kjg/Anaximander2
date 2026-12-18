@@ -127,8 +127,9 @@ void main() {
    * 2. With `water` (the water pass): A's colour copied into B and A's depth, pushed back by the water's tolerance, into B's depth (`prime`),
    * then the camera's `water.layer` drawn into B over it; the water's materials read A's colour and depth (`water.bind(target)`). 3. `pass` is a full-screen material (the haze and sky) that reads the
    * colour (B, or A without water) as `colorTexture`, A's depth as `depthTexture` and, if it has the uniform, B's depth as `waterDepthTexture`, and draws
-   * the canvas; without one the colour is shown as it is. 4. `overlay` ({scene, bind}, the region bounds (ADR 0073)) is drawn onto the canvas after that. A is cleared to the background at alpha 0 and every opaque material writes alpha 1, so A's
-   * resolved alpha is the share of a pixel's samples the opaque pass covered: the ocean shows through the uncovered share of a silhouette instead of
+   * the canvas; without one the colour is shown as it is. 4. `overlay` ({scene, bind}, the region bounds) is drawn onto the canvas after that. A is cleared to the background at alpha 0 and every opaque
+   * material writes alpha 1 (no alpha to coverage: the plants' leaves are cut at their mask), so A's resolved alpha is the share
+   * of a pixel's samples the opaque pass covered: the ocean shows through the uncovered share of a silhouette instead of
    * the background the resolve blended in (the coast's bright dotted line).
    */
   function render(pass = null, water = null, overlay = null) {
@@ -203,9 +204,30 @@ void main() {
   /** The distance along the view axis of a depth-texture value, for the passes that read it. */
   const linearDepth = value => viewDepth(value, drawnPlanes?.[0] ?? planes[0], drawnPlanes?.[1] ?? planes[1], reversed);
 
+  /**
+   * The last frame's opaque coverage (A's resolved alpha) over drawing-buffer pixels [x0, y0, x1, y1) (y up; default the whole buffer), read back
+   * (slow; for checks): {pixels, empty (alpha 0), full (alpha 1), partial}. Where the scene covers every sample of a pixel, its alpha is 1.
+   */
+  function readCoverage(rect = null) {
+    renderer.getDrawingBufferSize(size);
+    const [x0, y0, x1, y1] = rect ?? [0, 0, size.x, size.y];
+    const left = Math.max(0, Math.floor(x0)), bottom = Math.max(0, Math.floor(y0)), right = Math.min(size.x, Math.ceil(x1)), top = Math.min(size.y, Math.ceil(y1));
+    const counts = {pixels: 0, empty: 0, full: 0, partial: 0};
+    if (!(right > left && top > bottom)) return counts;
+    const data = new Uint8Array((right - left) * (top - bottom) * 4);
+    renderer.readRenderTargetPixels(target, left, bottom, right - left, top - bottom, data);
+    for (let k = 3; k < data.length; k += 4) {
+      counts.pixels++;
+      if (data[k] === 0) counts.empty++;
+      else if (data[k] === 255) counts.full++;
+      else counts.partial++;
+    }
+    return counts;
+  }
+
   resize();
   return {
-    THREE, renderer, scene, camera, resize, setView, render, pickGround, linearDepth, depthIsCurrent, reversed,
+    THREE, renderer, scene, camera, resize, setView, render, pickGround, linearDepth, depthIsCurrent, reversed, readCoverage,
     get target() { return target; },
     get waterTarget() { return waterTarget; },
     get planes() { return planes; },

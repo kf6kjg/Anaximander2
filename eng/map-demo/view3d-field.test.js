@@ -1,7 +1,7 @@
 // ADR 0076 amended: the structure field's squares and the trace of the bent ray through it, against analytic scenes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {FIELD_DEPTH, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SIZE, fieldFrame, footprint, nearFrame, overlap, structureBox} from './view3d-field.js';
+import {FIELD_DEPTH, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SIZE, createFieldPasses, fieldFrame, footprint, isPlant, nearFrame, overlap, structureBox} from './view3d-field.js';
 import {FIELD_NORMAL_REACH, FIELD_REFINE, FIELD_STEPS, SIDE_AMBIENT, bedRay, fieldNormal, fieldSpan, fieldTexel, followWater, inColumn, shadedColour,
   structureShade, traceField} from './view3d-water.js';
 import {fragmentShader} from './view3d-water-glsl.js';
@@ -182,4 +182,60 @@ test('the leg in the air starts where the ray leaves the water and the three str
     assert.equal(text.split('legWalk(').length, 5, 'the definition, the panes\' walks with and without the haze, the surfaces\' walk');
     assert.ok(text.includes('airFrom = p + dir * l;') && text.includes('airFrom = e;') && text.includes('airFrom = e + b * l2;'));
   }
+});
+
+test('a Linden plant is an instanced mesh or a mesh under a node marked as a plant (ADR 0080); a structure is neither', () => {
+  const node = {userData: {anaximander: {plant: {kind: 'tree', species: 3, lod: 0}}}, parent: null};
+  assert.equal(isPlant({isInstancedMesh: true, userData: {}, parent: null}), true);
+  assert.equal(isPlant({userData: {}, parent: node}), true);
+  assert.equal(isPlant({userData: {}, parent: {userData: {}, parent: null}}), false);
+});
+
+test('the fields draw an instanced plant by its instance matrices and cut its leaves by its mask', () => {
+  // A stand-in for three's classes: only what createFieldPasses touches before a frame is drawn.
+  const made = [];
+  class Material { constructor(o) { Object.assign(this, o); made.push(this); } dispose() {} }
+  class V { set() { return this; } copy() { return this; } }
+  const THREE = {RawShaderMaterial: Material, GLSL3: '300 es', DoubleSide: 2, Color: class extends V { setRGB() { return this; } }, Vector3: V,
+    OrthographicCamera: class { constructor() { this.quaternion = {setFromAxisAngle() {}}; this.layers = {set() {}}; } }, Box3: V};
+  createFieldPasses({THREE, engine: {renderer: {}, scene: {}}});
+  const [top, bottom] = made;
+  for (const material of [top, bottom]) {
+    assert.match(material.vertexShader, /in mat4 instanceMatrix;/);
+    assert.match(material.vertexShader, /u_instanced > 0\.5 \? instanceMatrix \* vec4\(position, 1\.0\)/);
+    assert.match(material.fragmentShader, /u_alphaTest > 0\.0 && .*< u_alphaTest\) discard;/);
+    const map = {}, own = {map, alphaTest: 0.5, color: null, vertexColors: true};
+    material.onBeforeRender(null, null, null, {getAttribute: () => ({})}, {isInstancedMesh: true, material: own}, null);
+    assert.equal(material.uniforms.u_instanced.value, 1);
+    assert.equal(material.uniforms.u_alphaTest.value, 0.5);
+    assert.equal(material.uniforms.map.value, map);
+    material.onBeforeRender(null, null, null, {getAttribute: () => null}, {material: {map: null}}, null);
+    assert.equal(material.uniforms.u_instanced.value, 0);
+    assert.equal(material.uniforms.u_alphaTest.value, 0);
+  }
+});
+
+test('the fields colour a plant with its baked light as its own material does, and other meshes without it', () => {
+  const made = [];
+  class Material { constructor(o) { Object.assign(this, o); made.push(this); } dispose() {} }
+  class V { set() { return this; } copy() { return this; } }
+  const THREE = {RawShaderMaterial: Material, GLSL3: '300 es', DoubleSide: 2, Color: class extends V { setRGB() { return this; } }, Vector3: V,
+    OrthographicCamera: class { constructor() { this.quaternion = {setFromAxisAngle() {}}; this.layers = {set() {}}; } }, Box3: V};
+  createFieldPasses({THREE, engine: {renderer: {}, scene: {}}});
+  const [top] = made;
+  assert.match(top.vertexShader, /in float _LIGHTGRID;/);
+  assert.match(top.vertexShader, /vAnaxLocal = position;/);
+  assert.match(top.fragmentShader, /anaxPlantLight\(vColor\.rgb, vAnaxAmbient, anaxGridSample\(vAnaxLocal, vAnaxSlot\)\)/);
+  assert.match(top.fragmentShader, /anaxPlantLight\(vColor\.rgb, vAnaxAmbient, vAnaxLight\)/);
+  const grid = {isTexture: true}, min = {}, size = {}, layout = {};
+  const uniforms = {anaxLightGrid: {value: grid}, anaxBoxMin: {value: min}, anaxBoxSize: {value: size}, anaxGridLayout: {value: layout}, anaxLocalRange: {value: 16}};
+  const plant = {map: null, alphaTest: 0.5, vertexColors: true, userData: {anaxPlantLight: {mode: 1, uniforms}}};
+  top.onBeforeRender(null, null, null, {getAttribute: () => ({})}, {isInstancedMesh: true, material: plant}, null);
+  assert.equal(top.uniforms.u_plantLight.value, 1);
+  assert.equal(top.uniforms.anaxLightGrid.value, grid);
+  assert.equal(top.uniforms.anaxBoxMin.value, min);
+  assert.equal(top.uniforms.anaxLocalRange.value, 16);
+  top.onBeforeRender(null, null, null, {getAttribute: () => ({})}, {material: {map: null, userData: {}}}, null);
+  assert.equal(top.uniforms.u_plantLight.value, 0);
+  assert.equal(top.uniforms.anaxLightGrid.value, null);
 });

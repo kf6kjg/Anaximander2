@@ -8,6 +8,9 @@ namespace Anaximander;
 
 internal static class TextureMipBuilder {
     internal const int MaximumAxis = 32;
+    /// <summary>The cap per axis of a Linden plant's species picture for the 3D plant content (ADR 0080): a mask chain only
+    /// (<see cref="MaskVariantBuilder"/>), never a 2D chain.</summary>
+    internal const int PlantPictureAxis = 256;
     internal const int MaximumSourceAxis = 4096;
     internal const int MaximumSourcePixels = 4 * 1024 * 1024;
     private const byte OpaqueAlpha = 250;
@@ -94,7 +97,8 @@ internal static class TextureMipBuilder {
     internal static int LevelsFor(int maximumAxis) => System.Numerics.BitOperations.Log2((uint)maximumAxis) + 1;
 
     private static void ValidateCap(int maximumAxis) {
-        if (maximumAxis != MaximumAxis && maximumAxis != ViewerTerrain.TerrainDetail.MaximumAxis) throw new ArgumentOutOfRangeException(nameof(maximumAxis));
+        if (maximumAxis != MaximumAxis && maximumAxis != ViewerTerrain.TerrainDetail.MaximumAxis && maximumAxis != PlantPictureAxis)
+            throw new ArgumentOutOfRangeException(nameof(maximumAxis));
     }
 
     internal static void ValidateLevels(ImmutableArray<TextureMip> levels, int maximumAxis = MaximumAxis) {

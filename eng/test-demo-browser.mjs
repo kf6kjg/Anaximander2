@@ -1890,6 +1890,217 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
         `the sky beside it, nothing at reduced and off, and GL memory returned to ${JSON.stringify(baseline)} after the mirror was released twice. ` +
         `The reflected leg's haze matched the JS reference (face ${legs.face.drawn} for ${legs.face.expected.map(c => c.toFixed(1))}, sky ${legs.sky.drawn} for ` +
         `${legs.sky.expected.map(c => c.toFixed(1))}), and the west pane reflected the block behind the eye at best and full (${panes.best.block}, ${panes.full.block}), the sky beside it, nothing at reduced and off.`);
+
+      // Linden plants (ADR 0080): region 1001 is the grove fixture the renderer baked (eng/map-demo/testdata, from PlantInstanceBakeTests): flat ground 30 m
+      // up whose drape holds the trees' baked shadows, and its plant content of instanced species models, beside region 1000's pool at 20 m. The grove draws
+      // as instanced meshes, its shadow is on the ground beside it, and the water mirrors it.
+      const groveProbes = JSON.parse(await readFile('eng/map-demo/testdata/grove-probes.json', 'utf8'));
+      const groveNames = [];
+      for (const file of ['grove-terrain.glb', 'grove-plants.glb']) {
+        const bytes = await readFile(join('eng/map-demo/testdata', file));
+        const name = `1-1001-1000-${file === 'grove-plants.glb' ? 'plants-' : ''}${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+        await writeFile(join(folder, name), bytes);
+        groveNames.push(name);
+      }
+      const groveIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+      const groveTile = groveIndex.root.children.find(tile => tile.transform[12] === 1001 * 256);
+      delete groveTile.content;
+      groveTile.contents = groveNames.map(uri => ({uri}));
+      groveTile.boundingVolume = {box: [128, 128, 38, 128, 0, 0, 0, 128, 0, 0, 0, 18]};
+      await writeIndex(groveIndex);
+      const groveEvents = page.events.length;
+      // The plants' meshes hidden or shown, and a frame's pixels at grid points (null: off the canvas).
+      const GROVE_READ = (points, setup = '') => `(async () => {
+        const {renderer, camera, scene} = anax3d;
+        const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        ${setup}
+        const plants = [];
+        scene.traverse(o => { if (o.userData.anaxPlant) plants.push(o); });
+        const grab = shown => { for (const o of plants) o.visible = shown; anax3d.bench(6); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        const at = (data, q) => { const v = anax3d.gridToWorld(...q).project(camera), i = Math.round((v.x + 1) / 2 * w - 0.5), j = Math.round((v.y + 1) / 2 * h - 0.5);
+          return i < 0 || j < 0 || i >= w || j >= h ? null : [...data.subarray((j * w + i) * 4, (j * w + i) * 4 + 3)]; };
+        const shown = grab(true), hidden = grab(false);
+        for (const o of plants) o.visible = true;
+        let changed = 0;
+        for (let k = 0; k < shown.length; k += 4) if (Math.abs(shown[k] - hidden[k]) + Math.abs(shown[k + 1] - hidden[k + 1]) + Math.abs(shown[k + 2] - hidden[k + 2]) > 30) changed++;
+        const points = ${JSON.stringify(points)};
+        return JSON.stringify({changed, instanced: plants.filter(o => o.isInstancedMesh).length, instances: plants.filter(o => o.isInstancedMesh).reduce((n, o) => n + o.count, 0),
+          cut: plants.every(o => [].concat(o.material).every(m => !(m.alphaTest > 0) || (!m.alphaToCoverage && m.map?.userData?.anaxCoverageMips === true))),
+          structures: anax3d.refraction.structures,
+          shown: points.map(q => at(shown, q)), hidden: points.map(q => at(hidden, q))});
+      })()`;
+      // Straight down over the grove, the haze off: the trees draw, as instanced meshes; the ground in their shadow is darker than open ground.
+      const groundPoint = ([x, y]) => [256256 + x, 256000 + y, groveProbes.ground];
+      await goto(base + '/3d?reload=600&reflections=off&camera=1001,1000,100,120,260,0,90', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the grove loaded');
+      const down = JSON.parse(await evaluate(GROVE_READ([...groveProbes.shadow.map(groundPoint), groundPoint(groveProbes.open)], 'anax3d.setAerial(false);')));
+      await evaluate('anax3d.setAerial(true)');
+      // The plant content holds one node per species, each a mesh of bark and leaves: two instanced meshes per species with both, all the instances in each.
+      assert.ok(down.instanced >= groveProbes.species && down.instances >= groveProbes.instances, `the grove is drawn as instanced meshes: ${JSON.stringify(down)}`);
+      assert.ok(down.changed > 2000, `the trees draw: ${down.changed} pixels change when they are hidden`);
+      assert.ok(down.cut, 'the leaves are cut boolean at their mask (no alpha to coverage), their pictures given the coverage-keeping mip chain');
+      assert.ok(down.structures >= down.instanced, `the structure fields hold the plants' meshes too: ${down.structures}`);
+      // The opaque pass's resolved alpha is the share of each pixel the scene covered. Over the grove's flat ground every sample is
+      // covered, crowns or not, so no pixel there may read as partly covered. With alpha to coverage the leaves wrote their fragment alpha (below 1
+      // at a texel's edge) into the samples they covered, those pixels read as silhouettes, and the water and ocean passes mixed their colour into
+      // the crowns (the owner's report: a hard-edged "corner of the land" and a band through the trees over the sea, gone with refraction off).
+      const COVERAGE_READ = `(() => {
+        const {camera} = anax3d, gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        let i0 = w, j0 = h, i1 = 0, j1 = 0;
+        for (const [x, y] of [[4, 4], [252, 4], [4, 252], [252, 252]]) {
+          const v = anax3d.gridToWorld(256256 + x, 256000 + y, ${groveProbes.ground}).project(camera), i = (v.x + 1) / 2 * w, j = (v.y + 1) / 2 * h;
+          i0 = Math.min(i0, i); j0 = Math.min(j0, j); i1 = Math.max(i1, i); j1 = Math.max(j1, j);
+        }
+        const rect = [Math.max(0, i0) + 2, Math.max(0, j0) + 2, Math.min(w, i1) - 2, Math.min(h, j1) - 2];
+        anax3d.bench(3);
+        return JSON.stringify({rect, ...anax3d.readCoverage(rect)});
+      })()`;
+      const coverage = JSON.parse(await evaluate(COVERAGE_READ));
+      assert.ok(coverage.pixels > 100000 && coverage.empty === 0 && coverage.partial === 0 && coverage.full === coverage.pixels,
+        `over the grove's ground every pixel is wholly covered, the crowns' included: ${JSON.stringify(coverage)}`);
+      const brightness = c => c[0] + c[1] + c[2];
+      const open = down.hidden.at(-1), shaded = down.hidden.slice(0, -1);
+      assert.ok(open && shaded.every(c => c && brightness(c) < brightness(open) - 40), `the trees' baked shadow is on the ground beside them: ${JSON.stringify({open, shaded})}`);
+      // With the ocean at 20 m in the void around the regions, from the grove's west edge 40 m up and looking east 2 degrees down,
+      // the crowns stand in front of the ground and, between the horizon and the region's east edge, the ocean (the owner's band). A crown's pixels
+      // (those the plants change), less a one-pixel rim, are the same with the ocean drawn and not (the band: with alpha to coverage the ocean
+      // blended itself into crown pixels it took for silhouettes), with refraction on and off (the switch also compiles the ocean without REFRACT;
+      // it failed to, so the page logged "program not valid"), and with everything else hidden (what is behind a leaf never shows through it).
+      // One frame per call (each a few seconds under software WebGL), kept on the page, then compared.
+      const CROWN_GRAB = (name, plantsOn, othersOn, refraction, sea) => `(() => {
+        const {renderer, scene} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const plants = [], others = [];
+        scene.traverse(o => { if (!o.isMesh) return; let plant = false; for (let p = o; p; p = p.parent) if (p.userData?.anaxPlant) plant = true; (plant ? plants : others).push(o); });
+        const was = others.map(o => o.visible);
+        for (const o of plants) o.visible = ${plantsOn};
+        others.forEach((o, k) => { o.visible = ${othersOn} && was[k]; });
+        anax3d.setRefraction(${refraction});
+        anax3d.setOcean(${sea});
+        anax3d.bench(4);
+        const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        for (const o of plants) o.visible = true;
+        others.forEach((o, k) => { o.visible = was[k]; });
+        anax3d.setRefraction(true);
+        anax3d.setOcean(true);
+        (window.anaxCrowns ??= {})['${name}'] = b;
+        return true;
+      })()`;
+      const CROWN_COMPARE = `(() => {
+        const gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const {lit, dry, unbent, bare, alone} = window.anaxCrowns;
+        delete window.anaxCrowns;
+        const crown = new Uint8Array(w * h);
+        for (let i = 0; i < w * h; i++) crown[i] = Math.abs(lit[4 * i] - bare[4 * i]) + Math.abs(lit[4 * i + 1] - bare[4 * i + 1]) + Math.abs(lit[4 * i + 2] - bare[4 * i + 2]) >= 24 ? 1 : 0;
+        const differs = (a, b, i) => Math.max(Math.abs(a[4 * i] - b[4 * i]), Math.abs(a[4 * i + 1] - b[4 * i + 1]), Math.abs(a[4 * i + 2] - b[4 * i + 2])) > 6;
+        let interior = 0, sea = 0, bent = 0, behind = 0;
+        for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+          const i = y * w + x;
+          if (!(crown[i] && crown[i - 1] && crown[i + 1] && crown[i - w] && crown[i + w] && crown[i - w - 1] && crown[i - w + 1] && crown[i + w - 1] && crown[i + w + 1])) continue;
+          interior++;
+          if (differs(lit, dry, i)) sea++;
+          if (differs(lit, unbent, i)) bent++;
+          if (differs(lit, alone, i)) behind++;
+        }
+        return JSON.stringify({interior, sea, bent, behind});
+      })()`;
+      await writeIndex({...groveIndex, root: {...groveIndex.root, extras: {anaximander: {...groveIndex.root.extras?.anaximander, ocean: {height: 20}}}}});
+      await goto(base + '/3d?reload=600&reflections=off&camera=1001,1000,0,128,40,90,2', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the grove seen from its west edge');
+      await until(async () => (await evaluate('anax3d.water')).on && (await evaluate('anax3d.ocean')).drawn === 'water', 'the water pass and the ocean on for the crowns');
+      await delay(500);
+      for (const [name, ...shown] of [['lit', true, true, true, true], ['dry', true, true, true, false], ['unbent', true, true, false, true],
+        ['bare', false, true, true, true], ['alone', true, false, true, true]])
+        await evaluate(CROWN_GRAB(name, ...shown));
+      const crowns = JSON.parse(await evaluate(CROWN_COMPARE));
+      await evaluate('anax3d.bench(2)');
+      await writeIndex(groveIndex);
+      assert.ok(crowns.interior > 2000, `the crowns fill the view: ${JSON.stringify(crowns)}`);
+      assert.ok(crowns.sea <= crowns.interior / 200, `the crowns are the same with the ocean behind them and without: ${JSON.stringify(crowns)}`);
+      assert.ok(crowns.bent <= crowns.interior / 200, `the crowns are the same with refraction on and off: ${JSON.stringify(crowns)}`);
+      assert.ok(crowns.behind <= crowns.interior / 200, `nothing behind the crowns shows through them: ${JSON.stringify(crowns)}`);
+      // From the pool, level and looking east at 25 m: the water mirrors the tall trees (their crowns' mirror images about the 20 m plane).
+      const tall = groveProbes.tops.filter(([, , z]) => z > 40).map(([x, y, z]) => [256256 + x, 256000 + y, 40 - z]);
+      await goto(base + '/3d?reload=600&reflections=best&camera=1000,1000,128,128,25,90,0', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the grove seen from the pool');
+      await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.normalMap === flatName && state; }, 'the water pass on for the grove');
+      await delay(500);
+      const mirrored = JSON.parse(await evaluate(GROVE_READ(tall)));
+      const differs = mirrored.shown.filter((c, k) => c && mirrored.hidden[k] && Math.abs(brightness(c) - brightness(mirrored.hidden[k])) > 20).length;
+      assert.ok(differs * 2 >= tall.length, `the water mirrors the trees: ${differs} of ${tall.length} mirror images change when they are hidden: ${JSON.stringify(mirrored)}`);
+      assert.equal(await evaluate('anax3d.stats.mirrorPlanes'), 1);
+      const groveLater = page.events.slice(groveEvents);
+      assert.equal(groveLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+      assert.deepEqual(groveLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+      console.log(`The grove drew as ${down.instanced} instanced meshes of ${down.instances} instances (${down.changed} pixels from above), its baked shadow on the ground ` +
+        `(${shaded.map(brightness).join(', ')} against ${brightness(open)} in the open), and the water mirrored ${differs} of ${tall.length} tall crowns. ` +
+        `Over its ground ${coverage.full} of ${coverage.pixels} pixels read as wholly covered; from its west edge over the ocean, of ${crowns.interior} crown pixels ` +
+        `${crowns.sea} changed with the ocean off, ${crowns.bent} with refraction off and ${crowns.behind} with everything else hidden.`);
+
+      // The plants' baked light (ADR 0082): the night grove fixture (PlantInstanceBakeTests) in region 1001's place: four trees of one species
+      // under a moon in the west, a control, one with a building on its west that shades most of its crown, one with a warm lamp on its east, one
+      // under a blue projector. Straight down, the haze off, each tree's drawn pixels (those that change when the plants are hidden) are summed with
+      // the light on and off (`anax3d.setPlantLight`): against the control, the shaded tree darkens more, the lamp's tree warms and the projector's turns blue.
+      const nightProbes = JSON.parse(await readFile('eng/map-demo/testdata/night-grove-probes.json', 'utf8'));
+      const nightNames = [];
+      for (const [file, kind] of [['night-grove-terrain.glb', ''], ['night-grove-structure.glb', 'structure-'], ['night-grove-plants.glb', 'plants-']]) {
+        const bytes = await readFile(join('eng/map-demo/testdata', file));
+        const name = `1-1001-1000-${kind}${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+        await writeFile(join(folder, name), bytes);
+        nightNames.push(name);
+      }
+      groveTile.contents = nightNames.map(uri => ({uri}));
+      await writeIndex(groveIndex);
+      const nightEvents = page.events.length;
+      await goto(base + '/3d?reload=600&reflections=off&camera=1001,1000,40,120,190,0,90', "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the night grove loaded');
+      await until(async () => { const light = await evaluate('anax3d.plantLight'); return light.grids >= nightProbes.trees.length && light; }, 'the night grove\'s light read');
+      const NIGHT_READ = `(async () => {
+        const {renderer, camera, scene} = anax3d;
+        const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        anax3d.setAerial(false);
+        const plants = [];
+        scene.traverse(o => { if (o.userData.anaxPlant) plants.push(o); });
+        const grab = (shown, light) => { for (const o of plants) o.visible = shown; anax3d.setPlantLight(light); anax3d.bench(6); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        const on = grab(true, true), off = grab(true, false), hidden = grab(false, true);
+        for (const o of plants) o.visible = true;
+        anax3d.setPlantLight(true);
+        anax3d.setAerial(true);
+        const trees = ${JSON.stringify(nightProbes.trees)}.map(({role, box}) => {
+          let i0 = w, j0 = h, i1 = -1, j1 = -1;
+          for (let c = 0; c < 8; c++) {
+            const v = anax3d.gridToWorld(256256 + box[c & 1 ? 3 : 0], 256000 + box[c & 2 ? 4 : 1], box[c & 4 ? 5 : 2]).project(camera);
+            const i = (v.x + 1) / 2 * w, j = (v.y + 1) / 2 * h;
+            i0 = Math.min(i0, i); j0 = Math.min(j0, j); i1 = Math.max(i1, i); j1 = Math.max(j1, j);
+          }
+          const sums = {on: [0, 0, 0], off: [0, 0, 0], pixels: 0};
+          for (let j = Math.max(0, Math.floor(j0)); j <= Math.min(h - 1, Math.ceil(j1)); j++)
+            for (let i = Math.max(0, Math.floor(i0)); i <= Math.min(w - 1, Math.ceil(i1)); i++) {
+              const k = (j * w + i) * 4;
+              if (Math.abs(off[k] - hidden[k]) + Math.abs(off[k + 1] - hidden[k + 1]) + Math.abs(off[k + 2] - hidden[k + 2]) <= 6) continue;
+              sums.pixels++;
+              for (let c = 0; c < 3; c++) { sums.on[c] += on[k + c]; sums.off[c] += off[k + c]; }
+            }
+          return {role, inside: i0 >= 0 && j0 >= 0 && i1 < w && j1 < h, ...sums};
+        });
+        return JSON.stringify({trees, light: anax3d.plantLight});
+      })()`;
+      const night = JSON.parse(await evaluate(NIGHT_READ));
+      const tree = role => night.trees.find(t => t.role === role);
+      for (const t of night.trees) assert.ok(t.inside && t.pixels > 100, `the ${t.role} tree is in view and drawn: ${JSON.stringify(night)}`);
+      const sum = c => c[0] + c[1] + c[2];
+      const ratio = (t, c = null) => (c === null ? sum(t.on) / Math.max(1, sum(t.off)) : t.on[c] / Math.max(1, t.off[c]));
+      const [control, shadedTree, lampTree, projectorTree] = ['control', 'shaded', 'lamp', 'projector'].map(tree);
+      assert.ok(night.light.on && night.light.meshes >= 1 && night.light.grids >= 4, `the page lit the plants: ${JSON.stringify(night.light)}`);
+      assert.ok(ratio(shadedTree) < ratio(control) - 0.1, `the building's shadow darkens the shaded crown more than the control's own shade: ${JSON.stringify(night.trees)}`);
+      assert.ok(ratio(lampTree, 0) > ratio(control, 0) + 0.1 && ratio(lampTree, 0) - ratio(lampTree, 2) > ratio(control, 0) - ratio(control, 2) + 0.1,
+        `the lamp's side of its crown is lit and warmer: ${JSON.stringify(night.trees)}`);
+      assert.ok(ratio(projectorTree, 2) - ratio(projectorTree, 0) > ratio(control, 2) - ratio(control, 0) + 0.1, `the projector's light is blue on its crown: ${JSON.stringify(night.trees)}`);
+      const nightLater = page.events.slice(nightEvents);
+      assert.equal(nightLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+      assert.deepEqual(nightLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+      const show = t => `${t.role} ${ratio(t).toFixed(2)} (r ${ratio(t, 0).toFixed(2)}, b ${ratio(t, 2).toFixed(2)})`;
+      console.log(`The plants' baked light (light on / off, over ${night.trees.map(t => t.pixels).join(', ')} pixels): ${night.trees.map(show).join('; ')}; ` +
+        `${night.light.grids} grids in ${night.light.bytes} bytes.`);
     }
     // The skirts (ADR 0075): region 1002 has a flat top 30 m up, a skirt under its south edge and a checkered picture whose mean, the colour
     // its coarse mips show, is (204, 128, 51) (a read from a fine level shows 230 or 178 in red). The page draws

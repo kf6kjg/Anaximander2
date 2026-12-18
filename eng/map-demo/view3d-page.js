@@ -13,6 +13,7 @@ import {MAX_REGIONS, boundsFaces, createBounds, regionHeights} from './view3d-bo
 import {LIFT, MAX_LABELS, createLabels} from './view3d-labels.js';
 import {createOcean} from './view3d-ocean.js';
 import {createTileset, skirtUniforms} from './view3d-tiles.js';
+import {plantLightUniforms} from './view3d-plants.js';
 import {wallBottom} from './view3d-wall.js';
 import {createWaterPass, normalVariance} from './view3d-water-pass.js';
 import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
@@ -144,6 +145,8 @@ const look = {name: null, parsed: null, ocean: null, normalName: null, normalTex
 const flags = {water: params.get('water') !== 'off'};
 // The skirts' strata (ADR 0075): on by default, off with /3d?strata=off or `anax3d.setStrata(false)` (the edge colour and the gradient stay).
 skirtUniforms.u_strata.value = params.get('strata') === 'off' ? 0 : 1;
+// The plants' baked light (ADR 0082): on by default, off with /3d?plantLight=off or `anax3d.setPlantLight(false)` (the plants as ADR 0080 drew them).
+plantLightUniforms.anaxPlantLightOn.value = params.get('plantLight') === 'off' ? 0 : 1;
 // The haze and sky pass (ADR 0064): on by default, off with /3d?aerial=off, or one of its diagnostics through `anax3d.setAerial`.
 const haze = createHaze();
 haze.setMode(params.get('aerial') !== 'off');
@@ -811,6 +814,12 @@ window.anax3d = Object.freeze({
   // ADR 0075: the skirts' procedural strata; the skirt's edge colour and depth gradient always draw.
   get strata() { return skirtUniforms.u_strata.value > 0.5; },
   setStrata: on => { skirtUniforms.u_strata.value = on ? 1 : 0; dirty = true; },
+  setPlantLight: on => { plantLightUniforms.anaxPlantLightOn.value = on ? 1 : 0; dirty = true; },
+  // The last frame's opaque coverage (target A's resolved alpha) over drawing-buffer pixels [x0, y0, x1, y1] (y up), read back for
+  // checks: {pixels, empty, full, partial}.
+  readCoverage: rect => engine.readCoverage(rect),
+  /** The plants' baked light the current tileset read: {on, contents, meshes, grids, bytes}. */
+  get plantLight() { return {on: plantLightUniforms.anaxPlantLightOn.value === 1, ...((current ?? building)?.plantLight ?? {contents: 0, meshes: 0, grids: 0, bytes: 0})}; },
   // ADR 0073 amended: the region bounds and labels. `on` is true while they draw (the shared layer switch, the URL's `?bounds=off` or `?labels=off` and
   // the API's `setBounds` / `setLabels` all have a say; `requested` is the combined answer to the first of those). `faces` lists the bounds' faces
   // [{edge, horizontal, x0, y0, x1, y1, bottom, top, selected}], `inspect()` counts the GPU triangles and those that are not vertical (none: no top). The labels'

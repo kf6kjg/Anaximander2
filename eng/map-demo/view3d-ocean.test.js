@@ -209,3 +209,18 @@ test('the ocean bends near land and not far out, and its shader marches only whe
   assert.ok(text.includes(`1.0 - smoothstep(${OCEAN_BEND_NEAR}.0, ${OCEAN_BEND_FAR}.0, coast)`) && text.includes('bool on = u_refract > 0.0 && refrShare > 0.0;'));
   assert.ok(text.includes('uniform sampler2D refrColor;') && !text.includes('u_fieldTop'), 'the ocean reads no structure field');
 });
+
+// With refraction off (REFRACT undefined) the water's shaders still compile. The ocean's bent branch named `refrShare`, declared only
+// under REFRACT, so `?refraction=off` left the ocean's program unlinked ("useProgram: program not valid") and no ocean was drawn. Each name the REFRACT
+// branch declares and the shader names after the switch is declared in its #else branch too.
+test('every name the refraction switch declares is declared with refraction off too', () => {
+  for (const kind of ['surface', 'pane', 'ocean']) {
+    const text = fragmentShader(kind);
+    const start = text.indexOf('#ifdef REFRACT'), middle = text.indexOf('#else', start), end = text.indexOf('#endif', middle);
+    assert.ok(start >= 0 && middle > start && end > middle, kind);
+    const declared = part => new Set([...part.matchAll(/(?:^|[\s;(])(?:const\s+)?(?:float|bool|int|vec[234]|ivec[234])\s+([A-Za-z_]\w*)\s*=/g)].map(m => m[1]));
+    const on = declared(text.slice(start, middle)), off = declared(text.slice(middle, end)), after = text.slice(end);
+    assert.ok(on.has('on') && off.has('on'), kind);
+    for (const name of on) if (new RegExp(`\\b${name}\\b`).test(after)) assert.ok(off.has(name), `${kind}: ${name} is declared only with refraction on`);
+  }
+});

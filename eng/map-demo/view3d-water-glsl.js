@@ -978,7 +978,8 @@ ${ocean ? `  // The ocean bends where its plane has a clipped source (?refractio
   bool on = u_refract > 0.0 && u_tile.z > 0.0;`}
 #else
   const bool on = false;
-#endif
+${ocean ? `  const float refrShare = 0.0; // the bent branch below names it, so it must be declared with refraction off too
+` : ''}#endif
   bool airSample = false;
   vec3 dir = v;
   float scene = sceneW0;

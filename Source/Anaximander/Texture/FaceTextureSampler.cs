@@ -19,6 +19,8 @@ internal sealed class FaceTextureSampler {
     // fully opaque or fully clear at every scale. Null for every other face, whose sampled alpha is used as it is.
     private readonly byte? _hardCutoff;
     internal bool IsInvisible { get; }
+    /// <summary>The decoded texture the face samples (the 3D plant content, ADR 0080, ships a Linden plant's species texture from it).</summary>
+    internal Texture Texture => _texture;
 
     /// <param name="hardCutoff">A sampled alpha (after the face colour's alpha) at or above this is 255 and below it is 0; null leaves the alpha as sampled.</param>
     internal FaceTextureSampler(Texture texture, Primitive.TextureEntryFace face, byte? hardCutoff = null) {

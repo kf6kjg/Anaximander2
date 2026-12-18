@@ -216,7 +216,9 @@ namespace Anaximander {
 			catch { /* Mask loads are observed by their callers. */ }
 			try { await DrainDetailsAsync().ConfigureAwait(false); }
 			catch { /* Terrain detail loads are observed by their callers. */ }
-			lock (_gate) { _colors.Clear(); _lru.Clear(); _details.Clear(); _detailLru.Clear(); }
+			try { await DrainPlantPicturesAsync().ConfigureAwait(false); }
+			catch { /* Plant picture loads are observed by their callers. */ }
+			lock (_gate) { _colors.Clear(); _lru.Clear(); _details.Clear(); _detailLru.Clear(); _plantPictures.Clear(); }
 			_decoders.Dispose(); _bakeDecoders.Dispose(); _stop.Dispose();
 		}
 	}

@@ -9,6 +9,7 @@
 // The square's texel is a power of two of metres, its corner a whole number of texels: a texel always covers the same piece of the grid, so the field
 // does not shimmer as the camera moves. The logic (`footprint`, `fieldFrame`, `structureBox`) is engine-free for Node tests; `createFieldPasses` draws.
 import {planeKey} from './view3d-planes.js';
+import {AMBIENT_ATTRIBUTE, GRID_ATTRIBUTE, MODE_GRID, MODE_INSTANCE, MODE_NONE, PLANT_LIGHT_GLSL, SAMPLE_ATTRIBUTE, plantLightUniforms} from './view3d-plants.js';
 
 /** Texels along a side of a field. */
 export const FIELD_SIZE = 1024;
@@ -22,6 +23,14 @@ export const FIELD_PLANES = 3;
 export const FIELD_DEPTH = 80;
 /** The camera layer the tiles' structure meshes are on as well as the opaque pass's (view3d-tiles.js). */
 export const STRUCTURE_LAYER = 2;
+/** Whether a mesh is one of the Linden plants (ADR 0080): an instanced mesh (only the plant contents use instancing), or under a node the server marks
+ * `extras.anaximander.plant` (the loader keeps a node's extras as its `userData`). */
+export function isPlant(mesh) {
+  if (mesh.isInstancedMesh) return true;
+  for (let o = mesh; o; o = o.parent) if (o.userData?.anaximander?.plant) return true;
+  return false;
+}
+
 /** The heights an empty texel holds (relative to the plane): its top under anything, its bottom over anything. */
 export const EMPTY_TOP = -1e4, EMPTY_BOTTOM = 1e4;
 
@@ -98,26 +107,44 @@ export function structureBox(boxes, frames, height) {
   return out;
 }
 
+// An instanced mesh (the Linden plants, ADR 0080) places each copy by its instance matrix first; the one program serves both (u_instanced says which).
+// A plant's baked light (ADR 0082, view3d-plants.js) needs its model-frame position, sky-only light and slot or sample; other meshes lack those
+// attributes and read the constant default, which the fragment never uses (u_plantLight is 0 for them).
 const VERTEX = `
 precision highp float;
 uniform mat4 modelMatrix;
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
+uniform float u_instanced;
 in vec3 position;
 in vec2 uv;
 in vec4 color;
+in mat4 instanceMatrix;
+in vec4 ${AMBIENT_ATTRIBUTE};
+in float ${GRID_ATTRIBUTE};
+in vec4 ${SAMPLE_ATTRIBUTE};
 out float vZ;
 out vec2 vUv;
 out vec4 vColor;
+out vec3 vAnaxAmbient;
+out vec3 vAnaxLocal;
+out float vAnaxSlot;
+out vec4 vAnaxLight;
 void main() {
-  vZ = (modelMatrix * vec4(position, 1.0)).z;
+  vec4 local = u_instanced > 0.5 ? instanceMatrix * vec4(position, 1.0) : vec4(position, 1.0);
+  vZ = (modelMatrix * local).z;
   vUv = uv;
   vColor = color;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vAnaxAmbient = ${AMBIENT_ATTRIBUTE}.rgb;
+  vAnaxLocal = position;
+  vAnaxSlot = ${GRID_ATTRIBUTE};
+  vAnaxLight = ${SAMPLE_ATTRIBUTE};
+  gl_Position = projectionMatrix * modelViewMatrix * local;
 }`;
 
-// From above: the colour the opaque pass draws (the material's colour, its picture and its vertex colours, display values as they are) and the top's
-// height under the plane; a back face seen first means the camera, at the plane, is inside the solid: the column reaches the plane.
+// From above: the colour the opaque pass draws (the material's colour, its picture and its vertex colours, display values as they are, with a
+// plant's baked light as its own material applies it) and the top's height under the plane; a back face seen first means the camera, at the plane,
+// is inside the solid: the column reaches the plane.
 const TOP_FRAGMENT = `
 precision highp float;
 uniform sampler2D map;
@@ -125,26 +152,48 @@ uniform vec3 diffuse;
 uniform float u_hasMap;
 uniform float u_hasColors;
 uniform float u_plane;
+uniform float u_alphaTest;
+uniform float u_plantLight;
+${PLANT_LIGHT_GLSL}
+in float vZ;
+in vec2 vUv;
+in vec4 vColor;
+in vec3 vAnaxAmbient;
+in vec3 vAnaxLocal;
+in float vAnaxSlot;
+in vec4 vAnaxLight;
+out vec4 fragColor;
+void main() {
+  vec3 c = diffuse;
+  if (u_hasMap > 0.5) {
+    vec4 texel = texture(map, vUv);
+    // A masked material (a plant's leaves, ADR 0080) has no surface where its picture is clear.
+    if (u_alphaTest > 0.0 && texel.a < u_alphaTest) discard;
+    c *= texel.rgb;
+  }
+  if (u_hasColors > 0.5) {
+    if (u_plantLight > ${MODE_INSTANCE - 0.5}) c *= anaxPlantLight(vColor.rgb, vAnaxAmbient, vAnaxLight);
+    else if (u_plantLight > ${MODE_GRID - 0.5}) c *= anaxPlantLight(vColor.rgb, vAnaxAmbient, anaxGridSample(vAnaxLocal, vAnaxSlot));
+    else c *= vColor.rgb;
+  }
+  fragColor = vec4(c, gl_FrontFacing ? min(vZ - u_plane, 0.0) : 0.0);
+}`;
+
+// From below: the bottom's height under the plane (a masked material's clear texels are not there either).
+const BOTTOM_FRAGMENT = `
+precision highp float;
+uniform sampler2D map;
+uniform float u_hasMap;
+uniform float u_plane;
+uniform float u_alphaTest;
 in float vZ;
 in vec2 vUv;
 in vec4 vColor;
 out vec4 fragColor;
 void main() {
-  vec3 c = diffuse;
-  if (u_hasMap > 0.5) c *= texture(map, vUv).rgb;
-  if (u_hasColors > 0.5) c *= vColor.rgb;
-  fragColor = vec4(c, gl_FrontFacing ? min(vZ - u_plane, 0.0) : 0.0);
+  if (u_hasMap > 0.5 && u_alphaTest > 0.0 && texture(map, vUv).a < u_alphaTest) discard;
+  fragColor = vec4(vZ - u_plane, 0.0, 0.0, 1.0);
 }`;
-
-// From below: the bottom's height under the plane.
-const BOTTOM_FRAGMENT = `
-precision highp float;
-uniform float u_plane;
-in float vZ;
-in vec2 vUv;
-in vec4 vColor;
-out vec4 fragColor;
-void main() { fragColor = vec4(vZ - u_plane, 0.0, 0.0, 1.0); }`;
 
 /**
  * The passes' controller. `engine` is view3d-engine.js's. `adopt(root)` and `release(root)` follow the tiles' models (the structure meshes, for their
@@ -159,21 +208,34 @@ export function createFieldPasses({THREE, engine}) {
   const white = new THREE.Color(1, 1, 1);
   const shared = {u_plane: U(0)};
   const topMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: TOP_FRAGMENT, side: THREE.DoubleSide,
-    uniforms: {...shared, map: U(null), diffuse: U(new THREE.Color()), u_hasMap: U(0), u_hasColors: U(0)}});
+    uniforms: {...shared, map: U(null), diffuse: U(new THREE.Color()), u_hasMap: U(0), u_hasColors: U(0), u_alphaTest: U(0), u_instanced: U(0),
+      u_plantLight: U(MODE_NONE), anaxLightGrid: U(null), anaxBoxMin: U(new THREE.Vector3()), anaxBoxSize: U(new THREE.Vector3(1, 1, 1)),
+      anaxGridLayout: U(new THREE.Vector3(1, 1, 1)), anaxLocalRange: U(0), anaxPlantLightOn: plantLightUniforms.anaxPlantLightOn}});
   topMaterial.name = 'anax-field-top';
   const bottomMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: BOTTOM_FRAGMENT, side: THREE.DoubleSide,
-    uniforms: shared});
+    uniforms: {...shared, map: U(null), u_hasMap: U(0), u_alphaTest: U(0), u_instanced: U(0)}});
   bottomMaterial.name = 'anax-field-bottom';
-  // Each structure's own colour, picture and vertex colours, set as it is drawn with the override material.
-  topMaterial.onBeforeRender = (r, s, c, geometry, object, group) => {
+  // Each structure's own colour, picture, vertex colours, mask and instancing (the plants, ADR 0080), set as it is drawn with the override material.
+  const bind = override => (r, s, c, geometry, object, group) => {
     const own = Array.isArray(object.material) ? object.material[group?.materialIndex ?? 0] : object.material;
-    const u = topMaterial.uniforms;
+    const u = override.uniforms;
     u.map.value = own?.map ?? null;
     u.u_hasMap.value = own?.map ? 1 : 0;
-    u.diffuse.value.copy(own?.color ?? white);
-    u.u_hasColors.value = own?.vertexColors && geometry.getAttribute('color') ? 1 : 0;
-    topMaterial.uniformsNeedUpdate = true;
+    u.u_alphaTest.value = own?.alphaTest ?? 0;
+    u.u_instanced.value = object.isInstancedMesh ? 1 : 0;
+    if (u.diffuse) u.diffuse.value.copy(own?.color ?? white);
+    if (u.u_hasColors) u.u_hasColors.value = own?.vertexColors && geometry.getAttribute('color') ? 1 : 0;
+    // A plant's baked light (ADR 0082): its own material's uniforms, read as its own shader reads them.
+    if (u.u_plantLight) {
+      const light = own?.userData?.anaxPlantLight;
+      u.u_plantLight.value = light?.mode ?? MODE_NONE;
+      if (light) for (const name of ['anaxLightGrid', 'anaxBoxMin', 'anaxBoxSize', 'anaxGridLayout', 'anaxLocalRange']) u[name].value = light.uniforms[name].value;
+      else u.anaxLightGrid.value = null;
+    }
+    override.uniformsNeedUpdate = true;
   };
+  topMaterial.onBeforeRender = bind(topMaterial);
+  bottomMaterial.onBeforeRender = bind(bottomMaterial);
   const topCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, FIELD_DEPTH);
   const bottomCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, FIELD_DEPTH);
   // Looking up, its picture's up is south: its rows run north to south (the shader reads row n - 1 - j), its columns west to east as the top's.
@@ -200,8 +262,15 @@ export function createFieldPasses({THREE, engine}) {
       let shown = true;
       for (let o = mesh; o; o = o.parent) if (!o.visible) { shown = false; break; }
       if (!shown || !mesh.geometry) continue;
-      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
-      box3.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+      // An instanced mesh's box covers its copies (the plants, ADR 0080); its geometry's is one model's, at the node's corner.
+      if (mesh.isInstancedMesh) {
+        if (!mesh.boundingBox) mesh.computeBoundingBox();
+        box3.copy(mesh.boundingBox).applyMatrix4(mesh.matrixWorld);
+      }
+      else {
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        box3.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+      }
       out.push({x0: box3.min.x + origin.x, y0: box3.min.y + origin.y, z0: box3.min.z, x1: box3.max.x + origin.x, y1: box3.max.y + origin.y, z1: box3.max.z});
     }
     return out;

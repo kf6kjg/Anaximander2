@@ -700,7 +700,7 @@ namespace Anaximander.Tiles3D {
 			return Frame(json, bin);
 		}
 
-		private static byte[] Frame(MemoryStream json, MemoryStream bin) {
+		internal static byte[] Frame(MemoryStream json, MemoryStream bin) {
 			var four = new byte[4];
 			long total = 12 + 8 + json.Length + 8 + bin.Length;
 			if (total > uint.MaxValue || total > int.MaxValue) throw new InvalidDataException("The tile is too large for glTF binary.");
@@ -820,7 +820,7 @@ namespace Anaximander.Tiles3D {
 			return new Structures.StructureMesh(positions, colors, ReadIndices(primitive)) { Error = error };
 		}
 
-		private static (JsonElement Root, byte[] Bin, JsonDocument Document) Chunks(ReadOnlySpan<byte> bytes) {
+		internal static (JsonElement Root, byte[] Bin, JsonDocument Document) Chunks(ReadOnlySpan<byte> bytes) {
 			if (bytes.Length < 20 || bytes.Length > MaxBytes) throw new InvalidDataException("Not a glTF binary of a usable size.");
 			if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic || BinaryPrimitives.ReadUInt32LittleEndian(bytes[4..]) != 2)
 				throw new InvalidDataException("Not a glTF 2.0 binary.");

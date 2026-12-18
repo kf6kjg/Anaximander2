@@ -42,8 +42,9 @@ public class PlantRowTests {
     public void TheGeometryQueryExemptsOnlyPlantsFromTheScaleAndTextureTestsAndKeepsEveryOtherFilter() {
         string query = Prim.Query;
         Assert.That(query, Does.Not.Contain("NOT IN (255,111,95)"));
-        Assert.That(query, Does.Contain("ps.PCode IN (255,111,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0)"));
-        Assert.That(query, Does.Contain("ps.PCode IS NOT NULL"));
+        Assert.That(query, Does.Contain("ps.PCode IN (255,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0)"));
+        // PCode 111 (NewTree) is no object in any viewer (ADR 0081): never selected, not even as an ordinary textured prim.
+        Assert.That(query, Does.Contain("ps.PCode IS NOT NULL AND ps.PCode <> 111"));
         Assert.That(query, Does.Contain("pr.GroupPositionZ < 766"));
         Assert.That(query, Does.Contain("(pr.ObjectFlags & " + Prim.MovingPrimFlags + ") = 0"));
         Assert.That(query, Does.Contain("(COALESCE(root.ObjectFlags,0) & " + Prim.MovingPrimFlags + ") = 0"));
@@ -55,19 +56,19 @@ public class PlantRowTests {
     }
 
     [TestCase(255, 5, true, false)]
-    [TestCase(111, 0, true, false)]
+    [TestCase(111, 0, false, false)]
     [TestCase(95, 2, false, true)]
     [TestCase(9, 0, false, false)]
     public void ARowCarriesItsPCodeAndSpeciesState(int pcode, int state, bool tree, bool grass) {
         var prim = Prim.FromRecord(Row(pcode, state, new byte[] { 1, 2, 3 }), Guid.NewGuid());
         Assert.That(prim, Has.Property("PCode").EqualTo(pcode).And.Property("State").EqualTo(state));
         Assert.That((prim.IsTree, prim.IsGrass, prim.IsPlant), Is.EqualTo((tree, grass, tree || grass)));
+        Assert.That(prim.IsNeverDrawn, Is.EqualTo(pcode == 111), "only PCode 111 is no object in any viewer (ADR 0081)");
     }
 
     [Test]
     public void APlantsTextureEntryMayBeEmptyOrNullButAnOrdinaryPrimsMayNot() {
         Assert.That(Prim.FromRecord(Row(255, 3, DBNull.Value), Guid.NewGuid()).Texture, Is.Empty);
-        Assert.That(Prim.FromRecord(Row(111, 3, Array.Empty<byte>()), Guid.NewGuid()).Texture, Is.Empty);
         Assert.That(Prim.FromRecord(Row(95, 3, null), Guid.NewGuid()).Texture, Is.Empty);
         Assert.Throws<InvalidDataException>(() => Prim.FromRecord(Row(9, 0, Array.Empty<byte>()), Guid.NewGuid()));
         Assert.Throws<InvalidDataException>(() => Prim.FromRecord(Row(9, 0, null), Guid.NewGuid()));

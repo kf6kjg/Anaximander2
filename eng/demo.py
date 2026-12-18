@@ -53,6 +53,7 @@ STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy
 STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
 STATIC.add("view3d-reflect.js")  # reflections: the quality ladder, the mirror planes and their geometry (ADR 0076)
 STATIC.add("view3d-field.js")  # the structure fields: submerged structures as height fields the bent ray is traced through (ADR 0076)
+STATIC.add("view3d-plants.js")  # the Linden plants' baked light grids: the loader plugin and the shader patch (ADR 0082)
 STATIC.update({"region-directory.js", "layer-settings.js"})  # the region directory and layer switches the Leaflet, Classic and 3D pages share
 STATIC.update({"view3d-bounds.js", "view3d-labels.js", "view3d-occlusion.js"})  # the 3D page's region bounds and labels (ADR 0073 amended; the tags' terrain line of sight)
 STATIC.add("view3d-stats.js")  # the frame-time readout behind /3d?stats, fetched only then
@@ -72,11 +73,11 @@ for _folder, _list in VENDORED_3D.items():
     except (OSError, ValueError, KeyError, TypeError):
         pass
 # The 3D Tiles tileset the renderer writes under the map folder (ADR 0058): its index and content-addressed terrain and structure
-# (ADR 0060) tiles, the look file (ADR 0064), the water normal map (ADR 0068) and the one plain ocean tile (ADR 0078; the ring and far tiles of
+# (ADR 0060) and plant (ADR 0080) tiles, the look file (ADR 0064), the water normal map (ADR 0068) and the one plain ocean tile (ADR 0078; the ring and far tiles of
 # ADR 0070 are still served by name while a retained one lingers), nothing else.
 TILES3D = re.compile(r"(?P<index>tileset\.json)|(?P<looks>environment-[0-9a-f]{16}\.json)"
                      r"|(?P<normal>water-normal-[0-9a-f]{16}\.png)"
-                     r"|[0-9]{1,2}-[0-9]{1,10}-[0-9]{1,10}-(?:structure-)?[0-9a-f]{16}\.glb"
+                     r"|[0-9]{1,2}-[0-9]{1,10}-[0-9]{1,10}-(?:structure-|plants-)?[0-9a-f]{16}\.glb"
                      r"|ocean-ring-(?:0|[1-9][0-9]{0,9})-(?:0|[1-9][0-9]{0,9})-[0-9a-f]{16}\.glb|ocean-far-[0-9a-f]{16}\.glb|ocean-[0-9a-f]{16}\.glb")
 # A tileset.json is replaced in place, so it is always revalidated. A tile's name changes with its bytes, so it never is.
 CACHE_REVALIDATE = "no-cache"

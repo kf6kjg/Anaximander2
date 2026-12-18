@@ -47,14 +47,9 @@ namespace Anaximander.Tiles3D.Structures {
 			var writer = new Writer(hash);
 			void Int(long value) => writer.Int(value);
 			void Double(double value) => writer.Double(value);
-			void Float(float value) => writer.Float(value);
-			void Bytes(byte[] value) => writer.Bytes(value);
-			void OptionalInt(int? value) { Int(value.HasValue ? 1 : 0); Int(value ?? 0); }
-			void Vector(Vector3? value) { Int(value.HasValue ? 1 : 0); var v = value ?? default; Float(v.X); Float(v.Y); Float(v.Z); }
-			void Rotation(Quaternion? value) { Int(value.HasValue ? 1 : 0); var q = value ?? default; Float(q.X); Float(q.Y); Float(q.Z); Float(q.W); }
 
 			hash.AppendData("anaximander-structure3d-input"u8);
-			Bytes(System.Text.Encoding.UTF8.GetBytes(codeVersion));
+			writer.Bytes(System.Text.Encoding.UTF8.GetBytes(codeVersion));
 			Int(x); Int(y);
 			for (int hx = 0; hx < 256; ++hx) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -63,24 +58,34 @@ namespace Anaximander.Tiles3D.Structures {
 			Double(waterHeight);
 			foreach (var prim in prims) {
 				cancellationToken.ThrowIfCancellationRequested();
-				Int(0x7072696D); // "prim"
-				hash.AppendData(prim.Id.ToByteArray());
-				OptionalInt(prim.PCode); OptionalInt(prim.ObjectFlags); OptionalInt(prim.State);
-				Vector(prim.GroupPosition); Vector(prim.Position); Vector(prim.Scale);
-				Rotation(prim.Rotation); Rotation(prim.RootRotation);
-				if (prim.Shape is PrimShape s) {
-					Int(1);
-					foreach (long field in (ReadOnlySpan<long>)[s.PCode, s.PathCurve, s.PathBegin, s.PathEnd, s.PathScaleX, s.PathScaleY, s.PathShearX, s.PathShearY,
-						s.PathSkew, s.PathRadiusOffset, s.PathRevolutions, s.PathTaperX, s.PathTaperY, s.PathTwist, s.PathTwistBegin, s.ProfileCurve,
-						s.ProfileBegin, s.ProfileEnd, s.ProfileHollow])
-						Int(field);
-				}
-				else Int(0);
-				Bytes(prim.Texture); Bytes(prim.ExtraParams); Bytes(prim.Materials);
-				if (foreign != null) Int(foreign(prim) ? 1 : 0);
+				WritePrim(writer, prim, foreign == null ? null : foreign(prim));
 			}
 			if (context != null) { Int(0x636F6E74); context(writer); } // "cont"
 			return Convert.ToHexStringLower(hash.GetHashAndReset());
+		}
+
+		/// <summary>One prim row of a key, as <see cref="Compute(string, int, int, Func{int, int, double}, double, IEnumerable{Prim}, CancellationToken, Func{Prim, bool}, Action{Writer})"/>
+		/// writes it: a plant region's plant rows (ADR 0080) are written the same way.</summary>
+		/// <param name="foreign">Whether the prim is another region's; null when the key does not say.</param>
+		internal static void WritePrim(Writer w, Prim prim, bool? foreign) {
+			void OptionalInt(int? value) { w.Int(value.HasValue ? 1 : 0); w.Int(value ?? 0); }
+			void Vector(Vector3? value) { w.Int(value.HasValue ? 1 : 0); var v = value ?? default; w.Float(v.X); w.Float(v.Y); w.Float(v.Z); }
+			void Rotation(Quaternion? value) { w.Int(value.HasValue ? 1 : 0); var q = value ?? default; w.Float(q.X); w.Float(q.Y); w.Float(q.Z); w.Float(q.W); }
+			w.Int(0x7072696D); // "prim"
+			w.Guid(prim.Id);
+			OptionalInt(prim.PCode); OptionalInt(prim.ObjectFlags); OptionalInt(prim.State);
+			Vector(prim.GroupPosition); Vector(prim.Position); Vector(prim.Scale);
+			Rotation(prim.Rotation); Rotation(prim.RootRotation);
+			if (prim.Shape is PrimShape s) {
+				w.Int(1);
+				foreach (long field in (ReadOnlySpan<long>)[s.PCode, s.PathCurve, s.PathBegin, s.PathEnd, s.PathScaleX, s.PathScaleY, s.PathShearX, s.PathShearY,
+					s.PathSkew, s.PathRadiusOffset, s.PathRevolutions, s.PathTaperX, s.PathTaperY, s.PathTwist, s.PathTwistBegin, s.ProfileCurve,
+					s.ProfileBegin, s.ProfileEnd, s.ProfileHollow])
+					w.Int(field);
+			}
+			else w.Int(0);
+			w.Bytes(prim.Texture); w.Bytes(prim.ExtraParams); w.Bytes(prim.Materials);
+			if (foreign.HasValue) w.Int(foreign.Value ? 1 : 0);
 		}
 	}
 }

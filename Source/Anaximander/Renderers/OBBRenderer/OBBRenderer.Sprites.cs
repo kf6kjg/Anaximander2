@@ -60,7 +60,7 @@ namespace Anaximander {
 			foreach (var prim in prims) {
 				cancellationToken.ThrowIfCancellationRequested();
 				// A Linden plant is never part of a linkset; a prim the tile would not place is not drawn here either.
-				if (prim == null || prim.IsPlant || !TryPlace(prim, out var pos, out var rot)) throw new InvalidDataException();
+				if (prim == null || prim.IsPlant || prim.IsNeverDrawn || !TryPlace(prim, out var pos, out var rot)) throw new InvalidDataException();
 				await pass.AddAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
 			}
 			if (triangles.Count == 0) throw new InvalidDataException();

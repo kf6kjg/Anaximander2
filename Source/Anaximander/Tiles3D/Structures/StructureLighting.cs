@@ -11,7 +11,8 @@ namespace Anaximander.Tiles3D.Structures {
 	/// frame of the 4 m cell holding the texel (the region's resolved environment field, as its 2D tile and drape), with the region's prim
 	/// lights and projectors (ADR 0034, 0047) at the texel's 3D point and normal. The sun's (or moon's) share is traced from the texel through
 	/// the bake's voxel grid and the terrain along its frame's shadow direction (ADR 0043's groups), for frames that cast; projectors' shadows
-	/// are traced the same way. An emissive face is its albedo. Every texel then takes its frame's display step, so a generic
+	/// are traced the same way. The region's placed plants cast on both too, through their leaves' masks (ADR 0082), when the bake has any. An
+	/// emissive face is its albedo. Every texel then takes its frame's display step, so a generic
 	/// client sees 2D's tone; no haze or fog: the 3D page hazes per pixel and undoes the display step first.
 	/// </summary>
 	internal sealed class StructureLighting {
@@ -26,10 +27,15 @@ namespace Anaximander.Tiles3D.Structures {
 			_castProjectorShadows = castProjectorShadows;
 		}
 
-		/// <summary>The shading of texels whose shadows <paramref name="tracer"/> traces.</summary>
-		internal TexelShade Bind(ShadowTracer tracer) {
+		/// <summary>The shading of texels whose shadows <paramref name="tracer"/> traces, and <paramref name="plants"/> (null: none) cast too.</summary>
+		internal TexelShade Bind(ShadowTracer tracer, Plants.PlantOccluder plants = null) {
 			var structures = tracer.ForStructures();
-			var lights = _castProjectorShadows ? _lights.WithProjectorShadows(index => structures.ProjectorShadowOf(_lights.Lights[index].Projector)) : _lights;
+			double lift = structures.Epsilon;
+			IProjectorShadow ShadowOf(Projector projector) {
+				var traced = structures.ProjectorShadowOf(projector);
+				return plants == null ? traced : new WithPlants(traced, plants, projector, lift);
+			}
+			var lights = _castProjectorShadows ? _lights.WithProjectorShadows(index => ShadowOf(_lights.Lights[index].Projector)) : _lights;
 			int count = _field.Frames.Count;
 			var grades = new LightGrade[count];
 			var displays = new DisplayStep[count];
@@ -46,10 +52,21 @@ namespace Anaximander.Tiles3D.Structures {
 				// An emissive texel is unlit, but displayed, as 2D displays every pixel.
 				if (emissive) return displays[frame].Apply(rgb);
 				double shadow = toLight[frame] is Vec3 l ? 1 - structures.SunVisibility(point, normal, l) : 0;
+				// The plants (ADR 0082): a texel the structures and terrain leave lit is shaded by an opaque plant texel on its ray, from one voxel off its face.
+				if (shadow < 1 && plants != null && toLight[frame] is Vec3 sun && normal.Dot(sun) > 0 && plants.SunBlocks(point + normal * lift, sun)) shadow = 1;
 				var lit = grades[frame].Shade(new SKColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb), new SurfacePoint(point.X, point.Y, point.Z, normal, false, shadow));
 				// Graded and displayed, no haze, as the drape (OBBRenderer.DrawObjectsAsync): the 3D page hazes per pixel.
 				return displays[frame].Apply(lit.Red << 16 | lit.Green << 8 | lit.Blue);
 			};
+		}
+
+		/// <summary>A projector's traced shadow on a structure texel, the plants on its segment too (from one voxel off the face).</summary>
+		private sealed class WithPlants(IProjectorShadow inner, Plants.PlantOccluder plants, Projector projector, double lift) : IProjectorShadow {
+			public double Visibility(Vec3 point, Vec3 normal) {
+				double structures = inner.Visibility(point, normal);
+				if (!(structures > 0)) return structures;
+				return plants.ProjectorBlocks(projector, point + normal * lift) ? 0 : structures;
+			}
 		}
 	}
 }

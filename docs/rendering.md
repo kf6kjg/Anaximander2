@@ -10,7 +10,7 @@ The sections below give the detail and the evidence; the linked ADRs are the aut
 - **Water.** Submerged terrain and prims are seen through the frame's water fog; there is no beach colour. Every water pixel gets the viewer's wavelets, fresnel, refraction, sky reflection and sun glitter at a fixed phase ([ADR 0050](adr/0050-water-surface-wavelets.md)). Parcels with their own environment show it on 4 m cells with hard seams ([ADR 0036](adr/0036-parcel-environments-as-a-per-pixel-frame-field.md)).
 - **Ocean.** The void ocean is bottomless water under the grid's default environment (Halcyon's built-in day), not a flat colour: the `OceanTileName` tile is a seamlessly repeating **far tile**; each empty position next to a region (diagonals included, one tile) is a real **ring tile** whose waves continue from the neighbouring water and crossfade into the far tile; zoom tiles fill other empty space with the far tile. No new keys; above 2048 ring positions the ring is not drawn ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)).
 - **Lights, shadows, projectors.** Sun (else moon) shadows come from a per-render height field of the picture's own top surface, swept along the light direction ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)); they remove the direct term only. Prim lights (PCode 9 only, at most 128 per render, not plants) have their own query. A light with a non-null light image is a **projector**: a textured frustum light with its own 256 x 256 depth-map shadow over the visible opaque triangles, never the height field ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)).
-- **Plants.** Trees (PCode 255, 111) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)).
+- **Plants.** Trees (PCode 255) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)). PCode 111 (NewTree) is not drawn: no viewer creates an object for it ([ADR 0081](adr/0081-pcode-111-is-not-drawn.md)).
 - **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
 - **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step, at 0.25 m per texel as a JPEG ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), [0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file, and with environments enabled the page draws view-dependent water over the bed while plain glTF viewers see flat water and a flat ocean, with no skirts ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md), [0078](adr/0078-3d-output-trimmed-for-the-reference-page.md)). 2D output is unchanged.
 - **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts.
@@ -180,7 +180,7 @@ claim that issues19/23 are fixed by replacing bounds geometry. See
 [ADR 0058](adr/0058-terrain-and-water-3d-tiles.md) writes a [3D Tiles 1.1](https://docs.ogc.org/cs/22-025r4/22-025r4.html)
 tileset beside the 2D map, on by default (`[Tiles3D] Enabled = true`). Static structures are a second content on the same nodes
 ([ADR 0060](adr/0060-structure-mesh-in-3d-tiles.md), textured and lit by [ADR 0063](adr/0063-textured-lit-structures-and-traced-shadows.md);
-ADR 0063; see **Structures** below); plants are not part of it yet.
+see **Structures** below). Linden plants are a third content, instanced species models ([ADR 0080](adr/0080-linden-plants-as-instanced-species-models.md); see **Plants** below).
 
 - **Files.** `MapTilePath/3d/tileset.json` and `MapTilePath/3d/<z>-<x>-<y>-<hash>.glb`: z is the 2D zoom (1 = one region), x and y the node's
   south-west region coordinates aligned as the 2D zoom tiles, hash the first 16 hex digits of the file's SHA-256. Serve the folder as static
@@ -244,6 +244,28 @@ ADR 0063; see **Structures** below); plants are not part of it yet.
 - **Isolated from 2D.** A failed drape render or staging never fails a region's 2D update or a startup run: it is a warning naming the
   region, which keeps its published 3D tile until the region is next rendered. A failed 3D commit is a warning too: the published index
   stays, and the next update retries the commit (with nothing new drawn, at most every 5 minutes), so on a quiet grid 3D can lag 2D. Only cancellation propagates. No drape is drawn while the operator owns `3d/` or its index.
+- **Plants** ([ADR 0080](adr/0080-linden-plants-as-instanced-species-models.md)). Linden trees and grass are not part of
+  the structure bake: a node with plants lists `3d/<z>-<x>-<y>-plants-<hash>.glb` last in its `contents`. The plant set is the 2D tile's (the 2D
+  plant pass decides it at `PixelScale`, with its scale filter, template cap, shares and texture omission); a tree is delivered by the region that
+  owns it, a grass patch as its blades that 2D draws, one instance each. Each species present is one model (the viewer's skeleton: bark at 5
+  sides, each leaf cluster two crossed quads; a blade one quad) under glTF `EXT_mesh_gpu_instancing` (required), each instance a translation,
+  rotation and scale from the prim (y up as every content: `(east, up, -north)`, the rotation `(x, z, -y, w)`, the scale `(sx, sz, sy)`). Its
+  texture is the species' (not user data), decoded from the asset itself (not the 2D pass's 32-texel chain), lit and shipped as a PNG of at most
+  256 texels a side, alpha-masked at 0.5 (2D's 128), with the opaque colour bled 8 texels outward; its light is baked per environment frame, averaged over headings (ADR 0057) with the frame turned so the light is in
+  the east: the texture lit under the brightest of 33 normals, each vertex's `COLOR_0` (normalised bytes) the share kept at its normal's up
+  component, `extras.anaximander.plant.light` the 33-step table. Bark is single-sided, leaves and blades double-sided, all `KHR_materials_unlit`.
+  Each placed plant also carries its own light ([ADR 0082](adr/0082-linden-plants-lit-by-per-instance-light-grids.md), in the extension
+  `ANAX_plant_light`, which a client may ignore): a tree a 4 x 4 x 4 grid over its model's box in the model's frame, a blade one sample, each
+  sample the sun's visibility (8 rays through the structures' grid, the terrain and every placed plant's masked leaves) and the local light (point
+  lights without shadows, projectors with traced shadows) as a share of the reference colour; `_AMBIENT` is the sky-only vertex light beside
+  `COLOR_0`'s full-sun one, and the page lights a texel `mix(ambient, full, visibility) + local`, sampling a content's one 3D grid texture by the
+  model-frame position. Every kept plant (a neighbour's tree that 2D draws too) shadows the region's drape: the drape's sun shadow and its
+  projectors' light trace each texel through the placed models' triangles with their masks, as well as the structures' grid; the structures'
+  texels are shaded by the plants the same way (sun and projectors). Plants do not shade the water. A parent (zoom 2 and
+  up) composes its children's plants with the cheaper models (bark at 3 sides on segments at least a quarter of the trunk's width), keeping those
+  at least `GeometricError(zoom) / 4` tall (grass never), at most 4,096, the tallest first, with their light grids. A region with plants takes the plant rows, the plant
+  version, the 2D size and the shares into its reuse key and writes reuse record format 5 (with the plant content's name and extent); a region
+  without plants keeps its key and format 4 record, so it is not baked again.
 - **Structures.** A node with structures lists two contents, terrain first, and the second is `3d/<z>-<x>-<y>-structure-<hash>.glb`: one
   unlit mesh with a texture atlas (PNG pages up to 2048 texels, 0.25 m texels at a region tile, the parent's cell at a parent) whose colour
   is the source surface's own, graded by the 2D map's light code at each texel's 3D point and normal (sun or moon, night, prim lights,

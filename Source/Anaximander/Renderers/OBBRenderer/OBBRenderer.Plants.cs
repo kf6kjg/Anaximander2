@@ -49,6 +49,16 @@ namespace Anaximander {
 		/// <summary>Test/diagnostic: what the most recent render did with plants (last writer wins, like <see cref="LastAssetShare"/>).</summary>
 		internal PlantRenderStats LastPlants { get; private set; }
 
+		/// <summary>
+		/// A plant species texture's picture for the 3D plant content (ADR 0080): the same mask cut as the 2D pass's
+		/// (<see cref="PlantAlphaCutoff"/>), reduced from a full decode to at most <see cref="TextureMipBuilder.PlantPictureAxis"/> texels a side
+		/// (<see cref="TextureCache.GetPlantPictureAsync"/>), never the 2D chain (32 texels at most, ADR 0027). Null without an asset source or when the
+		/// asset is missing; a texture that cannot be decoded throws <see cref="TextureDecodeException"/>.
+		/// </summary>
+		internal Task<MaskVariant> GetPlantPictureAsync(Guid id, CancellationToken cancellationToken) =>
+			_textures == null ? Task.FromResult<MaskVariant>(null)
+				: _textures.GetPlantPictureAsync(id, PrimMaterials.EffectiveThreshold(PlantAlphaCutoff), cancellationToken);
+
 		/// <summary>What one render did with plants: plants drawn (of which grass objects), rasterized triangles they counted (trees and grass; <c>GrassTriangles</c> is the grass part), and the plants left out by reason;
 		/// <c>GrassBladesOmitted</c> counts blades of drawn grass left out for lying off the region or over terrain with no height.</summary>
 		internal readonly record struct PlantRenderStats(int Drawn, long Triangles, int OmittedForScale, int OmittedForTexture, int OmittedForBudget,
@@ -58,10 +68,11 @@ namespace Anaximander {
 		/// One render's plants. Everything it keeps (template cache, texture memo, counters) dies with the render; nothing is static. The render
 		/// loop is sequential, so only the template cache needs to be thread-safe, and it is.
 		/// </summary>
-		private sealed class PlantPass {
+		internal sealed class PlantPass {
 			private readonly OBBRenderer _owner;
 			private readonly SurfaceRasterizer _rasterizer;
-			private readonly DirectBitmap _bitmap;
+			// The 2D tile's size in pixels: what the scale of a plant's footprint, its template detail and the budgets are counted at.
+			private readonly int _width, _height;
 			private readonly TreeTemplateCache _templates;
 			// Render-local: the one sampler every face of a species' trees shares, or null once the species texture was found unusable in THIS render
 			// (missing, undecodable, or no texel reaches the cutoff). It stops N trees of one species costing N reads and N warnings; it is never a cache of success across renders.
@@ -74,10 +85,31 @@ namespace Anaximander {
 			/// <summary>The render's projector shadow collector (ADR 0047, P2), or null: a drawn plant can shadow a projector like any prim.</summary>
 			internal ProjectorCasters Casters { get; set; }
 
-			internal PlantPass(OBBRenderer owner, SurfaceRasterizer rasterizer, DirectBitmap bitmap, Terrain terrain) {
-				_owner = owner; _rasterizer = rasterizer; _bitmap = bitmap; _terrain = terrain;
+			internal PlantPass(OBBRenderer owner, SurfaceRasterizer rasterizer, DirectBitmap bitmap, Terrain terrain)
+				: this(owner, bitmap.Width, bitmap.Height, terrain) => _rasterizer = rasterizer;
+
+			/// <summary>
+			/// The plant decisions without the 2D picture (the 3D plant content, ADR 0080): the same scale filter, template cap, budgets and texture
+			/// omission as a tile of <paramref name="width"/> x <paramref name="height"/> pixels would make, counted on the same top-down pose. A plant that
+			/// passes goes to <see cref="TreeDrawn"/> or <see cref="GrassDrawn"/> instead of the rasterizer, so the 2D tile and the 3D plant content hold one plant set.
+			/// </summary>
+			internal PlantPass(OBBRenderer owner, int width, int height, Terrain terrain) {
+				_owner = owner; _width = width; _height = height; _terrain = terrain;
 				_templates = new TreeTemplateCache(owner.PlantTemplateTriangleCap);
 			}
+
+			/// <summary>A tree that was kept: the prim, its species, the prim's rotation, the tree's radius (<c>|scale| x 0.05</c>), its position and the species sampler.</summary>
+			internal delegate void TreeKept(Prim prim, TreeSpeciesRecord species, Quaternion rotation, float radius, Vector3 position, FaceTextureSampler sampler);
+			/// <summary>A grass object that was kept: the prim, its species, its position and the species sampler.</summary>
+			internal delegate void GrassKept(Prim prim, GrassSpeciesRecord species, Vector3 position, FaceTextureSampler sampler);
+			/// <summary>Called for every tree that is drawn, instead of rasterizing it (a pass made without a rasterizer).</summary>
+			internal TreeKept TreeDrawn { get; init; }
+			/// <summary>Called for every grass object that is drawn, instead of rasterizing it (a pass made without a rasterizer).</summary>
+			internal GrassKept GrassDrawn { get; init; }
+
+			/// <summary>What this pass did so far.</summary>
+			internal PlantRenderStats Stats => new(_drawn, _triangles + _grassTriangles, _omittedScale, _omittedTexture, _omittedBudget, _omittedOffTile, _omittedTemplate, _grass,
+				_templates.Builds, _grassBladesOmitted, _grassTriangles);
 
 			/// <summary>Draws one tree prim at its world position and rotation, or omits it (never a colour fallback, never a simplified shape).</summary>
 			internal async Task AddTreeAsync(Prim prim, Vector3 position, Quaternion rotation, CancellationToken cancellationToken) {
@@ -90,7 +122,7 @@ namespace Anaximander {
 				if (!PlantPlacement.PassesScaleFilter(prim.Scale, size)) { ++_omittedScale; return; }
 				// Every tree is judged first on what its template says; no asset is read for a tree that cannot be drawn.
 				if (_triangles >= _owner.PlantTriangleShare || _pixelTests >= _owner.PlantPixelShare) { ++_omittedBudget; return; }
-				var template = _templates.Get(species.Species, TreeTemplateBuilder.SidesForFootprint(FootprintPixels(size, rotation, _bitmap)));
+				var template = _templates.Get(species.Species, TreeTemplateBuilder.SidesForFootprint(FootprintPixels(size, rotation, _width, _height)));
 				if (template == null) { ++_omittedTemplate; return; }
 				var placed = PlantPlacement.Place(template, rotation, radius, position);
 				var vertices = placed.Positions();
@@ -101,10 +133,11 @@ namespace Anaximander {
 
 				var sampler = await SamplerAsync(prim, species.Texture, cancellationToken).ConfigureAwait(false);
 				if (sampler == null) { ++_omittedTexture; return; }
-				int counted = CountRasterized(placed.Triangles, vertices, _bitmap.Width, _bitmap.Height, out long pixelTests);
+				int counted = CountRasterized(placed.Triangles, vertices, _width, _height, out long pixelTests);
 				if (_triangles + counted > _owner.PlantTriangleShare || _pixelTests + pixelTests > _owner.PlantPixelShare) { ++_omittedBudget; return; }
 				_triangles += counted; _pixelTests += pixelTests; ++_drawn;
-				Rasterize(prim, placed, vertices, sampler, cancellationToken);
+				if (_rasterizer == null) TreeDrawn?.Invoke(prim, species, rotation, radius, position, sampler);
+				else Rasterize(prim, placed, vertices, sampler, cancellationToken);
 			}
 
 			/// <summary>
@@ -122,10 +155,11 @@ namespace Anaximander {
 				var vertices = placed.Positions();
 				var sampler = await SamplerAsync(prim, species.Texture, cancellationToken).ConfigureAwait(false);
 				if (sampler == null) { ++_omittedTexture; return; }
-				int counted = CountRasterized(placed.Triangles, vertices, _bitmap.Width, _bitmap.Height, out long pixelTests);
+				int counted = CountRasterized(placed.Triangles, vertices, _width, _height, out long pixelTests);
 				if (_grassTriangles + counted > _owner.GrassTriangleShare || _grassPixelTests + pixelTests > _owner.GrassPixelShare) { ++_omittedBudget; return; }
 				_grassTriangles += counted; _grassPixelTests += pixelTests; ++_drawn; ++_grass; _grassBladesOmitted += omittedBlades;
-				Rasterize(prim, placed, vertices, sampler, cancellationToken);
+				if (_rasterizer == null) GrassDrawn?.Invoke(prim, species, position, sampler);
+				else Rasterize(prim, placed, vertices, sampler, cancellationToken);
 			}
 
 			private void Rasterize(Prim prim, PlacedPlant placed, Vector3[] vertices, FaceTextureSampler sampler, CancellationToken cancellationToken) {
@@ -165,7 +199,7 @@ namespace Anaximander {
 			}
 
 			internal void Finish() {
-				_owner.LastPlants = new PlantRenderStats(_drawn, _triangles + _grassTriangles, _omittedScale, _omittedTexture, _omittedBudget, _omittedOffTile, _omittedTemplate, _grass, _templates.Builds, _grassBladesOmitted, _grassTriangles);
+				_owner.LastPlants = Stats;
 				if (_omittedBudget > 0)
 					LOG.Warn($"{_omittedBudget} tree(s) were omitted because the plants of this render reached their share of {_owner.PlantTriangleShare} triangles or {_owner.PlantPixelShare} pixel tests.");
 			}

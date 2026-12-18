@@ -143,14 +143,13 @@ public class PlantRenderTests {
     // ---- species resolution -----------------------------------------------------------------------------------------------------
 
     [Test]
-    public async Task AnUnknownOrMissingSpeciesDrawsTheLowestDefinedSpeciesAndNewTreeIsATree() {
+    public async Task AnUnknownOrMissingSpeciesDrawsTheLowestDefinedSpecies() {
         var textures = PlantFixtures.Textures.For(0);
         var lowest = LindenPlantTable.ResolveTree(99);
         Assert.That(lowest.Species, Is.EqualTo(LindenPlantTable.Trees.Min(t => t.Species)));
         using var reference = await Render(textures, new[] { PlantFixtures.Tree(128, 128, 30, 0, new Vector3(30, 30, 30)) });
         Assert.That(Pixels(reference).Any(c => c == PlantFixtures.Leaf(0)));
-        foreach (var variant in new[] { PlantFixtures.Tree(128, 128, 30, 99, new Vector3(30, 30, 30)), PlantFixtures.Tree(128, 128, 30, -3, new Vector3(30, 30, 30)),
-                PlantFixtures.Tree(128, 128, 30, 0, new Vector3(30, 30, 30), pcode: 111), PlantFixtures.Tree(128, 128, 30, 255, new Vector3(30, 30, 30), pcode: 111) }) {
+        foreach (var variant in new[] { PlantFixtures.Tree(128, 128, 30, 99, new Vector3(30, 30, 30)), PlantFixtures.Tree(128, 128, 30, -3, new Vector3(30, 30, 30)) }) {
             using var image = await Render(textures, new[] { variant });
             Assert.That(Hash(image), Is.EqualTo(Hash(reference)), $"State {variant.State} PCode {variant.PCode}");
         }

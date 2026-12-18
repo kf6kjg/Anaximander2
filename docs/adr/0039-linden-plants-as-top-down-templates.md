@@ -16,7 +16,8 @@
 - Supersedes: None; applies [0024](0024-top-down-visibility.md), [0026](0026-coarse-prim-meshes-and-depth.md),
   [0030](0030-meshes-materials-and-processed-geometry.md), [0034](0034-environment-light-and-haze.md) and
   [0035](0035-environment-shadows-from-a-height-field.md) to Linden plants
-- Superseded by: [0044](0044-keep-prims-with-any-large-axis.md), only the "scale > 1 on each axis" test that every non-plant PCode still passed in the geometry query (now: largest axis above 1 m); the plant rules, including the renderer's all-axes scale filter for plants, stand
+- Superseded by: [0044](0044-keep-prims-with-any-large-axis.md), only the "scale > 1 on each axis" test that every non-plant PCode still passed in the geometry query (now: largest axis above 1 m); the plant rules, including the renderer's all-axes scale filter for plants, stand; [0080](0080-linden-plants-as-instanced-species-models.md), only for the 3D map: a future 3D bake's plant decision (below) is that the plants leave the voxel bake and are instanced copies of their species models in a content of their own, with this record's plant set, templates and budgets; the 2D rules stand; [0081](0081-pcode-111-is-not-drawn.md), only PCode 111 (NewTree): no viewer
+  creates an object for it, so the geometry query no longer selects it and it is drawn in neither 2D nor 3D; 255 and 95 stand
 
 ## Context
 
@@ -178,7 +179,7 @@ quarter turn about Z included. A plant is placed as `position + rotation x (radi
   not by the viewer's lighting of its crossed quads. Acceptable for the midday frame.
 - Wind animation, level-of-detail switching, radius noise, billboards and viewer-exact grass layout are not
   reproduced. Cards are tilted or flat sheets, which look wrong from the side, so a future 3D bake needs its own plant
-  decision.
+  decision. (Made by [0080](0080-linden-plants-as-instanced-species-models.md), 2026-12-17.)
 - Regenerating needs a pinned viewer checkout with its autobuild packages (boost and glm headers, the expat library) and
   the toolchain conditions above; ordinary builds and tests do not. A unit test fails if the generator code changes
   without regenerating the table.

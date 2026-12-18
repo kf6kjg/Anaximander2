@@ -175,11 +175,12 @@ namespace Anaximander {
 			foreach (var entry in nodes.Values) {
 				named.Add(entry.Name);
 				if (entry.Structure != null) named.Add(entry.Structure);
+				if (entry.Plants != null) named.Add(entry.Plants);
 			}
 			return named;
 		}
 
-		private static bool SameContent(TileEntry a, TileEntry b) => a.Name == b.Name && a.Structure == b.Structure;
+		private static bool SameContent(TileEntry a, TileEntry b) => a.Name == b.Name && a.Structure == b.Structure && a.Plants == b.Plants;
 
 		private Dictionary<NodeKey, TileEntry> ReadIndex() {
 			var empty = new Dictionary<NodeKey, TileEntry>();
@@ -280,11 +281,25 @@ namespace Anaximander {
 				structureError = structure.ReusedError;
 			}
 			if (bounds is { } b) entry = WithStructure(entry, key, structureName, b, structureError);
+			// The region's plants (ADR 0080): a fresh content is written under its own name; a reused one is the published one its bake recorded.
+			string plantsName = null;
+			if (structure?.Plants != null) {
+				if (structure.PlantsBounds is not { } plantBounds) throw new ArgumentException("A plant content needs its extent.", nameof(structure));
+				plantsName = WriteOwned(Tileset.PlantsNameFor(key, structure.Plants), structure.Plants, "plant content", cancellationToken);
+				entry = WithPlants(entry, key, plantsName, plantBounds);
+			}
+			else if (structure is { Reused: true, ReusedPlants: string reusedPlants }) {
+				if (Tileset.ParsePlantsName(reusedPlants) != key) throw new IOException($"The reused 3D plant content {reusedPlants} belongs to another node.");
+				if (structure.ReusedPlantsBounds is not { } recorded) throw new IOException($"The reused 3D plant content {reusedPlants} has no recorded extent.");
+				if (!IsPublishedPlants(reusedPlants)) throw new IOException($"The reused 3D plant content {reusedPlants} is no longer published.");
+				plantsName = reusedPlants;
+				entry = WithPlants(entry, key, plantsName, recorded);
+			}
 			entry = entry with { Aerial = aerial };
 			cancellationToken.ThrowIfCancellationRequested();
 			_staged[(x, y)] = entry;
 			// The tile is staged now: a record that cannot be written costs only a bake at the next run.
-			try { structure?.Record?.Invoke(entry.Name, structureName, cancellationToken); }
+			try { structure?.Commit(entry.Name, structureName, plantsName, cancellationToken); }
 			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
 				LOG.Warn($"3D tile of the region at {x},{y} is staged, but its structure reuse record was not written; it is baked again next time: {e.Message}", e);
 			}
@@ -296,6 +311,16 @@ namespace Anaximander {
 				Structure = structure, MinUp = Math.Min(entry.MinUp, bounds.MinUp), MaxUp = Math.Max(entry.MaxUp, bounds.MaxUp), StructureError = error,
 				Reach = (entry.Reach ?? Extent.Square(key.Size)).Union(bounds.Reach) is var reach && reach != Extent.Square(key.Size) ? reach : null,
 			};
+
+		/// <summary>An entry with its node's plant content (ADR 0080): its name, and its extent and height range joined to the entry's.</summary>
+		private static TileEntry WithPlants(TileEntry entry, NodeKey key, string plants, StructureBounds bounds) =>
+			entry with {
+				Plants = plants, MinUp = Math.Min(entry.MinUp, bounds.MinUp), MaxUp = Math.Max(entry.MaxUp, bounds.MaxUp),
+				Reach = (entry.Reach ?? Extent.Square(key.Size)).Union(bounds.Reach) is var reach && reach != Extent.Square(key.Size) ? reach : null,
+			};
+
+		/// <summary>Whether <paramref name="name"/> is one of our plant content names (ADR 0080) with a regular file in the folder whose content matches it.</summary>
+		internal bool IsPublishedPlants(string name) => Tileset.ParsePlantsName(name) != null && IsPublished(name);
 
 		/// <summary>Whether <paramref name="name"/> is one of our structure names with a regular file in the folder whose content matches it.</summary>
 		internal bool IsPublishedStructure(string name) => Tileset.ParseStructureName(name) != null && IsPublished(name);
@@ -762,13 +787,13 @@ namespace Anaximander {
 			return name;
 		}
 
-		/// <summary>Whether a published tile's files (terrain, and structure when it has one) are regular files whose content matches their names.</summary>
+		/// <summary>Whether a published tile's files (terrain, and structure and plants when it has them) are regular files whose content matches their names.</summary>
 		private bool Verified(TileEntry entry) {
 			bool Matches(string name) {
 				string path = Path.Combine(_folder, name);
 				return Inspect(path) == Kind.Regular && Tileset.Hash(File.ReadAllBytes(path)) == Tileset.HashOf(name);
 			}
-			try { return Matches(entry.Name) && (entry.Structure == null || Matches(entry.Structure)); }
+			try { return Matches(entry.Name) && (entry.Structure == null || Matches(entry.Structure)) && (entry.Plants == null || Matches(entry.Plants)); }
 			catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
 		}
 
@@ -789,6 +814,8 @@ namespace Anaximander {
 			int present = 0;
 			// The children's published structures, kept as loaded: expanded only if the parent is baked.
 			var structures = new List<StructureBake.ParentPart>();
+			// The children's plants (ADR 0080), placed in the parent's frame: the parent takes the ones large enough for its zoom, as cheaper models.
+			var plants = new List<(Tiles3D.Plants.PlantContent Content, double East, double North)>();
 			// ADR 0068: a child with view-dependent water gives the parent water rectangles at its own water height, its property
 			// picture and (ADR 0078) one flat water colour, the mean of the children's; the drape above is then the composed bed. Made only when a child has water, so other parents keep their bytes.
 			int cells = (int)Math.Round(parent.Size / 256);
@@ -801,7 +828,7 @@ namespace Anaximander {
 				foreach (var child in parent.Children()) {
 					if (!next.TryGetValue(child, out var entry)) continue;
 					cancellationToken.ThrowIfCancellationRequested();
-					if (!TryLoad(entry, out var content, out var image, out var structure, out string error)) {
+					if (!TryLoad(entry, out var content, out var image, out var structure, out var childPlants, out string error)) {
 						// Written or composed moments ago for this commit: a transient fault, so fail the commit and let it be retried.
 						if (fresh.Contains(child)) throw new IOException($"3D tile {entry.Name} written in this update cannot be read back: {error}");
 						// A missing or damaged parent file is derived data: rebuild it from its children, which stay in the tree. A
@@ -816,7 +843,7 @@ namespace Anaximander {
 							fresh.Add(child);
 							composed++;
 							if (!SameContent(rebuilt, entry)) dirty.Add(child);
-							if (!TryLoad(rebuilt, out content, out image, out structure, out error))
+							if (!TryLoad(rebuilt, out content, out image, out structure, out childPlants, out error))
 								throw new IOException($"3D tile {rebuilt.Name} written in this update cannot be read back: {error}");
 						}
 						else {
@@ -833,6 +860,7 @@ namespace Anaximander {
 						double east = (child.X - parent.X) * 256d, north = (child.Y - parent.Y) * 256d;
 						TileMesh.SampleSurface(content, heights, spacing, east, north);
 						if (structure != null) structures.Add(new StructureBake.ParentPart(structure, east, north));
+						if (childPlants != null) plants.Add((childPlants, east, north));
 						// Image rows run north to south: the northern children take the top half.
 						float half = _drapePixels / 2f;
 						float left = child.X > parent.X ? half : 0, top = child.Y > parent.Y ? 0 : half;
@@ -880,6 +908,10 @@ namespace Anaximander {
 			}
 			else bytes = Glb.Write(mesh, EncodeDrape(drape));
 			var composedEntry = WriteContent(parent, mesh, bytes, cancellationToken);
+			if (plants.Count > 0 && Tiles3D.Plants.PlantContent.Compose(plants, parent.Zoom) is { InstanceCount: > 0 } parentPlants && parentPlants.Bounds() is { } plantBounds) {
+				byte[] plantBytes = parentPlants.Write();
+				composedEntry = WithPlants(composedEntry, parent, WriteOwned(Tileset.PlantsNameFor(parent, plantBytes), plantBytes, "plant content", cancellationToken), plantBounds);
+			}
 			if (structures.Count == 0) return composedEntry;
 			old.TryGetValue(parent, out var published);
 			// The failure count and stale mark belong to the bake that published them: under another bake version they start again.
@@ -947,10 +979,12 @@ namespace Anaximander {
 		/// Reads a published tile's content, decoded drape and structure (null when it has none); false, with the reason, when any of its files
 		/// is missing, damaged or unreadable.
 		/// </summary>
-		private bool TryLoad(TileEntry entry, out GlbContent content, out SKBitmap image, out StructureMesh structure, out string error) {
+		private bool TryLoad(TileEntry entry, out GlbContent content, out SKBitmap image, out StructureMesh structure, out Tiles3D.Plants.PlantContent plants,
+				out string error) {
 			content = null;
 			image = null;
 			structure = null;
+			plants = null;
 			error = null;
 			try {
 				string path = Path.Combine(_folder, entry.Name);
@@ -960,6 +994,7 @@ namespace Anaximander {
 				content = Glb.Read(bytes);
 				if (entry.Structure != null && !TryLoadStructure(entry.Structure, out structure, out string structureError))
 					throw new InvalidDataException($"its structure {entry.Structure}: {structureError}");
+				if (entry.Plants != null) plants = LoadPlants(entry.Plants);
 				image = SKBitmap.Decode(content.Image) ?? throw new InvalidDataException("the drape cannot be decoded");
 				return true;
 			}
@@ -968,8 +1003,21 @@ namespace Anaximander {
 				image = null;
 				content = null;
 				structure = null;
+				plants = null;
 				error = e.Message;
 				return false;
+			}
+		}
+
+		/// <summary>Reads a published plant content (ADR 0080); throws <see cref="InvalidDataException"/> when it is missing, damaged or unreadable.</summary>
+		private Tiles3D.Plants.PlantContent LoadPlants(string name) {
+			string path = Path.Combine(_folder, name);
+			if (Inspect(path) != Kind.Regular) throw new InvalidDataException($"its plants {name}: missing or not a regular file");
+			var bytes = File.ReadAllBytes(path);
+			if (Tileset.Hash(bytes) != Tileset.HashOf(name)) throw new InvalidDataException($"its plants {name}: content does not match its name");
+			try { return Tiles3D.Plants.PlantContent.Read(bytes); }
+			catch (Exception e) when (e is not InvalidDataException and not IOException and not OperationCanceledException) {
+				throw new InvalidDataException($"its plants {name}: {e.Message}", e);
 			}
 		}
 

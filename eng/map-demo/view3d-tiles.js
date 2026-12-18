@@ -10,7 +10,8 @@ import {isOceanNode, oceanSkipPlugin} from './view3d-ocean.js';
 import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
 import {OLD_FLOOR, buildWalls, wallBoxPlugin} from './view3d-wall.js';
-import {STRUCTURE_LAYER} from './view3d-field.js';
+import {STRUCTURE_LAYER, isPlant} from './view3d-field.js';
+import {plantLightPlugin, preserveCoverage} from './view3d-plants.js';
 
 export const ERROR_TARGET = 8; // screen-space error in pixels at which a tile is refined: the Cesium page's maximumScreenSpaceError
 export const ANISOTROPY = 16;  // texture filtering for the drape seen at a low angle (the GPU's own limit applies)
@@ -128,11 +129,22 @@ export function prepareModel(root, options = {}, tile = null) {
     for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) material.dispose();
     counts.dropped++;
   }
-  // The structures: every other unmarked mesh, also on the structure fields' layer (view3d-field.js), which draws them alone.
+  // The structures: every other unmarked mesh, also on the structure fields' layer (view3d-field.js), which draws them alone. The Linden
+  // plants (ADR 0080) are among them: instanced species models, drawn in the opaque pass, hazed, fogged and reflected as any structure, and seen
+  // through the water in the fields. Their leaves are cut at the mask, boolean as the viewers draw them and as 2D cuts at 128 (ADR 0082
+  // amended): a fragment is kept whole or discarded, never alpha to coverage, so every pass (the opaque pass, its mirrors and refraction planes, the
+  // fields) cuts alike and a kept leaf writes alpha 1 (three.js's opaque path), leaving the target's alpha the share of the pixel the scene covered.
   for (const mesh of meshes) {
     if (mesh === terrain || mesh.userData.anaxKind || dropped.includes(mesh)) continue;
     mesh.userData.anaxStructure = true;
     mesh.layers.enable(STRUCTURE_LAYER);
+    if (isPlant(mesh)) {
+      mesh.userData.anaxPlant = true;
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        material.alphaToCoverage = false;
+        if (material.alphaTest > 0 && material.map) preserveCoverage(material.map, material.alphaTest);
+      }
+    }
   }
   if (terrain && !terrain.userData.anaxKind) {
     terrain.userData.anaxTerrain = true; // what the region tags' line of sight reads: terrain only, never structures, water or walls
@@ -159,13 +171,15 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
   // A world position plus this is a grid position modulo the strata's period (the strata repeat every PERIOD metres, so it is the same function).
   skirtUniforms.u_gridOffset.value.set(origin.x % PERIOD, origin.y % PERIOD);
   tiles.registerPlugin(new MultipleContentsPlugin({Group: THREE.Group}));
+  // The plants' baked light (ADR 0082): read from each plant content's `ANAX_plant_light` as it is parsed; `plantLight` counts it.
+  const plantLight = {contents: 0, meshes: 0, grids: 0, bytes: 0};
   tiles.registerPlugin(new GLTFExtensionsPlugin({metadata: true, rtc: false, autoDispose: false, plugins: [parser => {
     // The loader's default reads each embedded image through createImageBitmap from a blob: URL it fetch()es, which `connect-src 'self'`
     // refuses (and which decodes off the main thread in a way that cannot be told apart in a test). The img-element loader needs only
     // `img-src blob:` (ADR 0073).
     parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
     return {name: 'ANAX_IMAGE_LOADER'};
-  }]}));
+  }, plantLightPlugin(THREE, plantLight)]}));
   // The walls (ADR 0077) hang to `wallBottom`, one height for the whole tileset; `walls` counts what the page built and the server's skirts it dropped.
   const walls = {built: 0, dropped: 0, triangles: 0};
   // Every node's box reaches down to the walls' bottom: the server's boxes start at the surface since ADR 0078 stopped shipping skirts, and a box
@@ -220,6 +234,8 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
     get oceanSkipped() { return oceanSkip?.skipped ?? 0; },
     /** The skirt walls the page built, the triangles in them and the server's skirt primitives it dropped, since the tileset was made. */
     get walls() { return {bottom: wallBottom, ...walls, boxesLowered: boxes.lowered}; },
+    /** The plant contents whose baked light the page read, the plant meshes it lit, the trees' grids and their texture bytes. */
+    get plantLight() { return {...plantLight}; },
     /** Requests queued or in flight, and tiles being decoded or whose children wait to be read (the node queue, review R-4): what the progress bar shows. */
     counts() {
       const s = tiles.stats, nodes = tiles.processNodeQueue;

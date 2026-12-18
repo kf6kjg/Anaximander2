@@ -225,7 +225,7 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static List<Prim> Inputs(IEnumerable<Prim> prims, double maxPrimHeight, Guid? whole = null, Neighbourhood hood = null) {
 			var inputs = new List<Prim>();
 			foreach (var prim in prims) {
-				if (prim.IsPlant || !OBBRenderer.TryPlace(prim, out var pos, out _) || OBBRenderer.AboveAltitude(pos, maxPrimHeight)
+				if (prim.IsPlant || prim.IsNeverDrawn || !OBBRenderer.TryPlace(prim, out var pos, out _) || OBBRenderer.AboveAltitude(pos, maxPrimHeight)
 					|| hood != null && hood.AboveAltitude(pos)) continue;
 				if (whole.HasValue && prim.RegionId == whole) { inputs.Add(prim); continue; }
 				double reach = ReachFactor * prim.Scale.Length();

@@ -331,6 +331,10 @@ class DemoTests(unittest.TestCase):
         # A structure content (ADR 0060) is served like a terrain one.
         status, headers, _ = self.request("/3d/1-1000-1001-structure-fedcba9876543210.glb")
         self.assertEqual((status, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"))
+        # A plant content (ADR 0080) too.
+        (folder / "1-1000-1001-plants-fedcba9876543210.glb").write_bytes(b"glTF plants")
+        status, headers, _ = self.request("/3d/1-1000-1001-plants-fedcba9876543210.glb")
+        self.assertEqual((status, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"))
         # The one plain ocean tile (ADR 0078): a glb named by its hash, served like a terrain content.
         (folder / "ocean-0123456789abcdef.glb").write_bytes(b"glTF ocean")
         status, headers, _ = self.request("/3d/ocean-0123456789abcdef.glb")

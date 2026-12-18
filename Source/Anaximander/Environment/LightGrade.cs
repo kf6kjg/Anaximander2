@@ -235,6 +235,13 @@ internal sealed class LightGrade {
         return new SKColor(Channel(surface.Red, irradiance.X), Channel(surface.Green, irradiance.Y), Channel(surface.Blue, irradiance.Z), surface.Alpha);
     }
 
+    /// <summary>
+    /// A surface under a given irradiance (the per-channel factor <see cref="Irradiance"/> returns, plus any light the caller adds in the same units),
+    /// converted as <see cref="Shade"/> converts: the plants' light grids (ADR 0082) add the local lights a yaw-averaged grade leaves out.
+    /// </summary>
+    internal static SKColor ShadeUnder(SKColor surface, Vec3 irradiance) =>
+        new(Channel(surface.Red, irradiance.X), Channel(surface.Green, irradiance.Y), Channel(surface.Blue, irradiance.Z), surface.Alpha);
+
     private static byte Channel(byte surface, double irradiance) {
         double linear = ToLinear[surface] * irradiance;
         if (double.IsNaN(linear)) linear = 0;

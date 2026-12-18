@@ -49,8 +49,10 @@ namespace Anaximander.Tiles3D {
 	/// A region tile's entry in the look file: its water height and cell looks, from the field it was staged with or read back from the
 	/// published look file; null for a parent, with environments disabled, or when nothing is known. Not written to the index.
 	/// </param>
+	/// <param name="Plants">The node's plant content file name (ADR 0080: the Linden plants as instanced species models), or null when it has none.
+	/// Written as the last of the node's <c>contents</c>.</param>
 	internal sealed record TileEntry(string Name, double MinUp, double MaxUp, string Structure = null, bool StaleStructure = false, int StructureFailures = 0,
-		double StructureError = 0, Extent? Reach = null, Eep.AerialRegion Aerial = null);
+		double StructureError = 0, Extent? Reach = null, Eep.AerialRegion Aerial = null, string Plants = null);
 
 	/// <summary>
 	/// An ocean tile of the index (ADR 0070): a child of the root with its own content, outside the region tree. <c>Far</c> is the one far
@@ -83,6 +85,9 @@ namespace Anaximander.Tiles3D {
 		private static readonly Regex ContentName = new(@"^(?<z>[1-9]|1[0-9]|2[0-4])-(?<x>0|[1-9][0-9]{0,9})-(?<y>0|[1-9][0-9]{0,9})-(?<h>[0-9a-f]{16})\.glb\z",
 			RegexOptions.CultureInvariant);
 		private static readonly Regex StructureContentName = new(@"^(?<z>[1-9]|1[0-9]|2[0-4])-(?<x>0|[1-9][0-9]{0,9})-(?<y>0|[1-9][0-9]{0,9})-structure-(?<h>[0-9a-f]{16})\.glb\z",
+			RegexOptions.CultureInvariant);
+
+		private static readonly Regex PlantsContentName = new(@"^(?<z>[1-9]|1[0-9]|2[0-4])-(?<x>0|[1-9][0-9]{0,9})-(?<y>0|[1-9][0-9]{0,9})-plants-(?<h>[0-9a-f]{16})\.glb\z",
 			RegexOptions.CultureInvariant);
 
 		private static readonly Regex EnvironmentFileName = new(@"^environment-(?<h>[0-9a-f]{16})\.json\z", RegexOptions.CultureInvariant);
@@ -119,7 +124,7 @@ namespace Anaximander.Tiles3D {
 		/// <summary>Whether a name is one of our ocean tile names: the plain tile, or a ring or far tile of an earlier layout.</summary>
 		internal static bool IsOceanName(string name) => IsOceanPlainName(name) || IsSupersededOceanName(name);
 
-		/// <summary>Every name cleanup may ever remove: a content name of ours (terrain or structure), a look file name, a water normal map name or an ocean tile name.</summary>
+		/// <summary>Every name cleanup may ever remove: a content name of ours (terrain, structure or plants), a look file name, a water normal map name or an ocean tile name.</summary>
 		internal static bool IsOwnedName(string name) => ParseOwnedName(name) != null || IsEnvironmentName(name) || IsWaterNormalName(name) || IsOceanName(name);
 
 		/// <summary>The content file name of a node with these bytes: <c>&lt;z&gt;-&lt;x&gt;-&lt;y&gt;-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.</summary>
@@ -133,6 +138,13 @@ namespace Anaximander.Tiles3D {
 		internal static string StructureNameFor(NodeKey key, ReadOnlySpan<byte> content) =>
 			string.Create(CultureInfo.InvariantCulture, $"{key.Zoom}-{key.X}-{key.Y}-structure-{Hash(content)}.glb");
 
+		/// <summary>
+		/// The plant content file name of a node with these bytes (ADR 0080):
+		/// <c>&lt;z&gt;-&lt;x&gt;-&lt;y&gt;-plants-&lt;first 16 hex digits of SHA-256&gt;.glb</c>.
+		/// </summary>
+		internal static string PlantsNameFor(NodeKey key, ReadOnlySpan<byte> content) =>
+			string.Create(CultureInfo.InvariantCulture, $"{key.Zoom}-{key.X}-{key.Y}-plants-{Hash(content)}.glb");
+
 		internal static string Hash(ReadOnlySpan<byte> content) =>
 			Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content), 0, 8);
 
@@ -142,8 +154,11 @@ namespace Anaximander.Tiles3D {
 		/// <summary>The node a structure content name belongs to, or null when it is not one of our structure names.</summary>
 		internal static NodeKey? ParseStructureName(string name) => Parse(StructureContentName, name);
 
-		/// <summary>The node of any content name of ours, terrain or structure: the names cleanup may ever remove (ADR 0058, 0060).</summary>
-		internal static NodeKey? ParseOwnedName(string name) => ParseName(name) ?? ParseStructureName(name);
+		/// <summary>The node a plant content name belongs to (ADR 0080), or null when it is not one of our plant content names.</summary>
+		internal static NodeKey? ParsePlantsName(string name) => Parse(PlantsContentName, name);
+
+		/// <summary>The node of any content name of ours, terrain, structure or plants: the names cleanup may ever remove (ADR 0058, 0060, 0080).</summary>
+		internal static NodeKey? ParseOwnedName(string name) => ParseName(name) ?? ParseStructureName(name) ?? ParsePlantsName(name);
 
 		private static NodeKey? Parse(Regex pattern, string name) {
 			if (name == null) return null;
@@ -160,6 +175,7 @@ namespace Anaximander.Tiles3D {
 		internal static string HashOf(string name) {
 			var match = ContentName.Match(name);
 			if (!match.Success) match = StructureContentName.Match(name);
+			if (!match.Success) match = PlantsContentName.Match(name);
 			if (!match.Success) match = EnvironmentFileName.Match(name);
 			if (!match.Success) match = WaterNormalFileName.Match(name);
 			if (!match.Success) match = OceanPlainFileName.Match(name);
@@ -272,11 +288,12 @@ namespace Anaximander.Tiles3D {
 					Box(writer, extent.MinX, extent.MinY, range.Min, extent.MaxX, extent.MaxY, range.Max);
 					writer.WriteNumber("geometricError", errors[key]);
 					writer.WriteString("refine", "REPLACE");
-					// A node with structures holds two contents (3D Tiles 1.1, ADR 0060): the terrain first, then the structure mesh.
-					if (nodes[key].Structure is string structure) {
+					// A node with structures or plants holds several contents (3D Tiles 1.1, ADR 0060, 0080): the terrain first, then the structure
+					// mesh, then the plants.
+					if (nodes[key].Structure != null || nodes[key].Plants != null) {
 						writer.WriteStartArray("contents");
-						writer.WriteStartObject(); writer.WriteString("uri", nodes[key].Name); writer.WriteEndObject();
-						writer.WriteStartObject(); writer.WriteString("uri", structure); writer.WriteEndObject();
+						foreach (string uri in (ReadOnlySpan<string>)[nodes[key].Name, nodes[key].Structure, nodes[key].Plants])
+							if (uri != null) { writer.WriteStartObject(); writer.WriteString("uri", uri); writer.WriteEndObject(); }
 						writer.WriteEndArray();
 					}
 					else { writer.WriteStartObject("content"); writer.WriteString("uri", nodes[key].Name); writer.WriteEndObject(); }
@@ -405,7 +422,8 @@ namespace Anaximander.Tiles3D {
 
 		/// <summary>
 		/// The nodes of an index written by <see cref="Write"/>: every terrain content whose URI is one of our names for its own node (a single
-		/// <c>content</c>, or the first of <c>contents</c> with an optional structure content of the same node second), with the box's height range
+		/// <c>content</c>, or the first of <c>contents</c> with an optional structure content of the same node second and an optional plant content of the
+		/// same node last), with the box's height range
 		/// (which covers its descendants too, so it is a safe stand-in for the content's). Throws <see cref="InvalidDataException"/> when the
 		/// document is not such an index.
 		/// </summary>
@@ -417,17 +435,23 @@ namespace Anaximander.Tiles3D {
 				static string Uri(JsonElement content) =>
 					content.ValueKind == JsonValueKind.Object && content.TryGetProperty("uri", out var uri) && uri.ValueKind == JsonValueKind.String ? uri.GetString() : null;
 				void Visit(JsonElement tile) {
-					string name = null, structure = null;
+					string name = null, structure = null, plants = null;
 					if (tile.TryGetProperty("content", out var content)) name = Uri(content);
-					else if (tile.TryGetProperty("contents", out var contents) && contents.ValueKind == JsonValueKind.Array && contents.GetArrayLength() is 1 or 2) {
+					else if (tile.TryGetProperty("contents", out var contents) && contents.ValueKind == JsonValueKind.Array && contents.GetArrayLength() is >= 1 and <= 3) {
 						name = Uri(contents[0]);
-						if (contents.GetArrayLength() == 2) structure = Uri(contents[1]);
+						// After the terrain: an optional structure content, then an optional plant content (ADR 0080).
+						for (int i = 1; i < contents.GetArrayLength(); ++i) {
+							string uri = Uri(contents[i]);
+							if (ParsePlantsName(uri) != null) plants ??= uri;
+							else if (i == 1) structure = uri;
+						}
 					}
 					if (ParseName(name) is NodeKey key && tile.TryGetProperty("boundingVolume", out var volume) && volume.TryGetProperty("box", out var box)
 						&& box.GetArrayLength() == 12) {
 						double center = box[2].GetDouble(), half = Math.Abs(box[11].GetDouble());
 						double cx = box[0].GetDouble(), hx = Math.Abs(box[3].GetDouble()), cy = box[1].GetDouble(), hy = Math.Abs(box[7].GetDouble());
 						if (ParseStructureName(structure) != key) structure = null;
+						if (ParsePlantsName(plants) != key) plants = null;
 						bool stale = false;
 						int failures = 0;
 						double structureError = 0;
@@ -446,7 +470,7 @@ namespace Anaximander.Tiles3D {
 							if (read != Extent.Square(key.Size)) reach = read;
 						}
 						if (double.IsFinite(center) && double.IsFinite(half))
-							nodes[key] = new TileEntry(name, center - half, center + half, structure, stale, failures, structureError, reach);
+							nodes[key] = new TileEntry(name, center - half, center + half, structure, stale, failures, structureError, reach, Plants: plants);
 					}
 					if (tile.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array)
 						foreach (var child in children.EnumerateArray()) Visit(child);

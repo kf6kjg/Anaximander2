@@ -44,13 +44,18 @@ namespace DataReader {
 
         /// <summary>The viewer's PCode for a tree (<c>LL_PCODE_LEGACY_TREE</c>).</summary>
         public const int TreePCode = 255;
-        /// <summary>The viewer's PCode for a new tree (<c>LL_PCODE_TREE_NEW</c>).</summary>
+        /// <summary>
+        /// The viewer's PCode for a new tree (<c>LL_PCODE_TREE_NEW</c>, 0x60 | 15). No viewer draws it (ADR 0081): <c>LLViewerObject::createObject</c>
+        /// creates no object for it (its <c>LLVOTree</c> line is commented out and the result is null), so the geometry query does not select it and
+        /// the shared prim loop skips one that arrives some other way: it draws nothing and casts nothing, in 2D and in 3D.
+        /// </summary>
         public const int NewTreePCode = 111;
         /// <summary>The viewer's PCode for grass (<c>LL_PCODE_LEGACY_GRASS</c>).</summary>
         public const int GrassPCode = 95;
 
         /// <summary>
-        /// The geometry query (ADR 0039). Linden plants (PCode 255, 111 and 95) are selected; the viewer ignores their texture entry
+        /// The geometry query (ADR 0039). Linden plants (PCode 255 and 95) are selected; PCode 111 (NewTree), which no viewer draws, is never
+        /// selected, whatever its scale and texture entry (ADR 0081); the viewer ignores their texture entry
         /// and draws them at a size that depends on the species and not on the prim scale, so the nonempty-texture and size tests, which
         /// every other PCode still has to pass, do not apply to them: the renderer tests a plant's rendered size instead.
         /// Size rule for everything else (ADR 0044): a prim is kept when its largest axis exceeds 1 m, so a large flat plate or a tall thin pole
@@ -69,8 +74,8 @@ namespace DataReader {
             LEFT JOIN prims root ON root.UUID=pr.SceneGroupID AND root.RegionUUID=pr.RegionUUID
             WHERE pr.GroupPositionZ < 766
             AND (pr.ObjectFlags & 1610612737) = 0 AND (COALESCE(root.ObjectFlags,0) & 1610612737) = 0
-            AND ps.PCode IS NOT NULL
-            AND (ps.PCode IN (255,111,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0))
+            AND ps.PCode IS NOT NULL AND ps.PCode <> 111
+            AND (ps.PCode IN (255,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0))
             AND pr.RegionUUID=@region_id
             ORDER BY pr.GroupPositionZ,pr.PositionZ,pr.UUID";
 
@@ -220,16 +225,20 @@ namespace DataReader {
 		/// <summary><c>primshapes.PCode</c> as stored, read independently of <see cref="Shape"/> (which is null when any packed shape value is invalid).</summary>
 		public int? PCode { get; private set; }
 
-		/// <summary>True for a Linden tree (PCode 255 or 111) or grass (95): drawn from the species, not from the shape or the texture entry.</summary>
+		/// <summary>True for a Linden tree (PCode 255) or grass (95): drawn from the species, not from the shape or the texture entry. PCode 111 is
+		/// not a plant: no viewer draws it (ADR 0081).</summary>
 		public bool IsPlant => IsPlantPCode(PCode);
 
-		/// <summary>True for a Linden tree: PCode 255 (Tree) or 111 (NewTree).</summary>
-		public bool IsTree => PCode is TreePCode or NewTreePCode;
+		/// <summary>True for a Linden tree: PCode 255 (Tree). Not 111 (NewTree), which no viewer draws (ADR 0081).</summary>
+		public bool IsTree => PCode is TreePCode;
+
+		/// <summary>True for a row no viewer creates an object for (PCode 111, ADR 0081): it is drawn by nothing and casts nothing.</summary>
+		public bool IsNeverDrawn => PCode == NewTreePCode;
 
 		/// <summary>True for Linden grass: PCode 95.</summary>
 		public bool IsGrass => PCode == GrassPCode;
 
-		internal static bool IsPlantPCode(int? pcode) => pcode is TreePCode or NewTreePCode or GrassPCode;
+		internal static bool IsPlantPCode(int? pcode) => pcode is TreePCode or GrassPCode;
 
 		public Vector3? Position { get; private set; }
 

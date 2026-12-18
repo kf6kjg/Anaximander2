@@ -220,7 +220,7 @@ namespace Anaximander {
                     };
                     // ADR 0060: the region's structures, baked from the tile renderer's own per-prim path under the render deadline.
                     _structures = new Tiles3D.Structures.RegionStructureBaker(_tileGenerator.RegionRenderer, _processedStore,
-                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds)) { LookSalt = lookSalt };
+                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds)) { LookSalt = lookSalt, PlantPixelScale = configSource.MapTileInfo.PixelScale };
                 }
 
                 LOG.Debug("Writing ocean tile.");
@@ -392,8 +392,8 @@ namespace Anaximander {
                     int rx = (int)region.Location.Value.X, ry = (int)region.Location.Value.Y;
                     int neighbours = Tiles3D.Structures.StructureBake.NeighbourMask((dx, dy) => _rdbMap.GetRegionByLocation(rx + dx, ry + dy) != null);
                     await _tileset.StageRegionAsync(rx, ry, regionId.ToString(), async token => {
-                        var bake = await _structures.BakeRegionAsync(region, rx, ry, neighbours, _tileset.IsPublishedStructure, _tileset.IsPublishedTerrain, token)
-                            .ConfigureAwait(false);
+                        var bake = await _structures.BakeRegionAsync(region, rx, ry, neighbours, _tileset.IsPublishedStructure, _tileset.IsPublishedTerrain, token,
+                            _tileset.IsPublishedPlants).ConfigureAwait(false);
                         return (bake.Drape, bake.Terrain, bake.Structure, bake.Environment);
                     }, ct).ConfigureAwait(false);
                 }

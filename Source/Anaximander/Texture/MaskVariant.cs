@@ -27,14 +27,16 @@ internal static class MaskVariantBuilder {
     /// alpha below <paramref name="threshold"/> contribute area and nothing else, so RGB under a rejected alpha never
     /// reaches a level; passing texels contribute their RGB equally by area (not weighted by their alpha). Cancellation
     /// is observed once per source row and per level; <paramref name="rowCheckpoint"/> is a test seam called before each check.
+    /// <paramref name="maximumAxis"/> caps the finest level: <see cref="TextureMipBuilder.MaximumAxis"/> (32, every 2D chain) or
+    /// <see cref="TextureMipBuilder.PlantPictureAxis"/> (a plant's 3D species picture, ADR 0080).
     /// </summary>
     internal static MaskVariant Build(int width, int height, ReadOnlySpan<byte> rgba, byte threshold,
-            CancellationToken ct = default, Action<int> rowCheckpoint = null) {
+            CancellationToken ct = default, Action<int> rowCheckpoint = null, int maximumAxis = TextureMipBuilder.MaximumAxis) {
         if (threshold < 1) throw new ArgumentOutOfRangeException(nameof(threshold), "Alpha 0 can never pass a mask.");
         ct.ThrowIfCancellationRequested();
         TextureMipBuilder.ValidateSource(width, height, rgba.Length);
         int largest = Math.Max(width, height);
-        int cap = PowerOfTwoAtMost(Math.Min(TextureMipBuilder.MaximumAxis, largest));
+        int cap = PowerOfTwoAtMost(Math.Min(maximumAxis, largest));
         int w = Math.Max(1, PowerOfTwoAtMost((int)((long)width * cap / largest)));
         int h = Math.Max(1, PowerOfTwoAtMost((int)((long)height * cap / largest)));
         // Per cell: sum(R*area), sum(G*area), sum(B*area) over passing texels, passing area, covered area.
@@ -66,7 +68,7 @@ internal static class MaskVariantBuilder {
             }
         }
 
-        var levels = ImmutableArray.CreateBuilder<TextureMip>(6);
+        var levels = ImmutableArray.CreateBuilder<TextureMip>(TextureMipBuilder.LevelsFor(maximumAxis));
         while (true) {
             ct.ThrowIfCancellationRequested();
             var bytes = new byte[w * h * 4];
@@ -100,7 +102,7 @@ internal static class MaskVariantBuilder {
         }
         levels.Reverse();
         var chain = levels.ToImmutable();
-        TextureMipBuilder.ValidateLevels(chain);
+        TextureMipBuilder.ValidateLevels(chain, maximumAxis);
         return new MaskVariant(threshold, chain);
     }
 

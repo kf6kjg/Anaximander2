@@ -55,6 +55,8 @@ namespace Anaximander {
 				Func<Prim, Vector3, Quaternion, Task> plant, Func<Prim, Vector3, Quaternion, Task> other, CancellationToken cancellationToken) {
 			foreach (var prim in prims) {
 				cancellationToken.ThrowIfCancellationRequested();
+				// A PCode 111 row (NewTree) is no object in any viewer (ADR 0081): nothing is drawn or cast for it.
+				if (prim.IsNeverDrawn) continue;
 				if (!TryPlace(prim, out var pos, out var rot)) continue;
 				if (AboveAltitude(pos, maxPrimHeight)) continue;
 				if (prim.IsPlant) await plant(prim, pos, rot).ConfigureAwait(false);

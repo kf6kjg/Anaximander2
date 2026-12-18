@@ -90,15 +90,32 @@ internal sealed class EnvironmentFrame {
         return frame;
     }
 
-    internal EnvironmentFrame With(bool isDefault) => new() {
-        SourceHash = SourceHash, IsDefault = isDefault, SunDirection = SunDirection, MoonDirection = MoonDirection, SunUp = SunUp,
-        MoonUp = MoonUp, LightDirection = LightDirection, SunlightColor = SunlightColor, MoonBrightness = MoonBrightness, Ambient = Ambient,
+    internal EnvironmentFrame With(bool isDefault) => With(isDefault, 0);
+
+    /// <summary>
+    /// This frame with its sun and moon turned about the vertical so the lighting body stands in the east (ADR 0080): a yaw-averaged grade
+    /// (ADR 0057) of it is the same whatever the body's azimuth, to the bit, so a plant's light is a function of the body's height alone.
+    /// </summary>
+    internal EnvironmentFrame TurnedToEast() {
+        double turn = LightDirection.X == 0 && LightDirection.Y == 0 ? 0 : -Math.Atan2(LightDirection.Y, LightDirection.X);
+        return turn == 0 ? this : With(IsDefault, turn);
+    }
+
+    private EnvironmentFrame With(bool isDefault, double turn) => new() {
+        SourceHash = SourceHash, IsDefault = isDefault, SunDirection = Turn(SunDirection, turn), MoonDirection = Turn(MoonDirection, turn), SunUp = SunUp,
+        MoonUp = MoonUp, LightDirection = Turn(LightDirection, turn), SunlightColor = SunlightColor, MoonBrightness = MoonBrightness, Ambient = Ambient,
         Gamma = Gamma, CloudShadow = CloudShadow, BlueDensity = BlueDensity, BlueHorizon = BlueHorizon, HazeDensity = HazeDensity,
         HazeHorizon = HazeHorizon, DensityMultiplier = DensityMultiplier, DistanceMultiplier = DistanceMultiplier, MaxY = MaxY,
         WaterFogColor = WaterFogColor, WaterFogDensity = WaterFogDensity, WaterWaves = WaterWaves, DayPosition = DayPosition, SkyTrack = SkyTrack,
         ProbeAmbiance = ProbeAmbiance, ProbePresent = ProbePresent, Glow = Glow,
         OverridesApplied = OverridesApplied,
     };
+
+    private static Vec3 Turn(Vec3 v, double turn) {
+        if (turn == 0) return v;
+        double c = Math.Cos(turn), s = Math.Sin(turn);
+        return new Vec3(v.X * c - v.Y * s, v.X * s + v.Y * c, v.Z);
+    }
 
     /// <summary>Every value that affects rendering agrees within <see cref="ValueTolerance"/>. Hash, position and diagnostics are
     /// not compared: two cycles that resolve to the same values render the same.</summary>
