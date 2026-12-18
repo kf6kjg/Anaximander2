@@ -151,6 +151,81 @@ function block(color, top = 60) {
   return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
 }
 
+// A structure content of one box, {east: [e0, e1], north: [n0, n1], z: [z0, z1], color, open}, unlit and coloured per vertex as
+// block() is. An `open` box has no bottom face: the renderer cuts away what lies under the terrain, so a box standing in the bed keeps none there.
+function box({east, north, z, color, open = false}) {
+  const corners = [];
+  for (const up of z) for (const [e, n] of [[east[0], north[0]], [east[1], north[0]], [east[1], north[1]], [east[0], north[1]]]) corners.push([e, up, -n]);
+  const faces = [...(open ? [] : [[0, 2, 1], [0, 3, 2]]), [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+  const positions = Buffer.alloc(96), colors = Buffer.alloc(32), indices = Buffer.alloc(faces.length * 6);
+  corners.forEach((p, i) => { p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)); [...color, 1].forEach((v, j) => colors.writeUInt8(Math.round(v * 255), i * 4 + j)); });
+  faces.flat().forEach((v, i) => indices.writeUInt16LE(v, i * 2));
+  const json = Buffer.from(JSON.stringify({
+    asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit'], scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
+    meshes: [{primitives: [{attributes: {POSITION: 0, COLOR_0: 1}, indices: 2, material: 0}]}],
+    materials: [{pbrMetallicRoughness: {baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 1}, doubleSided: true,
+      extensions: {KHR_materials_unlit: {}}}],
+    accessors: [{bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [east[0], z[0], -north[1]], max: [east[1], z[1], -north[0]]},
+      {bufferView: 1, componentType: 5121, normalized: true, count: 8, type: 'VEC4'},
+      {bufferView: 2, componentType: 5123, count: faces.length * 3, type: 'SCALAR'}],
+    bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 96, target: 34962}, {buffer: 0, byteOffset: 96, byteLength: 32, target: 34962},
+      {buffer: 0, byteOffset: 128, byteLength: indices.length, target: 34963}],
+    buffers: [{byteLength: 128 + indices.length}],
+  }));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const bin = Buffer.concat([positions, colors, indices]);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
+  const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
+  return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
+}
+
+// A box as box() above, each face its own colour ({top, south, east, north, west}, as the renderer bakes each face's own light into
+// its texture, ADR 0063), its walls leaning out by `lean` metres from top to bottom (the sunken cube's do by a hair, so straight down the top camera
+// sees a sliver of each wall along the top's edge).
+function facedBox({east, north, z, colors, lean = 0, open = false}) {
+  const corners = [];
+  for (const up of z) {
+    const out = up === z[0] ? lean : 0;
+    for (const [e, n] of [[east[0] - out, north[0] - out], [east[1] + out, north[0] - out], [east[1] + out, north[1] + out], [east[0] - out, north[1] + out]]) corners.push([e, up, -n]);
+  }
+  const quads = [...(open ? [] : [[[0, 3, 2, 1], colors.bottom ?? colors.top]]), [[4, 5, 6, 7], colors.top], [[0, 1, 5, 4], colors.south], [[1, 2, 6, 5], colors.east],
+    [[2, 3, 7, 6], colors.north], [[3, 0, 4, 7], colors.west]];
+  const points = [], tints = [], faces = [];
+  for (const [quad, color] of quads) {
+    const first = points.length;
+    for (const k of quad) { points.push(corners[k]); tints.push(color); }
+    faces.push([first, first + 1, first + 2], [first, first + 2, first + 3]);
+  }
+  const positions = Buffer.alloc(points.length * 12), colours = Buffer.alloc(points.length * 4), indices = Buffer.alloc(faces.length * 6);
+  points.forEach((p, i) => { p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)); [...tints[i], 1].forEach((v, j) => colours.writeUInt8(Math.round(v * 255), i * 4 + j)); });
+  faces.flat().forEach((v, i) => indices.writeUInt16LE(v, i * 2));
+  const min = [0, 1, 2].map(j => Math.min(...points.map(p => p[j]))), max = [0, 1, 2].map(j => Math.max(...points.map(p => p[j])));
+  const json = Buffer.from(JSON.stringify({
+    asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit'], scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
+    meshes: [{primitives: [{attributes: {POSITION: 0, COLOR_0: 1}, indices: 2, material: 0}]}],
+    materials: [{pbrMetallicRoughness: {baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 1}, doubleSided: true,
+      extensions: {KHR_materials_unlit: {}}}],
+    accessors: [{bufferView: 0, componentType: 5126, count: points.length, type: 'VEC3', min, max},
+      {bufferView: 1, componentType: 5121, normalized: true, count: points.length, type: 'VEC4'},
+      {bufferView: 2, componentType: 5123, count: faces.length * 3, type: 'SCALAR'}],
+    bufferViews: [{buffer: 0, byteOffset: 0, byteLength: positions.length, target: 34962},
+      {buffer: 0, byteOffset: positions.length, byteLength: colours.length, target: 34962},
+      {buffer: 0, byteOffset: positions.length + colours.length, byteLength: indices.length, target: 34963}],
+    buffers: [{byteLength: positions.length + colours.length + indices.length + (4 - indices.length % 4) % 4}],
+  }));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const bin = Buffer.concat([positions, colours, indices, Buffer.alloc((4 - indices.length % 4) % 4)]);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
+  const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
+  return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
+}
+
 // A minimal PNG (8-bit RGBA, no filter) for the water fixtures, written here so the test needs no image library.
 const CRC_TABLE = Array.from({length: 256}, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 function png(width, height, rgba) {
@@ -1357,6 +1432,194 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       assert.ok(pieces.every(p => p.parts[0] > 2000 && p.count <= 3 && p.holes.every(n => n <= 2)) &&
         pieces.every(p => Math.abs(p.parts[0] - pieces[0].parts[0]) < 0.15 * pieces[0].parts[0]),
         'the submerged block keeps its shape through the water, whole and steady as the camera moves: ' + JSON.stringify(pieces));
+      await writeIndex(waterIndex);
+    }
+    // ADR 0076 amended: submerged structures refract whole. In the water tile (bed 10 m, water 20 m, a flat normal map, so the bend is
+    // the flat surface's) stand a 6 m cube cut at the bed as the renderer cuts what lies under the terrain (no bottom face; its top 6.5 m under the
+    // surface) and a slab 1 m thick straddling the surface (19.5 to 20.5 m), each its own content. Seen from above and from low angles, with refraction
+    // on and off, what each changes (shown against hidden) is compared pixel by pixel with where the pixel's ray, bent at the flat surface (or straight
+    // with refraction off), meets the box's part under the water before the bed: at least 90 % of those pixels show it and few others do, and the cube's
+    // image is one piece with no holes. An earlier version drew the cube hollow (its field held the open box's top as a sheet: from below it saw the top's underside)
+    // and lost half the slab's submerged sides (its 32 steps along the ray passed through the half metre under the surface).
+    {
+      const flatNormal = png(4, 4, () => [128, 128, 255, 255]);
+      const flatNormalName = `water-normal-${createHash('sha256').update(flatNormal).digest('hex').slice(0, 16)}.png`;
+      await writeFile(join(folder, flatNormalName), flatNormal);
+      const shapes = {cube: {east: [120, 126], north: [120, 126], z: [10, 13.5], color: magenta, open: true},
+        slab: {east: [100, 140], north: [80, 82], z: [19.5, 20.5], color: orange}};
+      const names = {};
+      for (const [key, shape] of Object.entries(shapes)) {
+        const bytes = box(shape);
+        names[key] = `1-1000-1000-structure-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+        await writeFile(join(folder, names[key]), bytes);
+      }
+      const withBoxes = JSON.parse(JSON.stringify(waterIndex));
+      const node = withBoxes.root.children[0];
+      node.contents = [{uri: tileName}, {uri: names.cube}, {uri: names.slab}];
+      delete node.content;
+      node.boundingVolume = {box: [128, 128, 30, 128, 0, 0, 0, 128, 0, 0, 0, 30]};
+      withBoxes.root.extras = {anaximander: {environment: waterLookName, waterNormal: flatNormalName}};
+      await writeIndex(withBoxes);
+      // `top` names the shape's meshes (their top's height); `shape` its box (region metres); `on` refraction.
+      const MEASURE = (shape, on) => `(() => {
+        const {renderer, scene, camera, THREE} = anax3d;
+        const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        const box3 = new THREE.Box3(), mine = [];
+        scene.traverse(m => { if (m.isMesh && m.userData.anaxStructure && Math.abs(box3.setFromObject(m).max.z - ${shape.z[1]}) < 0.05) mine.push(m); });
+        anax3d.setRefraction(${on});
+        anax3d.setAerial(false);
+        const shown = grab();
+        for (const m of mine) m.visible = false;
+        const hidden = grab();
+        for (const m of mine) m.visible = true;
+        anax3d.setAerial(true);
+        anax3d.setRefraction(true);
+        // Grid metres: the world is the grid less the engine's origin.
+        const o = anax3d.gridToWorld(0, 0, 0), eye = [camera.position.x - o.x, camera.position.y - o.y, camera.position.z - o.z];
+        const lo = [256000 + ${shape.east[0]}, 256000 + ${shape.north[0]}], hi = [256000 + ${shape.east[1]}, 256000 + ${shape.north[1]}];
+        const meets = (p, d, z0, z1, s1) => { let a = 0, b = s1; const l = [...lo, z0], u = [...hi, z1];
+          for (let k = 0; k < 3; k++) { if (d[k] === 0) { if (p[k] < l[k] || p[k] > u[k]) return false; continue; }
+            const t1 = (l[k] - p[k]) / d[k], t2 = (u[k] - p[k]) / d[k]; a = Math.max(a, Math.min(t1, t2)); b = Math.min(b, Math.max(t1, t2)); } return a <= b; };
+        const eta = 1 / 1.333, v3 = new THREE.Vector3(); // IOR of view3d-water.js
+        let expected = 0, both = 0, extra = 0, water = 0;
+        const mask = new Uint8Array(w * h);
+        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+          const k = j * w + i, a = 4 * k;
+          mask[k] = Math.max(Math.abs(shown[a] - hidden[a]), Math.abs(shown[a + 1] - hidden[a + 1]), Math.abs(shown[a + 2] - hidden[a + 2])) > 6 ? 1 : 0;
+          v3.set((i + 0.5) / w * 2 - 1, (j + 0.5) / h * 2 - 1, 0.5).unproject(camera).sub(camera.position).normalize();
+          const v = [v3.x, v3.y, v3.z];
+          if (!(v[2] < 0)) continue;
+          // The water's surface, unless the shape's part above it is met first.
+          const s = (20 - eye[2]) / v[2], p = [eye[0] + v[0] * s, eye[1] + v[1] * s, 20];
+          if (p[0] < 256000 || p[0] > 256256 || p[1] < 256000 || p[1] > 256256) continue;
+          if (${shape.z[1]} > 20 && meets(eye, v, 20, ${shape.z[1]}, s)) continue;
+          water++;
+          // Snell's law at the flat surface (up), as the water's shader bends the ray.
+          const c = -v[2], t = ${on} ? [eta * v[0], eta * v[1], eta * v[2] + eta * c - Math.sqrt(1 - eta * eta * (1 - c * c))] : v;
+          const hit = meets(p, t, ${shape.z[0]}, Math.min(${shape.z[1]}, 20), (10 - 20) / t[2]);
+          if (hit) { expected++; if (mask[k]) both++; } else if (mask[k]) extra++;
+        }
+        // The pieces and holes of what changed (as the check above).
+        const label = new Int32Array(w * h).fill(-1);
+        const flood = (k0, value) => { const stack = [k0]; label[k0] = 1; let n = 0, edge = false;
+          while (stack.length) { const k = stack.pop(); n++; const x = k % w, y = (k - x) / w; if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge = true;
+            for (const q of [x > 0 ? k - 1 : -1, x < w - 1 ? k + 1 : -1, y > 0 ? k - w : -1, y < h - 1 ? k + w : -1]) if (q >= 0 && label[q] < 0 && mask[q] === value) { label[q] = 1; stack.push(q); } }
+          return {n, edge}; };
+        const parts = [], holes = [];
+        for (let k = 0; k < w * h; k++) if (label[k] < 0) { const r = flood(k, mask[k]); if (mask[k]) parts.push(r.n); else if (!r.edge) holes.push(r.n); }
+        parts.sort((a, b) => b - a);
+        return JSON.stringify({meshes: mine.length, water, expected, both, extra, parts: parts.slice(0, 4), count: parts.length, holes: holes.sort((a, b) => b - a).slice(0, 6)});
+      })()`;
+      const views = [['the cube from above', 'cube', '123,104,36,0,55'], ['the cube from 25 degrees', 'cube', '123,100,24,0,25'],
+        ['the cube from 15 degrees', 'cube', '116,102,22.5,15,15'], ['the slab from the south', 'slab', '120,76,21.5,0,20'], ['the slab\'s end', 'slab', '145,81,21.5,270,20']];
+      const seen = [];
+      for (const [label, which, camera] of views) {
+        await goto(base + `/3d?reload=600&reflections=off&bounds=off&labels=off&camera=1000,1000,${camera}`, "document.body?.dataset.preset === 'custom'");
+        await until(async () => await field('allTilesLoaded') === 'true', `${label}: loaded`);
+        await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.normalMap === flatNormalName && state; }, `${label}: the water pass on`);
+        await until(async () => { const r = await evaluate('anax3d.refraction'); return r.structures >= 2 && r.fields.length === 1 && r; }, `${label}: the structure field`);
+        for (const on of [true, false]) {
+          const r = JSON.parse(await evaluate(MEASURE(shapes[which], on)));
+          const brief = `${label}, refraction ${on ? 'on' : 'off'}: ${JSON.stringify(r)}`;
+          seen.push(brief);
+          assert.ok(r.meshes === 1 && r.expected > 400, 'the view shows the shape under the water: ' + brief);
+          assert.ok(r.both >= 0.9 * r.expected && r.extra <= 0.1 * r.expected, 'what lies under the water refracts whole, where its bent ray meets it: ' + brief);
+          if (which === 'cube') assert.ok(r.count <= 3 && r.holes.every(n => n <= 2), 'the cube is one solid piece through the water: ' + brief);
+        }
+      }
+      console.log('Submerged structures refracted whole: ' + seen.join('; '));
+      // ADR 0076 amended: a submerged structure's sides show their own colour, whole. The cube again, now each face its own colour
+      // (the sides darker than the top, as the renderer bakes each face's light) and its walls leaning out by 3 cm (so the top camera sees a sliver of
+      // each wall along the top's edge, as at the owner's sunken cube). Orbited from the four diagonals, each face it shows is found pixel by pixel
+      // (the pixel's ray, bent at the flat surface or straight, meets that face of the box first, before the bed; the face's rim of one pixel left out),
+      // with refraction on and off: on, its mean colour is within SIDE_TOLERANCE of off's, and at most a handful of its pixels are darker than off's
+      // darkest by SIDE_DARK. 64ff637 shaded a side hit from the top's colour by its facing, and where the ray came in under a wall's sliver
+      // from the sliver's colour (at the owner's cube, dark bands): here every side came out 26 to 35 too light; with the fix 6 to 9 apart (the fog
+      // over the bent path, which is shorter).
+      const faced = {east: [120, 126], north: [120, 126], z: [10, 13.5], open: true, lean: 0.03,
+        colors: {top: magenta, west: [0.3, 0.04, 0.3], east: [0.4, 0.05, 0.4], south: [0.35, 0.05, 0.35], north: [0.25, 0.03, 0.25]}};
+      const facedBytes = facedBox(faced);
+      const facedName = `1-1000-1000-structure-${createHash('sha256').update(facedBytes).digest('hex').slice(0, 16)}.glb`;
+      await writeFile(join(folder, facedName), facedBytes);
+      const withFaced = JSON.parse(JSON.stringify(withBoxes));
+      withFaced.root.children[0].contents = [{uri: tileName}, {uri: facedName}];
+      await writeIndex(withFaced);
+      const SIDE_TOLERANCE = 12, SIDE_DARK = 24, SIDE_FEW = 12, FACES = ['none', 'top', 'west', 'east', 'south', 'north'];
+      const SIDES = `(() => {
+        const {renderer, camera, THREE} = anax3d;
+        const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const grab = on => { anax3d.setRefraction(on); anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        anax3d.setAerial(false);
+        const images = {on: grab(true), off: grab(false)};
+        anax3d.setAerial(true);
+        anax3d.setRefraction(true);
+        const o = anax3d.gridToWorld(0, 0, 0), eye = [camera.position.x - o.x, camera.position.y - o.y, camera.position.z - o.z];
+        const lo = [256000 + ${faced.east[0]}, 256000 + ${faced.north[0]}, ${faced.z[0]}], hi = [256000 + ${faced.east[1]}, 256000 + ${faced.north[1]}, ${faced.z[1]}];
+        // The face of the box the ray from p along d meets first within s1 metres: 0 none, 1 top, 2 west, 3 east, 4 south, 5 north.
+        const faceOf = (p, d, s1) => { let a = 0, b = s1, axis = -1;
+          for (let k = 0; k < 3; k++) { if (d[k] === 0) { if (p[k] < lo[k] || p[k] > hi[k]) return 0; continue; }
+            const t1 = (lo[k] - p[k]) / d[k], t2 = (hi[k] - p[k]) / d[k]; if (Math.min(t1, t2) > a) { a = Math.min(t1, t2); axis = k; } b = Math.min(b, Math.max(t1, t2)); }
+          if (!(a <= b) || axis < 0) return 0;
+          return axis === 2 ? 1 : axis === 0 ? (d[0] > 0 ? 2 : 3) : (d[1] > 0 ? 4 : 5); };
+        const eta = 1 / 1.333, v3 = new THREE.Vector3();
+        const labels = {on: new Uint8Array(w * h), off: new Uint8Array(w * h)};
+        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+          v3.set((i + 0.5) / w * 2 - 1, (j + 0.5) / h * 2 - 1, 0.5).unproject(camera).sub(camera.position).normalize();
+          const v = [v3.x, v3.y, v3.z];
+          if (!(v[2] < 0)) continue;
+          const s = (20 - eye[2]) / v[2], p = [eye[0] + v[0] * s, eye[1] + v[1] * s, 20];
+          if (p[0] < 256000 || p[0] > 256256 || p[1] < 256000 || p[1] > 256256) continue;
+          const c = -v[2], t = [eta * v[0], eta * v[1], eta * v[2] + eta * c - Math.sqrt(1 - eta * eta * (1 - c * c))];
+          labels.on[j * w + i] = faceOf(p, t, (10 - 20) / t[2]);
+          labels.off[j * w + i] = faceOf(p, v, (10 - 20) / v[2]);
+        }
+        // A face's pixels, its rim of one pixel left out (all eight neighbours show the same face).
+        const inner = (label, k) => { const f = label[k]; if (!f) return 0; const x = k % w, y = (k - x) / w;
+          if (x === 0 || y === 0 || x === w - 1 || y === h - 1) return 0;
+          for (const q of [k - 1, k + 1, k - w, k + w, k - w - 1, k - w + 1, k + w - 1, k + w + 1]) if (label[q] !== f) return 0;
+          return f; };
+        const lum = (b, a) => 0.299 * b[a] + 0.587 * b[a + 1] + 0.114 * b[a + 2];
+        const stats = {};
+        for (const mode of ['on', 'off']) for (let k = 0; k < w * h; k++) {
+          const f = inner(labels[mode], k);
+          if (!f) continue;
+          const s = (stats[f] ??= {on: {n: 0, sum: [0, 0, 0], lums: []}, off: {n: 0, sum: [0, 0, 0], lums: []}})[mode];
+          s.n++; for (let c = 0; c < 3; c++) s.sum[c] += images[mode][4 * k + c]; s.lums.push(lum(images[mode], 4 * k));
+        }
+        const out = {};
+        for (const [f, s] of Object.entries(stats)) {
+          const floor = s.off.lums.length ? s.off.lums.reduce((m, x) => Math.min(m, x), 255) : 0;
+          out[f] = {on: s.on.n, off: s.off.n, meanOn: s.on.sum.map(x => Math.round(x / Math.max(s.on.n, 1))), meanOff: s.off.sum.map(x => Math.round(x / Math.max(s.off.n, 1))),
+            darkest: Math.round(floor), dark: s.on.lums.filter(x => x < floor - ${SIDE_DARK}).length};
+        }
+        return JSON.stringify(out);
+      })()`;
+      const orbit = [['from the south-west', '114,114,24,45,40'], ['from the south-east', '132,114,24,315,40'], ['from the north-east', '132,132,24,225,40'],
+        ['from the north-west', '114,132,24,135,40']];
+      const sides = [], measured = new Set();
+      for (const [label, camera] of orbit) {
+        await goto(base + `/3d?reload=600&reflections=off&bounds=off&labels=off&camera=1000,1000,${camera}`, "document.body?.dataset.preset === 'custom'");
+        await until(async () => await field('allTilesLoaded') === 'true', `the faced cube ${label}: loaded`);
+        await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.normalMap === flatNormalName && state; }, `the faced cube ${label}: the water pass on`);
+        await until(async () => { const r = await evaluate('anax3d.refraction'); return r.structures >= 1 && r.fields.length === 1 && r; }, `the faced cube ${label}: the structure field`);
+        const faces = JSON.parse(await evaluate(SIDES));
+        const brief = `the faced cube ${label}: ` + JSON.stringify(Object.fromEntries(Object.entries(faces).map(([f, s]) => [FACES[f], s])));
+        sides.push(brief);
+        const shown = Object.entries(faces).filter(([f, s]) => f >= 2 && s.on >= 300 && s.off >= 300);
+        assert.ok(shown.length >= 2, 'the view shows two sides of the cube under the water: ' + brief);
+        // The top is held to the streak check only: its bent path through the water is the shortest, so its fog differs most from off's.
+        for (const [f, s] of [...shown, ...Object.entries(faces).filter(([f, s]) => f === '1' && s.on >= 300 && s.off >= 300)]) {
+          const apart = Math.max(...s.meanOn.map((c, k) => Math.abs(c - s.meanOff[k])));
+          if (f !== '1') {
+            measured.add(FACES[f]);
+            assert.ok(apart <= SIDE_TOLERANCE, `the ${FACES[f]} side shows its own colour through the water, as with refraction off (${apart} apart): ` + brief);
+          }
+          assert.ok(s.dark <= SIDE_FEW, `the ${FACES[f]} face has no dark streaks with refraction on (${s.dark} pixels darker than off's darkest by ${SIDE_DARK}): ` + brief);
+        }
+      }
+      assert.deepEqual(['east', 'north', 'south', 'west'].filter(f => measured.has(f)), ['east', 'north', 'south', 'west'], 'the orbit measures all four sides: ' + sides.join('; '));
+      console.log('Submerged sides shown in their own colour: ' + sides.join('; '));
       await writeIndex(waterIndex);
     }
     // A region edge (the band check, ADR 0076): from 40 m over region 1000, 60 m in from its west edge, looking west 30 degrees down. Near the edge the

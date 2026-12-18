@@ -9,6 +9,7 @@
 // The square's texel is a power of two of metres, its corner a whole number of texels: a texel always covers the same piece of the grid, so the field
 // does not shimmer as the camera moves. The logic (`footprint`, `fieldFrame`, `structureBox`) is engine-free for Node tests; `createFieldPasses` draws.
 import {planeKey} from './view3d-planes.js';
+import {FIELD_COARSE} from './view3d-water.js';
 import {AMBIENT_ATTRIBUTE, GRID_ATTRIBUTE, MODE_GRID, MODE_INSTANCE, MODE_NONE, PLANT_LIGHT_GLSL, SAMPLE_ATTRIBUTE, plantLightUniforms} from './view3d-plants.js';
 
 /** Texels along a side of a field. */
@@ -31,7 +32,10 @@ export function isPlant(mesh) {
   return false;
 }
 
-/** The heights an empty texel holds (relative to the plane): its top under anything, its bottom over anything. */
+/**
+ * The heights an empty texel holds (relative to the plane): its top under anything; its bottom the field's floor (a texel with a top but
+ * nothing seen from below it is a column down to the bed, which the trace stops at). The coarse cells' empty range is [EMPTY_BOTTOM, EMPTY_TOP].
+ */
 export const EMPTY_TOP = -1e4, EMPTY_BOTTOM = 1e4;
 
 /**
@@ -144,7 +148,7 @@ void main() {
 
 // From above: the colour the opaque pass draws (the material's colour, its picture and its vertex colours, display values as they are, with a
 // plant's baked light as its own material applies it) and the top's height under the plane; a back face seen first means the camera, at the plane,
-// is inside the solid: the column reaches the plane.
+// is inside the solid: the column reaches the plane. A masked material (a plant's leaves) is a sheet, not a solid's skin: either face is its surface.
 const TOP_FRAGMENT = `
 precision highp float;
 uniform sampler2D map;
@@ -176,10 +180,13 @@ void main() {
     else if (u_plantLight > ${MODE_GRID - 0.5}) c *= anaxPlantLight(vColor.rgb, vAnaxAmbient, anaxGridSample(vAnaxLocal, vAnaxSlot));
     else c *= vColor.rgb;
   }
-  fragColor = vec4(c, gl_FrontFacing ? min(vZ - u_plane, 0.0) : 0.0);
+  fragColor = vec4(c, gl_FrontFacing || u_alphaTest > 0.0 ? min(vZ - u_plane, 0.0) : 0.0);
 }`;
 
-// From below: the bottom's height under the plane (a masked material's clear texels are not there either).
+// From below: the bottom's height under the plane (a masked material's clear texels are not there either). A back face seen first means the solid is
+// open underneath: the server cuts what lies under the terrain away (a box standing in the bed keeps no bottom where the ground
+// covers it), so from below the camera looks into the solid and sees its top's underside; the column then reaches down to the field's floor (the bed
+// ends the trace first). An earlier version took that underside for the bottom: a column as thin as a sheet, which the trace passed through (the hollow box).
 const BOTTOM_FRAGMENT = `
 precision highp float;
 uniform sampler2D map;
@@ -192,7 +199,39 @@ in vec4 vColor;
 out vec4 fragColor;
 void main() {
   if (u_hasMap > 0.5 && u_alphaTest > 0.0 && texture(map, vUv).a < u_alphaTest) discard;
-  fragColor = vec4(vZ - u_plane, 0.0, 0.0, 1.0);
+  fragColor = vec4(gl_FrontFacing || u_alphaTest > 0.0 ? vZ - u_plane : -${FIELD_DEPTH}.0, 0.0, 0.0, 1.0);
+}`;
+
+// The coarse cells: per FIELD_COARSE x FIELD_COARSE texels of a square, the highest top (red) and the lowest bottom (green) of the
+// texels with a top, [EMPTY_TOP, EMPTY_BOTTOM] where none has one; the squares side by side as in the fine targets. The trace skips a cell its ray's
+// heights across it miss.
+const CELLS = FIELD_SIZE / FIELD_COARSE;
+const COARSE_VERTEX = `
+precision highp float;
+in vec3 position;
+void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const COARSE_FRAGMENT = `
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D u_top;
+uniform sampler2D u_bottom;
+out vec4 fragColor;
+void main() {
+  ivec2 cell = ivec2(gl_FragCoord.xy);
+  int level = cell.x / ${CELLS}, offset = level * ${FIELD_SIZE};
+  ivec2 first = ivec2(cell.x - level * ${CELLS}, cell.y) * ${FIELD_COARSE};
+  float hi = ${EMPTY_TOP}.0, lo = ${EMPTY_BOTTOM}.0;
+  for (int j = 0; j < ${FIELD_COARSE}; j++) {
+    for (int i = 0; i < ${FIELD_COARSE}; i++) {
+      ivec2 q = first + ivec2(i, j);
+      float top = texelFetch(u_top, ivec2(q.x + offset, q.y), 0).a;
+      if (top > ${EMPTY_TOP / 2}.0) {
+        hi = max(hi, top);
+        lo = min(lo, texelFetch(u_bottom, ivec2(q.x + offset, ${FIELD_SIZE - 1} - q.y), 0).r);
+      }
+    }
+  }
+  fragColor = vec4(hi, lo, 0.0, 1.0);
 }`;
 
 /**
@@ -253,7 +292,30 @@ export function createFieldPasses({THREE, engine}) {
       magFilter: THREE.NearestFilter, colorSpace: THREE.NoColorSpace, generateMipmaps: false, depthBuffer: true});
     return t;
   };
-  const slot = k => (targets[k] ??= {top: makeTarget(THREE.RGBAFormat), bottom: makeTarget(THREE.RedFormat)});
+  const slot = k => (targets[k] ??= {top: makeTarget(THREE.RGBAFormat), bottom: makeTarget(THREE.RedFormat), coarse: new THREE.WebGLRenderTarget(2 * CELLS,
+    CELLS, {type: THREE.HalfFloatType, format: THREE.RGFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, colorSpace: THREE.NoColorSpace,
+      generateMipmaps: false, depthBuffer: false})});
+  // The coarse cells' pass, made at its first use: one triangle over the target.
+  let coarsePass = null;
+  function drawCoarse(target) {
+    if (!coarsePass) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+      const material = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: COARSE_VERTEX, fragmentShader: COARSE_FRAGMENT,
+        uniforms: {u_top: {value: null}, u_bottom: {value: null}}, depthTest: false, depthWrite: false});
+      material.name = 'anax-field-coarse';
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.frustumCulled = false;
+      mesh.layers.set(STRUCTURE_LAYER); // drawn with the top camera, which sees that layer alone
+      const own = new THREE.Scene();
+      own.add(mesh);
+      coarsePass = {scene: own, material, geometry};
+    }
+    coarsePass.material.uniforms.u_top.value = target.top.texture;
+    coarsePass.material.uniforms.u_bottom.value = target.bottom.texture;
+    renderer.setRenderTarget(target.coarse);
+    renderer.render(coarsePass.scene, topCamera);
+  }
 
   /** The grid boxes of the structure meshes shown now. */
   function boxes() {
@@ -331,12 +393,13 @@ export function createFieldPasses({THREE, engine}) {
         const target = slot(k++);
         shared.u_plane.value = plane.height;
         clearTarget(target.top, EMPTY_TOP);
-        clearTarget(target.bottom, EMPTY_BOTTOM);
+        clearTarget(target.bottom, -FIELD_DEPTH);
         levels.forEach((frame, level) => {
           draw(target.top, topCamera, topMaterial, frame, plane.height, level);
           draw(target.bottom, bottomCamera, bottomMaterial, frame, plane.height, level);
         });
-        next.set(planeKey(plane.height), {height: plane.height, levels, box, top: target.top.texture, bottom: target.bottom.texture});
+        drawCoarse(target);
+        next.set(planeKey(plane.height), {height: plane.height, levels, box, top: target.top.texture, bottom: target.bottom.texture, coarse: target.coarse.texture});
       }
       if (k) renderer.setRenderTarget(null);
       drawn = next;
@@ -346,7 +409,8 @@ export function createFieldPasses({THREE, engine}) {
     sourceFor(height) { return drawn.get(planeKey(height)) ?? null; },
     /**
      * The field drawn last frame for the plane at `height`, read back for checks (slow: two whole-target reads): {height, levels, box, top(level, i, j),
-     * bottom(level, i, j), colour(level, i, j)} in view3d-water.js's traceField form (grid heights; -Infinity and Infinity where nothing stands), or null.
+     * bottom(level, i, j), colour(level, i, j)} in view3d-water.js's traceField form (grid heights; the top -Infinity where nothing stands, the bottom
+     * the field's floor where nothing is seen from below), or null. Its coarse cells are worked out from its texels as the coarse pass does.
      */
     read(height) {
       const f = drawn.get(planeKey(height));
@@ -363,14 +427,14 @@ export function createFieldPasses({THREE, engine}) {
       const n = FIELD_SIZE, at = (level, i, j) => j * w + i + level * n;
       return {height: f.height, levels: f.levels.map(l => ({...l})), box: {...f.box},
         top: (level, i, j) => { const v = half(top[4 * at(level, i, j) + 3]); return v <= EMPTY_TOP / 2 ? -Infinity : f.height + v; },
-        bottom: (level, i, j) => { const v = bottom[4 * at(level, i, n - 1 - j)]; return v >= EMPTY_BOTTOM / 2 ? Infinity : f.height + v; },
+        bottom: (level, i, j) => f.height + bottom[4 * at(level, i, n - 1 - j)],
         colour: (level, i, j) => [0, 1, 2].map(c => half(top[4 * at(level, i, j) + c]))};
     },
     release() {
-      for (const t of targets) { t.top.dispose(); t.bottom.dispose(); }
+      for (const t of targets) { t.top.dispose(); t.bottom.dispose(); t.coarse.dispose(); }
       targets.length = 0;
       drawn = new Map();
     },
-    dispose() { this.release(); topMaterial.dispose(); bottomMaterial.dispose(); },
+    dispose() { this.release(); topMaterial.dispose(); bottomMaterial.dispose(); coarsePass?.material.dispose(); coarsePass?.geometry.dispose(); },
   };
 }

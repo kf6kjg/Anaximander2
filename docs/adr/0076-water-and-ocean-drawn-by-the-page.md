@@ -70,6 +70,15 @@
   `anax3d.readStructureField`, `stats.structureFields`), `eng/demo.py`. The C# reference and its golden vectors are unchanged: without a field the
   page's mirror keeps the refraction amendment's rule. Tests: `view3d-field.test.js` (new), `view3d-water.test.js`, `view3d-ocean.test.js`, `view3d-reflect.test.js`,
   `eng/test-demo-browser.mjs` (a submerged block: its field, and its image through the water whole and steady)
+  Amended by the whole-refraction amendment of 2026-12-18 (below): `view3d-field.js` (the bottom pass's back-face
+  rule, the floor clear, masked materials as sheets, the coarse cells' pass and target), `view3d-water.js` (`gridWalk`, `coarseCell`, the walking
+  `traceField`, `FIELD_COARSE`, `FIELD_CELLS`, `FIELD_PLANE_TOLERANCE`, `fieldFor`; `FIELD_STEPS` and `FIELD_REFINE` removed),
+  `view3d-water-glsl.js` (the walk, `u_fieldCoarse`, the plane gate), `view3d-water-pass.js` (`surfacePlanes`, a mesh's largest plane, the coarse
+  uniform). Tests: `view3d-field.test.js`, `view3d-water.test.js`, `view3d-water-pass.test.js`, `eng/test-demo-browser.mjs` (a cut cube and a slab
+  at the surface refract whole)
+  Amended by the submerged-sides amendment of 2026-12-18 (below): `view3d-water.js` (`sideSeen`,
+  `sideTolerance`, `SIDE_SEEN_TEXELS`, `SIDE_SEEN_SLANT`), `view3d-water-glsl.js` (`fieldColour` reads a side from the opaque pass). Tests:
+  `view3d-field.test.js`, `eng/test-demo-browser.mjs` (a faced cube orbited: its sides on against off)
 - Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
   page's skirts)
@@ -444,6 +453,76 @@ blue shards, the pink cube's edges into red streaks).
   blocks (top, side, bottom, a post thinner than the coarse texel met in the fine square, a tilted top not taken for walls, the moment normal of a
   slanted wall), the bent ray taking a structure behind what the screen shows, the ocean's bend share, the leg in the air meeting the water's
   stretches end to end. Browser check: a submerged block's field and its image through the water, whole and steady as the camera moves.
+
+## Amendment 2026-12-18: submerged structures refract whole
+
+The page only; the server, its tiles, the 2D output and the C# reference are unchanged. Owner 2026-12-18: the cube at 1020,1010 (6 m, its top
+6.5 m under the surface) and every similar one is "shredded" by refraction (from above an open, hollow red box; close and low a ragged sheet with a
+hole), and the underside of the pier's plank (1 m thick, straddling the surface) is cut. Three causes, found on the development grid's output:
+
+- **The field held an open box as a sheet.** The renderer cuts away what lies under the terrain, so a box standing in the bed keeps no bottom face
+  where the ground covers it (the cube's glb has wall stubs and a partial cap at the bed, and a hole across most of its middle). Looking up from
+  below, the first version's bottom camera saw through that hole to the top's underside and stored it as the bottom: the field read back top 13.5 m and bottom
+  13.5 m across the middle of the cube, a column of no thickness, which the trace passed through to the bed (the hollow box). **Fix:** as the top
+  pass already does for a column reaching the plane, a back face seen first from below means the solid is open underneath, and the column reaches
+  down to the field's floor (`FIELD_DEPTH` under the plane; the bed ends the trace first). The bottom target is cleared to that floor, so a texel
+  with a top but nothing seen below it is a column too, and a texel is empty exactly where it has no top. A masked material (a plant's leaves) is a
+  sheet, not a solid's skin: either face is its surface, in both passes.
+- **Even steps passed through thin columns.** The first version sampled the ray at 32 even steps over its stretch to the bed (about half a metre each at the
+  pond) and refined the first sample inside a column: a column thinner than a step along the ray, such as the plank's half metre under the surface,
+  or a sheet, was met only where a sample happened to land in it (the JS reference met 23 of the 44 rays in a metre of water before the plank's end
+  that meet it). **Fix:** the trace walks the field's texels (a grid walk, Amanatides and Woo), each texel's column a box the ray is intersected
+  with exactly: its entry through the top or bottom plane, or through the texel's side (a side within one texel of the top or bottom is still a top
+  or bottom, as the first version's rule kept a tilted top's centimetre steps from reading as walls). The walk skips empty space by coarse cells of
+  `FIELD_COARSE` 16 x 16 texels holding their texels' highest top and lowest bottom (a third, 128 x 64 half-float RG target per plane, drawn from
+  the two fine targets after them) and walks a cell's texels only where the ray's heights across the cell meet the cell's; `FIELD_CELLS` 160 bounds
+  the cells a square's stretch walks (the trace gives up past it: the bed shows). The fine square is walked where the ray is over it, the coarse
+  square before and after. `FIELD_STEPS` and `FIELD_REFINE` are gone.
+- **A field for a plane no water lies on.** A water mesh can hold surfaces at several heights (a parent tile merges its children's water; on the
+  development grid the levels 6 to 8 tiles over 1020,1010 hold one water mesh spanning 20 to 40 m), and the first version took the middle of its box's heights for its plane
+  (30 m) and drew the field there. **Fix:** a mesh's planes are its vertices' heights by plane key (`surfacePlanes`), the largest by area its plane
+  (the field's and the mirror's), its water box that surface's; a field serves only water at its own plane (`FIELD_PLANE_TOLERANCE` 0.05 m,
+  `fieldFor`), so a mesh's other surfaces trace the bed alone.
+
+The first version's gains are kept: the off-screen bed, the ocean's bend near land, no dashed line, the pane's haze. Cost and evidence:
+Node vectors: the grid walk, a slab straddling the surface met by exactly the rays that
+meet it (its end and its long side), a wall one texel thin and a sheet met at every slant, the coarse cells and their skipping, the plane gate, a
+merged water mesh's planes, the passes' back-face rules. Browser check: a 6 m cube cut at the bed (no bottom face) and a slab straddling the
+surface in the fixture's water, from above and from low angles, with refraction on and off: what each changes covers at least 90 % of the pixels
+whose bent (or straight) ray meets its part under the water, with few others, and the cube is one piece without holes.
+
+## Amendment 2026-12-18: a submerged side shows its own colour
+
+The page only; the server, its tiles, the 2D output and the C# reference are unchanged. Owner 2026-12-18, after the whole-refraction fix: the sunken cube at 1020,1010
+is solid, but with refraction on three of its four sides are "painted with black/dark streaks" (broad dark bands, diagonal across the sides).
+
+- **Cause.** The field holds per texel the colour seen from above, and the first version coloured a side hit with its column's colour shaded by the side's facing
+  (`structureShade`). The cube's walls lean out by a hair, so the top camera sees a sliver of each wall along the top's edge: the edge texels hold the
+  wall's own colour (its baked side light, dark) and a height part way down it (read back: 10.98, 11.96 and 12.9 m against the top's 13.49 m, colour
+  0.34, 0.10, 0.04 against the top's 0.65, 0.20, 0.08). A side ray coming in under that height met the edge texel and took the wall's dark colour
+  shaded once more; one coming in over it passed over the edge texel into the next and took the top's pink. The height varies along each wall, so
+  the boundary between the two runs diagonally across the side (the bands), bent by the waves. Even without the sliver, the top's colour shaded by
+  the facing is not the side's: ADR 0063 bakes each face's sun, sky, local lights and traced shadows into its texture, which `structureShade` cannot
+  reproduce (the sides showed pink where with refraction off they are dark red). The walk met every side (a diagnostic colouring showed every side
+  pixel a side hit with the right normal); the colour was the fault.
+- **Fix.** A side hit takes the colour the opaque pass drew at its own point: a side hit is a point of a face that faces the eye (the bent ray
+  reached it from the eye's side), so the opaque pass has mostly drawn that very point. The hit is projected to the screen; where the opaque depth at
+  its pixel lies within `sideTolerance` of the hit's view depth (the march's thickness at that depth, or `SIDE_SEEN_TEXELS` 2 texels across the face
+  at its slant, the slant at least `SIDE_SEEN_SLANT` 0.25) and the pixel is wholly covered, that pixel's colour is the side's (`sideSeen` of
+  `view3d-water.js`, `fieldColour` of the shader; no new sampler). Elsewhere (off the screen, hidden from the eye by something above the water, a
+  silhouette pixel) the column's colour shaded by the facing stands, as before. The geometry is still the field's alone; only a side's colour is read
+  from the screen, and only where the screen shows the same point. Tops keep the field's colour (exact from above).
+- **Rejected:** leaving out a wall's edge-on fragments in the field's passes (a face steeper than about 87 degrees). Tried: with the sliver gone, the
+  top camera at the edge texel saw the open box's bottom cap from above (a back face), and the rule of a back face seen first made a column up to the
+  plane: walls standing out of the water. The sliver is a real, if thin, view of the wall from above; its texel stays.
+
+The earlier gains and checks are kept. Evidence: Node
+vectors: the whole-refraction bands reproduced (a side ray under a sliver's height meets the sliver's texel and colour, one over it the top's), `sideSeen` and
+`sideTolerance`, the shader's lookup. Browser check: the whole-refraction cube again with each face its own colour (the sides darker than the top) and its
+walls leaning 3 cm (the fixture's field shows the sliver: edge texels at 11.63 m with the wall's colour), orbited from the four diagonals: each
+side it shows is within 12 (of 255, per channel) of its mean colour with refraction off, and no more than 12 of its pixels are darker than off's
+darkest by 24; against 64ff637's page every side failed (26 to 35 apart), and with the fix they are 6 to 9 apart (the remaining difference is the
+water's fog over the bent path, which is shorter).
 
 ## Consequences
 

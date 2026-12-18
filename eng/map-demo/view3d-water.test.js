@@ -5,7 +5,7 @@ import {decodeLook, decodeWater, parseLookFile} from './view3d-aerial.js';
 import {BED_MAX_PATH, BED_REFINE, BED_STEPS, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, IOR, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_WIDTH, MIN_FORWARD,
   OCEAN_DEPTH, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, REFRACTION_ON, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, WALK_COLUMNS, bedLimit, bedRay,
   GLINT_LEVELS, GLINT_SLOPE, depthOf, edgeFade, exitShare, flatten, followWater, fresnel, glintAlpha, glintGain, glintVariance, glitter, keptWavef, punctual, layerLod, leaveWater, lostAt, lostVariance, meniscusWeight, oceanSeen, refract, refractedRay, refractionNormal, shade, shadeOcean, shadeOverScene,
-  FIELD_NORMAL_REACH, FIELD_REFINE, FIELD_STEPS, SIDE_AMBIENT, structureFirst, surfaceNormal, traceBed, waterPath, waterTable, wavePhases} from './view3d-water.js';
+  FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, SIDE_AMBIENT, structureFirst, surfaceNormal, traceBed, waterPath, waterTable, wavePhases} from './view3d-water.js';
 import {VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
 
 // Made by the C# reference (UnitTests.Eep.WaterViewTests); the mirror must reproduce it.
@@ -353,11 +353,11 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
       'a region\'s water has no refraction source of its own (the samplers stay within 16)');
     assert.ok(!text.includes('marchRay(refrDepth, vEye, fragZ, tEye, rate, span,') && !text.includes('STRUCTURE_STEPS, STRUCTURE_REFINE') && text.includes('marchRay(sceneDepth, erEye, ez, bEye,')
       && text.includes('marchRay(refrDepth, erEye, ez, bEye,'), 'no screen-space march for what stands in the water');
-    assert.ok(text.includes('traceField(p, t, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT')
-      && text.includes('traceField(e, b, b2 == B_HIT ? b2S : bedLimit(e, b, top), s2, t2, n2) == F_HIT') && text.includes('behind = fieldColour(fieldAt, fieldN, fieldQ);')
-      && new RegExp(`const int FIELD_STEPS = ${FIELD_STEPS};`).test(text) && new RegExp(`const int FIELD_REFINE = ${FIELD_REFINE};`).test(text)
+    assert.ok(text.includes('traceField(p, t, top, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT')
+      && text.includes('traceField(e, b, top, b2 == B_HIT ? b2S : bedLimit(e, b, top), s2, t2, n2) == F_HIT') && text.includes('behind = fieldColour(fieldAt, fieldN, fieldQ);')
+      && new RegExp(`const int FIELD_COARSE = ${FIELD_COARSE};`).test(text) && new RegExp(`const int FIELD_CELLS = ${FIELD_CELLS};`).test(text)
       && new RegExp(`const float SIDE_AMBIENT = ${SIDE_AMBIENT};`).test(text) && new RegExp(`const int FIELD_NORMAL_REACH = ${FIELD_NORMAL_REACH};`).test(text), 'the structure field in the bent and the totally reflected ray');
-    for (const name of ['u_fieldTop', 'u_fieldBottom', 'u_field', 'u_fieldFar', 'u_fieldLo', 'u_fieldHi']) assert.match(text, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);
+    for (const name of ['u_fieldTop', 'u_fieldBottom', 'u_fieldCoarse', 'u_field', 'u_fieldFar', 'u_fieldLo', 'u_fieldHi']) assert.match(text, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);
     assert.ok(new RegExp(`const float EDGE_FADE = ${EDGE_FADE};`).test(text));
     // The march and its bisections: MARCH_STEPS and REFINE_STEPS alone, STRUCTURE_STEPS and STRUCTURE_REFINE beside the bed trace.
     assert.ok(/for \(int k = 1; k <= steps; k\+\+\)/.test(text) && /for \(int j = 0; j < refine; j\+\+\)/.test(text)

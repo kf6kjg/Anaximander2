@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {MultipleContentsPlugin} from './view3d-multicontent.js';
 import {lostVariance} from './view3d-water.js';
-import {createWaterPass, normalVariance, tileFrame} from './view3d-water-pass.js';
+import {createWaterPass, normalVariance, surfacePlanes, tileFrame} from './view3d-water-pass.js';
 
 // Stand-ins for the parts of three the pass's bookkeeping touches (it is given THREE, so Node can run it), and for the haze controller.
 class Vec { constructor(...v) { this.v = v; } set(...v) { this.v = v; return this; } copy(o) { this.v = [...(o.v ?? [])]; return this; } }
@@ -103,4 +103,14 @@ test('the glitter\'s lost-variance table is measured from the normal map the pag
   assert.deepEqual(normalVariance({width: size, height: size}, undefined), []);
   const tainted = {createElement: () => ({getContext: () => ({drawImage() {}, getImageData() { throw new Error('tainted'); }})})};
   assert.deepEqual(normalVariance({width: size, height: size}, tainted), []);
+});
+
+test('a water mesh\'s planes are its surfaces\' heights, the largest first, never the middle of its heights', () => {
+  // A parent tile's merged water: a region's pond at 20 m (200 x 200 m) and a raised pool at 40 m (20 x 20 m) beside it; an earlier version took 30 m.
+  const quad = (x0, y0, size, z) => [x0, y0, z, x0 + size, y0, z, x0 + size, y0 + size, z, x0, y0 + size, z];
+  const positions = [...quad(300, 0, 20, 40), ...quad(0, 0, 200, 20)];
+  const planes = surfacePlanes(positions, ([x, y, z]) => [x + 1000, y, z]);
+  assert.deepEqual(planes.map(p => p.height), [20, 40]);
+  assert.deepEqual([planes[0].x0, planes[0].x1, planes[1].x0], [1000, 1200, 1300]);
+  assert.deepEqual(surfacePlanes([], p => p), []);
 });

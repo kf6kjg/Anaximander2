@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {FIELD_DEPTH, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SIZE, createFieldPasses, fieldFrame, footprint, isPlant, nearFrame, overlap, structureBox} from './view3d-field.js';
-import {FIELD_NORMAL_REACH, FIELD_REFINE, FIELD_STEPS, SIDE_AMBIENT, bedRay, fieldNormal, fieldSpan, fieldTexel, followWater, inColumn, shadedColour,
-  structureShade, traceField} from './view3d-water.js';
+import {FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, IOR, SIDE_AMBIENT, bedRay, coarseCell, fieldFor, fieldNormal, fieldSpan, fieldTexel,
+  followWater, gridWalk, inColumn, shadedColour, SIDE_SEEN_SLANT, SIDE_SEEN_TEXELS, sideSeen, sideTolerance, structureShade, traceField} from './view3d-water.js';
 import {fragmentShader} from './view3d-water-glsl.js';
 
 const unit = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
@@ -89,7 +89,7 @@ test('the field trace meets a column\'s top, side and bottom, the nearer face fi
   assert.ok(inside.kind === 'hit' && inside.s === 0 && inside.face === 'top');
   // An empty field (no box) meets nothing.
   assert.equal(traceField([11, 11, 10], down, {...field, box: null}, 50).kind, 'none');
-  assert.ok(FIELD_STEPS >= 16 && FIELD_REFINE >= 4 && FIELD_NORMAL_REACH >= 1);
+  assert.ok(FIELD_COARSE >= 4 && FIELD_CELLS >= 64 && FIELD_NORMAL_REACH >= 1);
 });
 
 test('the field trace reads the fine square first: a post thinner than the coarse texel is met where it stands', () => {
@@ -139,6 +139,35 @@ test('a side is shaded by its facing against the top, smoothly over a slanted si
   assert.ok(span.b <= span.a, 'above the box: no stretch');
   const across = fieldSpan([-5, 16, 5], [1, 0, 0], field.box, 100);
   assert.deepEqual([across.a, across.b, across.axis], [5, 37, 0]);
+});
+
+// The sunken cube's walls lean out by a hair, so straight down the top camera sees a sliver of each wall along the top's edge: the
+// edge texel holds the wall's colour and a height part way down it. A side ray under that height met the edge texel (the wall's dark colour), one over
+// it the next texel (the top's): bands across the side where the height changes along it. A side now takes the colour the opaque pass drew at its point.
+test('a side shows the colour the opaque pass drew at its point, not the column\'s seen from above, where that pass drew that very point', () => {
+  const wall = [0.34, 0.1, 0.04], topColour = [0.65, 0.2, 0.08];
+  // The cube's west edge in 0.5 m texels: a sliver texel (x 9.5 to 10) 4 m high, the cube (x 10 to 12) 6 m high.
+  const field = fieldOf([{x0: 9.5, y0: 8, x1: 10, y1: 14, bottom: 2, top: 4, colour: wall}, {...block, colour: topColour}], [coarse], 10);
+  const low = traceField([2.5, 11, 10], unit([1, 0, -1]), field, 50), high = traceField([5, 11, 10], unit([1, 0, -1]), field, 50);
+  assert.ok(low.face === 'side' && high.face === 'side', JSON.stringify([low, high]));
+  assert.deepEqual([field.colour(...[low.texel[2], low.texel[0], low.texel[1]]), field.colour(high.texel[2], high.texel[0], high.texel[1])], [wall, topColour],
+    'the field gives two colours to one side: the wall\'s under the sliver\'s height, the top\'s over it (the bands)');
+  // Each hit faces the eye; where the opaque pass drew it (the depth there within the tolerance), its colour is the side's own, whatever the texel.
+  const z = 20, size = 0.5, cosine = -Math.SQRT1_2;
+  assert.ok(sideSeen(z, z, 1, size, cosine) && sideSeen(z, z + 0.4, 1, size, cosine) && sideSeen(z, z - 0.4, 1, size, cosine));
+  assert.ok(!sideSeen(z, z - 3, 1, size, cosine), 'something in front of the point (above the water) hides it: the field\'s shading stands');
+  assert.ok(!sideSeen(z, z + 3, 1, size, cosine), 'the screen shows something behind it there: not this point');
+  assert.ok(!sideSeen(z, Infinity, 1, size, cosine) && !sideSeen(-1, -1, 1, size, cosine), 'nothing drawn, or behind the eye');
+  assert.ok(!sideSeen(z, z, 0.5, size, cosine), 'a pixel covered in part (a silhouette) mixes another colour in');
+  // The tolerance: the march's thickness, or two texels across the face at its slant (a grazing look at a coarse texel reaches farther).
+  assert.equal(sideTolerance(z, 1 / 32, 1), Math.max(0.5, 0.03 * z));
+  assert.ok(near(sideTolerance(z, 0.5, 0.1), SIDE_SEEN_TEXELS * 0.5 / SIDE_SEEN_SLANT));
+  assert.ok(near(sideTolerance(z, 0.5, -0.8), Math.max(0.6, SIDE_SEEN_TEXELS * 0.5 / 0.8)));
+  // The page's shader: a side's colour is the opaque pass's at the hit's own pixel under the same test, the shaded column's elsewhere.
+  const text = fragmentShader(false);
+  assert.ok(text.includes('vec4 drawn = textureLod(sceneColor, st, 0.0);') && text.includes('abs(zs - z) <= max(max(MARCH_THICKNESS, MARCH_THICKNESS_SHARE * z), SIDE_SEEN_TEXELS * size / slant)')
+    && text.includes('drawn.a >= 254.5 / 255.0') && text.includes('return drawn.rgb;'), 'fieldColour reads the side from the opaque pass');
+  assert.ok(text.indexOf('return drawn.rgb;') < text.indexOf('float k = min((SIDE_AMBIENT'), 'before the shaded column');
 });
 
 test('the bent ray takes a submerged structure the field holds, behind anything the screen shows, and the bed where there is none', () => {
@@ -238,4 +267,117 @@ test('the fields colour a plant with its baked light as its own material does, a
   top.onBeforeRender(null, null, null, {getAttribute: () => ({})}, {material: {map: null, userData: {}}}, null);
   assert.equal(top.uniforms.u_plantLight.value, 0);
   assert.equal(top.uniforms.anaxLightGrid.value, null);
+});
+
+// The trace walks the field's texels, so it meets every column the ray passes through, however thin, where the earlier 32 even steps along
+// the ray passed through it.
+const refract = v => { const eta = 1 / IOR, c = -v[2]; return unit([eta * v[0], eta * v[1], eta * v[2] + eta * c - Math.sqrt(1 - eta * eta * (1 - c * c))]); };
+// Whether a ray from p along d meets the box {x0, x1, y0, y1, bottom, top} within `end` metres.
+const meets = (p, d, b, end) => {
+  let a = 0, e = end;
+  const lo = [b.x0, b.y0, b.bottom], hi = [b.x1, b.y1, b.top];
+  for (let k = 0; k < 3; k++) {
+    if (d[k] === 0) { if (p[k] < lo[k] || p[k] > hi[k]) return false; continue; }
+    const t1 = (lo[k] - p[k]) / d[k], t2 = (hi[k] - p[k]) / d[k];
+    a = Math.max(a, Math.min(t1, t2)); e = Math.min(e, Math.max(t1, t2));
+  }
+  return a <= e;
+};
+
+test('a grid walk visits the cells a ray crosses in order, their stretches end to end', () => {
+  const seen = [];
+  gridWalk([0.5, 0.25, 0], unit([1, 0.7, 0]), 0, 0, 1, 8, 0, 6, -1, 64, (i, j, a, b, axis) => { seen.push({i, j, a, b, axis}); return null; });
+  assert.deepEqual(seen.slice(0, 4).map(c => [c.i, c.j, c.axis]), [[0, 0, -1], [1, 0, 0], [1, 1, 1], [2, 1, 0]]);
+  for (let k = 1; k < seen.length; k++) {
+    assert.ok(near(seen[k].a, seen[k - 1].b, 1e-12), 'end to end');
+    assert.equal(Math.abs(seen[k].i - seen[k - 1].i) + Math.abs(seen[k].j - seen[k - 1].j), 1, 'one side at a time');
+  }
+  assert.ok(near(seen.at(-1).b, 6, 1e-12));
+  // A cell's visit that returns something ends the walk; so do the grid's side and the limit.
+  assert.equal(gridWalk([0.5, 0.5, 0], [1, 0, 0], 0, 0, 1, 8, 0, 100, -1, 64, i => (i === 3 ? 'three' : null)), 'three');
+  let n = 0;
+  assert.equal(gridWalk([0.5, 0.5, 0], [1, 0, 0], 0, 0, 1, 8, 0, 100, -1, 64, () => { n++; return null; }), null);
+  assert.equal(n, 8);
+  n = 0;
+  gridWalk([0.5, 0.5, 0], [1, 0, 0], 0, 0, 1, 8, 0, 100, -1, 3, () => { n++; return null; });
+  assert.equal(n, 3);
+});
+
+test('the trace meets a slab straddling the surface wherever the bent ray passes through its submerged half metre', () => {
+  // A plank 1 m thick at the surface (19.5 to 20.5 m; the field cuts it at the plane), seen from 3.5 m over the water 8 m off its end and 2 m off its
+  // long side: the rays bent at the surface in front of it meet its submerged sides within a few tens of centimetres of the surface. The earlier trace met 23 of
+  // the 44 that meet its end and none past the first step for some long-side rays.
+  const slab = {x0: 160, x1: 185, y0: 75, y1: 77.4, bottom: 19.5, top: 20.5, colour: [0.6, 0.3, 0.1]};
+  const levels = [{x0: 170, y0: 60, texel: 1 / 32, n: 1024}, {x0: 0, y0: 0, texel: 0.5, n: 1024}];
+  const field = fieldOf([slab], levels, 20);
+  for (const [eye, from, step, along] of [[[192, 76.2, 23.5], [185.003, 76.2], [0.01, 0], 'its end'], [[172.3, 65, 22], [172.3, 73.903], [0, 0.011], 'its side']]) {
+    let met = 0, agree = 0;
+    for (let k = 0; k < 100; k++) {
+      const p = [from[0] + step[0] * k, from[1] + step[1] * k, 20], t = refract(unit(p.map((c, n) => c - eye[n]))), end = (12 - 20) / t[2];
+      const truth = meets(p, t, {...slab, top: 20}, end), hit = traceField(p, t, field, end);
+      met += truth;
+      agree += truth === (hit.kind === 'hit');
+      if (truth && hit.kind === 'hit') assert.ok(Math.abs(hit.point[2] - 19.75) <= 0.25 + 1e-9, JSON.stringify(hit));
+    }
+    assert.ok(met >= 30, `${along}: ${met} rays meet it`);
+    assert.equal(agree, 100, `${along}: the trace meets it exactly where the bent ray does`);
+  }
+});
+
+test('the trace meets a wall a texel thin and a column held as a sheet, at any slant', () => {
+  // A wall 1/16 m thick and 6 m tall, and a sheet (top and bottom at one height: what the earlier field held for a box open underneath).
+  const wall = {x0: 20, x1: 20.0625, y0: 0, y1: 64, bottom: 4, top: 10, colour: [1, 1, 1]};
+  const sheet = {x0: 40, x1: 46, y0: 10, y1: 16, bottom: 6.5, top: 6.5, colour: [1, 0, 1]};
+  const fine = {x0: 0, y0: 0, texel: 1 / 16, n: 1024};
+  const field = fieldOf([wall, sheet], [fine], 10);
+  for (let k = 0; k < 200; k++) {
+    const t = unit([1, 0.13 * (k % 7), -(0.25 + k / 120)]), p = [20 - 6 * t[0] / Math.hypot(t[0], t[1]), 12, 10];
+    const hit = traceField(p, t, field, 40);
+    assert.equal(hit.kind === 'hit', meets(p, t, wall, 40), JSON.stringify({k, hit}));
+  }
+  for (let k = 0; k < 64; k++) {
+    const p = [38 + k * 0.1, 13, 10], t = unit([0.4, 0.05, -1]);
+    const hit = traceField(p, t, field, 40);
+    assert.equal(hit.kind === 'hit' && hit.face === 'top', meets(p, t, sheet, 40), JSON.stringify({k, hit}));
+  }
+});
+
+test('the coarse cells hold the highest top and the lowest bottom of their texels, and the walk skips the empty ones', () => {
+  const field = fieldOf([block], [coarse], 10);
+  // The block covers texels 20 to 23 east and 16 to 27 north (0.5 m texels): coarse cell (1, 1) of 16 x 16 texels holds it, the others nothing.
+  assert.deepEqual(coarseCell(field, 0, 1, 1), [2, 6]);
+  assert.deepEqual(coarseCell(field, 0, 0, 0), [Infinity, -Infinity]);
+  let reads = 0;
+  const counted = {...field, top: (...a) => { reads++; return field.top(...a); }};
+  assert.equal(traceField([1, 1, 9], unit([1, 0.05, -0.02]), counted, 7).kind, 'none');
+  assert.ok(reads <= 2 * FIELD_COARSE * FIELD_COARSE, `the texels of the empty cells are read once, for their cells: ${reads}`);
+  // The page's own coarse cells, when it gives them, are read instead.
+  const given = {...field, coarse: () => [Infinity, -Infinity]};
+  assert.equal(traceField([11, 11, 10], unit([0.1, 0, -1]), given, 50).kind, 'none');
+});
+
+test('a field serves only the water at its own plane: a mesh of surfaces at 20 and 40 m traces its 20 m field from 20 m only', () => {
+  const field = fieldOf([block], [coarse], 10);
+  assert.equal(fieldFor(field, 10), field);
+  assert.equal(fieldFor(field, 10 + FIELD_PLANE_TOLERANCE / 2), field);
+  assert.equal(fieldFor(field, 30), null);
+  assert.equal(fieldFor({...field, height: undefined}, 30)?.box, field.box, "a field that names no plane serves any (the tests' fields)");
+  assert.equal(fieldFor(null, 10), null);
+  const bed = {x0: 0, y0: 0, size: 64, heightAt: () => 0};
+  const input = {view: unit([0.1, 0, -1]), distance: 10, forward: unit([0.1, 0, -1]), normal: [0, 0, 1], pane: false, sceneZ: Infinity, eye: [10, 11, 20], top: 10, ocean: null};
+  assert.equal(bedRay(input, () => Infinity, bed, field).reason, 'structure');
+  assert.equal(bedRay({...input, eye: [10, 11, 40], distance: 10, top: 30}, () => Infinity, bed, field).reason !== 'structure', true);
+});
+
+test('the field passes draw a box open underneath as a column down to the floor, and their coarse cells from the texels', () => {
+  const made = [];
+  class Material { constructor(o) { Object.assign(this, o); made.push(this); } dispose() {} }
+  class V { set() { return this; } copy() { return this; } }
+  const THREE = {RawShaderMaterial: Material, GLSL3: '300 es', DoubleSide: 2, Color: class extends V { setRGB() { return this; } }, Vector3: V,
+    OrthographicCamera: class { constructor() { this.quaternion = {setFromAxisAngle() {}}; this.layers = {set() {}}; } }, Box3: V};
+  createFieldPasses({THREE, engine: {renderer: {}, scene: {}}});
+  const [top, bottom] = made;
+  assert.match(bottom.fragmentShader, new RegExp(`gl_FrontFacing \\|\\| u_alphaTest > 0\\.0 \\? vZ - u_plane : -${FIELD_DEPTH}\\.0`));
+  assert.match(top.fragmentShader, /gl_FrontFacing \|\| u_alphaTest > 0\.0 \? min\(vZ - u_plane, 0\.0\) : 0\.0/);
+  assert.ok(FIELD_SIZE % FIELD_COARSE === 0 && FIELD_CELLS * FIELD_COARSE >= 2 * FIELD_SIZE / 8, 'whole coarse cells; the walk reaches far enough');
 });

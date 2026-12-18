@@ -69,6 +69,24 @@ export function tileFrame(positions, uvs, toWorld, origin) {
 }
 
 /**
+ * The planes of a water mesh's surfaces: one tile's water mesh holds a surface per water body, and a parent tile's merges its
+ * children's, so one mesh can hold surfaces at several heights; an earlier version took the middle of its box's heights, a plane no surface lies on (20 and 40 m
+ * gave 30 m), and drew its structure field there. `positions` the mesh's vertices (x, y, z triples), `toWorld` to world coordinates. Returns
+ * [{height, x0, y0, x1, y1}] (world), one per plane key (view3d-planes.js), the largest by its box's area first.
+ */
+export function surfacePlanes(positions, toWorld) {
+  const byKey = new Map();
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const [x, y, z] = toWorld([positions[i], positions[i + 1], positions[i + 2]]);
+    const key = planeKey(z), p = byKey.get(key);
+    if (!p) byKey.set(key, {height: z, x0: x, y0: y, x1: x, y1: y});
+    else { p.x0 = Math.min(p.x0, x); p.y0 = Math.min(p.y0, y); p.x1 = Math.max(p.x1, x); p.y1 = Math.max(p.y1, y); }
+  }
+  const area = p => (p.x1 - p.x0) * (p.y1 - p.y0);
+  return [...byKey.values()].sort((a, b) => area(b) - area(a) || a.height - b.height);
+}
+
+/**
  * The slope variance the mip levels of a loaded normal map image lose (`lostVariance` of its pixels, read through a canvas), or [] where the
  * image cannot be read (no widening). `document` is passed in so Node can test without one.
  */
@@ -145,13 +163,14 @@ export function createWaterPass({haze, THREE}) {
     return all;
   };
   /** A material's structure field: its plane's field, the square (camera-region-local) and the structures' bounds; texel 0 for none. */
-  const fieldUniforms = () => ({u_fieldTop: U(null), u_fieldBottom: U(null), u_field: U(new THREE.Vector4()), u_fieldFar: U(new THREE.Vector4()),
+  const fieldUniforms = () => ({u_fieldTop: U(null), u_fieldBottom: U(null), u_fieldCoarse: U(null), u_field: U(new THREE.Vector4()), u_fieldFar: U(new THREE.Vector4()),
     u_fieldLo: U(new THREE.Vector4()), u_fieldHi: U(new THREE.Vector3())});
   /** Set a material's field uniforms from `field` (view3d-field.js `sourceFor`) or null. */
   const setField = (u, field) => {
     const rx = shared.u_camRegion.value.x * 256, ry = shared.u_camRegion.value.y * 256;
     u.u_fieldTop.value = field?.top ?? null;
     u.u_fieldBottom.value = field?.bottom ?? null;
+    u.u_fieldCoarse.value = field?.coarse ?? null;
     if (!field) { u.u_field.value.set(0, 0, 0, 0); u.u_fieldFar.value.set(0, 0, 0, 0); return; }
     const {levels: [first, second], box, height} = field;
     u.u_field.value.set(first.x0 - rx, first.y0 - ry, first.texel, first.n);
@@ -302,7 +321,7 @@ export function createWaterPass({haze, THREE}) {
         if (shader && shader !== paneMaterial) shader.dispose();
         if (mesh.userData.anaxBaked) mesh.material = mesh.userData.anaxBaked;
         if (mesh.userData.anaxPaneHook) mesh.onBeforeRender = mesh.userData.anaxPaneHook;
-        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxShare', 'anaxPanePlanes', 'anaxField']) delete mesh.userData[key];
+        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxPlanes', 'anaxShare', 'anaxPanePlanes', 'anaxField']) delete mesh.userData[key];
       });
     },
     /** The materials the pass made that are alive: the shared pane material and one per adopted surface (for the leak check). */
@@ -431,10 +450,22 @@ export function createWaterPass({haze, THREE}) {
         if (!geometry.boundingBox) geometry.computeBoundingBox();
         if (!geometry.boundingSphere) geometry.computeBoundingSphere();
         if (!frustum.intersectsObject(mesh)) continue;
-        box.copy(geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
-        const height = (box.min.z + box.max.z) / 2;
+        // Its largest surface's plane (a mesh can hold surfaces at several heights), found once: a tile does not move.
+        if (!mesh.userData.anaxPlanes) {
+          mesh.updateWorldMatrix(true, false);
+          const e = mesh.matrixWorld.elements;
+          const position = geometry.getAttribute('position');
+          mesh.userData.anaxPlanes = position ? surfacePlanes(position.array, ([x, y, z]) => [e[0] * x + e[4] * y + e[8] * z + e[12],
+            e[1] * x + e[5] * y + e[9] * z + e[13], e[2] * x + e[6] * y + e[10] * z + e[14]]) : [];
+        }
+        let plane = mesh.userData.anaxPlanes[0];
+        if (!plane) {
+          box.copy(geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+          plane = {height: (box.min.z + box.max.z) / 2, x0: box.min.x, y0: box.min.y, x1: box.max.x, y1: box.max.y};
+        }
+        const height = plane.height;
         // The water's square in grid metres (the structure field covers the plane's water in view).
-        const own = {x0: box.min.x + gridOrigin.x, y0: box.min.y + gridOrigin.y, x1: box.max.x + gridOrigin.x, y1: box.max.y + gridOrigin.y};
+        const own = {x0: plane.x0 + gridOrigin.x, y0: plane.y0 + gridOrigin.y, x1: plane.x1 + gridOrigin.x, y1: plane.y1 + gridOrigin.y};
         mesh.userData.anaxTop = height;
         sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld);
         const distance = Math.max(0, sphere.distanceToPoint(camera.position));

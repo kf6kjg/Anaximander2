@@ -13,9 +13,9 @@ import {ATLAS_SIDE, CELLS, MAX_COLUMNS, SKY_COLUMNS, SKY_ROWS, SPLIT_BUDGET, SPL
 import {DEPTH_TOLERANCE_GLSL} from './view3d-logic.js';
 import {COAST_METRES, OCEAN_BEND_FAR, OCEAN_BEND_NEAR, OCCUPANCY_SIDE} from './view3d-ocean.js';
 import {MIRROR_REACH, MIRROR_WAVE, PANE_SLOTS} from './view3d-reflect.js';
-import {BED_MAX_PATH, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, FIELD_NORMAL_REACH, FIELD_REFINE, FIELD_STEPS, SIDE_AMBIENT, GLINT_LEVELS, GLINT_SLOPE, IOR, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
+import {BED_MAX_PATH, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, SIDE_AMBIENT, GLINT_LEVELS, GLINT_SLOPE, IOR, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
   MENISCUS_WIDTH, MIN_FORWARD, MIN_THICKNESS, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, WALK_COLUMNS,
-  WARP} from './view3d-water.js';
+  WARP, SIDE_SEEN_TEXELS, SIDE_SEEN_SLANT} from './view3d-water.js';
 
 const f = value => Number.isInteger(value) ? `${value}.0` : String(value);
 
@@ -74,6 +74,7 @@ ${!ocean ? `// A region's water reads A in the water too (its structures come fr
 // (its rows north to south), the bottom's.
 uniform sampler2D u_fieldTop;
 uniform sampler2D u_fieldBottom;
+uniform sampler2D u_fieldCoarse; // per FIELD_COARSE x FIELD_COARSE texels, the highest top (red) and lowest bottom (green) under the plane
 uniform vec4 u_field;      // the fine square's south-west corner (camera-region-local), its texel (m) and texels a side; texel 0: no field
 uniform vec4 u_fieldFar;   // the coarse square's, beside it in the textures (texel 0: none)
 uniform vec4 u_fieldLo;    // the submerged structures' bounds: west, south (camera-region-local), lowest (grid); the plane's height
@@ -143,10 +144,13 @@ const int BED_STEPS = ${BED_STEPS};
 const int BED_REFINE = ${BED_REFINE};
 const float BED_MAX_PATH = ${f(BED_MAX_PATH)};
 const float EXIT_FADE = ${f(EXIT_FADE)};
-const int FIELD_STEPS = ${FIELD_STEPS};
-const int FIELD_REFINE = ${FIELD_REFINE};
+const int FIELD_COARSE = ${FIELD_COARSE};
+const int FIELD_CELLS = ${FIELD_CELLS};
+const float FIELD_PLANE_TOLERANCE = ${f(FIELD_PLANE_TOLERANCE)};
 const int FIELD_NORMAL_REACH = ${FIELD_NORMAL_REACH};
 const float SIDE_AMBIENT = ${f(SIDE_AMBIENT)};
+const float SIDE_SEEN_TEXELS = ${f(SIDE_SEEN_TEXELS)};
+const float SIDE_SEEN_SLANT = ${f(SIDE_SEEN_SLANT)};
 const float GLINT_SLOPE = ${f(GLINT_SLOPE)};
 ${pane ? '// A pane bent at a face that does not face the eye is not bent: its normal is then the view\'s reverse.\n#define UNBENT (-v)' : '// A surface whose wave normal does not face the eye is bent at the flat water.\n#define UNBENT vec3(0.0, 0.0, 1.0)'}
 
@@ -712,10 +716,10 @@ float bedLimit(vec3 start, vec3 dir, float top) {
 float leaveAt(float o, float d, float lo, float hi) { return d > 0.0 ? (hi - o) / d : d < 0.0 ? (lo - o) / d : NODEPTH; }
 const int B_HIT = 0, B_EXIT = 1, B_NONE = 2;
 int traceBed(vec3 start, vec3 dir, float top, float limit, bool bounded, out float s, out vec3 point) {
-  float out_ = bounded ? max(0.0, min(leaveAt(start.x, dir.x, u_tile.x, u_tile.x + u_tile.z), leaveAt(start.y, dir.y, u_tile.y, u_tile.y + u_tile.z)))
+  float leaves = bounded ? max(0.0, min(leaveAt(start.x, dir.x, u_tile.x, u_tile.x + u_tile.z), leaveAt(start.y, dir.y, u_tile.y, u_tile.y + u_tile.z)))
     : NODEPTH;
   float reach = min(max(limit, 0.0), BED_MAX_PATH);
-  float end = min(reach, out_);
+  float end = min(reach, leaves);
   float lo = 0.0, gLo = start.z - bedHeight(start.xy, top);
   for (int k = 1; k <= BED_STEPS; k++) {
     float f = float(k) / float(BED_STEPS), sk = end * f * f;
@@ -735,7 +739,7 @@ int traceBed(vec3 start, vec3 dir, float top, float limit, bool bounded, out flo
   }
   s = end;
   point = start + dir * end;
-  return out_ < reach ? B_EXIT : B_NONE;
+  return leaves < reach ? B_EXIT : B_NONE;
 }
 // exitShare of view3d-water.js: the edge fade's share of the bend at a bed hit past the tile's edge.
 float exitShare(vec3 q) {
@@ -781,56 +785,148 @@ vec2 fieldSpan(vec3 o, vec3 d, float end, out int axis) {
   return vec2(a, b);
 }
 const int F_NONE = 0, F_HIT = 1;
+#ifdef FIELD
+// The walk over the field's texels (traceField and gridWalk of view3d-water.js). squareSpan: a square's stretch of the ray within
+// [s0, s1] (x and y only), the side it comes in through (axis; kept where it starts inside) and leaves through (out; -1 where it ends inside).
+vec2 squareSpan(vec3 o, vec3 d, vec4 f, float s0, float s1, inout int axis, out int leaves) {
+  float a = s0, b = s1, side = f.z * f.w;
+  leaves = -1;
+  for (int k = 0; k < 2; k++) {
+    if (d[k] == 0.0) { if (o[k] < f[k] || o[k] > f[k] + side) return vec2(0.0); continue; }
+    float t1 = (f[k] - o[k]) / d[k], t2 = (f[k] + side - o[k]) / d[k];
+    if (min(t1, t2) > a) { a = min(t1, t2); axis = k; }
+    if (max(t1, t2) < b) { b = max(t1, t2); leaves = k; }
+  }
+  return vec2(a, b);
+}
+// A grid walk's start: the cell (of count a side, of side size from corner) the ray is over at s0, and the ray's distance to the next side across x
+// and y (next) and between sides (delta).
+ivec2 walkStart(vec3 o, vec3 d, vec2 corner, float size, int count, float s0, out vec2 next, out vec2 delta) {
+  ivec2 c = clamp(ivec2(floor((o.xy + d.xy * s0 - corner) / size)), ivec2(0), ivec2(count - 1));
+  next = vec2(NODEPTH);
+  delta = vec2(NODEPTH);
+  for (int k = 0; k < 2; k++) {
+    if (d[k] == 0.0) continue;
+    next[k] = (corner[k] + (float(c[k]) + (d[k] > 0.0 ? 1.0 : 0.0)) * size - o[k]) / d[k];
+    delta[k] = size / abs(d[k]);
+  }
+  return c;
+}
+// One texel's column [bottom, top] met by the ray over [a, b], come in across axis: its entry s and face (-1 through the top or bottom, 0 or 1 a side
+// across x or y). Through the top (bottom) also where the ray starts inside, and where it comes in through a side within a texel's side of the top
+// (bottom): a tilted top's steps of a few centimetres are not walls.
+bool columnHit(vec3 o, vec3 d, ivec3 t, float size, float a, float b, int axis, out float s, out int face) {
+  float top = fieldTopAt(t), bottom = fieldBottomAt(t), leave = b;
+  bool through = false;
+  s = a;
+  face = -1;
+  if (!(top >= bottom)) return false;
+  if (d.z != 0.0) {
+    float t1 = (bottom - o.z) / d.z, t2 = (top - o.z) / d.z;
+    if (min(t1, t2) > a) { s = min(t1, t2); through = true; }
+    leave = min(b, max(t1, t2));
+  } else if (o.z < bottom || o.z > top) return false;
+  if (!(s <= leave)) return false;
+  float z = o.z + d.z * s;
+  if (!through && (axis == 0 || axis == 1) && !(d.z < 0.0 ? z > top - size : z < bottom + size)) face = axis;
+  return true;
+}
+// One square's stretch [s0, s1]: its coarse cells (u_fieldCoarse), and the texels of those the ray's heights across them meet.
+bool walkSquare(vec3 o, vec3 d, int level, float s0, float s1, int axis, out float s, out ivec3 texel, out int face) {
+  vec4 f = level == 0 ? u_field : u_fieldFar;
+  int n = int(f.w), cells = n / FIELD_COARSE;
+  float cellSize = f.z * float(FIELD_COARSE);
+  vec2 next, delta;
+  ivec2 c = walkStart(o, d, f.xy, cellSize, cells, s0, next, delta);
+  ivec2 stepI = ivec2(d.x > 0.0 ? 1 : -1, d.y > 0.0 ? 1 : -1);
+  float a = s0;
+  s = s0;
+  texel = ivec3(0);
+  face = -1;
+  for (int k = 0; k < FIELD_CELLS; k++) {
+    float b = min(min(next.x, next.y), s1);
+    vec2 range = texelFetch(u_fieldCoarse, ivec2(c.x + level * cells, c.y), 0).rg + u_fieldLo.w;
+    float za = o.z + d.z * a, zb = o.z + d.z * b;
+    if (range.x >= range.y && max(za, zb) >= range.y && min(za, zb) <= range.x) {
+      vec2 fNext, fDelta;
+      ivec2 e = walkStart(o, d, f.xy + vec2(c) * cellSize, f.z, FIELD_COARSE, a, fNext, fDelta);
+      float fa = a;
+      int fAxis = axis;
+      for (int m = 0; m < 2 * FIELD_COARSE + 2; m++) {
+        float fb = min(min(fNext.x, fNext.y), b);
+        ivec3 t = ivec3(c * FIELD_COARSE + e, level);
+        if (columnHit(o, d, t, f.z, fa, fb, fAxis, s, face)) { texel = t; return true; }
+        if (fb >= b) break;
+        if (fNext.x < fNext.y) { e.x += stepI.x; fa = fNext.x; fNext.x += fDelta.x; fAxis = 0; }
+        else { e.y += stepI.y; fa = fNext.y; fNext.y += fDelta.y; fAxis = 1; }
+        if (e.x < 0 || e.y < 0 || e.x >= FIELD_COARSE || e.y >= FIELD_COARSE) break;
+      }
+    }
+    if (b >= s1) return false;
+    if (next.x < next.y) { c.x += stepI.x; a = next.x; next.x += delta.x; axis = 0; }
+    else { c.y += stepI.y; a = next.y; next.y += delta.y; axis = 1; }
+    if (c.x < 0 || c.y < 0 || c.x >= cells || c.y >= cells) return false;
+  }
+  return false;
+}
+#endif
 // The hit's distance s, texel and face normal (outward: up through a top, down through a bottom; a side's the axis normal of the texel boundary
-// crossed, which fieldColour turns to fieldNormal's: done once, for the hit shown). Without FIELD (no field for this material's plane this frame) it
-// meets nothing and the trace's code is left out: SwiftShader pays for code on every fragment even where a uniform skips it.
-int traceField(vec3 o, vec3 d, float end, out float s, out ivec3 texel, out vec3 normal) {
+// crossed, which fieldColour turns to fieldNormal's: done once, for the hit shown), for a ray from the water at the grid height top: a field serves
+// only its own plane (a tile's water mesh can hold surfaces at several heights). The fine square where the ray is over it, the coarse
+// one before and after. Without FIELD (no field for this material's plane this frame) it meets nothing and the trace's code is left out: SwiftShader
+// pays for code on every fragment even where a uniform skips it.
+int traceField(vec3 o, vec3 d, float top, float end, out float s, out ivec3 texel, out vec3 normal) {
   s = 0.0;
   texel = ivec3(0);
   normal = vec3(0.0, 0.0, 1.0);
 #ifndef FIELD
   return F_NONE;
 #else
-  if (!(u_field.z > 0.0)) return F_NONE;
+  if (!(u_field.z > 0.0) || abs(top - u_fieldLo.w) > FIELD_PLANE_TOLERANCE) return F_NONE;
   int axis;
   vec2 span = fieldSpan(o, d, end, axis);
   if (!(span.y > span.x)) return F_NONE;
-  vec3 vertical = vec3(0.0, 0.0, d.z < 0.0 ? 1.0 : -1.0);
-  int side = -2;   // -2 none; -1 through the top or bottom; 0 or 1 a side across x or y
-  float lo = span.x, hi = span.x;
-  if (inColumn(o + d * span.x)) side = axis == 0 || axis == 1 ? axis : -1;
-  else {
-    for (int k = 1; k <= FIELD_STEPS; k++) {
-      float sk = span.x + (span.y - span.x) * float(k) / float(FIELD_STEPS);
-      if (!inColumn(o + d * sk)) { lo = sk; continue; }
-      hi = sk;
-      for (int r = 0; r < FIELD_REFINE; r++) { float mid = (lo + hi) * 0.5; if (inColumn(o + d * mid)) hi = mid; else lo = mid; }
-      ivec3 ta, tb;
-      vec3 qa = o + d * lo;
-      bool inA = fieldTexel(qa.xy, ta);
-      fieldTexel((o + d * hi).xy, tb);
-      vec4 f = tb.z == 0 ? u_field : u_fieldFar;
-      if (d.z < 0.0 ? qa.z > fieldTopAt(tb) - f.z : qa.z < fieldBottomAt(tb) + f.z) { side = -1; break; }
-      bool same = inA && ta.z == tb.z;
-      float cx = (same && ta.x == tb.x) || d.x == 0.0 ? -NODEPTH : (f.x + f.z * float(d.x > 0.0 ? tb.x : tb.x + 1) - o.x) / d.x;
-      float cy = (same && ta.y == tb.y) || d.y == 0.0 ? -NODEPTH : (f.y + f.z * float(d.y > 0.0 ? tb.y : tb.y + 1) - o.y) / d.y;
-      side = cx >= cy ? 0 : 1;
-      break;
+  bool two = u_fieldFar.z > 0.0;
+  int innerAxis = axis, innerOut;
+  vec2 inner = squareSpan(o, d, u_field, span.x, span.y, innerAxis, innerOut);
+  for (int k = 0; k < 3; k++) {
+    int level = 1, pieceAxis = axis, pieceOut, face;
+    vec2 piece;
+    if (!two || !(inner.y > inner.x)) {
+      if (k > 0) break;
+      level = two ? 1 : 0;
+      piece = two ? squareSpan(o, d, u_fieldFar, span.x, span.y, pieceAxis, pieceOut) : inner;
+      if (!two) pieceAxis = innerAxis;
+    } else if (k == 0) piece = squareSpan(o, d, u_fieldFar, span.x, inner.x, pieceAxis, pieceOut);
+    else if (k == 1) { level = 0; piece = inner; pieceAxis = innerAxis; }
+    else { pieceAxis = innerOut; piece = squareSpan(o, d, u_fieldFar, inner.y, span.y, pieceAxis, pieceOut); }
+    if (!(piece.y > piece.x)) continue;
+    if (walkSquare(o, d, level, piece.x, piece.y, pieceAxis, s, texel, face)) {
+      normal = face < 0 ? vec3(0.0, 0.0, d.z < 0.0 ? 1.0 : -1.0) : vec3(face == 0 ? -sign(d.x) : 0.0, face == 1 ? -sign(d.y) : 0.0, 0.0);
+      return F_HIT;
     }
   }
-  if (side == -2) return F_NONE;
-  s = hi;
-  fieldTexel((o + d * s).xy, texel);
-  normal = side < 0 ? vertical : vec3(side == 0 ? -sign(d.x) : 0.0, side == 1 ? -sign(d.y) : 0.0, 0.0);
-  return F_HIT;
+  return F_NONE;
 #endif
 }
 // The colour a hit at q shows: the column's, seen from above, shaded in linear light by the face's light against the top's (structureShade); a side's
 // normal is fieldNormal's, read below the top's and above the bottom's few centimetres of unevenness (as traceField of view3d-water.js).
+// A side takes the opaque pass's colour where that pass drew this very point (sideSeen of view3d-water.js: the side's own baked light).
 vec3 fieldColour(ivec3 t, vec3 normal, vec3 q) {
   if (normal.z == 0.0) {
     float size = t.z == 0 ? u_field.z : u_fieldFar.z;
     normal = fieldNormal(vec3(q.xy, max(min(q.z, fieldTopAt(t) - size), min(fieldBottomAt(t) + size, q.z))), size, normal);
+    vec3 qe = transpose(u_eyeToGrid) * (q - u_camLocal);
+    bool onScreen;
+    vec2 s = screenOf(qe, onScreen);
+    if (onScreen) {
+      vec2 st = (floor(min(s, 0.9999) * u_res) + 0.5) / u_res;
+      vec4 drawn = textureLod(sceneColor, st, 0.0);
+      float z = -qe.z, zs = depthAt(sceneDepth, st);
+      float slant = max(abs(dot(normal, normalize(q - u_camLocal))), SIDE_SEEN_SLANT);
+      if (drawn.a >= 254.5 / 255.0 && zs < NODEPTH * 0.5 && abs(zs - z) <= max(max(MARCH_THICKNESS, MARCH_THICKNESS_SHARE * z), SIDE_SEEN_TEXELS * size / slant))
+        return drawn.rgb;
+    }
   }
   vec3 light = texelFetch(u_lookTex, ivec2(1, w_lookAt(q)), 0).xyz;
   float k = min((SIDE_AMBIENT + (1.0 - SIDE_AMBIENT) * max(dot(normal, light), 0.0)) / (SIDE_AMBIENT + (1.0 - SIDE_AMBIENT) * max(light.z, 0.0)), 2.0);
@@ -1014,7 +1110,7 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
       int bKind = traceBed(p, t, top, limit, true, bS, bQ);
       int fKind = bKind == B_EXIT ? traceBed(p, t, top, limit, false, fS, fQ) : B_NONE;
       // The plane's structure field, traced to the bed's hit (read on past the tile's edge where the trace leaves it), the nearer winning.
-      if (traceField(p, t, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT) {
+      if (traceField(p, t, top, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT) {
         traced = true;
         dir = t;
         scene = sS;
@@ -1133,7 +1229,7 @@ ${ocean ? '' : `      // With the bed the reflected ray is traced against it too
         ivec3 t2;
         int b2 = traceBed(e, b, top, bedLimit(e, b, top), true, b2S, b2Q);
         // The structure field first, then the bed; the march stands only where the bed's trace leaves the tile.
-        if (traceField(e, b, b2 == B_HIT ? b2S : bedLimit(e, b, top), s2, t2, n2) == F_HIT) {
+        if (traceField(e, b, top, b2 == B_HIT ? b2S : bedLimit(e, b, top), s2, t2, n2) == F_HIT) {
           hit = false;
           along = s2;
           fromField = true;

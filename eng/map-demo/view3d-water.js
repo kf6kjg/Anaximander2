@@ -465,11 +465,22 @@ export function structureFirst(cross, q, b, bed) {
 
 // The structure field (ADR 0076 amended). Per water plane the page draws the submerged structures from straight above and from straight
 // below (view3d-field.js) into a height field of square texels: per texel the top and bottom heights of what stands there under the plane, and the colour
-// seen from above. The bent ray is traced through it with FIELD_STEPS linear steps over its stretch inside the structures' bounding box, the first step
-// inside a column refined by FIELD_REFINE bisections. A hit through a column's top (or bottom) takes the column's colour; through its side, the
-// colour shaded by the side's facing (`structureShade`, SIDE_AMBIENT the share of light that does not depend on the facing: a design choice, not a
-// viewer constant). It replaces the screen-space structure march used before, which lost structures behind occluders and off the screen.
-export const FIELD_STEPS = 32, FIELD_REFINE = 6, SIDE_AMBIENT = 0.4;
+// seen from above. A hit through a column's top (or bottom) takes the column's colour; through its side, the colour shaded by the side's facing
+// (`structureShade`, SIDE_AMBIENT the share of light that does not depend on the facing: a design choice, not a viewer constant). It replaces the
+// screen-space structure march of the first bed trace, which lost structures behind occluders and off the screen.
+//
+// The bent ray walks the field's texels one by one (a grid walk, Amanatides and Woo), each texel's column a box the ray is
+// intersected with exactly, so no column is stepped over however thin it is: the earlier 32 even steps along the ray (a step of about half a metre)
+// passed through a plank's half metre under the water, and through a column the field held as a sheet, between two samples. The walk skips empty
+// space by coarse cells of FIELD_COARSE x FIELD_COARSE texels holding the highest top and lowest bottom under them (view3d-field.js draws them), and
+// walks the texels of a cell only where the ray's heights across the cell meet the cell's. FIELD_CELLS bounds the coarse cells a square's stretch
+// walks (the shader's loop): past it the trace gives up (the bed shows), far beyond any stretch through water the field covers.
+export const SIDE_AMBIENT = 0.4, FIELD_COARSE = 16, FIELD_CELLS = 160;
+// A field serves only the water at its own plane (metres between the two): a tile's water mesh can hold surfaces at several heights (a parent tile's
+// merged water), and its field is drawn for one of them.
+export const FIELD_PLANE_TOLERANCE = 0.05;
+/** The field for a ray from water whose top plane is at `top`: `field` where it was drawn for that plane (or says no plane), else null. */
+export const fieldFor = (field, top) => (field && !(Math.abs(field.height - top) > FIELD_PLANE_TOLERANCE) ? field : null);
 
 /**
  * The stretch [a, b] of a ray from `start` along `dir` within `box` {x0, y0, z0, x1, y1, z1} (grid metres) and [0, end]; `axis` the box face it
@@ -525,11 +536,84 @@ export function fieldNormal(field, q, size, fallback) {
 }
 
 /**
- * The trace of a ray in the water through the structure field: from `start` (grid metres) along the unit `dir`, to `end` metres (the bed's
- * hit, or the ray's limit). `field` {levels, box, top(level, i, j), bottom(level, i, j)}: its squares [{x0, y0, texel, n}] (the south-west corner,
- * texel side and texels per side, grid metres; `fieldTexel`), the submerged structures' bounds {x0, y0, z0, x1, y1, z1} (null: nothing to meet), and a
- * texel's top and bottom grid heights (-Infinity and Infinity where it holds nothing). Only the stretch inside `box` is stepped. Returns {kind: 'none'} or {kind: 'hit', s, point, texel, face ('top', 'bottom' or 'side'),
- * normal}: s metres along, the texel whose colour shows, and the face's outward normal (a side's from `fieldNormal`).
+ * A walk along a ray over a square grid (Amanatides and Woo): the cells of `count` x `count` cells of side `size` from the corner (x0, y0) the ray from
+ * `start` along `dir` crosses between s0 and s1 (metres along it), in order, each given to `visit(i, j, a, b, axis)` with the stretch [a, b] of the ray
+ * over it and the axis of the side it came in through (0 x, 1 y; `axis` for the first cell). Stops at the first visit that returns something (returned),
+ * on leaving the grid or s1 (null), or after `limit` cells (null).
+ */
+export function gridWalk(start, dir, x0, y0, size, count, s0, s1, axis, limit, visit) {
+  const at = [start[0] + dir[0] * s0, start[1] + dir[1] * s0];
+  const cell = [clamp(Math.floor((at[0] - x0) / size), 0, count - 1), clamp(Math.floor((at[1] - y0) / size), 0, count - 1)];
+  const corner = [x0, y0], step = [0, 0], next = [Infinity, Infinity], delta = [Infinity, Infinity];
+  for (let k = 0; k < 2; k++) {
+    if (dir[k] === 0) continue;
+    step[k] = dir[k] > 0 ? 1 : -1;
+    next[k] = (corner[k] + (cell[k] + (dir[k] > 0 ? 1 : 0)) * size - start[k]) / dir[k];
+    delta[k] = size / Math.abs(dir[k]);
+  }
+  let a = s0;
+  for (let n = 0; n < limit; n++) {
+    const b = Math.min(next[0], next[1], s1);
+    const found = visit(cell[0], cell[1], a, b, axis);
+    if (found) return found;
+    if (b >= s1) return null;
+    const k = next[0] < next[1] ? 0 : 1;
+    cell[k] += step[k];
+    a = next[k];
+    next[k] += delta[k];
+    axis = k;
+    if (cell[k] < 0 || cell[k] >= count) return null;
+  }
+  return null;
+}
+
+// The coarse cells of a field (view3d-field.js draws them for the page): per FIELD_COARSE x FIELD_COARSE texels, the lowest bottom and the highest top of
+// the texels that hold a column, [Infinity, -Infinity] where none does. A field read back or built for a test has them worked out from its texels.
+const coarseMemo = new WeakMap();
+export function coarseCell(field, level, I, J) {
+  if (field.coarse) return field.coarse(level, I, J);
+  let memo = coarseMemo.get(field);
+  if (!memo) coarseMemo.set(field, memo = new Map());
+  const key = `${level},${I},${J}`;
+  if (memo.has(key)) return memo.get(key);
+  const n = field.levels[level].n;
+  let lo = Infinity, hi = -Infinity;
+  for (let j = J * FIELD_COARSE; j < Math.min((J + 1) * FIELD_COARSE, n); j++) {
+    for (let i = I * FIELD_COARSE; i < Math.min((I + 1) * FIELD_COARSE, n); i++) {
+      const t = field.top(level, i, j);
+      if (t === -Infinity) continue;
+      hi = Math.max(hi, t);
+      lo = Math.min(lo, field.bottom(level, i, j));
+    }
+  }
+  memo.set(key, [lo, hi]);
+  return [lo, hi];
+}
+
+/**
+ * The stretch [a, b] of a ray within a field's square (x and y only) and [s0, s1], the axis it came in through (`axis` where it starts inside) and the
+ * axis it leaves through (`exit`, -1 where it ends inside).
+ */
+function squareSpan(start, dir, f, s0, s1, axis) {
+  let a = s0, b = s1, exit = -1;
+  const lo = [f.x0, f.y0], side = f.n * f.texel;
+  for (let k = 0; k < 2; k++) {
+    if (dir[k] === 0) { if (start[k] < lo[k] || start[k] > lo[k] + side) return {a: 0, b: 0, axis, exit}; continue; }
+    const t1 = (lo[k] - start[k]) / dir[k], t2 = (lo[k] + side - start[k]) / dir[k];
+    if (Math.min(t1, t2) > a) { a = Math.min(t1, t2); axis = k; }
+    if (Math.max(t1, t2) < b) { b = Math.max(t1, t2); exit = k; }
+  }
+  return {a, b, axis, exit};
+}
+
+/**
+ * The trace of a ray in the water through the structure field (a walk over its texels): from `start` (grid metres)
+ * along the unit `dir`, to `end` metres (the bed's hit, or the ray's limit). `field` {levels, box, top(level, i, j), bottom(level, i, j)}: its squares
+ * [{x0, y0, texel, n}] (the south-west corner, texel side and texels per side, grid metres; `fieldTexel`; the fine square first, read first where they
+ * overlap), the submerged structures' bounds {x0, y0, z0, x1, y1, z1} (null: nothing to meet), and a texel's top and bottom grid heights (its column; no
+ * column where the top is -Infinity or under the bottom). Only the stretch inside `box` is walked. Returns {kind: 'none'} or {kind: 'hit', s, point,
+ * texel, face ('top', 'bottom' or 'side'), normal}: s metres along, the texel whose colour shows, and the face's outward normal (a side's from
+ * `fieldNormal`).
  */
 export function traceField(start, dir, field, end) {
   if (!field.box) return {kind: 'none'};
@@ -537,38 +621,65 @@ export function traceField(start, dir, field, end) {
   if (!(span.b > span.a)) return {kind: 'none'};
   const point = s => add(start, scale(dir, s));
   const vertical = () => (dir[2] < 0 ? {face: 'top', normal: [0, 0, 1]} : {face: 'bottom', normal: [0, 0, -1]});
-  const hit = (s, how) => ({kind: 'hit', s, point: point(s), texel: fieldTexel(field, ...point(s).slice(0, 2)), ...how});
-  const sideOf = (s, k) => {
-    const q = point(s), t = fieldTexel(field, q[0], q[1]), size = field.levels[t[2]].texel;
+  const sideOf = (q, texel, k) => {
+    const size = field.levels[texel[2]].texel, top = field.top(texel[2], texel[0], texel[1]), bottom = field.bottom(texel[2], texel[0], texel[1]);
     const axisNormal = [k === 0 ? -Math.sign(dir[0]) : 0, k === 1 ? -Math.sign(dir[1]) : 0, 0];
     // Read a texel's side below the top's and above the bottom's few centimetres of unevenness, else a tilted top's steps would turn the side.
-    const z = Math.max(Math.min(q[2], field.top(t[2], t[0], t[1]) - size), Math.min(field.bottom(t[2], t[0], t[1]) + size, q[2]));
+    const z = Math.max(Math.min(q[2], top - size), Math.min(bottom + size, q[2]));
     return {face: 'side', normal: fieldNormal(field, [q[0], q[1], z], size, axisNormal)};
   };
-  if (inColumn(field, point(span.a))) return hit(span.a, span.axis === 0 || span.axis === 1 ? sideOf(span.a, span.axis) : vertical());
-  let lo = span.a;
-  for (let k = 1; k <= FIELD_STEPS; k++) {
-    const s = span.a + (span.b - span.a) * k / FIELD_STEPS;
-    if (!inColumn(field, point(s))) { lo = s; continue; }
-    let hi = s;
-    for (let r = 0; r < FIELD_REFINE; r++) {
-      const mid = (lo + hi) / 2;
-      if (inColumn(field, point(mid))) hi = mid; else lo = mid;
+  // One texel's column [bottom, top] met by the ray over [a, b], entered across `axis`: the box's entry, or null.
+  const column = (level, i, j, a, b, axis) => {
+    const top = field.top(level, i, j), bottom = field.bottom(level, i, j);
+    if (!(top >= bottom)) return null;
+    let enter = a, exit = b, through = false;
+    if (dir[2] !== 0) {
+      const t1 = (bottom - start[2]) / dir[2], t2 = (top - start[2]) / dir[2];
+      if (Math.min(t1, t2) > a) { enter = Math.min(t1, t2); through = true; }
+      exit = Math.min(b, Math.max(t1, t2));
+    } else if (start[2] < bottom || start[2] > top) return null;
+    if (!(enter <= exit)) return null;
+    const q = point(enter), size = field.levels[level].texel, texel = [i, j, level];
+    // Through the top (or bottom): where the ray crosses its plane inside the texel, where it starts inside, and where it comes in through a texel's
+    // side within one texel's side of the top (bottom): a top crossed near a texel boundary, or a step of a few centimetres between texels of one
+    // tilted face, is not taken for a side.
+    if (through || !(axis === 0 || axis === 1) || (dir[2] < 0 ? q[2] > top - size : q[2] < bottom + size)) return {kind: 'hit', s: enter, point: q, texel, ...vertical()};
+    return {kind: 'hit', s: enter, point: q, texel, ...sideOf(q, texel, axis)};
+  };
+  // One square's stretch: its coarse cells, and the texels of those the ray's heights across them meet.
+  const walkSquare = (level, s0, s1, axis) => {
+    const f = field.levels[level], cells = Math.ceil(f.n / FIELD_COARSE), size = f.texel * FIELD_COARSE;
+    return gridWalk(start, dir, f.x0, f.y0, size, cells, s0, s1, axis, FIELD_CELLS, (I, J, a, b, along) => {
+      const [lo, hi] = coarseCell(field, level, I, J);
+      const za = start[2] + dir[2] * a, zb = start[2] + dir[2] * b;
+      if (!(hi >= lo) || Math.max(za, zb) < lo || Math.min(za, zb) > hi) return null;
+      const count = Math.min(FIELD_COARSE, f.n - I * FIELD_COARSE);
+      return gridWalk(start, dir, f.x0 + I * size, f.y0 + J * size, f.texel, count, a, b, along, 2 * FIELD_COARSE + 2,
+        (i, j, fa, fb, fAxis) => column(level, I * FIELD_COARSE + i, J * FIELD_COARSE + j, fa, fb, fAxis));
+    });
+  };
+  // The fine square where the ray is over it, the coarse one before and after.
+  const pieces = [];
+  if (field.levels.length > 1) {
+    const inner = squareSpan(start, dir, field.levels[0], span.a, span.b, span.axis);
+    if (inner.b > inner.a) {
+      const before = squareSpan(start, dir, field.levels[1], span.a, inner.a, span.axis);
+      pieces.push([1, before.a, before.b, before.axis], [0, inner.a, inner.b, inner.axis]);
+      // Leaving the fine square the ray comes into the coarse one's texels across the fine square's side.
+      const after = squareSpan(start, dir, field.levels[1], inner.b, span.b, inner.exit);
+      pieces.push([1, after.a, after.b, after.axis]);
+    } else {
+      const only = squareSpan(start, dir, field.levels[1], span.a, span.b, span.axis);
+      pieces.push([1, only.a, only.b, only.axis]);
     }
-    // Through the top (or bottom) where the last point outside lies above the top (below the bottom) of the column entered, less one texel's side,
-    // whichever texel it lies over: a top crossed near a texel boundary, or a step of a few centimetres between texels of one tilted face, is not taken
-    // for a side. Else through a side: the texel boundary crossed last.
-    const a = point(lo), b = point(hi);
-    const ta = fieldTexel(field, a[0], a[1]), tb = fieldTexel(field, b[0], b[1]);
-    const lip = field.levels[tb[2]].texel;
-    if (dir[2] < 0 ? a[2] > field.top(tb[2], tb[0], tb[1]) - lip : a[2] < field.bottom(tb[2], tb[0], tb[1]) + lip) return hit(hi, vertical());
-    const f = field.levels[tb[2]];
-    const crossing = k2 => {
-      if ((ta && ta[2] === tb[2] && ta[k2] === tb[k2]) || dir[k2] === 0) return -Infinity;
-      const edge = (k2 === 0 ? f.x0 : f.y0) + f.texel * (dir[k2] > 0 ? tb[k2] : tb[k2] + 1);
-      return (edge - start[k2]) / dir[k2];
-    };
-    return hit(hi, sideOf(hi, crossing(0) >= crossing(1) ? 0 : 1));
+  } else {
+    const only = squareSpan(start, dir, field.levels[0], span.a, span.b, span.axis);
+    pieces.push([0, only.a, only.b, only.axis]);
+  }
+  for (const [level, a, b, axis] of pieces) {
+    if (!(b > a)) continue;
+    const found = walkSquare(level, a, b, axis);
+    if (found) return found;
   }
   return {kind: 'none'};
 }
@@ -587,6 +698,23 @@ export function structureShade(normal, light) {
 export const shadedColour = (colour, factor) => colour.map(c => linearToSrgb(Math.min(srgbToLinear(c) * factor, 1)));
 
 /**
+ * A side's own colour (ADR 0076 amended). The field holds what is seen from above, so a side hit took the top's colour shaded by its
+ * facing (`structureShade`): not the side's own baked light (ADR 0063 bakes each face's sun, sky, local lights and traced shadows into its texture),
+ * and the sunken cube's sides showed pink with refraction on where they are dark red with it off. A side hit is a point of a face that faces the eye
+ * (the bent ray reached it from the eye's side), so the opaque pass has mostly drawn that very point: projected to the screen, where the opaque
+ * pass's depth there lies within `sideTolerance` of the hit's view depth and the pixel is wholly covered, its colour is the side's. Elsewhere (off the
+ * screen, hidden from the eye by something above the water, a pixel covered in part) the top's colour shaded by the facing stands, as before.
+ * `hitZ` and `sceneZ` are view depths (metres; `sceneZ` Infinity where nothing is drawn), `coverage` the pixel's covered share (0..1), `size` the hit
+ * texel's side (m), `cosine` the face normal against the unit ray from the eye to the hit. The tolerance is the march's thickness at that depth or
+ * SIDE_SEEN_TEXELS texels across the face seen at that slant (the field places a side within a texel), whichever is larger.
+ */
+export const SIDE_SEEN_TEXELS = 2, SIDE_SEEN_SLANT = 0.25;
+export const sideTolerance = (z, size, cosine) => Math.max(marchThickness(z), SIDE_SEEN_TEXELS * size / Math.max(Math.abs(cosine), SIDE_SEEN_SLANT));
+export function sideSeen(hitZ, sceneZ, coverage, size, cosine) {
+  return hitZ > 0 && Number.isFinite(sceneZ) && coverage >= 254.5 / 255 && Math.abs(sceneZ - hitZ) <= sideTolerance(hitZ, size, cosine);
+}
+
+/**
  * The ray a region's water follows behind a fragment with the bed trace (ADR 0076 amended): the view ray bent at the interface (as
  * `refractedRay`), traced against the tile's bed (`traceBed`), and marched through `sceneAlong` (the opaque depth) only for a structure standing
  * on the bed. `input` as for `refractedRay`, with `eye` (grid metres) and `top` (the grid height of the water's top plane); `bed` as for `traceBed`.
@@ -598,6 +726,7 @@ export const shadedColour = (colour, factor) => colour.map(c => linearToSrgb(Mat
  * unbent ray alone.
  */
 export function bedRay(input, sceneAlong, bed, field = null) {
+  field = fieldFor(field, input.top);
   const v = input.view, d = input.distance, forward = input.forward, eye = input.eye;
   const relative = {...input, top: input.top - eye[2]};
   if (input.on === false || input.on === 0) return refractedRay(relative, sceneAlong);
@@ -689,7 +818,7 @@ export function followWater(input, scene) {
   // A region's water traces its bent ray against the tile's bed (`bedRay`); the ocean and a client without the bed march the scene.
   const bed = scene.bed ?? null;
   // The plane's structure field (`traceField`), where the page drew one; without it, the march finds structures (the C# reference's rule).
-  const field = bed ? scene.field ?? null : null;
+  const field = bed ? fieldFor(scene.field ?? null, input.top) : null;
   const eye = input.eye, forward = input.forward, ocean = Number.isFinite(input.ocean) ? input.ocean : null;
   const ray = bed ? bedRay(input, sceneBelow, bed, field) : refractedRay({...input, top: input.top - eye[2]}, sceneBelow);
   const start = add(eye, scale(input.view, input.distance));
