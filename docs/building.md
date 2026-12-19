@@ -158,6 +158,35 @@ isolated .NET MySQL reader. The synthetic live mode also builds an isolated
 for the owned Docker-backed MySQL fixture, or `mise run test:demo:browser` for
 the two viewers and live relay in an owned headless Chrome profile.
 
+### Browser check: retries and temp folder
+
+The 3D part of `mise run test:demo:browser` (also `-- --only-3d`) drives Chrome on software WebGL, which on a busy
+machine can lose its GPU process or WebGL context, crash, stop answering or miss a load deadline. These are the
+machine's failures, not the code's, so the 3D check repeats itself on a fresh Chrome, server and folder, at most
+twice (`ANAX_DEMO_BROWSER_RETRIES=0` turns this off), and logs `[3d] INFRASTRUCTURE RETRY n of m` with the cause. The
+last line of a run says how many retries it took.
+
+What counts as infrastructure (`eng/browser-check-infra.mjs`, tested in `eng/browser-check-infra.test.mjs`):
+Chrome's lost-GPU lines ("GPU state invalid after WaitForGetOffsetInRange"), a lost WebGL context, a crashed or
+closed Chrome, a Chrome call unanswered for 30 s (stretched up to 3x when the speed probe below shows the machine is
+slow), a Chrome that did not start, a page or tile load of 30 s or more that ran out while the page raised no error,
+and any other failure that follows one of those signs in the same attempt. An assertion failure is never
+infrastructure and is never retried, whatever Chrome reported, and neither is a short wait that ran out or an
+exception without such a sign: they fail the run at once, as before. A retry repeats the whole 3D check, because its
+blocks share the page's state and the tileset on disk; a block cannot be re-run alone.
+
+To make these less likely, that Chrome runs with its GPU watchdog and background throttling off, and the check starts by
+timing a fixed loop in the page, then stretches its waits and Chrome's answer time by how much slower than idle the
+machine is (at most 3x). Assertion failures that remain under heavy load are the check's own and are not retried; a
+`[3d] note:` line says when Chrome had reported a lost GPU during the failed attempt. Retrying an assertion failure that
+comes with such a lost-GPU sign was considered and declined (owner, 2026-12-18): a real GPU loss under load is rare, and
+the note makes it plain; revisit if it starts costing runs.
+
+The run's files live in one folder, `$TMPDIR/anax-demo-browser-<pid>-<random>`, removed on success, failure and
+SIGINT, SIGTERM or SIGHUP. `--keep-temp` or `ANAX_DEMO_KEEP_TEMP=1` keeps it for debugging and prints its path.
+(Node's `mkdtemp` here left a literal `XXXXXX` in the name; the folder is now named by the check itself.) A run that
+was killed with SIGKILL cannot clean up; delete its `anax-demo-browser-*` folder by hand.
+
 ## Publish locally
 
 ```sh

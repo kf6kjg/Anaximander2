@@ -127,7 +127,7 @@ run = "python3 eng/demo.py"
 [tasks."test:demo"]
 description = "Check demo HTTP isolation, view coordinates, destination links and live protocol (no .NET or Docker; fetches three.js and 3DTilesRendererJS once)"
 depends = ["demo:vendor"]
-run = ["python3 eng/test-demo.py", "node --experimental-default-type=module --test eng/map-demo/*.test.js"]
+run = ["python3 eng/test-demo.py", "node --experimental-default-type=module --test eng/map-demo/*.test.js eng/*.test.mjs"]
 
 [tasks."test:fidelity"]
 description = "Check the terrain and water fidelity measurement scripts (CIEDE2000 against published values, synthetic fixtures; no grid, Pillow and numpy)"

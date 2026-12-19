@@ -3,15 +3,22 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {mkdir, readFile, rename, rm, stat, unlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {deflateSync} from 'node:zlib';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
+import {isDeepStrictEqual} from 'node:util';
+import {WaitTimeout, classify, createWorkspace, guardWorkspace, keepTemp, signOf} from './browser-check-infra.mjs';
 
-const workspace = await mkdtemp(join(tmpdir(), 'anax-demo-browser-'));
+// Everything this run makes is under one folder, removed on every way out (success, failure, a signal) unless --keep-temp or
+// ANAX_DEMO_KEEP_TEMP=1 asks for it to stay (eng/browser-check-infra.mjs).
+const workspace = await createWorkspace();
 const children = new Set();
+const guard = guardWorkspace(workspace, {onSignal: () => stopAll()});
+// However the process ends, no Chrome or server is left running (the folder is removed by the guard).
+process.on('exit', () => { for (const launched of children) { try { launched.kill('SIGKILL'); } catch { /* already gone */ } } });
+const stopAll = async () => { for (const process of [...children].reverse()) await stop(process); };
 
 function child(command, args, observeError) {
   const launched = spawn(command, args, {stdio: ['ignore', 'pipe', observeError ? 'pipe' : 'inherit']});
@@ -50,20 +57,24 @@ async function ready(process, prefix) {
   }
 }
 
+// Deadlines and Chrome's answer time stretch, within bounds, with how slow this machine has proved to be (the speed probe in `check3dBody`).
+let timeScale = 1;
+const REFERENCE_PROBE_MS = 100, MAX_TIME_SCALE = 3;
 async function until(check, label, ms = 12000) {
-  const deadline = Date.now() + ms;
+  const nominal = ms;
+  const deadline = Date.now() + Math.round(ms * timeScale);
   do {
     const value = await check();
     if (value) return value;
     await delay(125);
   } while (Date.now() < deadline);
-  throw new Error('Timed out waiting for ' + label);
+  throw new WaitTimeout(label, nominal);
 }
 
 async function channel(url) {
   const socket = new WebSocket(url);
   const pending = new Map(), events = [];
-  let sequence = 0;
+  let sequence = 0, closed = false;
   await new Promise((ok, bad) => {
     socket.addEventListener('open', ok, {once: true});
     socket.addEventListener('error', bad, {once: true});
@@ -76,9 +87,17 @@ async function channel(url) {
     if (message.error) reply.reject(new Error(message.error.message));
     else reply.resolve(message.result);
   });
+  // Chrome going away (a crash, or its own exit) fails every call in flight at once instead of leaving each to its timeout.
+  socket.addEventListener('close', () => {
+    closed = true;
+    for (const reply of pending.values()) reply.reject(new Error('Chrome connection closed'));
+    pending.clear();
+  });
   return {
     events,
-    async call(method, params = {}) {
+    get closed() { return closed; },
+    async call(method, params = {}, ms = 30000) {
+      if (closed) throw new Error('Chrome connection closed');
       const id = ++sequence;
       let rejectReply;
       const reply = new Promise((resolve, reject) => {
@@ -86,7 +105,7 @@ async function channel(url) {
         rejectReply = reject;
       });
       socket.send(JSON.stringify({id, method, params}));
-      const timeout = setTimeout(() => rejectReply(new Error('Chrome did not answer ' + method)), 10000);
+      const timeout = setTimeout(() => rejectReply(new Error('Chrome did not answer ' + method)), Math.round(ms * timeScale));
       try { return await reply; } finally { clearTimeout(timeout); pending.delete(id); }
     },
     close: () => socket.close(),
@@ -399,12 +418,24 @@ async function writeParentTileset(folder, {parent, leaves}) {
   return {parentName, leafNames};
 }
 
-async function check3d() {
+// One try at the whole 3D check, in its own folder `dir` and with its own server and Chrome (all stopped when it ends, either way). `context`
+// is how the caller sees what the browser reported if it fails: Chrome's lost-GPU lines (`distress`), the page, and where its page began.
+async function check3dAttempt(dir, context) {
+  const owned = [];
+  const own = (command, args, observeError) => { const launched = child(command, args, observeError); owned.push(launched); return launched; };
+  try {
+    await check3dBody(dir, context, own);
+  } finally {
+    for (const launched of owned.reverse()) await stop(launched);
+  }
+}
+
+async function check3dBody(dir, context, child) {
   // The engine is fetched, not committed (ADR 0073): say what to run rather than fail on 404s.
   try { await stat('eng/map-demo/vendor/three/build/three.module.js'); await stat('eng/map-demo/vendor/3d-tiles-renderer/build/index.three.js'); } catch {
     throw new Error('three.js and 3DTilesRendererJS are not in eng/map-demo/vendor. Run python3 eng/vendor-three.py (mise run test:demo:browser does it first).');
   }
-  const root = join(workspace, 'maps3d');
+  const root = join(dir, 'maps3d');
   await mkdir(root, {recursive: true});
   const server = child('python3', ['-c', `
 import sys
@@ -433,10 +464,16 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
   const names = await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20},
     {x: 1001, y: 1000, color: orange, height: 40, structure: magenta}]);
   // A separate Chrome with software WebGL: the 2D checks run with the GPU off.
-  const profile = join(workspace, 'chrome3d');
+  const profile = join(dir, 'chrome3d');
   const gl = child(process.env.ANAX_DEMO_CHROME || 'google-chrome', ['--headless', '--no-first-run', '--disable-background-networking',
     '--disable-component-update', '--disable-default-apps', '--enable-unsafe-swiftshader', '--use-angle=swiftshader',
-    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank']);
+    // On a busy machine one software-rendered frame can outlast Chrome's GPU watchdog, which then kills the GPU process ("GPU state invalid after
+    // WaitForGetOffsetInRange"); this run is not a user session, so the watchdog and the timer and renderer throttling of a hidden window are off.
+    '--disable-gpu-watchdog', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'],
+  // Chrome's own account of a lost GPU goes to the retry decision as well as to the log.
+  line => { if (signOf(line) && context.distress.length < 50) context.distress.push(line); });
+  context.chrome = gl;
   let page;
   try {
     const port = await until(async () => {
@@ -444,7 +481,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }, 'Chrome with WebGL');
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json());
-    page = await channel(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
+    page = context.page = await channel(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
     await page.call('Runtime.enable');
     await page.call('Network.enable');
     await page.call('Log.enable');
@@ -467,6 +504,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       for (const pin of ['reflections', 'bounds', 'labels']) {
         if (/\/3d(\?|#|$)/.test(url) && !new RegExp(`[?&]${pin}=`).test(url)) url = url.replace(/\/3d\??/, match => match.endsWith('?') ? `/3d?${pin}=off&` : `/3d?${pin}=off`);
       }
+      context.navigated = page.events.length;
       await page.call('Page.navigate', {url});
       await until(async () => await evaluate('location.href') === new URL(url).href && await evaluate(ready), url, 90000);
     };
@@ -491,6 +529,13 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
         return {green, orange, blue, magenta, yellow};
       })()`);
     };
+
+    // How slow is this machine right now? A fixed 30-million-step loop in the page takes about REFERENCE_PROBE_MS on an idle one. Chrome's answer time and
+    // every wait stretch by the ratio (never below 1, never above MAX_TIME_SCALE, so the timeouts stay bounded): the heavy blocks read whole frames in the
+    // page and take as much longer as the loop does.
+    const probe = await evaluate('(() => { const t = performance.now(); let s = 0; for (let i = 0; i < 3e7; i++) s += Math.sqrt(i); return performance.now() - t; })()');
+    timeScale = Math.min(MAX_TIME_SCALE, Math.max(1, probe / REFERENCE_PROBE_MS));
+    console.log(`[3d] machine speed probe ${Math.round(probe)} ms (${REFERENCE_PROBE_MS} ms idle): waits and Chrome's answer times are scaled by ${timeScale.toFixed(2)}.`);
 
     // With no location in the URL the 3D page shows what Leaflet shows first: the same centre, about the same zoom (the canvases differ a little),
     // straight down and north up (ADR 0059, Controls).
@@ -1714,13 +1759,16 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     await delay(500);
     const baseline = await memory();
     assert.deepEqual([baseline.meshes, baseline.materials, baseline.held], [2, 2, 2], JSON.stringify(baseline));
+    // `allTilesLoaded` is true for a moment after a rebuild, before the new tileset has asked for its first tile, so on a busy machine a count read straight
+    // after `rebuild` can see the new tileset still empty. The count asserted is unchanged: it is read once the page has had time to bring the tiles in.
+    const memorySettled = async () => { await until(async () => isDeepStrictEqual(await memory(), baseline), 'the GL memory to settle', 15000).catch(() => {}); return memory(); };
     for (const turn of [1, 2]) {
       await evaluate('anax3d.setWater(false)');
       await delay(300);
       await evaluate('anax3d.bench(2)');
       await evaluate('anax3d.setWater(true)');
       await rebuild({...waterIndex, root: {...waterIndex.root, geometricError: 512 + turn}}, `the tileset rebuilt (${turn})`);
-      const now = await memory();
+      const now = await memorySettled();
       assert.deepEqual(now, baseline, `after the baked water was drawn and the tileset rebuilt (${turn}), the GL resources and the pass's meshes are as before`);
     }
     // A root the renderer refuses: an index without `asset`. The tileset shown stays, the revision and the recorded index do not change, a
@@ -1740,7 +1788,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     await rebuild({...waterIndex, root: {...waterIndex.root, geometricError: 700}}, 'the tileset rebuilt from a readable index');
     assert.equal(await revision(), shownRevision + 1);
     assert.equal(await evaluate("document.getElementById('notice').hidden"), true, 'the notice goes once a tileset is built');
-    assert.deepEqual(await memory(), baseline);
+    assert.deepEqual(await memorySettled(), baseline);
     const failedLogs = page.events.slice(failedEvents).filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level))
       .map(event => event.params.entry.text);
     assert.ok(failedLogs.every(text => /tileset|TilesRenderer|asset/i.test(text)), 'only the refused root is reported: ' + JSON.stringify(failedLogs));
@@ -2888,17 +2936,96 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       '(grab-pan, right-drag and Ctrl-drag rotate and tilt, the pitch clamp, wheel and pinch zoom toward the cursor, double-click, keys, touch, the compass and tilt buttons, the distance and ground limits), linked positions both ways with the 2D viewers (straight down, the same centre and ground scale, the same zoom on the way back), rebuilt its tileset after the index changed and both superseded ' +
       'contents were removed, drew a coarse parent before its held-back leaves, with a load indicator that showed and then cleared, ' +
       'and read a look file, with a strict Content-Security-Policy and no failed request.');
+  } catch (error) {
+    // What the browser reported is read here, while Chrome and its page are still up (the finally below closes them).
+    context.evidence = await gatherEvidence(context).catch(() => ({distress: [], pageErrors: []}));
+    throw error;
   } finally {
     page?.close();
     await stop(gl);
   }
 }
 
+// What the browser reported during a failed attempt, for `classify`: Chrome's lost-GPU lines, lost contexts and crashes in the page's own
+// event log, a connection that closed or a Chrome that exited, the page's own errors since its last navigation, and (when the page still
+// answers) whether its WebGL context is lost right now.
+async function gatherEvidence(context) {
+  const distress = [...context.distress], pageErrors = [];
+  const page = context.page;
+  if (context.chrome && (context.chrome.exitCode !== null || context.chrome.signalCode !== null)) {
+    distress.push(`Chrome exited (${context.chrome.signalCode ?? context.chrome.exitCode})`);
+  }
+  if (page) {
+    if (page.closed) distress.push('Chrome connection closed');
+    page.events.forEach((event, index) => {
+      const text = event.method === 'Inspector.targetCrashed' ? 'Inspector.targetCrashed'
+        : event.method === 'Log.entryAdded' ? event.params.entry.text
+        : event.method === 'Runtime.consoleAPICalled' ? event.params.args.map(arg => arg.value ?? arg.description ?? '').join(' ')
+        : event.method === 'Runtime.exceptionThrown' ? JSON.stringify(event.params.exceptionDetails)
+        : null;
+      if (text === null) return;
+      if (signOf(text)) distress.push(text);
+      else if (index >= (context.navigated ?? 0) && (event.method === 'Runtime.exceptionThrown' || event.params.entry?.level === 'error')) pageErrors.push(text);
+    });
+    if (!page.closed) {
+      try {
+        const lost = await page.call('Runtime.evaluate', {expression: "typeof anax3d !== 'undefined' && !!anax3d.renderer && anax3d.renderer.getContext().isContextLost()", returnByValue: true}, 5000);
+        if (lost.result?.value === true) distress.push('WebGL context lost (isContextLost() is true)');
+      } catch (error) { distress.push(error.message); }
+    }
+  }
+  return {distress, pageErrors};
+}
+
+// The 3D check, retried on a fresh Chrome, server and folder when (and only when) it fails for the machine's reasons. Each attempt is the
+// smallest unit that is sound to repeat: the blocks share the page's state and the tileset on disk, which earlier blocks build, so a block
+// cannot be re-run alone. An assertion failure, or any failure with no sign of the machine in it, is thrown at once, unchanged.
+const maxRetries = Math.max(0, Number(process.env.ANAX_DEMO_BROWSER_RETRIES ?? 2));
+const retriesTaken = [];
+let attemptsMade = 0;
+async function check3d() {
+  for (let attempt = 1; ; attempt++) {
+    attemptsMade = attempt;
+    const dir = join(workspace, 'attempt' + attempt);
+    const context = {distress: [], page: null, chrome: null, navigated: 0};
+    const started = Date.now();
+    try {
+      await check3dAttempt(dir, context);
+      return;
+    } catch (error) {
+      // Failures before Chrome was up (the server, the tileset) have no browser evidence; none of the browser's signs is then claimed.
+      const evidence = context.evidence ?? {distress: [...context.distress], pageErrors: []};
+      const verdict = classify(error, evidence);
+      const seconds = Math.round((Date.now() - started) / 1000);
+      if (!verdict.infrastructure) {
+        console.log(`[3d] attempt ${attempt} failed after ${seconds} s and is not retried: ${verdict.cause === 'assertion' ? 'an assertion failed' : 'not an infrastructure failure (' + verdict.cause + ')'}.`);
+        // Said, not acted on: an assertion is never retried, but a lost GPU can make one fail (a drawn view with no pixels), and the reader should know.
+        if (evidence.distress.length > 0) console.log(`[3d] note: the browser reported a lost GPU, context or browser during this attempt (${firstLineOf(evidence.distress[0])}), so this failure may be its consequence; run the check again.`);
+        throw error;
+      }
+      retriesTaken.push({attempt, cause: verdict.cause, detail: verdict.detail, seconds});
+      if (attempt > maxRetries) {
+        console.log(`[3d] attempt ${attempt} failed after ${seconds} s with an infrastructure failure (${verdict.cause}: ${verdict.detail}) and the ${maxRetries} retries are used up.`);
+        throw error;
+      }
+      console.log(`[3d] INFRASTRUCTURE RETRY ${attempt} of ${maxRetries}: attempt ${attempt} failed after ${seconds} s (${verdict.cause}: ${verdict.detail}); ` +
+        'repeating the whole 3D check on a fresh Chrome and server.');
+      if (!keepTemp()) await rm(dir, {recursive: true, force: true, maxRetries: 5});
+    } finally {
+      timeScale = 1;
+    }
+  }
+}
+const firstLineOf = text => String(text).split('\n')[0].slice(0, 160);
+const retrySummary = () => attemptsMade === 0 ? '' : retriesTaken.length === 0 ? 'The 3D check needed no infrastructure retries.'
+  : `The 3D check took ${retriesTaken.length} infrastructure retr${retriesTaken.length === 1 ? 'y' : 'ies'}: ${retriesTaken.map(r => `attempt ${r.attempt} (${r.cause}, ${r.seconds} s)`).join('; ')}.`;
+
 if (process.argv.includes('--only-3d')) {
   // Development shortcut: just the 3D page checks, without the 2D suite.
   try { await check3d(); } finally {
-    for (const process of [...children].reverse()) await stop(process);
-    await rm(workspace, {recursive: true, force: true, maxRetries: 5});
+    if (retrySummary()) console.log(retrySummary());
+    await stopAll();
+    await guard.release();
   }
   process.exit(0);
 }
@@ -3262,6 +3389,7 @@ with listen(MapSource(root, metadata=metadata), 0, {'gridAuthority': '127.0.0.1:
     try { await browser.call('Browser.close'); } catch { /* It may close the socket before replying. */ }
     browser.close();
   }
-  for (const process of [...children].reverse()) await stop(process);
-  await rm(workspace, {recursive: true, force: true, maxRetries: 5});
+  if (retrySummary()) console.log(retrySummary());
+  await stopAll();
+  await guard.release();
 }
