@@ -449,22 +449,20 @@ internal static class WaterSurfacePass {
             double waterHeight, SKColor[] scratch, CancellationToken cancellationToken) {
         int width = bitmap.Width, height = bitmap.Height;
         if (mask.Width != width || mask.Height != height || scratch.Length < width * height) throw new ArgumentException("Mismatched water surface buffers.");
-        // An opaque 32-bit BGRA tile (DirectBitmap's) is read and written directly; anything else, and any pixel that is not opaque, through Skia.
-        bool direct = bitmap.ColorType == SKColorType.Bgra8888 && bitmap.RowBytes == width * 4;
-        Span<byte> all = direct ? bitmap.GetPixelSpan() : default;
-        for (int y = 0; y < height; ++y) {
-            cancellationToken.ThrowIfCancellationRequested();
-            var row = direct ? all.Slice(y * width * 4, width * 4) : default;
-            for (int x = 0; x < width; ++x)
-                scratch[y * width + x] = direct && row[x * 4 + 3] == 255 ? new SKColor(row[x * 4 + 2], row[x * 4 + 1], row[x * 4], 255) : bitmap.GetPixel(x, y);
-        }
+        // The pixels are read and written through their memory (ADR 0085), with Skia's own results for any alpha. Rows run in parallel: the first
+        // pass copies the picture into the scratch, the second reads only the scratch, the mask and the read-only surfaces, and writes each pixel once.
+        var pixels = new PixelAccess(bitmap, write: true);
+        RenderParallelism.For(0, height, cancellationToken, y => {
+            var row = pixels.Row(y);
+            for (int x = 0; x < width; ++x) scratch[y * width + x] = pixels.Read(row[x]);
+        });
         double metresX = 256d / width, metresY = 256d / height;
         int n = SamplesPerAxis(Math.Max(metresX, metresY));
         double originX = regionX * 256, originY = regionY * 256;
         long globalColumn = (long)Math.Round(regionX) * width, globalRow = (long)Math.Round(regionY) * height;
         var water = mask.Water;
-        for (int y = 0; y < height; ++y) {
-            cancellationToken.ThrowIfCancellationRequested();
+        RenderParallelism.For(0, height, cancellationToken, y => {
+            var row = pixels.Row(y);
             for (int x = 0; x < width; ++x) {
                 int index = y * width + x;
                 if (!water[index]) continue;
@@ -474,7 +472,7 @@ internal static class WaterSurfacePass {
                     if (mask.Above.TryGetValue(index, out var kept)) {
                         var plain = scratch[index];
                         foreach (var layer in kept) plain = SourceOver(layer, plain);
-                        bitmap.SetPixel(x, y, plain);
+                        row[x] = pixels.Write(plain);
                     }
                     continue;
                 }
@@ -505,13 +503,10 @@ internal static class WaterSurfacePass {
                 var color = new SKColor(WaterSurface.Encode(mean.X), WaterSurface.Encode(mean.Y), WaterSurface.Encode(mean.Z), own.Alpha);
                 if (mask.Above.TryGetValue(index, out var layers))
                     foreach (var layer in layers) color = SourceOver(layer, color);
-                if (direct && color.Alpha == 255) {
-                    var pixel = all.Slice(index * 4, 4);
-                    pixel[0] = color.Blue; pixel[1] = color.Green; pixel[2] = color.Red; pixel[3] = 255;
-                }
-                else bitmap.SetPixel(x, y, color);
+                row[x] = pixels.Write(color);
             }
-        }
+        });
+        pixels.Changed();
     }
 
     /// <summary>The rasterizer's own 8-bit source-over (<c>SurfaceRasterizer</c>), so the layers above the water composite exactly as before.</summary>

@@ -185,13 +185,16 @@ namespace Anaximander {
 		// The overlay image resized to size x size, premultiplied: the arrays the classic water pass indexes by pixel.
 		private static Color[,] ScaledOverlay(SKBitmap overlay, int size) {
 			using var scaled = Imaging.Resize(overlay, size, size);
+			var pixels = new PixelAccess(scaled);
 			var result = new Color[size, size];
-			for (int y = 0; y < size; ++y)
+			for (int y = 0; y < size; ++y) {
+				var row = pixels.Row(y);
 				for (int x = 0; x < size; ++x) {
-					var c = scaled.GetPixel(x, y);
+					var c = pixels.Read(row[x]);
 					result[x, y] = Color.FromArgb(c.Alpha,
 						c.Red * c.Alpha / 255, c.Green * c.Alpha / 255, c.Blue * c.Alpha / 255);
 				}
+			}
 			return result;
 		}
 
@@ -367,20 +370,31 @@ namespace Anaximander {
 			return bitmap;
 		}
 
-		// HSV terrain palette for one pixel: shared by land and, with environments enabled, the bed under the water.
-		// HSV.InterpolateHSV may move its receiver's hue by 360 degrees, and the land path has always let that persist in the
-		// render's four palette locals, so they are passed by reference; the water path passes copies (see the caller).
-		private static HSV TerrainHsv(double hmod, double low, double high, ref HSV hsv1, ref HSV hsv2, ref HSV hsv3, ref HSV hsv4) {
-			if (hmod <= low) return hsv1; // too low
-			if (hmod >= high) return hsv4; // too high
+		// HSV terrain palette for one land pixel of the classic pass, in two steps (ADR 0085): TerrainBand, a pure function of the pixel, then BandHsv.
+		// HSV.InterpolateHSV may move its receiver's hue by 360 degrees, and the land path has always let that persist in the render's four palette
+		// locals, so BandHsv takes them by reference and runs in the original pixel order; the water path uses copies (see the caller).
+		// TerrainBand: 0 too low, 1 too high, 2 to 4 the three interpolated bands with their ratio.
+		private static int TerrainBand(double hmod, double low, double high, out float ratio) {
+			ratio = 0;
+			if (hmod <= low) return 0; // too low
+			if (hmod >= high) return 1; // too high
 			// HSV-interpolate along the colors
 			// first, rescale h to 0.0 - 1.0
 			hmod = (hmod - low) / (high - low);
 			// now we have to split: 0.00 => color1, 0.33 => color2, 0.67 => color3, 1.00 => color4
-			if (hmod < 1d / 3d) return hsv1.InterpolateHSV(ref hsv2, (float)(hmod * 3d));
-			if (hmod < 2d / 3d) return hsv2.InterpolateHSV(ref hsv3, (float)((hmod * 3d) - 1d));
-			return hsv3.InterpolateHSV(ref hsv4, (float)((hmod * 3d) - 2d));
+			if (hmod < 1d / 3d) { ratio = (float)(hmod * 3d); return 2; }
+			if (hmod < 2d / 3d) { ratio = (float)((hmod * 3d) - 1d); return 3; }
+			ratio = (float)((hmod * 3d) - 2d);
+			return 4;
 		}
+
+		private static HSV BandHsv(int band, float ratio, ref HSV hsv1, ref HSV hsv2, ref HSV hsv3, ref HSV hsv4) => band switch {
+			0 => hsv1,
+			1 => hsv4,
+			2 => hsv1.InterpolateHSV(ref hsv2, ratio),
+			3 => hsv2.InterpolateHSV(ref hsv3, ratio),
+			_ => hsv3.InterpolateHSV(ref hsv4, ratio),
+		};
 
 		private Color OverlayWater(Color baseColor, int x, int y, Color[,] overlay) {
 			if (overlay == null) return baseColor;
@@ -422,17 +436,23 @@ namespace Anaximander {
 			var hsv3 = new HSV(textures[2].AverageColor);
 			var hsv4 = new HSV(textures[3].AverageColor);
 
-			for (int x = 0; x < mapbmp.Width; x++) {
-				cancellationToken.ThrowIfCancellationRequested();
-				var columnRatio = (double)x / (mapbmp.Width - 1); // 0 - 1, for interpolation
+			// Rows in parallel (ADR 0085): every pixel's height, noise and band are its own. The water palette is too, so a submerged pixel is
+			// written at once. The land palette is not: HSV.InterpolateHSV may move a palette local's hue by 360 degrees and that persists, so
+			// land pixels keep their band and ratio here and are coloured afterwards (BandHsv), serially, in the original column-major order,
+			// which is exactly the sequence of palette states the serial pass went through.
+			int width = mapbmp.Width, height = mapbmp.Height;
+			var pixels = new PixelAccess(mapbmp.Bitmap, write: true);
+			var bands = new byte[checked(width * height)]; // 0: water, written; else TerrainBand + 1
+			var work = new uint[bands.Length]; // a land pixel's ratio (float bits), then its stored colour
+			RenderParallelism.For(0, height, cancellationToken, yr => {
+				// Y flip the cordinates for the bitmap: hf origin is lower left, bm origin is upper left
+				int y = (height - 1) - yr;
+				var row = pixels.Row(yr);
+				var rowRatio = (double)y / (height - 1); // 0 - 1, for interpolation
+				for (int x = 0; x < width; x++) {
+					var columnRatio = (double)x / (width - 1); // 0 - 1, for interpolation
 
-				for (int y = 0; y < mapbmp.Height; y++) {
-					var rowRatio = (double)y / (mapbmp.Height - 1); // 0 - 1, for interpolation
-
-					// Y flip the cordinates for the bitmap: hf origin is lower left, bm origin is upper left
-					var yr = (mapbmp.Height - 1) - y;
-
-					var heightvalue = mapbmp.Width == 256 ?
+					var heightvalue = width == 256 ?
 						terrain.GetBlendedHeight(x, y) :
 						terrain.GetBlendedHeight(255 * columnRatio, 255 * rowRatio)
 					;
@@ -441,19 +461,16 @@ namespace Anaximander {
 						heightvalue = 0d;
 					}
 
-					var tileScalarX = 256f / mapbmp.Width; // Used to hack back in those constants that were hand-tuned to 256px tiles.
-					var tileScalarY = 256f / mapbmp.Height; // Used to hack back in those constants that were hand-tuned to 256px tiles.
+					var tileScalarX = 256f / width; // Used to hack back in those constants that were hand-tuned to 256px tiles.
+					var tileScalarY = 256f / height; // Used to hack back in those constants that were hand-tuned to 256px tiles.
 
 					// add a bit noise for breaking up those flat colors:
 					// - a large-scale noise, for the "patches" (using an doubled s-curve for sharper contrast)
 					// - a small-scale noise, for bringing in some small scale variation
-					//float bigNoise = (float)TerrainUtil.InterpolatedNoise(x / 8.0, y / 8.0) * .5f + .5f; // map to 0.0 - 1.0
-					//float smallNoise = (float)TerrainUtil.InterpolatedNoise(x + 33, y + 43) * .5f + .5f;
-					//float hmod = heightvalue + smallNoise * 3f + S(S(bigNoise)) * 10f;
 					var hmod =
 						heightvalue +
-						TerrainUtil.InterpolatedNoise(tileScalarX * (x + 33 + (int)location.X * mapbmp.Width), tileScalarY * (y + 43 + (int)location.Y * mapbmp.Height)) * 1.5f + 1.5f + // 0 - 3
-						MathUtilities.SCurve(MathUtilities.SCurve(TerrainUtil.InterpolatedNoise(tileScalarX * (x + (int)location.X * mapbmp.Width) / 8.0, tileScalarY * (y + (int)location.Y * mapbmp.Height) / 8.0) * .5f + .5f)) * 10f; // 0 - 10
+						TerrainUtil.InterpolatedNoise(tileScalarX * (x + 33 + (int)location.X * width), tileScalarY * (y + 43 + (int)location.Y * height)) * 1.5f + 1.5f + // 0 - 3
+						MathUtilities.SCurve(MathUtilities.SCurve(TerrainUtil.InterpolatedNoise(tileScalarX * (x + (int)location.X * width) / 8.0, tileScalarY * (y + (int)location.Y * height) / 8.0) * .5f + .5f)) * 10f; // 0 - 10
 
 					// find the low/high values for this point (interpolated bilinearily)
 					// (and remember, x=0,y=0 is SW)
@@ -474,50 +491,37 @@ namespace Anaximander {
 						low = tmp;
 					}
 
-					Color result;
+					int index = yr * width + x;
 					if (heightvalue > terrain.WaterHeight) {
-						// Above water
-						result = TerrainHsv(hmod, low, high, ref hsv1, ref hsv2, ref hsv3, ref hsv4).ToColor();
+						// Above water: coloured below, in order.
+						bands[index] = (byte)(TerrainBand(hmod, low, high, out float ratio) + 1);
+						work[index] = BitConverter.SingleToUInt32Bits(ratio);
+						continue;
 					}
-					else {
-						// Under water, environments disabled: the configured palette.
-						var deepwater = new HSV(_waterColor);
-						var beachwater = new HSV(_beachColor);
+					// Under water, environments disabled: the configured palette.
+					var deepwater = new HSV(_waterColor);
+					var beachwater = new HSV(_beachColor);
 
-						var waterColor = deepwater.InterpolateHSV(ref beachwater, (float)MathUtilities.SCurve(heightvalue / terrain.WaterHeight));
+					var waterColor = deepwater.InterpolateHSV(ref beachwater, (float)MathUtilities.SCurve(heightvalue / terrain.WaterHeight));
 
-						// Overlay the water image, if any
-						result = OverlayWater(waterColor.ToColor(), x, y, overlay);
-					}
-
-					// Shade the terrain for shadows
-					//if (x < (mapbmp.Width - 1) && y < (mapbmp.Height - 1)) {
-					//	var hfvaluecompare = getHeight(region.heightmapData, (x + 1) / (mapbmp.Width - 1), (y + 1) / (mapbmp.Height - 1)); // light from north-east => look at land height there
-					//	if (Double.IsInfinity(hfvaluecompare) || Double.IsNaN(hfvaluecompare))
-					//		hfvaluecompare = 0d;
-					//
-					//	var hfdiff = heightvalue - hfvaluecompare;  // => positive if NE is lower, negative if here is lower
-					//	hfdiff *= 0.06d; // some random factor so "it looks good"
-					//	if (hfdiff > 0.02d) {
-					//		var highlightfactor = 0.18d;
-					//		// NE is lower than here
-					//		// We have to desaturate and lighten the land at the same time
-					//		hsv.s = (hsv.s - (hfdiff * highlightfactor) > 0d) ? (float)(hsv.s - (hfdiff * highlightfactor)) : 0f;
-					//		hsv.v = (hsv.v + (hfdiff * highlightfactor) < 1d) ? (float)(hsv.v + (hfdiff * highlightfactor)) : 1f;
-					//	}
-					//	else if (hfdiff < -0.02f) {
-					//		var highlightfactor = 1.0d;
-					//		// here is lower than NE:
-					//		// We have to desaturate and blacken the land at the same time
-					//		hsv.s = (hsv.s + (hfdiff * highlightfactor) > 0f) ? (float)(hsv.s + (hfdiff * highlightfactor)) : 0f;
-					//		hsv.v = (hsv.v + (hfdiff * highlightfactor) > 0f) ? (float)(hsv.v + (hfdiff * highlightfactor)) : 0f;
-					//	}
-					//}
-
-					mapbmp.Bitmap.SetPixel(x, yr, result.ToSkia());
+					// Overlay the water image, if any
+					row[x] = pixels.Write(OverlayWater(waterColor.ToColor(), x, y, overlay).ToSkia());
+				}
+			});
+			for (int x = 0; x < width; x++) {
+				cancellationToken.ThrowIfCancellationRequested();
+				for (int y = 0; y < height; y++) {
+					int index = ((height - 1) - y) * width + x;
+					if (bands[index] == 0) continue;
+					var land = BandHsv(bands[index] - 1, BitConverter.UInt32BitsToSingle(work[index]), ref hsv1, ref hsv2, ref hsv3, ref hsv4);
+					work[index] = pixels.Write(land.ToColor().ToSkia());
 				}
 			}
-
+			RenderParallelism.For(0, height, cancellationToken, yr => {
+				var row = pixels.Row(yr);
+				for (int x = 0, index = yr * width; x < width; x++, index++) if (bands[index] != 0) row[x] = work[index];
+			});
+			pixels.Changed();
 		}
 
 		/// <summary>Test/diagnostic: milliseconds the most recent environments-enabled terrain pass took (last writer wins).</summary>
@@ -550,15 +554,17 @@ namespace Anaximander {
 			var level3 = textures[3].Levels[ViewerTerrain.TerrainDetail.LevelFor(textures[3], footprint)];
 			double originX = location.X * 256d, originY = location.Y * 256d;
 
-			for (int x = 0; x < width; x++) {
-				cancellationToken.ThrowIfCancellationRequested();
-				var columnRatio = (double)x / (width - 1);
-				// The pixel's terrain position, exactly as its height is read: x metres at 256 px, else stretched over 0 to 255.
-				double mx = width == 256 ? x : 255 * columnRatio;
-				for (int y = 0; y < height; y++) {
-					var rowRatio = (double)y / (height - 1);
-					var yr = (height - 1) - y; // bitmap row 0 is north; y counts from the south
-					double my = width == 256 ? y : 255 * rowRatio;
+			// Rows in parallel (ADR 0085): every input is read only (the lattice, the ramp and detail tables, the frames).
+			var pixels = new PixelAccess(mapbmp.Bitmap, write: true);
+			RenderParallelism.For(0, height, cancellationToken, yr => {
+				int y = (height - 1) - yr; // bitmap row 0 is north; y counts from the south
+				var rowRatio = (double)y / (height - 1);
+				double my = width == 256 ? y : 255 * rowRatio;
+				var pixelRow = pixels.Row(yr);
+				for (int x = 0; x < width; x++) {
+					var columnRatio = (double)x / (width - 1);
+					// The pixel's terrain position, exactly as its height is read: x metres at 256 px, else stretched over 0 to 255.
+					double mx = width == 256 ? x : 255 * columnRatio;
 					var heightvalue = width == 256 ? terrain.GetBlendedHeight(x, y) : terrain.GetBlendedHeight(255 * columnRatio, 255 * rowRatio);
 					if (double.IsInfinity(heightvalue) || double.IsNaN(heightvalue)) heightvalue = 0d;
 
@@ -576,9 +582,10 @@ namespace Anaximander {
 					terrainColors[yr * width + x] = ground;
 					// Under water: the bed seen through the frame's fog. GradeTerrain then replaces the pixel with the lit bed, fogged.
 					var result = heightvalue > terrain.WaterHeight ? ground : WaterFog.Shade(ground, terrain.WaterHeight - heightvalue, environment.WaterAt(x, yr));
-					mapbmp.Bitmap.SetPixel(x, yr, new SKColor(result.Red, result.Green, result.Blue));
+					pixelRow[x] = pixels.Write(new SKColor(result.Red, result.Green, result.Blue));
 				}
-			}
+			});
+			pixels.Changed();
 			Volatile.Write(ref _lastTerrainMilliseconds, started.ElapsedMilliseconds);
 		}
 
@@ -718,9 +725,15 @@ namespace Anaximander {
 			if (water != null) {
 				// The bed picture: the drape as drawn (land, and anything above the water), with each submerged texel's lit bed instead; then both take
 				// the display step.
-				water.Bed = mapbmp.Bitmap.Copy() ?? throw new InvalidOperationException("Cannot copy the drape.");
-				for (int i = 0; i < water.Submerged.Length; ++i)
-					if (water.Submerged[i]) water.Bed.SetPixel(i % water.Width, i / water.Width, water.LitBed[i]);
+				water.Bed = PixelAccess.Copy(mapbmp.Bitmap) ?? throw new InvalidOperationException("Cannot copy the drape.");
+				var bed = new PixelAccess(water.Bed, write: true);
+				int bedWidth = water.Width;
+				RenderParallelism.For(0, water.Height, cancellationToken, y => {
+					var row = bed.Row(y);
+					for (int x = 0, i = y * bedWidth; x < bedWidth; ++x, ++i)
+						if (water.Submerged[i]) row[x] = bed.Write(water.LitBed[i]);
+				});
+				bed.Changed();
 				environment.ApplyDisplay(water.Bed, cancellationToken);
 			}
 			if (overheadHaze) environment?.ApplyHaze(mapbmp.Bitmap, cancellationToken);
@@ -965,12 +978,15 @@ namespace Anaximander {
 		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, WaterSurfaceMask surface,
 				CancellationToken cancellationToken, bool drape = false, Tiles3D.DrapeWater water = null) {
 			int width = mapbmp.Width, height = mapbmp.Height;
-			for (int x = 0; x < width; ++x) {
-				cancellationToken.ThrowIfCancellationRequested();
-				var columnRatio = (double)x / (width - 1);
-				for (int y = 0; y < height; ++y) {
-					var rowRatio = (double)y / (height - 1);
-					var yr = (height - 1) - y;
+			// Rows in parallel (ADR 0085): the looks, shadows and lights are built before this pass and only read (LightGrade's PBR shading is
+			// built once, thread-safely, on first use); each pixel writes only its own bitmap pixel and its own index of the masks.
+			var pixels = new PixelAccess(mapbmp.Bitmap, write: true);
+			RenderParallelism.For(0, height, cancellationToken, yr => {
+				int y = (height - 1) - yr;
+				var rowRatio = (double)y / (height - 1);
+				var pixelRow = pixels.Row(yr);
+				for (int x = 0; x < width; ++x) {
+					var columnRatio = (double)x / (width - 1);
 					var look = environment.LookAt(x, yr);
 					if (look == null) continue;
 					var shadow = environment.ShadowAt(x, yr);
@@ -986,11 +1002,11 @@ namespace Anaximander {
 					var point = drape ? new SurfacePoint(sampleX, sampleY, ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded)
 						: new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
 					var bed = terrainColors[yr * width + x];
-					if (ground > terrain.WaterHeight) { mapbmp.Bitmap.SetPixel(x, yr, look.Light.Shade(bed, point)); continue; }
+					if (ground > terrain.WaterHeight) { pixelRow[x] = pixels.Write(look.Light.Shade(bed, point)); continue; }
 					if (surface != null) surface.Water[yr * width + x] = true;
 					// The lit bed reaches the fog in linear light, unclamped, as in the viewer (ADR 0049 amendment, L4).
 					var litBed = look.Light.ShadeLinear(bed, point);
-					mapbmp.Bitmap.SetPixel(x, yr, WaterFog.Encode(WaterFog.ShadeLinear(litBed, terrain.WaterHeight - ground, look.Frame), bed.Alpha));
+					pixelRow[x] = pixels.Write(WaterFog.Encode(WaterFog.ShadeLinear(litBed, terrain.WaterHeight - ground, look.Frame), bed.Alpha));
 					if (water != null) {
 						// The same lit bed before the fog, the depth, and the surface's sun share as the water surface pass reads it.
 						int index = yr * width + x;
@@ -1001,7 +1017,8 @@ namespace Anaximander {
 						water.Lit[index] = (byte)Math.Clamp((int)Math.Round(lit * 255, MidpointRounding.AwayFromZero), 0, 255);
 					}
 				}
-			}
+			});
+			pixels.Changed();
 		}
 
 		/// <summary>The unit normal of the blended terrain at a sample point, from a central difference over about 2 m.</summary>

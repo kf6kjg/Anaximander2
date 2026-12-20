@@ -149,6 +149,8 @@ namespace Anaximander {
             }
 
             LOG.Info($"Configured for max degree of parallelism of {startupConfig.MaxParallelism}");
+            // ADR 0085: the same bound limits the rows of one render's passes and the 3D ancestors composed at once.
+            RenderParallelism.Configure(startupConfig.MaxParallelism);
 
             _processedStore = ProcessedRegionStore.TryOpen(configSource.Folders.ProcessedDataPath, message => LOG.Warn(message));
 
@@ -373,6 +375,8 @@ namespace Anaximander {
             ct.ThrowIfCancellationRequested();
             var region = _rdbMap.GetRegionByUUID(regionId);
             if (region?.Location == null) return; // Unknown position (ADR 0061): skipped; membership is retained and cleanup withheld.
+            // ADR 0085: the regions rendering at once share the bound; the last ones split their passes over every core.
+            using var share = RenderParallelism.Share();
             var defaults = _configSource.DefaultTiles;
             bool online = region.IsListedAsOnline();
             string mode = online ? defaults.CrashedRegion : defaults.OfflineRegion;

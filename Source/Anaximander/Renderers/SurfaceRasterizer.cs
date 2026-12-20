@@ -148,25 +148,55 @@ namespace Anaximander {
 			if (_triangles.Count == 0) return;
 
 			Sort();
-			var active = new List<int>();
-			var baseDepth = new Fragment[_width];
-			var layerCounts = new int[_width];
-			var layers = new Fragment[checked(_width * MaxTranslucentLayers)];
-			int nextStart = 0;
-			for (int y = _triangles[0].Top; y < _height; ++y) {
-				cancellationToken.ThrowIfCancellationRequested();
-				Advance(active, ref nextStart, y);
-				if (active.Count == 0) {
-					if (nextStart == _triangles.Count) break;
-					continue;
-				}
+			var pixels = new PixelAccess(bitmap.Bitmap, write: true);
+			double waterHeight = terrain?.WaterHeight ?? double.NegativeInfinity;
+			// Bands of rows in parallel (ADR 0085). A row depends only on the triangles that cover it, the read-only terrain and environment and
+			// its own pixels: its opaque fragment is the highest by (depth, order) and its translucent layers are sorted by the same order, whatever
+			// order the triangles are visited in. Each band starts its own active list and keeps its own scratch rows.
+			RenderParallelism.Bands(_triangles[0].Top, Math.Min(_height, LastRow() + 1), cancellationToken, () => new RowScratch(_width), (first, end, scratch) => {
+				var active = scratch.Active;
+				int nextStart = StartBand(active, first);
+				for (int y = first; y < end; ++y) {
+					cancellationToken.ThrowIfCancellationRequested();
+					if (y > first) Advance(active, ref nextStart, y);
+					if (active.Count == 0) {
+						if (nextStart == _triangles.Count) break;
+						continue;
+					}
 
-				SeedTerrainDepth(terrain, y, baseDepth);
-				Array.Clear(layerCounts);
-				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: true, cancellationToken);
-				DrawRow(active, y, baseDepth, layerCounts, layers, opaque: false, cancellationToken);
-				CompositeRow(bitmap.Bitmap, terrain?.WaterHeight ?? double.NegativeInfinity, y, baseDepth, layerCounts, layers, overlay, environment, surface);
-			}
+					SeedTerrainDepth(terrain, y, scratch.BaseDepth);
+					Array.Clear(scratch.LayerCounts);
+					DrawRow(active, y, scratch.BaseDepth, scratch.LayerCounts, scratch.Layers, opaque: true, cancellationToken);
+					DrawRow(active, y, scratch.BaseDepth, scratch.LayerCounts, scratch.Layers, opaque: false, cancellationToken);
+					CompositeRow(pixels, waterHeight, y, scratch.BaseDepth, scratch.LayerCounts, scratch.Layers, overlay, environment, surface);
+				}
+			});
+			pixels.Changed();
+		}
+
+		// One worker's rows of scratch: the active triangles and the opaque, count and translucent rows of DrawRow.
+		private sealed class RowScratch(int width) {
+			internal readonly List<int> Active = new();
+			internal readonly Fragment[] BaseDepth = new Fragment[width];
+			internal readonly int[] LayerCounts = new int[width];
+			internal readonly Fragment[] Layers = new Fragment[checked(width * MaxTranslucentLayers)];
+		}
+
+		// The last row any triangle covers (triangles are sorted by their first row only).
+		private int LastRow() {
+			int last = -1;
+			foreach (var triangle in _triangles) last = Math.Max(last, triangle.Bottom);
+			return last;
+		}
+
+		// The active list at row y as Advance leaves it after visiting every row from the first triangle's down to y: the triangles whose rows
+		// include y. Returns the index of the first triangle that starts below y.
+		private int StartBand(List<int> active, int y) {
+			active.Clear();
+			int next = 0;
+			for (; next < _triangles.Count && _triangles[next].Top <= y; ++next)
+				if (_triangles[next].Bottom >= y) active.Add(next);
+			return next;
 		}
 
 		// Stable for the lifetime of the triangles: sorted once, again only after a triangle was added.
@@ -199,20 +229,23 @@ namespace Anaximander {
 		internal void BuildHeightField(Terrain terrain, float[] field, double floor, CancellationToken cancellationToken) {
 			if (field.LongLength != (long)_width * _height) throw new ArgumentException("The field must hold width * height values.", nameof(field));
 			Sort();
-			var active = new List<int>();
-			var baseDepth = new Fragment[_width];
-			int nextStart = 0;
-			for (int y = 0; y < _height; ++y) {
-				cancellationToken.ThrowIfCancellationRequested();
-				Advance(active, ref nextStart, y);
-				SeedTerrainDepth(terrain, y, baseDepth);
-				if (active.Count > 0) DrawRow(active, y, baseDepth, Span<int>.Empty, Span<Fragment>.Empty, opaque: true, cancellationToken);
-				int row = y * _width;
-				for (int x = 0; x < _width; ++x) {
-					double depth = baseDepth[x].Depth;
-					field[row + x] = (float)(double.IsFinite(depth) ? Math.Max(depth, floor) : floor);
+			// Bands of rows in parallel (ADR 0085), as Draw: each row's field values are its own.
+			RenderParallelism.Bands(0, _height, cancellationToken, () => new RowScratch(_width), (first, end, scratch) => {
+				var active = scratch.Active;
+				var baseDepth = scratch.BaseDepth;
+				int nextStart = StartBand(active, first);
+				for (int y = first; y < end; ++y) {
+					cancellationToken.ThrowIfCancellationRequested();
+					if (y > first) Advance(active, ref nextStart, y);
+					SeedTerrainDepth(terrain, y, baseDepth);
+					if (active.Count > 0) DrawRow(active, y, baseDepth, Span<int>.Empty, Span<Fragment>.Empty, opaque: true, cancellationToken);
+					int row = y * _width;
+					for (int x = 0; x < _width; ++x) {
+						double depth = baseDepth[x].Depth;
+						field[row + x] = (float)(double.IsFinite(depth) ? Math.Max(depth, floor) : floor);
+					}
 				}
-			}
+			});
 		}
 
 		private Point Project(Vector3 point) => new(point.X * (_width / 256d), _height - point.Y * (_height / 256d));
@@ -281,8 +314,9 @@ namespace Anaximander {
 			layers[index] = fragment;
 		}
 
-		private void CompositeRow(SKBitmap bitmap, double waterHeight, int y, ReadOnlySpan<Fragment> baseDepth,
+		private void CompositeRow(PixelAccess pixels, double waterHeight, int y, ReadOnlySpan<Fragment> baseDepth,
 				ReadOnlySpan<int> counts, ReadOnlySpan<Fragment> layers, WaterOverlay overlay, PixelEnvironment environment, WaterSurfaceMask surface) {
+			var row = pixels.Row(y);
 			for (int x = 0; x < _width; ++x) {
 				var opaque = baseDepth[x];
 				int count = counts[x];
@@ -294,11 +328,11 @@ namespace Anaximander {
 				if (surface != null && opaque.Color.Alpha != 0) surface.Water[pixel] = opaque.Depth < waterHeight;
 
 				if (count == 0 && opaque.Depth >= waterHeight) {
-					bitmap.SetPixel(x, y, Grade(opaque, environment?.LightAt(x, y), environment?.ShadowAt(x, y), waterHeight, x, y));
+					row[x] = pixels.Write(Grade(opaque, environment?.LightAt(x, y), environment?.ShadowAt(x, y), waterHeight, x, y));
 					continue;
 				}
 
-				var background = bitmap.GetPixel(x, y);
+				var background = pixels.Read(row[x]);
 				var color = opaque.Color.Alpha == 0 ? background : ApplyWaterFog(opaque, background, waterHeight, environment?.WaterAt(x, y), overlay, environment?.LightAt(x, y), environment?.ShadowAt(x, y), x, y);
 				int offset = x * MaxTranslucentLayers;
 				bool split = surface != null && surface.Water[pixel];
@@ -309,8 +343,9 @@ namespace Anaximander {
 					if (split && layers[offset + i].Depth >= waterHeight) (above ??= new List<SKColor>()).Add(layer);
 					else color = SourceOver(layer, color);
 				}
-				if (above != null) surface.Above[pixel] = above.ToArray();
-				bitmap.SetPixel(x, y, color);
+				// The one map rows share: written under its lock (rarely: a translucent fragment above a water surface); read only after Draw.
+				if (above != null) lock (surface.Above) surface.Above[pixel] = above.ToArray();
+				row[x] = pixels.Write(color);
 			}
 		}
 

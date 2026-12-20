@@ -100,11 +100,15 @@ namespace Anaximander {
 				|| bitmap.Width > TextureMipBuilder.MaximumSourceAxis || bitmap.Height > TextureMipBuilder.MaximumSourceAxis)
 				throw new InvalidDataException("Decoded texture exceeds processing bounds.");
 			var rgba = new byte[checked((int)pixels * 4)];
-			for (int y = 0; y < bitmap.Height; ++y) {
+			// The unpremultiplied value, regardless of storage type: through the pixel memory for the 32-bit types (ADR 0085), else through
+			// Skia's GetPixel (kept here only, for the other colour types a caller may hand in; it takes no global lock).
+			var direct = PixelAccess.CanRead(bitmap) ? new PixelAccess(bitmap) : (PixelAccess?)null;
+			int width = bitmap.Width, height = bitmap.Height;
+			for (int y = 0; y < height; ++y) {
 				cancellationToken.ThrowIfCancellationRequested();
-				for (int x = 0; x < bitmap.Width; ++x) {
-					var pixel = bitmap.GetPixel(x, y); // Unpremultiplied value, regardless of storage type.
-					int offset = (y * bitmap.Width + x) * 4;
+				for (int x = 0; x < width; ++x) {
+					var pixel = direct is { } access ? access.Get(x, y) : bitmap.GetPixel(x, y);
+					int offset = (y * width + x) * 4;
 					rgba[offset] = pixel.Red; rgba[offset + 1] = pixel.Green;
 					rgba[offset + 2] = pixel.Blue; rgba[offset + 3] = pixel.Alpha;
 				}

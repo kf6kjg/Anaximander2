@@ -114,27 +114,22 @@ internal sealed class Haze {
         return new(DisplayTransform.DisplayByte(hazed.X, Gamma), DisplayTransform.DisplayByte(hazed.Y, Gamma), DisplayTransform.DisplayByte(hazed.Z, Gamma), alpha);
     }
 
-    /// <summary>Applies the haze and the display step to every pixel of an opaque map tile in place.</summary>
+    /// <summary>Applies the haze and the display step to every pixel of a map tile in place; alpha is kept.</summary>
     internal void Apply(SKBitmap bitmap, CancellationToken cancellationToken = default) {
-        // An opaque-or-not 32-bit BGRA tile (DirectBitmap's) is mapped in place through its pixel span (ADR 0049 amendment, L5); anything
-        // else through Skia's per-pixel accessors. Alpha is kept either way.
-        if (bitmap.ColorType == SKColorType.Bgra8888 && bitmap.RowBytes == bitmap.Width * 4 && !Hdr) {
-            var all = bitmap.GetPixelSpan();
-            byte[] red = _table[0], green = _table[1], blue = _table[2];
-            int rowBytes = bitmap.Width * 4;
-            for (int y = 0; y < bitmap.Height; ++y) {
-                cancellationToken.ThrowIfCancellationRequested();
-                var row = all.Slice(y * rowBytes, rowBytes);
-                for (int i = 0; i < rowBytes; i += 4) {
-                    if (row[i + 3] != 255) { int x = i / 4; bitmap.SetPixel(x, y, Apply(bitmap.GetPixel(x, y))); continue; }
-                    row[i] = blue[row[i]]; row[i + 1] = green[row[i + 1]]; row[i + 2] = red[row[i + 2]];
-                }
+        // Rows in parallel through the pixel memory (ADR 0085). An opaque pixel off the HDR path is mapped through the tables channel by channel
+        // (ADR 0049 amendment, L5); any other is read and replaced in one step with Skia's own premultiplied rounding.
+        var pixels = new PixelAccess(bitmap, write: true);
+        bool rgba = bitmap.ColorType == SKColorType.Rgba8888;
+        byte[] red = _table[0], green = _table[1], blue = _table[2];
+        RenderParallelism.For(0, pixels.Height, cancellationToken, y => {
+            var row = pixels.Row(y);
+            for (int x = 0; x < row.Length; ++x) {
+                uint stored = row[x];
+                if (Hdr || stored >> 24 != 255) { row[x] = pixels.Write(Apply(pixels.Read(stored))); continue; }
+                uint low = rgba ? red[stored & 255] : blue[stored & 255], high = rgba ? blue[(stored >> 16) & 255] : red[(stored >> 16) & 255];
+                row[x] = 0xFF000000u | high << 16 | (uint)green[(stored >> 8) & 255] << 8 | low;
             }
-            return;
-        }
-        for (int y = 0; y < bitmap.Height; ++y) {
-            cancellationToken.ThrowIfCancellationRequested();
-            for (int x = 0; x < bitmap.Width; ++x) bitmap.SetPixel(x, y, Apply(bitmap.GetPixel(x, y)));
-        }
+        });
+        pixels.Changed();
     }
 }

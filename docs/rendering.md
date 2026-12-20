@@ -548,6 +548,17 @@ render and `Startup.MaxParallelism` defaults to unbounded, so the process total 
 (`PixelScale` 2048 and up), many-core hosts with `[Environment] Enabled`, set `MaxParallelism` so that the concurrent renders fit the memory. Which
 directions a region has is up to its parcel owners, so the operator's `MaxParallelism` is the bound.
 
+Parallelism inside a render ([ADR 0085](adr/0085-row-parallel-passes-and-direct-pixel-access.md)): the per-pixel passes (terrain, grading,
+the rasterizer, the water surface, display and haze, the drape bed, the ocean tiles) split their rows over the shared thread pool, and a zoom
+level's 3D parents are composed at once. Both are bounded by the same `Startup.MaxParallelism` (else the processor count), shared among the region
+renders or ring tiles running at once, so the bound also caps the work inside a render; there is no thread per region. Row splitting adds only
+per-worker scratch (the rasterizer's row buffers, a few rows of the tile each), never a second copy of the tile; the classic terrain
+(`[Environment] Enabled = false`) holds 5 bytes a pixel more while it is drawn (80 MiB at 4096 px). Composing parents at once holds, per composition running, the parent's
+drape, one decoded child drape at a time and the children's structures and plants; parent structure bakes stay at two at a time. Measured on the
+development grid (15 regions, 32 threads, `MaxParallelism` -1): a full 1024 px run with 3D peaked at 2.0 to 2.3 GiB resident (2.1 GiB before ADR
+0085), a 256 px run without 3D at 0.45 to 0.56 GiB. A host short of memory lowers `MaxParallelism`, which now also lowers the work inside each
+render.
+
 Reproducibility: the graded pixels pass through `Math.Exp` and `Math.Pow` (sky light, haze, water fog, gamma), which .NET takes from the platform's C
 library, so a golden hash of a non-default scene is exact on the platform that recorded it (this Linux x64 host, glibc) and can differ by one rounding on
 another libm without any change in the code (the water-fog and default prim paths use `Math.Pow` too). The goldens have been run on no other platform yet

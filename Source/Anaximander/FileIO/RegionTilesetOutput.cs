@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Anaximander.Tiles3D;
 using Anaximander.Tiles3D.Structures;
 using SkiaSharp;
@@ -116,6 +117,8 @@ namespace Anaximander {
 		internal Action<IReadOnlyDictionary<NodeKey, TileEntry>> BeforeIndexReplaced { get; set; }
 		/// <summary>Tests only: called in a parent's structure bake, with its deadline token, just before the bake.</summary>
 		internal Action<NodeKey, CancellationToken> BeforeParentBake { get; set; }
+		/// <summary>Tests only: called as a parent's composition starts, with its cancellation token, before its children are read.</summary>
+		internal Action<NodeKey, CancellationToken> BeforeParentCompose { get; set; }
 		/// <summary>The deadline of a parent's structure bake (ADR 0060): the render deadline, as for a region's bake.</summary>
 		internal TimeSpan StructureDeadline { get; init; } = Timeout.InfiniteTimeSpan;
 		/// <summary>The stop lines of a parent's structure bake; tests force a small budget.</summary>
@@ -405,7 +408,7 @@ namespace Anaximander {
 		/// </summary>
 		internal static SKBitmap WaterImage(SKBitmap drape, bool[] submerged) {
 			int width = drape.Width, height = drape.Height;
-			var image = drape.Copy() ?? throw new InvalidDataException("Cannot copy the drape.");
+			var image = PixelAccess.Copy(drape) ?? throw new InvalidDataException("Cannot copy the drape.");
 			var source = new int[width * height];
 			Array.Fill(source, -1);
 			var queue = new Queue<int>();
@@ -418,8 +421,12 @@ namespace Anaximander {
 				if (y > 0) Visit(i - width);
 				if (y + 1 < height) Visit(i + width);
 			}
+			// The copy through the pixel memory (ADR 0085), exactly as Skia's GetPixel and SetPixel would make it.
+			var from = new PixelAccess(drape);
+			var to = new PixelAccess(image, write: true);
 			for (int i = 0; i < source.Length; ++i)
-				if (source[i] >= 0 && source[i] != i) image.SetPixel(i % width, i / width, drape.GetPixel(source[i] % width, source[i] / width));
+				if (source[i] >= 0 && source[i] != i) to.Set(i % width, i / width, from.Get(source[i] % width, source[i] / width));
+			to.Changed();
 			return image;
 		}
 
@@ -433,12 +440,15 @@ namespace Anaximander {
 		/// texels it marks. Null when no texel is counted.</summary>
 		internal static (byte R, byte G, byte B)? MeanColour(SKBitmap bitmap, bool[] inside = null) {
 			long red = 0, green = 0, blue = 0, count = 0;
-			for (int y = 0; y < bitmap.Height; ++y)
-				for (int x = 0; x < bitmap.Width; ++x) {
-					if (inside != null && !inside[y * bitmap.Width + x]) continue;
-					var c = bitmap.GetPixel(x, y);
+			var pixels = new PixelAccess(bitmap);
+			for (int y = 0; y < pixels.Height; ++y) {
+				var row = pixels.Row(y);
+				for (int x = 0; x < row.Length; ++x) {
+					if (inside != null && !inside[y * pixels.Width + x]) continue;
+					var c = pixels.Read(row[x]);
 					red += c.Red; green += c.Green; blue += c.Blue; ++count;
 				}
+			}
 			return count == 0 ? null : MeanOf(new[] { (red, green, blue, count) });
 		}
 
@@ -599,13 +609,28 @@ namespace Anaximander {
 			int composed = 0;
 			var dirtyRegions = dirty.Where(k => k.Zoom == 1).Select(k => (k.X, k.Y)).ToHashSet();
 			for (int zoom = 2; zoom <= _maxZoom; ++zoom) {
-				var parents = next.Keys.Where(k => k.Zoom == zoom - 1).Select(k => k.Parent).ToHashSet();
-				foreach (var parent in parents.OrderBy(k => k)) {
+				var parents = next.Keys.Where(k => k.Zoom == zoom - 1).Select(k => k.Parent).ToHashSet().OrderBy(k => k).ToList();
+				// A changed region just outside the parent changes the panes along its edge. Whether a parent is recomposed
+				// depends only on the levels below, which are finished, so it is known for the whole level at once.
+				var recompose = parents.Select(parent => rebuildAll || !old.ContainsKey(parent) || parent.Children().Any(dirty.Contains) || RingChanged(parent, dirtyRegions)).ToArray();
+				// ADR 0085: the level's compositions run at once, then merge here in this order, so the tree, the names and the index are a serial run's.
+				var composedAhead = RenderParallelism.Degree > 1 && recompose.Count(r => r) > 1 ? ComposeLevel(parents, recompose, old, next, dirty, fresh, cancellationToken) : null;
+				var invalid = new bool[parents.Count];
+				for (int i = 0; i < parents.Count; ++i) {
+					var parent = parents[i];
 					cancellationToken.ThrowIfCancellationRequested();
-					// A changed region just outside the parent changes the panes along its edge.
-					bool recompose = rebuildAll || !old.ContainsKey(parent) || parent.Children().Any(dirty.Contains) || RingChanged(parent, dirtyRegions);
-					if (!recompose) { next[parent] = old[parent]; continue; }
-					var entry = Compose(parent, old, next, dirty, fresh, ref composed, cancellationToken);
+					if (!recompose[i]) { next[parent] = old[parent]; continue; }
+					TileEntry entry;
+					if (composedAhead != null && !invalid[i] && !ReferenceEquals(composedAhead[i], Deferred)) entry = composedAhead[i];
+					else {
+						// The serial composition: a parent with a child that cannot be read (which may rebuild it or drop what lies below it), or one
+						// whose ring lost a region to such a drop since it was composed ahead.
+						var dropsBelow = new List<NodeKey>();
+						entry = Compose(parent, old, next, dirty, fresh, ref composed, cancellationToken, removed: dropsBelow);
+						var dropped = dropsBelow.Where(k => k.Zoom == 1).Select(k => (k.X, k.Y)).ToHashSet();
+						if (composedAhead != null && dropped.Count > 0)
+							for (int later = i + 1; later < parents.Count; ++later) invalid[later] |= RingChanged(parents[later], dropped);
+					}
 					if (entry == null) { dirty.Add(parent); continue; }
 					next[parent] = entry;
 					fresh.Add(parent);
@@ -804,8 +829,12 @@ namespace Anaximander {
 		/// <paramref name="next"/> with a warning. A child written or composed for this commit that cannot be read fails it. Null when no child
 		/// is left.
 		/// </summary>
+		/// <param name="ahead">Composed ahead, at once with the level's other parents (<see cref="ComposeLevel"/>): nothing shared is changed, and a child
+		/// that cannot be read returns <see cref="Deferred"/> before anything is written, for the serial composition to handle.</param>
+		/// <param name="removed">Receives the keys dropped from <paramref name="next"/>.</param>
 		private TileEntry Compose(NodeKey parent, IReadOnlyDictionary<NodeKey, TileEntry> old, Dictionary<NodeKey, TileEntry> next, HashSet<NodeKey> dirty,
-				HashSet<NodeKey> fresh, ref int composed, CancellationToken cancellationToken) {
+				HashSet<NodeKey> fresh, ref int composed, CancellationToken cancellationToken, bool ahead = false, List<NodeKey> removed = null) {
+			BeforeParentCompose?.Invoke(parent, cancellationToken);
 			var heights = new double[TileMesh.GridSize * TileMesh.GridSize];
 			Array.Fill(heights, double.NaN);
 			double spacing = parent.Size / (TileMesh.GridSize - 1);
@@ -831,12 +860,14 @@ namespace Anaximander {
 					if (!TryLoad(entry, out var content, out var image, out var structure, out var childPlants, out string error)) {
 						// Written or composed moments ago for this commit: a transient fault, so fail the commit and let it be retried.
 						if (fresh.Contains(child)) throw new IOException($"3D tile {entry.Name} written in this update cannot be read back: {error}");
+						// Composed ahead: the rebuild or the drop below changes shared state, so the serial merge composes this parent instead.
+						if (ahead) return Deferred;
 						// A missing or damaged parent file is derived data: rebuild it from its children, which stay in the tree. A
 						// name now taken by a link, directory or special file is the operator's: never rebuilt over, it is dropped.
 						string path = Path.Combine(_folder, entry.Name);
 						bool operatorOwned = Inspect(path) == Kind.Other;
 						if (operatorOwned) error = $"'{path}' is now a link, directory or special file and is left alone";
-						var rebuilt = child.Zoom > 1 && !operatorOwned ? Compose(child, old, next, dirty, fresh, ref composed, cancellationToken) : null;
+						var rebuilt = child.Zoom > 1 && !operatorOwned ? Compose(child, old, next, dirty, fresh, ref composed, cancellationToken, removed: removed) : null;
 						if (rebuilt != null) {
 							LOG.Warn($"3D tile {entry.Name} cannot be read ({error}); it is rebuilt from its children.");
 							next[child] = rebuilt;
@@ -852,6 +883,7 @@ namespace Anaximander {
 							foreach (var key in next.Keys.Where(k => k.Zoom <= child.Zoom && NodeKey.Holding(k.X, k.Y, child.Zoom) == child).ToList()) {
 								next.Remove(key);
 								dirty.Add(key);
+								removed?.Add(key);
 							}
 							continue;
 						}
@@ -965,6 +997,40 @@ namespace Anaximander {
 			}
 		}
 
+		/// <summary>The marker of a composition ahead that met a child it cannot read: the serial merge composes the parent itself.</summary>
+		private static readonly TileEntry Deferred = new("deferred", 0, 0);
+
+		/// <summary>
+		/// ADR 0085: composes a zoom level's parents that need it (<paramref name="recompose"/>) at once, at most <see cref="RenderParallelism.Degree"/>
+		/// at a time, each from the finished level below and changing nothing shared (<c>ahead</c>): each writes only its own content-named files,
+		/// per-file atomically. Returns each parent's entry (null for none, <see cref="Deferred"/> for the serial merge), by index. Every started
+		/// composition finishes before this returns or throws: one failure cancels the others and, once they are drained, the failure of the first
+		/// such parent in order is rethrown; the caller's cancellation is rethrown as itself.
+		/// </summary>
+		private TileEntry[] ComposeLevel(List<NodeKey> parents, bool[] recompose, IReadOnlyDictionary<NodeKey, TileEntry> old, Dictionary<NodeKey, TileEntry> next,
+				HashSet<NodeKey> dirty, HashSet<NodeKey> fresh, CancellationToken cancellationToken) {
+			var results = new TileEntry[parents.Count];
+			var failures = new Exception[parents.Count];
+			using var siblings = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			var items = Enumerable.Range(0, parents.Count).Where(i => recompose[i]).ToList();
+			// No ParallelOptions token: a body never throws, so every started composition is waited for, and those not started see the cancellation.
+			Parallel.ForEach(items, new ParallelOptions { MaxDegreeOfParallelism = RenderParallelism.Degree }, i => {
+				try {
+					siblings.Token.ThrowIfCancellationRequested();
+					int ignored = 0;
+					results[i] = Compose(parents[i], old, next, dirty, fresh, ref ignored, siblings.Token, ahead: true);
+				}
+				catch (Exception e) {
+					failures[i] = e;
+					siblings.Cancel();
+				}
+			});
+			cancellationToken.ThrowIfCancellationRequested();
+			var failure = failures.FirstOrDefault(e => e != null && e is not OperationCanceledException) ?? failures.FirstOrDefault(e => e != null);
+			if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+			return results;
+		}
+
 		/// <summary>Whether a region in the ring of cells just outside <paramref name="parent"/>'s square changed in this commit.</summary>
 		private static bool RingChanged(NodeKey parent, HashSet<(int X, int Y)> dirtyRegions) {
 			if (dirtyRegions.Count == 0) return false;
@@ -1048,7 +1114,7 @@ namespace Anaximander {
 		internal static void ExtendIntoEmptyQuadrants(SKBitmap drape, bool[] present) {
 			if (present.All(p => p) || !present.Any(p => p)) return;
 			int half = drape.Width / 2, full = drape.Width;
-			using var copy = drape.Copy() ?? throw new InvalidDataException("Cannot copy the drape.");
+			using var copy = PixelAccess.Copy(drape) ?? throw new InvalidDataException("Cannot copy the drape.");
 			using var source = SKImage.FromBitmap(copy);
 			using var canvas = new SKCanvas(drape);
 			using var paint = new SKPaint { BlendMode = SKBlendMode.Src };

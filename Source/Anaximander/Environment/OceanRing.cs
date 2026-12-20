@@ -162,21 +162,35 @@ internal static class OceanTiles {
         next ??= map;
         string key = VoidOcean.Key(frame, map, next) + "/" + pixelScale;
         if (FarCache.TryGetValue(key, out var known)) return known;
-        var surface = new WaterSurface(frame, map, next, WaveLattice.Periodic);
+        var pixels = FarPixels(frame, map, next, pixelScale, cancellationToken);
+        if (FarCache.Count >= MaxCached) FarCache.Clear();
+        FarCache[key] = pixels;
+        return pixels;
+    }
+
+    /// <summary>The far tile's pixels, computed (not cached): <see cref="Far"/>'s work.</summary>
+    internal static SKColor[] FarPixels(EnvironmentFrame frame, WaterNormalMap map, WaterNormalMap next, int pixelScale, CancellationToken cancellationToken = default) {
+        var surface = new WaterSurface(frame, map, next ?? map, WaveLattice.Periodic);
         var haze = new Haze(frame);
         var refracted = VoidOcean.Refracted(frame);
         double size = OceanRing.RegionMetres / pixelScale;
         int n = WaterSurfacePass.SamplesPerAxis(size);
         var pixels = new SKColor[pixelScale * pixelScale];
-        for (int y = 0; y < pixelScale; ++y) {
-            cancellationToken.ThrowIfCancellationRequested();
-            long py = pixelScale - 1 - y;
-            for (int x = 0; x < pixelScale; ++x)
-                pixels[y * pixelScale + x] = Pixel(surface, haze, refracted, size, n, x * size, py * size, x, py);
-        }
-        if (FarCache.Count >= MaxCached) FarCache.Clear();
-        FarCache[key] = pixels;
+        // Bands of rows in parallel (ADR 0085): every pixel is a pure function of its position. The row loop is a method of its own, entered once per
+        // band (one call for the whole tile when the ring's tiles already fill the bound).
+        RenderParallelism.Bands(0, pixelScale, cancellationToken, () => 0, (start, end, _) => {
+            for (int y = start; y < end; ++y) {
+                cancellationToken.ThrowIfCancellationRequested();
+                FarRow(pixels, surface, haze, refracted, size, n, pixelScale, y);
+            }
+        });
         return pixels;
+    }
+
+    private static void FarRow(SKColor[] pixels, WaterSurface surface, Haze haze, Vec3 refracted, double size, int n, int pixelScale, int y) {
+        long py = pixelScale - 1 - y;
+        for (int x = 0; x < pixelScale; ++x)
+            pixels[y * pixelScale + x] = Pixel(surface, haze, refracted, size, n, x * size, py * size, x, py);
     }
 
     /// <summary>The ring tile at grid <paramref name="tile"/> next to <paramref name="regions"/> (its neighbours, <see cref="OceanRing.Neighbours"/>),
@@ -196,7 +210,16 @@ internal static class OceanTiles {
         long column = (long)tile.X * pixelScale, row = (long)tile.Y * pixelScale;
         double west = tile.X * OceanRing.RegionMetres, south = tile.Y * OceanRing.RegionMetres;
         var pixels = new SKColor[pixelScale * pixelScale];
-        for (int y = 0; y < pixelScale; ++y) {
+        // Bands of rows in parallel (ADR 0085): every pixel is a pure function of its position, its weight and the far tile's pixel (the row loop a
+        // method of its own, as in FarPixels).
+        RenderParallelism.Bands(0, pixelScale, cancellationToken, () => 0, (start, end, _) =>
+            RingRows(pixels, weights, far, surface, haze, refracted, size, n, pixelScale, west, south, column, row, start, end, cancellationToken));
+        return pixels;
+    }
+
+    private static void RingRows(SKColor[] pixels, double[] weights, SKColor[] far, WaterSurface surface, Haze haze, Vec3 refracted, double size, int n,
+            int pixelScale, double west, double south, long column, long row, int start, int end, CancellationToken cancellationToken) {
+        for (int y = start; y < end; ++y) {
             cancellationToken.ThrowIfCancellationRequested();
             long localRow = pixelScale - 1 - y;
             for (int x = 0; x < pixelScale; ++x) {
@@ -208,7 +231,6 @@ internal static class OceanTiles {
                 pixels[index] = w <= 0 ? real : Mix(real, farPixel, w);
             }
         }
-        return pixels;
     }
 
     /// <summary>The content key of ring tiles (ADR 0051 amendment): what a ring tile depends on besides its position and neighbours, the frame's
@@ -245,7 +267,11 @@ internal static class OceanTiles {
             bitmap.NotifyPixelsChanged();
             return;
         }
-        for (int y = 0; y < bitmap.Height; ++y)
-            for (int x = 0; x < bitmap.Width; ++x) bitmap.SetPixel(x, y, pixels[y * bitmap.Width + x]);
+        var target = new PixelAccess(bitmap, write: true);
+        for (int y = 0; y < target.Height; ++y) {
+            var row = target.Row(y);
+            for (int x = 0; x < row.Length; ++x) row[x] = target.Write(pixels[y * target.Width + x]);
+        }
+        target.Changed();
     }
 }

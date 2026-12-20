@@ -107,26 +107,32 @@ internal sealed class PixelEnvironment {
             any |= steps[i] is { IsIdentity: false };
         }
         if (!any) return;
-        for (int y = 0; y < bitmap.Height; ++y) {
-            cancellationToken.ThrowIfCancellationRequested();
-            for (int x = 0; x < bitmap.Width; ++x) {
+        // Rows in parallel, each pixel read and replaced in one step (ADR 0085); the steps were all built above.
+        var pixels = new PixelAccess(bitmap, write: true);
+        RenderParallelism.For(0, pixels.Height, cancellationToken, y => {
+            var row = pixels.Row(y);
+            for (int x = 0; x < row.Length; ++x) {
                 var step = steps[IndexAt(x, y)];
                 if (step == null || step.IsIdentity) continue;
-                bitmap.SetPixel(x, y, step.Apply(bitmap.GetPixel(x, y)));
+                row[x] = pixels.Write(step.Apply(pixels.Read(row[x])));
             }
-        }
+        });
+        pixels.Changed();
     }
 
     /// <summary>E3 and the display step for every pixel, each with its own frame's. A single-frame environment runs one whole-tile pass.</summary>
     internal void ApplyHaze(SKBitmap bitmap, CancellationToken cancellationToken) {
         if (_cellFrame == null) { _looks[0]?.Haze.Apply(bitmap, cancellationToken); return; }
-        for (int y = 0; y < bitmap.Height; ++y) {
-            cancellationToken.ThrowIfCancellationRequested();
-            for (int x = 0; x < bitmap.Width; ++x) {
+        // Rows in parallel, each pixel read and replaced in one step (ADR 0085); the looks are built and their haze tables immutable.
+        var pixels = new PixelAccess(bitmap, write: true);
+        RenderParallelism.For(0, pixels.Height, cancellationToken, y => {
+            var row = pixels.Row(y);
+            for (int x = 0; x < row.Length; ++x) {
                 var look = _looks[IndexAt(x, y)];
                 if (look == null) continue;
-                bitmap.SetPixel(x, y, look.Haze.Apply(bitmap.GetPixel(x, y)));
+                row[x] = pixels.Write(look.Haze.Apply(pixels.Read(row[x])));
             }
-        }
+        });
+        pixels.Changed();
     }
 }

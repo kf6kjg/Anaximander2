@@ -205,6 +205,7 @@ namespace Anaximander {
 			var options = new ParallelOptions { MaxDegreeOfParallelism = _maxParallelism, CancellationToken = cancellationToken };
 			await Parallel.ForEachAsync(writes, options, async (entry, ct) => {
 				var p = (entry.X, entry.Y);
+				using var share = RenderParallelism.Share(); // ADR 0085: the ring tiles drawn at once share the bound.
 				using var tile = await _render(p, OceanRing.Neighbours(p, regions), ct).ConfigureAwait(false);
 				ct.ThrowIfCancellationRequested();
 				_writer.WriteTile(entry.X, entry.Y, 1, Guid.Empty, tile.Bitmap, ct, fastPng: true);
