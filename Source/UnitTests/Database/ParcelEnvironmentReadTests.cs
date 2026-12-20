@@ -214,7 +214,7 @@ namespace UnitTests.Database {
             await WithParcelTables(async region => {
                 // Parcel 1 owns the west half and has a night of its own. The region row is absent: Halcyon allows parcel environments then.
                 await AddParcel(_localId, Parcel1, CellsWhere((x, _) => x < 32), Brief04("night-only.llsd"));
-                await using var cache = new TextureCache((_, _) => Task.FromResult<InWorldz.Data.Assets.Stratus.StratusAsset>(null));
+                await using var cache = new TextureCache((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
                 var enabled = Fixtures.Config(_output.FullName); enabled.Environment.Enabled = true;
                 var disabled = Fixtures.Config(_output.FullName);
                 int enabledReads = 0, disabledReads = 0;

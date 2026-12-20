@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using Anaximander;
 using Chattel;
 using ChattelAssetTools;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using NUnit.Framework;
 using SkiaSharp;
 

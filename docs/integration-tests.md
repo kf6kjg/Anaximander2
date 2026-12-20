@@ -1,12 +1,10 @@
 # Integration tests
 
-Select the independently trusted library snapshot described in
-[the bridge notes](halcyon-libraries.md). Tests do not build or edit Halcyon.
+The Halcyon libraries are the locked NuGet packages described in
+[the library notes](halcyon-libraries.md). Tests do not build or edit Halcyon.
 Run from the repository root with the SDK pinned in mise.toml:
 
 ```sh
-export HalcyonLibraryRoot=/absolute/path/to/imported-snapshot
-export HalcyonSnapshotId=EXPECTED_MANIFEST_ID
 mise run test -- -c Release                  # no Docker, unit/native/HTTP checks
 mise run test:integration                    # Docker required, fresh publish
 mise run test:all                            # both suites, integration explicit

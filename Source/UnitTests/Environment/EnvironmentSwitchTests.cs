@@ -228,7 +228,7 @@ namespace UnitTests.EnvironmentAuto {
 
         // ---- consumers get the resolved value, and only it ----
 
-        private static TextureCache EmptyCache() => new((_, _) => Task.FromResult<InWorldz.Data.Assets.Stratus.StratusAsset>(null));
+        private static TextureCache EmptyCache() => new((_, _) => Task.FromResult<Chattel.Stratus.StratusAsset>(null));
 
         [Test]
         public async Task TheRendererReadsTheResolvedValueNotTheConfiguredOne() {

@@ -19,7 +19,7 @@ namespace UnitTests.Database;
 
 public partial class DatabaseTests {
     private static readonly Guid TextureId = Guid.Parse("88888888-8888-8888-8888-888888888888");
-    private static InWorldz.Data.Assets.Stratus.StratusAsset WhipAsset(Guid id) {
+    private static Chattel.Stratus.StratusAsset WhipAsset(Guid id) {
         var asset = Rendering.Fixtures.Asset(id);
         asset.Data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "brief01-fixtures", "textures", "solid-gray84.jp2"));
         return asset;

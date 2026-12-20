@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Anaximander;
 using Anaximander.Configuration;
 using DataReader;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using LibreMetaverse;
 using SkiaSharp;
 

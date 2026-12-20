@@ -7,7 +7,7 @@ using Anaximander;
 using Anaximander.Plants;
 using CoreJ2K.Skia;
 using DataReader;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using LibreMetaverse;
 using SkiaSharp;
 using UnitTests.Rendering;

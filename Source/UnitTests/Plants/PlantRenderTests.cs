@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Anaximander;
 using Anaximander.Plants;
 using DataReader;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using LibreMetaverse;
 using NUnit.Framework;
 using SkiaSharp;

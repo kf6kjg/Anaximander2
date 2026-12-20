@@ -152,7 +152,8 @@ class MetadataReader:
         try:
             print("Preparing read-only MySQL region details…", flush=True)
             subprocess.run(["dotnet", "build", str(WEB / "backend/DemoMetadata.csproj"), "-c", "Release",
-                            "--nologo", "-v", "quiet", "--disable-build-servers", f"-p:ArtifactsPath={output}"],
+                            "--nologo", "-v", "quiet", "--disable-build-servers", "-p:RestoreLockedMode=true",
+                            f"-p:ArtifactsPath={output}"],
                            check=True, capture_output=True, timeout=120)
             self.dll = output / "bin/DemoMetadata/release/DemoMetadata.dll"
         except (OSError, subprocess.SubprocessError):

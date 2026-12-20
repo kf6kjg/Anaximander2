@@ -7,7 +7,7 @@ using Anaximander;
 using Anaximander.Eep;
 using Anaximander.Geometry;
 using DataReader;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using LibreMetaverse;
 using NUnit.Framework;
 using SkiaSharp;

@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Anaximander;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using NUnit.Framework;
 using static UnitTests.Rendering.Jpeg2000Streams;
 

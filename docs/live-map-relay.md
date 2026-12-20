@@ -3,7 +3,7 @@
 The relay is a separate executable, `LiveMap.Relay`, that receives live map frames from simulators (producers) and fans
 them out to public map pages (subscribers), as the [live map specification](live-map/README.md) defines and
 [ADR 0045](adr/0045-live-map-relay.md) records. It shares no process, configuration file or port with the tile server and
-needs no database, asset server or Halcyon snapshot. The Halcyon producer is built in Halcyon; this repository's
+needs no database, asset server or Halcyon library package. The Halcyon producer is built in Halcyon; this repository's
 simulator-free stand-in producer (`Source/LiveMap.StandIn`) is what the relay is tested against.
 
 Status: version 1.0 of the protocol on both legs, with the quality ladder policy of

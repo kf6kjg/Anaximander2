@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using Anaximander;
 using Anaximander.Eep;
 using CoreJ2K.Skia;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using SkiaSharp;
 using UnitTests.Plants;
 

@@ -4,7 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Anaximander.Geometry;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 
 namespace Anaximander;
 

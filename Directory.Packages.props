@@ -7,11 +7,7 @@
     <PackageVersion Include="CoreJ2K.Skia" Version="2.4.1.108" />
     <PackageVersion Include="SkiaSharp" Version="3.119.4" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.4" />
-    <PackageVersion Include="SkiaSharp.NativeAssets.Win32" Version="3.119.4" />
-    <PackageVersion Include="SkiaSharp.NativeAssets.macOS" Version="3.119.4" />
-    <PackageVersion Include="System.IO.Hashing" Version="11.0.0" />
     <PackageVersion Include="protobuf-net" Version="3.4.40" />
-    <PackageVersion Include="protobuf-net.Core" Version="3.4.40" />
   </ItemGroup>
   <ItemGroup Label="Direct application dependencies">
     <PackageVersion Include="MySqlConnector" Version="2.6.2" />
@@ -19,6 +15,11 @@
     <PackageVersion Include="LibreMetaverse.Types" Version="3.3.0" />
     <PackageVersion Include="log4net" Version="3.6.0" />
     <PackageVersion Include="System.Configuration.ConfigurationManager" Version="11.0.0" />
+  </ItemGroup>
+  <ItemGroup Label="Halcyon libraries (published packages, ADR 0062)">
+    <PackageVersion Include="Chattel" Version="3.0.0" />
+    <PackageVersion Include="Chattel-AssetTools" Version="3.0.0" />
+    <PackageVersion Include="Halcyon.Whip.Client" Version="2.1.0" />
   </ItemGroup>
   <ItemGroup Label="Configuration"><PackageVersion Include="Tomlyn" Version="2.11.1" /></ItemGroup>
   <ItemGroup Label="Testing">

@@ -64,7 +64,7 @@ def private_endpoint(value, path):
 
 def build_helper(root, project, output, workspace):
     subprocess.run(["dotnet", "build", str(project), "--nologo", "-c", "Release",
-                    f"-p:ArtifactsPath={workspace / 'build'}", "-o", str(output)],
+                    "-p:RestoreLockedMode=true", f"-p:ArtifactsPath={workspace / 'build'}", "-o", str(output)],
                    cwd=root, stdout=None, check=True)
 
 

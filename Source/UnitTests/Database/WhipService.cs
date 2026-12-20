@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 using Chattel;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using NUnit.Framework;
 
 namespace UnitTests.Database;

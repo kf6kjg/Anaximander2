@@ -10,8 +10,29 @@ dotnet = "11.0.100"
 DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 DOTNET_NOLOGO = "1"
 
-# Select HalcyonLibraryRoot/HalcyonSnapshotId explicitly (environment or -p).
-# See docs/building.md for the verification prerequisites.
+# Halcyon libraries come from published NuGet packages pinned by the committed
+# packages.lock.json files (docs/halcyon-libraries.md, docs/building.md).
+# The 15 projects with a committed packages.lock.json: the solution's 11 and these four outside it. A new project needs its lock file and a line here.
+[tasks.restore]
+description = "Restore all 15 lock-file projects in locked mode (fails if a lock file is stale)"
+run = [
+  "dotnet restore Anaximander.slnx --locked-mode",
+  "dotnet restore eng/map-demo/backend/DemoMetadata.csproj --locked-mode",
+  "dotnet restore eng/map-demo/live-host/DemoLive.csproj --locked-mode",
+  "dotnet restore tests/HalcyonLibraries.Smoke/HalcyonLibraries.Smoke.csproj --locked-mode",
+  "dotnet restore tests/Rendering.Smoke/Rendering.Smoke.csproj --locked-mode",
+]
+
+[tasks."restore:update"]
+description = "Re-resolve packages and rewrite all 15 packages.lock.json files after a deliberate version change"
+run = [
+  "dotnet restore Anaximander.slnx --force-evaluate",
+  "dotnet restore eng/map-demo/backend/DemoMetadata.csproj --force-evaluate",
+  "dotnet restore eng/map-demo/live-host/DemoLive.csproj --force-evaluate",
+  "dotnet restore tests/HalcyonLibraries.Smoke/HalcyonLibraries.Smoke.csproj --force-evaluate",
+  "dotnet restore tests/Rendering.Smoke/Rendering.Smoke.csproj --force-evaluate",
+]
+
 [tasks.build]
 description = "Build all projects (Debug by default)"
 run = "dotnet build Anaximander.slnx"
@@ -23,6 +44,10 @@ run = "dotnet build Anaximander.slnx -c Release"
 [tasks.test]
 description = "Run fast container-free unit and HTTP tests"
 run = "dotnet test Anaximander.slnx --filter TestCategory!=Integration"
+
+[tasks."test:release"]
+description = "Check the release script's version and tag rules (Python only; no .NET, Docker or network)"
+run = "python3 -I eng/test-release.py"
 
 [tasks.test-foundation]
 description = "Run pure geometry and prim transform tests"
@@ -52,8 +77,8 @@ run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualif
 [tasks."load:live-map"]
 description = "Load-test the published live map relay with stand-in producers and subscribers (about 2 hours on a quiet machine; results in artifacts/brief-03-e/results; see docs/live-map-load.md)"
 run = [
-  "dotnet publish Source/LiveMap.Relay/LiveMap.Relay.csproj -c Release -r linux-x64 --self-contained false -o artifacts/brief-03-e/relay",
-  "dotnet build Source/LiveMap.Load/LiveMap.Load.csproj -c Release",
+  "dotnet publish Source/LiveMap.Relay/LiveMap.Relay.csproj -c Release -r linux-x64 --self-contained false -p:RestoreLockedMode=true -o artifacts/brief-03-e/relay",
+  "dotnet build Source/LiveMap.Load/LiveMap.Load.csproj -c Release -p:RestoreLockedMode=true",
   "DOTNET_TieredCompilation=0 dotnet run --no-build -c Release --project Source/LiveMap.Load -- offline --out artifacts/brief-03-e/results/offline",
   "dotnet run --no-build -c Release --project Source/LiveMap.Load -- run --relay-dll artifacts/brief-03-e/relay/LiveMap.Relay.dll --scenarios default --out artifacts/brief-03-e/results --self-cpus 0-7,16-23",
 ]

@@ -1,11 +1,12 @@
 # 0022. Standardize the OCI image and lifecycle health probes
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0084
 - Date: 2026-11-14
 - Kind: Modernization
 - Implementation: Docker build, gated GitHub publish workflow, real HTTP/process tests
 - Supersedes: None; refines delivery and lifecycle mechanisms in 0014/0018/0019
 - Superseded by: None
+- Partly superseded by: [0084](0084-release-from-a-version-tag.md), only "publishing requires the explicit dispatch flag": a pushed version tag starts the release workflow, which publishes the image that its verification saved. The separate packages:write job, version/source-SHA tags and owner-provisioned registry stand
 
 ## Context and decision
 

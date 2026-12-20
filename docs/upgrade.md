@@ -3,9 +3,9 @@
 1. Stop the old scheduler/service and confirm it has exited. Back up its complete
    configuration, binaries, assets and maps, including UUID lookups. Legacy bin/
    mixes data with binaries: preserve it intact. Retain the old runtime for rollback.
-2. Obtain the new Linux x64 archive and verify its SHA-256. Maintainers must use
-   the matching independently trusted Halcyon snapshot when rebuilding; operators
-   receive those DLLs and provenance inside the archive. Install .NET and ASP.NET
+2. Obtain the new Linux x64 archive and verify its SHA-256. Maintainers rebuild
+   from the committed NuGet lock files; operators receive the library DLLs, the
+   package notices and the lock-file hashes inside the archive. Install .NET and ASP.NET
    Core 11 runtimes for this framework-dependent distribution.
 3. Extract into a new versioned installation directory. Keep operator configuration
    and output outside that installation. Convert using

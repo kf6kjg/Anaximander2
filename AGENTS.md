@@ -18,8 +18,8 @@ dependencies or modify its working tree as a side effect of this application's w
 
 Build with `mise run build` and `mise run build-release`. `mise run test` is
 container-free; `mise run test:integration` requires Linux x64/Docker and a fresh
-publish. Select HalcyonLibraryRoot and independently trusted HalcyonSnapshotId
-explicitly; see docs/halcyon-libraries.md. Never add simulator refs.
+publish. The Halcyon libraries are published NuGet packages pinned by the committed
+packages.lock.json files (docs/halcyon-libraries.md). Never add simulator refs.
 Projects: Source/Anaximander, Configuration, DataReader, RestApi, UnitTests, and the live-map
 codec (LiveMap), its simulator-free stand-in producer (LiveMap.StandIn), LiveMap.Tests, and
 the separate relay executable LiveMap.Relay with LiveMap.Relay.Tests (docs/live-map-relay.md), and the
@@ -29,5 +29,6 @@ output lease through resource draining. Dispose Skia images deterministically;
 caller cancellation must not give late asset reads persistence authority.
 Preserve terrain doubles, texture-entry bytes, coordinate/UUID contracts and the
 versioned PNG cache boundary. Packaging uses `python3 eng/release.py --version
-VERSION --verify` from committed source. CI is GitHub Actions; do not restore
+VERSION --verify` from committed source. A pushed `vX.Y.Z[-pre]` tag runs
+`.github/workflows/release.yml` (draft release plus GHCR image, ADR 0084); only the owner tags. CI is GitHub Actions; do not restore
 AppVeyor. Publication remains an explicit owner action.

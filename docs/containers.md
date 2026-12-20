@@ -22,13 +22,17 @@ python3 eng/container-image.py \
 ```
 
 The context contains only the archive, Dockerfile and console log configuration;
-no owner data/source/snapshot folders are sent to Docker. Notices and provenance
-are retained. Build/push credentials are never image arguments. The GitHub dispatch
-workflow builds/saves the image and tests real MySQL/WHIP integration using its
-installed application with no publish-directory mount. `publish_image` defaults
-false; explicitly selecting true authorizes its gated GHCR publishing job.
-No local script pushes images. The workflow grants packages:write only to that
-publishing job. It publishes version and full source-SHA tags, without `latest`.
+no owner data or source folders are sent to Docker. Notices and provenance
+are retained. Build/push credentials are never image arguments. The build
+workflow (pull requests, pushes to master, dry-run dispatch) builds/saves the image and tests real MySQL/WHIP integration using its
+installed application with no publish-directory mount; it never publishes. Only the
+[release workflow](../.github/workflows/release.yml), started by the owner pushing a
+version tag, pushes the image that verification saved ([ADR 0084](adr/0084-release-from-a-version-tag.md),
+[delivery](delivery.md#publish-a-release)). No local script pushes images. The workflow grants packages:write only to that
+publishing job. It publishes version and full source-SHA tags, without `latest`, and
+retries a push up to three times. A push that fails all three times usually means the
+GHCR package does not grant this repository's workflows write access (package settings,
+"Manage Actions access"), which the owner sets once.
 
 The image runs as app UID/GID 1654, working directory /data. Mount private TOML
 at /config/Anaximander.toml read-only and a writable /data volume owned by that
@@ -82,7 +86,7 @@ Run the real-service suite against the installed image application:
 ANAX_PROCESS_CONTAINER_IMAGE=anaximander:container-verified mise run test:integration
 ```
 
-Use the image tag you built and select the trusted library snapshot as described
+Use the image tag you built, with the locked packages as described
 in [building](building.md). The suite checks startup/render/drain behavior,
 including live=200 with startup/ready=503 during blocked initial database work,
 followed by all three returning 200 after rendering. Image filesystem checks cover

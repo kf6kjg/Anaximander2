@@ -5,7 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Text.Json;
 using Anaximander;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using NUnit.Framework;
 
 namespace UnitTests.Rendering;

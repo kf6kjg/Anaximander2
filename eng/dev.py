@@ -26,10 +26,8 @@ def selected_config(workspace, argument):
 
 
 def build(workspace):
-    if not os.environ.get("HalcyonLibraryRoot") or not os.environ.get("HalcyonSnapshotId"):
-        sys.exit("Set HalcyonLibraryRoot and independently trusted HalcyonSnapshotId; see docs/halcyon-libraries.md.")
     subprocess.run(["dotnet", "publish", str(PROJECT), "-c", "Debug", "-r", "linux-x64",
-                    "--self-contained", "false", f"-p:ArtifactsPath={workspace / 'container/build'}",
+                    "--self-contained", "false", "-p:RestoreLockedMode=true", f"-p:ArtifactsPath={workspace / 'container/build'}",
                     "-o", str(workspace / "container/app")], cwd=ROOT, check=True)
     # Restart only after the whole publish succeeds, not for each intermediate DLL write.
     (workspace / "container/build-complete").write_text(secrets.token_hex(16) + "\n")
@@ -93,13 +91,11 @@ def main():
     data = workspace / mode / "data"
     (data / "assets").mkdir(parents=True, exist_ok=True)
     if mode == "host":
-        if not os.environ.get("HalcyonLibraryRoot") or not os.environ.get("HalcyonSnapshotId"):
-            sys.exit("Set HalcyonLibraryRoot and independently trusted HalcyonSnapshotId; see docs/halcyon-libraries.md.")
         env = dict(os.environ, DOTNET_WATCH_RESTART_ON_RUDE_EDIT="1",
                    DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER="1")
-        # MSBuild paths are absolute because the process works from its private data directory.
-        env["HalcyonLibraryRoot"] = str(Path(env["HalcyonLibraryRoot"]).resolve())
+        # The artifacts path is absolute because the process works from its private data directory.
         env["ArtifactsPath"] = str(workspace / "host/build")
+        env["RestoreLockedMode"] = "true"  # a package change needs mise run restore:update first
         os.chdir(data)
         command = ["dotnet", "watch", "--non-interactive", "--project", str(PROJECT),
                    "--no-launch-profile", "--", "--config", str(config),

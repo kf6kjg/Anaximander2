@@ -253,8 +253,21 @@ namespace Anaximander.LiveMap.Relay
             }
         }
 
+        /// <summary>Called with each subscriber connection once it is registered and before it runs (tests).</summary>
+        internal Action<SubscriberConnection> SubscriberStarting { get; set; }
+
+        private async Task RunRegisteredAsync(SubscriberConnection connection, Task registered)
+        {
+            await registered.ConfigureAwait(false);
+            SubscriberStarting?.Invoke(connection);
+            await connection.RunAsync().ConfigureAwait(false);
+        }
+
         public void MembershipChanged()
         {
+            // The registry has just published the new region list; a subscriber registers before it reads that list. The full fence
+            // keeps this read of the subscribers after that write, so either the subscriber is notified here or it sees the region.
+            Interlocked.MemoryBarrier();
             foreach (var s in _subscribers.Keys)
             {
                 s.MembershipChanged();
@@ -414,8 +427,13 @@ namespace Anaximander.LiveMap.Relay
                     connection.Close(CloseCodes.GoingAway, "relay shutting down"); // accepted after the shutdown snapshot (N-1)
                 }
 
-                var run = connection.RunAsync();
+                // Registered before it runs: a region that appears while the first Subscribe is handled notifies registered
+                // subscribers only, so a connection that ran first could rescan before the region was published and then miss the
+                // notification, and never show the region (the relay memory process test on PR #39's hosted runs).
+                var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var run = RunRegisteredAsync(connection, registered.Task);
                 _subscribers[connection] = run;
+                registered.SetResult();
                 try
                 {
                     await run.ConfigureAwait(false);

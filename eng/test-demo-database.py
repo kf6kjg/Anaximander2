@@ -20,7 +20,8 @@ def main():
         work = Path(workspace)
         try:
             run(["dotnet", "build", str(ROOT / "eng/map-demo/backend/DemoMetadata.csproj"),
-                 "-c", "Release", "--nologo", "-v", "quiet", f"-p:ArtifactsPath={work / 'build'}"])
+                 "-c", "Release", "--nologo", "-v", "quiet", "-p:RestoreLockedMode=true",
+                 f"-p:ArtifactsPath={work / 'build'}"])
             dll = work / "build/bin/DemoMetadata/release/DemoMetadata.dll"
             container = run(["docker", "run", "--rm", "-d", "-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes",
                              "-p", "127.0.0.1::3306", IMAGE]).stdout.strip()

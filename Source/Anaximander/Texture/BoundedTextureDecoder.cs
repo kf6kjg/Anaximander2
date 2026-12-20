@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 using SkiaSharp;
 
 namespace Anaximander;

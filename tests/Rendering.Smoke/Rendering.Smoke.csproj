@@ -8,6 +8,4 @@
     <Compile Include="../../Source/UnitTests/Rendering/RenderingFixtures.cs" Link="RenderingFixtures.cs" />
     <None Include="../fixtures/baseline/**/*" Link="fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-  <Import Project="../../eng/HalcyonLibraries.props" />
-  <Import Project="../../eng/HalcyonLibraries.targets" />
 </Project>

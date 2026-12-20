@@ -3,19 +3,19 @@
 The solution is [Anaximander.slnx](../Anaximander.slnx), targeting .NET 11.
 Linux x64 is the tested build and runtime platform.
 [mise.toml](../mise.toml) pins the SDK and defines the build/test tasks;
-[Directory.Packages.props](../Directory.Packages.props) owns public package versions.
+[Directory.Packages.props](../Directory.Packages.props) owns package versions, including the
+Halcyon libraries, and each project's committed `packages.lock.json` pins what they resolve to.
 
 ## Prerequisites
 
 - mise and the pinned SDK (`mise install`).
-- Python 3.12+ and Git for library snapshot and release tooling.
-- Public NuGet access or a populated package cache.
-- An explicitly selected [verified Halcyon snapshot](halcyon-libraries.md), with
-  its independently trusted manifest ID.
+- Python 3.12+ and Git for the release and development tooling.
+- Public NuGet access (nuget.org) or a populated package cache.
 - Docker accessible to the caller for integration tests and container builds.
 
-Ordinary application builds consume the snapshot without building or modifying
-Halcyon. No simulator assemblies or sibling project references are required.
+The Halcyon libraries are the published [packages](halcyon-libraries.md) Chattel,
+Chattel-AssetTools and Halcyon.Whip.Client. Builds never build or modify Halcyon, and
+no simulator assemblies or sibling project references are required.
 
 ## Build
 
@@ -23,11 +23,23 @@ From the repository root:
 
 ```sh
 mise install
-export HalcyonLibraryRoot=/absolute/path/to/imported-snapshot
-export HalcyonSnapshotId=INDEPENDENTLY_TRUSTED_MANIFEST_ID
+mise run restore          # locked mode: fails when a package differs from the lock files
 mise run build
 mise run build-release
 ```
+
+`mise run restore` restores all 15 projects that have a lock file (the solution's 11 and the four
+outside it: the two demo helpers and the two smoke consumers) in locked mode.
+An ordinary `dotnet restore` (and so `mise run build`) is not locked: it still uses the
+committed lock files and rewrites one only when a project's dependencies changed; any lock-file
+diff that is not a deliberate `mise run restore:update` is a bug to investigate.
+CI, `mise run test:integration`, `eng/release.py`, `eng/test-demo-database.py`, the demo launchers
+(`eng/demo.py`, `eng/demo_live.py`), `eng/dev.py` and `mise run load:live-map` restore with
+`RestoreLockedMode`, so a stale lock file or a package whose content hash differs fails the
+restore (the demo launchers then report that their helper could not be built); after a package change run
+`mise run restore:update` first. To change a
+version, edit [Directory.Packages.props](../Directory.Packages.props), run
+`mise run restore:update` and commit the lock files; see [library notes](halcyon-libraries.md).
 
 Output defaults to ignored `artifacts/`, separated by project and configuration.
 For disposable verification, append `-p:ArtifactsPath=/tmp/your-workspace` to a
@@ -120,28 +132,29 @@ The sample and `--no-database` need only Python. For real region names, user
 counts, ratings and registration status, the launcher uses `--config`,
 `ANAX_CONFIG` or the default dev configuration and automatically builds an
 isolated .NET MySQL reader. The synthetic live mode also builds an isolated
-.NET helper. Both helpers build without a Halcyon snapshot. Run
+.NET helper. Both helpers build without the Halcyon libraries. Run
 `mise run test:demo` for Python/Node checks, `mise run test:demo:database`
 for the owned Docker-backed MySQL fixture, or `mise run test:demo:browser` for
 the two viewers and live relay in an owned headless Chrome profile.
 
 ## Publish locally
 
-With the snapshot environment variables still set:
-
 ```sh
 mise exec -- dotnet publish Source/Anaximander/Anaximander.csproj \
-  -c Release -r linux-x64 --self-contained false \
+  -c Release -r linux-x64 --self-contained false -p:RestoreLockedMode=true \
   -p:ArtifactsPath=/tmp/anax-publish-build -o /tmp/anax-published
 ```
 
 The target directory must be disposable. This framework-dependent publish needs
-both Microsoft.NETCore.App and Microsoft.AspNetCore.App 11.0 at runtime. Samples,
-log4net configuration and snapshot notices/provenance accompany the application.
+both Microsoft.NETCore.App and Microsoft.AspNetCore.App 11.0 at runtime. Samples
+and log4net configuration accompany the application; the Halcyon libraries and the
+native SkiaSharp asset (`libSkiaSharp.so`) arrive as the packages' own files.
 Use a private operator configuration and separate output when running it.
 
 SDK-generated assembly metadata takes `Version` and `InformationalVersion` build
-properties; default Version is 1.0.0 and AssemblyVersion is 1.0.0.0.
+properties; a build that is not a release is Version 0.0.0-dev, so it cannot be taken
+for one (the release version comes only from the tag, [ADR 0084](adr/0084-release-from-a-version-tag.md)),
+and AssemblyVersion is 1.0.0.0.
 For distribution, use [release packaging](delivery.md), which exports committed
 source, collects notices and verifies the extracted archive. A local publish alone
 does not perform those release checks.

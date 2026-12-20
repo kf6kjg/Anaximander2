@@ -11,6 +11,11 @@
     <PackageReference Include="NUnit3TestAdapter" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" PrivateAssets="all" />
     <PackageReference Include="Testcontainers.MySql" />
+    <PackageReference Include="Chattel" />
+    <PackageReference Include="Chattel-AssetTools" />
+    <PackageReference Include="CoreJ2K" />
+    <PackageReference Include="CoreJ2K.Skia" />
+    <PackageReference Include="SkiaSharp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../RestApi/RestApi.csproj" />
@@ -24,7 +29,5 @@
     <None Include="../../tests/fixtures/brief01/**/*" Link="brief01-fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../tests/fixtures/brief04/**/*" Link="brief04-fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <Import Project="../../eng/HalcyonLibraries.props" />
-  <Import Project="../../eng/HalcyonLibraries.targets" />
   <ItemGroup><None Include="../Anaximander/Anaximander.sample.*" Link="config-fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
 </Project>

@@ -16,7 +16,7 @@ The sections below give the detail and the evidence; the linked ADRs are the aut
 ## Overview
 
 The terrain, coarse prim surface and zoom pipeline uses SkiaSharp/CoreJ2K
-and the verified Chattel library snapshot. Parametric surfaces use viewer shape
+and the published Chattel libraries ([locked packages](halcyon-libraries.md)). Parametric surfaces use viewer shape
 inputs, face ordinals and a top-down height buffer, including hollow/cut shapes,
 combined alpha, terrain occlusion and water fog (the viewer's default fog on the
 classic path, the frame's own with environments enabled). Unsupported or uncertain
@@ -111,11 +111,9 @@ An already-open reader can finish reading its old complete inode.
 
 ## Verification and visual review
 
-Select the snapshot as in [the bridge documentation](halcyon-libraries.md):
+The Halcyon libraries are the locked packages of [the library notes](halcyon-libraries.md):
 
 ```sh
-export HalcyonLibraryRoot=/absolute/path/to/verified-snapshot
-export HalcyonSnapshotId=EXPECTED_MANIFEST_ID
 export ANAX_RENDER_REVIEW_DIR="$PWD/artifacts/render-review"
 mise run build
 mise run build-release
@@ -152,7 +150,7 @@ For independent published execution:
 
 ```sh
 mise exec -- dotnet publish tests/Rendering.Smoke -c Release -r linux-x64 \
-  --self-contained false -o /tmp/anax-render-smoke
+  --self-contained false -p:RestoreLockedMode=true -o /tmp/anax-render-smoke
 mise exec -- dotnet /tmp/anax-render-smoke/Rendering.Smoke.dll
 ```
 

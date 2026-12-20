@@ -1,0 +1,262 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net11.0": {
+      "LibreMetaverse": {
+        "type": "Direct",
+        "requested": "[3.3.0, )",
+        "resolved": "3.3.0",
+        "contentHash": "7aUjB1pBtNflWJiB/sOpGNga8AjfxXM7wsak8qj+MIYbcug9387OgMCjo4hjQXhP3nyUM05o9A3gCwBSoRIa2w==",
+        "dependencies": {
+          "CoreJ2K": "2.4.1.108",
+          "LibreMetaverse.Assets": "3.3.0",
+          "LibreMetaverse.Imaging.Abstractions": "3.3.0",
+          "LibreMetaverse.Protocol": "3.3.0",
+          "LibreMetaverse.StructuredData": "3.3.0",
+          "LibreMetaverse.Transport": "3.3.0",
+          "LibreMetaverse.Types": "3.3.0",
+          "MessagePack": "3.1.12",
+          "Microsoft.Extensions.Logging": "10.0.13",
+          "Microsoft.Extensions.Logging.Console": "10.0.13",
+          "Microsoft.Extensions.ObjectPool": "10.0.13",
+          "System.Threading.RateLimiting": "10.0.13"
+        }
+      },
+      "LibreMetaverse.Assets": {
+        "type": "Transitive",
+        "resolved": "3.3.0",
+        "contentHash": "7Jc9hPZwle2k+1ZHzjLjPhPc9alKkLTcIED/0KdpajySquBzX5j34xXDR1fvxH9zirGYF6qmSwj33xKS7ZRarg==",
+        "dependencies": {
+          "CoreJ2K": "2.4.1.108",
+          "LibreMetaverse.Imaging.Abstractions": "3.3.0",
+          "LibreMetaverse.StructuredData": "3.3.0",
+          "LibreMetaverse.Types": "3.3.0",
+          "MessagePack": "3.1.12",
+          "Microsoft.Extensions.Logging": "10.0.13",
+          "Microsoft.Extensions.Logging.Console": "10.0.13",
+          "OggVorbisEncoder": "1.2.2",
+          "Pfim": "0.11.4",
+          "ZLogger": "2.5.10",
+          "zlib.net-mutliplatform": "1.1.0"
+        }
+      },
+      "LibreMetaverse.Imaging.Abstractions": {
+        "type": "Transitive",
+        "resolved": "3.3.0",
+        "contentHash": "UfhiiFwcdzmjPfdaAPV4thEvkdT3WJkvaes/J7dnc5C2/XY5NR+5kepj/oGrY1JMntAvcaibcgg+0d8Et2wclw=="
+      },
+      "LibreMetaverse.Protocol": {
+        "type": "Transitive",
+        "resolved": "3.3.0",
+        "contentHash": "wJWXQs/MVwp1CKivwqb9qkRyZ1GmhOte2ryNp8bvXZMDlU9POyeG5+wew55d8I+yYWcNoL3kGkJiMFj9nJsyMw==",
+        "dependencies": {
+          "LibreMetaverse.Assets": "3.3.0",
+          "LibreMetaverse.StructuredData": "3.3.0",
+          "LibreMetaverse.Types": "3.3.0"
+        }
+      },
+      "LibreMetaverse.StructuredData": {
+        "type": "Transitive",
+        "resolved": "3.3.0",
+        "contentHash": "8olWG6+tsSXAYrUwWDDxGbwxH29e60xVnfc4jBO3N9Fof87HmtbUS1dDyK57c0KcILclSKfsRNuBbMk/c9cY+A==",
+        "dependencies": {
+          "LibreMetaverse.Types": "3.3.0",
+          "Microsoft.Bcl.AsyncInterfaces": "10.0.13"
+        }
+      },
+      "LibreMetaverse.Transport": {
+        "type": "Transitive",
+        "resolved": "3.3.0",
+        "contentHash": "nsRRTntO8gQD1e/oPveteIZvuGYy+pkTHaZbi0+VIOOHs4/JsMLFo808LEhI0ocTV/8135jrRkTIP63uhv22AA==",
+        "dependencies": {
+          "LibreMetaverse.Assets": "3.3.0",
+          "LibreMetaverse.Protocol": "3.3.0",
+          "LibreMetaverse.Types": "3.3.0",
+          "Microsoft.Extensions.ObjectPool": "10.0.13",
+          "System.Threading.RateLimiting": "10.0.13"
+        }
+      },
+      "MessagePack": {
+        "type": "Transitive",
+        "resolved": "3.1.12",
+        "contentHash": "m1QEsd59gUj82ji5tEQbZiyjV6y0F7cYfGVhil6pAlNZpyzR7ze9TucMu4lPpi8cZAV8aNl3D9/T9J1HbFz15Q==",
+        "dependencies": {
+          "MessagePack.Annotations": "3.1.12",
+          "MessagePackAnalyzer": "3.1.12",
+          "Microsoft.NET.StringTools": "17.11.4"
+        }
+      },
+      "MessagePack.Annotations": {
+        "type": "Transitive",
+        "resolved": "3.1.12",
+        "contentHash": "LdI67sY7F3KK+JsrG02+DP1XFkowaZSoyfL2M88hjm1MOOsjf8amBLAJolV+zxoPUZf3uGbKzq1cMQD8PlpSpA=="
+      },
+      "MessagePackAnalyzer": {
+        "type": "Transitive",
+        "resolved": "3.1.12",
+        "contentHash": "iNSNatPh6bafRUbkQKlClExjpPpd8hiZgfZsodGf7bheIlkizGbMzsJ2mPui8jOHRe4Ky9eg5ou/fFzI7CT3fg=="
+      },
+      "Microsoft.Bcl.AsyncInterfaces": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "PEC80XidOaP1vyHWiSIOHOfh6MpkFln/gkLXKaSmjrAdBSwcAaowvOaVBKvnb+HAb2UTGrZqROajIKMVFu2jdw=="
+      },
+      "Microsoft.Extensions.Configuration": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "inhujYI/nikhmLxYI6ZEcaCgZ28ipJsKMPPxxr2XWf3vM0Q2P+E9R3hDHABZOLBxzD3gjpgcbSH/+hd2+gvI2A=="
+      },
+      "Microsoft.Extensions.Configuration.Binder": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "yJJl/b0+W+GEWbu+7viw6C3h2BoNkB69Vlz7s/4e+hm4mYbJqfhdcDSi9sCXJw47blsBaiQd3UDPgDtop92+ug==",
+        "dependencies": {
+          "Microsoft.Extensions.Configuration": "10.0.13"
+        }
+      },
+      "Microsoft.Extensions.DependencyInjection": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "4tnWU9vrU/A8NwYe9Z6wvieZ0EBb/uM82LAT+edNhdepOBWREZ7M7mzb941EIDPJaeOFdbVrDd5+7s9e89U6bQ=="
+      },
+      "Microsoft.Extensions.Logging": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "fqbiPy4nUp4H2XHKAVQXKN2y3T2h4cFIx1DAAgE6iY9OHkN/OA1cKFi+geJKRWGuX6pS5SFbsjIPWHJqrxE0eg==",
+        "dependencies": {
+          "Microsoft.Extensions.DependencyInjection": "10.0.13"
+        }
+      },
+      "Microsoft.Extensions.Logging.Configuration": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "OyYJOaE9WbBx1Hp+Dd2zrqeFM0JwH5M/x0VL6tNUv3V18vIAVpix8UjhvY9eW/iXpguEHy68JO/Z9YkBOwftIw==",
+        "dependencies": {
+          "Microsoft.Extensions.Configuration": "10.0.13",
+          "Microsoft.Extensions.Configuration.Binder": "10.0.13",
+          "Microsoft.Extensions.Logging": "10.0.13",
+          "Microsoft.Extensions.Options.ConfigurationExtensions": "10.0.13"
+        }
+      },
+      "Microsoft.Extensions.Logging.Console": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "i9rn0rHkiCxfNVbf4DRG7LOFcKPy/BioAxS07w6daWvIpLNRjskqDJcGGaYVFWndsq0iTRaS8Msry0t5fRYQug==",
+        "dependencies": {
+          "Microsoft.Extensions.Logging": "10.0.13",
+          "Microsoft.Extensions.Logging.Configuration": "10.0.13"
+        }
+      },
+      "Microsoft.Extensions.ObjectPool": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "NX3bhcc0WitPKAVc9Zfi8jeEPClhfEmobUJM4a4bkWhJcBt5IWg6lCrItUoFy4whLjU+atXktURYCweQlR7wfg=="
+      },
+      "Microsoft.Extensions.Options.ConfigurationExtensions": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "xVO5HhATc09WXuS/RaDmx8ZeWS0mTpT1L0tkEDMSBHtAnNpNsDr0ge0wIO2jinCWWqpq5dL1tRTzpYNVlvyqLw==",
+        "dependencies": {
+          "Microsoft.Extensions.Configuration.Binder": "10.0.13"
+        }
+      },
+      "Microsoft.NET.StringTools": {
+        "type": "Transitive",
+        "resolved": "17.11.4",
+        "contentHash": "mudqUHhNpeqIdJoUx2YDWZO/I9uEDYVowan89R6wsomfnUJQk6HteoQTlNjZDixhT2B4IXMkMtgZtoceIjLRmA=="
+      },
+      "OggVorbisEncoder": {
+        "type": "Transitive",
+        "resolved": "1.2.2",
+        "contentHash": "MZMa5URyED82nJUfGCbulS/1/Np+zhE2mt3h9TuAPOurVN3rYHEaVc7cKd7IK1vROB4UMdTgSoPCW3EJCNmHJw=="
+      },
+      "Pfim": {
+        "type": "Transitive",
+        "resolved": "0.11.4",
+        "contentHash": "B3KDFyxY1NTqbeqGEaOM9uE+G71GG2TxWqVSs57e1pWYPf2vNLMIxk+x55MXdkon0iGeaekolFTlLS2CkgktYg=="
+      },
+      "protobuf-net.Core": {
+        "type": "Transitive",
+        "resolved": "3.4.40",
+        "contentHash": "UDQ8fbEKqpQktJfFyqkZ22S7P01sJWNmqkYjzbwZdZUHFwHIDigmWIzxmExF7NjbNoTqmv2Dfsu3rOpRHXK5EA=="
+      },
+      "System.IO.Hashing": {
+        "type": "Transitive",
+        "resolved": "8.0.0",
+        "contentHash": "ne1843evDugl0md7Fjzy6QjJrzsjh46ZKbhf8GwBXb5f/gw97J4bxMs0NQKifDuThh/f0bZ0e62NPl1jzTuRqA=="
+      },
+      "System.Threading.RateLimiting": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "3+orva+l3D+EdXYQOJm9zKWgwSxf4/EieVZ0D+uQRjMOUaJMoNIkc/Wu7abCAK5VnAeStZoLcibFYQrmYdsJ0g=="
+      },
+      "Utf8StringInterpolation": {
+        "type": "Transitive",
+        "resolved": "1.3.1",
+        "contentHash": "VIo1LtpoFvp5LlCDkTiQsKrjX+GMA7N37OEJoqHMhCOdIeNoi8uFocnwi8h3TklSySB3U4Y1+gThB00fJTnfGA=="
+      },
+      "zlib.net-mutliplatform": {
+        "type": "Transitive",
+        "resolved": "1.1.0",
+        "contentHash": "GCgRa1pHnreRQSX3rgRTnLRP7nCnT1WniRmZKCilx60t1AOMS2wuqv2N4kMJY3x4WbUAl0wIhkJisSqfbsMVUQ=="
+      },
+      "ZLogger": {
+        "type": "Transitive",
+        "resolved": "2.5.10",
+        "contentHash": "KjQaJ1M3b7cuouXwxhX1CEyCqQ1mOlFslGe5lSELmDYIo5kemzi2Y23jeESqtXrNw+iLLN2+89qpm9Il/cG0bg==",
+        "dependencies": {
+          "Microsoft.Extensions.Logging": "8.0.0",
+          "System.IO.Hashing": "8.0.0",
+          "Utf8StringInterpolation": "1.3.1"
+        }
+      },
+      "livemap": {
+        "type": "Project",
+        "dependencies": {
+          "protobuf-net": "[3.4.40, )"
+        }
+      },
+      "livemap.relay": {
+        "type": "Project",
+        "dependencies": {
+          "LiveMap": "[1.0.0, )",
+          "Tomlyn": "[2.11.1, )"
+        }
+      },
+      "livemap.standin": {
+        "type": "Project",
+        "dependencies": {
+          "LiveMap": "[1.0.0, )"
+        }
+      },
+      "CoreJ2K": {
+        "type": "CentralTransitive",
+        "requested": "[2.4.1.108, )",
+        "resolved": "2.4.1.108",
+        "contentHash": "428a3E0xlV5w1zWj7+3AaGZcZwEQXknTcXZriEYVgZw6cbzO6FBW3IiZ9loKeSukHWuPjtw5uTvmzV5wCCxcqw=="
+      },
+      "LibreMetaverse.Types": {
+        "type": "CentralTransitive",
+        "requested": "[3.3.0, )",
+        "resolved": "3.3.0",
+        "contentHash": "s/dHRILy6/2gVV59W5J9cFkc8xxWRd/+tr9CCMcNDMjih+0JzYnkg9maCKE9HPg1Xu3IY90/8OBHMeMPFrr9Eg=="
+      },
+      "protobuf-net": {
+        "type": "CentralTransitive",
+        "requested": "[3.4.40, )",
+        "resolved": "3.4.40",
+        "contentHash": "Gds96uOs0bZlDfLIYHRMee1xmrWxUTLM9HSOlDzUmyzkTGDcMWw3Lgx9TPUxD94r+/E/Y9OEL5Cf3PiTHn9bfw==",
+        "dependencies": {
+          "protobuf-net.Core": "3.4.40"
+        }
+      },
+      "Tomlyn": {
+        "type": "CentralTransitive",
+        "requested": "[2.11.1, )",
+        "resolved": "2.11.1",
+        "contentHash": "ePC5kPidQngNoOi7jCDeRo5hbXS5uV3o4CAzz5QaxkDo1IhgM0QtGinuI03tqj8/Dl/FigRG4gRiatUsV3pcrA=="
+      }
+    },
+    "net11.0/linux-x64": {}
+  }
+}

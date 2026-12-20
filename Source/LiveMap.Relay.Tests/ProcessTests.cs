@@ -231,7 +231,24 @@ UpIntervalSeconds = 3"));
             var flood = producers.Start(base_, Guid.NewGuid(), 3000, 3000, Producers.World(63, 0, 3000, 0, 0), o => o.ApiKey = Key, key: Key);
             await using var reader = await TestSubscriber.ConnectAsync(base_);
             await reader.SubscribeAsync(1, 3000, 3000, 3000, 3000);
-            Assert.That(await Wait.For(() => reader.Region(3000, 3000)?.Stream.Live.Count > 2500, 15000), Is.True, relay.Output);
+            // Warm-up: the region's window must be nearly full before the stalled subscribers join.
+            bool warm = await Wait.For(() => reader.Region(3000, 3000)?.Stream.Live.Count > 2500, 15000);
+            if (!warm)
+            {
+                // What the reader and the producer saw, so a failure on a hosted runner says where the objects stopped.
+                var region = reader.Region(3000, 3000);
+                string seen = region == null ? "no region"
+                    : $"region level {region.Level}, status {region.Status}, discarded {region.Discarded}, {region.Stream.Live.Count} live";
+                string violations;
+                lock (reader.Gate)
+                {
+                    violations = string.Join("; ", reader.MessageViolations.Take(5).Select(v => v.Rule + ": " + v.Reason)
+                        .Concat(reader.RegionViolations.Take(5).Select(r => $"({r.X},{r.Y}) {r.V.Rule}: {r.V.Reason}")));
+                }
+                Assert.Fail($"the window did not fill within 15 s: {seen}; reader {reader.Count} messages, ended {reader.Ended}, close {reader.CloseStatus}, "
+                    + $"violations [{violations}]; producer {flood.MessagesSent} messages, {flood.FramesSent} frames, {flood.ActiveSessions} sessions, "
+                    + $"{flood.Connections} connections, last close {flood.LastCloseCode}, last HTTP {flood.LastHttpStatus}, {Environment.ProcessorCount} processors\n{relay.Output}");
+            }
 
             var stalled = new List<RawClient>();
             var subscribe = Wire.Encode(new SubscriberMessage { Subscribe = new Subscribe { Zoom = 1, TileXMin = 3000, TileXMax = 3000, TileYMin = 3000, TileYMax = 3000 } });

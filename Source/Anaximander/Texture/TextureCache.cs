@@ -5,7 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Chattel;
-using InWorldz.Data.Assets.Stratus;
+using Chattel.Stratus;
 
 namespace Anaximander {
 	/// <summary>Bounded LRU of immutable decoded colors, with one read/decode per in-flight ID.</summary>
