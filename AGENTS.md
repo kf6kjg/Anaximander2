@@ -29,5 +29,6 @@ output lease through resource draining. Dispose Skia images deterministically;
 caller cancellation must not give late asset reads persistence authority.
 Preserve terrain doubles, texture-entry bytes, coordinate/UUID contracts and the
 versioned PNG cache boundary. Packaging uses `python3 eng/release.py --version
-VERSION --verify` from committed source. CI is GitHub Actions; do not restore
+VERSION --verify` from committed source. A pushed `vX.Y.Z[-pre]` tag runs
+`.github/workflows/release.yml` (draft release plus GHCR image, ADR 0084); only the owner tags. CI is GitHub Actions; do not restore
 AppVeyor. Publication remains an explicit owner action.

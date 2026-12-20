@@ -44,10 +44,34 @@ def publish_relay(src,build,out,version,identity):
     provenance={'source_commit':identity,'version':version,'rid':'linux-x64','distribution':'framework-dependent','executable':'LiveMap.Relay','packages':packages,'spdx_license_revision':'31846481de7ea17d92f2f46fad76abe58b2e9bb0'}
     (out/'release-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
 
+# SemVer 2.0.0 without build metadata: three numbers without leading zeros, then an optional dot-separated prerelease (3.0.0-rc.1).
+VERSION_PATTERN=r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
+
+def version_from_tag(tag):
+    """The version a release tag names: v3.0.0 is 3.0.0 and v3.0.0-rc.1 is 3.0.0-rc.1 (ADR 0084). Anything else is refused."""
+    if not tag.startswith('v') or not re.fullmatch(VERSION_PATTERN,tag[1:]):raise ValueError(f'{tag!r} is not a release tag: use vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-PRERELEASE')
+    return tag[1:]
+
+def require_tag_names(tag,identity,cwd=ROOT):
+    """Refuses a tag that already exists and names another commit than identity, so an archive made with --tag is the tag's source."""
+    tagged=subprocess.run(['git','rev-parse','--verify','--quiet',tag+'^{commit}'],cwd=cwd,capture_output=True,text=True).stdout.strip()
+    if tagged and tagged!=identity:raise ValueError(f'{tag} names {tagged}, not HEAD {identity}')
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--version',required=True);p.add_argument('--output',type=Path,default=ROOT/'artifacts/releases');p.add_argument('--verify',action='store_true');a=p.parse_args()
-    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?',a.version):p.error('Use a numeric three-part version, optionally with a prerelease suffix')
+    p=argparse.ArgumentParser();which=p.add_mutually_exclusive_group(required=True)
+    which.add_argument('--version',help='the version to package, MAJOR.MINOR.PATCH[-PRERELEASE]')
+    which.add_argument('--tag',help='a release tag, vMAJOR.MINOR.PATCH[-PRERELEASE]; when it exists it must name HEAD')
+    p.add_argument('--print-version',action='store_true',help='print the version and stop, packaging nothing')
+    p.add_argument('--output',type=Path,default=ROOT/'artifacts/releases');p.add_argument('--verify',action='store_true');a=p.parse_args()
+    if a.tag is not None:
+        try:a.version=version_from_tag(a.tag)
+        except ValueError as e:p.error(str(e))
+    elif not re.fullmatch(VERSION_PATTERN,a.version):p.error('Use a three-part version without leading zeros, optionally with a prerelease suffix')
+    if a.print_version:print(a.version);return
     identity=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    if a.tag is not None:
+        try:require_tag_names(a.tag,identity)
+        except ValueError as e:p.error(str(e))
     # Refuse tracked changes: release identity must actually identify the packaged source.
     if subprocess.check_output(['git','status','--porcelain','--untracked-files=no'],cwd=ROOT):p.error('Commit tracked changes before packaging')
     with tempfile.TemporaryDirectory(prefix='anax-release-') as tmp:

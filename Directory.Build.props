@@ -11,7 +11,8 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- Every restore sees the same runtime identifiers, so one lock file serves plain builds and the linux-x64 publish. -->
     <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
-    <Version Condition="'$(Version)' == ''">1.0.0</Version>
+    <!-- The version comes only from a release tag (ADR 0084): eng/release.py passes it. Any other build is 0.0.0-dev, so it cannot be taken for a release. -->
+    <Version Condition="'$(Version)' == ''">0.0.0-dev</Version>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
     <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**;**/packages/**;**/artifacts/**</DefaultItemExcludes>
   </PropertyGroup>

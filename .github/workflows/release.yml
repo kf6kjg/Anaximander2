@@ -1,0 +1,99 @@
+name: Release
+# A pushed version tag (v3.0.0, or v3.0.0-rc.1 for a candidate) verifies the tagged commit once, through the same
+# build workflow pull requests run, then promotes exactly the verified artifact (ADR 0084): the archive, its checksum
+# and SHA256SUMS go to a draft GitHub release for the owner to review and publish, and the verified image is pushed to
+# GHCR with the version and sha-<commit> tags, never "latest". Only the owner pushes tags (AGENTS.md, docs/delivery.md).
+on:
+  push:
+    tags:
+      - "v*.*.*"
+permissions:
+  contents: read
+# A release is never cancelled part-way: a stopped run can leave an image pushed and a draft half filled. A second run for
+# the same tag (deleted and pushed again) waits for the first and then publishes over it.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      # The glob above also matches tags such as v1.2.3.4 or v01.2.3; release.py refuses anything but vMAJOR.MINOR.PATCH[-PRERELEASE].
+      - id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 eng/release.py --tag "$GITHUB_REF_NAME" --print-version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+
+  verify:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  draft-release:
+    needs: [version, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: linux-x64-candidate
+          path: candidate
+      - name: Attach the verified archive to a draft release
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="candidate/Anaximander-$VERSION-linux-x64.tar.gz"
+          (cd candidate && sha256sum -c "$(basename "$archive").sha256")
+          (cd candidate && sha256sum "Anaximander-$VERSION-linux-x64.tar.gz" > SHA256SUMS)
+          # The notes live only on the release: the draft starts from GitHub's generated notes and the owner writes the summary before
+          # publishing it. What an operator must do is in docs/upgrade.md, which ships in the archive (ADR 0084).
+          flags=(); if [ "$PRERELEASE" = true ]; then flags=(--prerelease); fi
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "Anaximander $VERSION" "${flags[@]}"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$archive" "$archive.sha256" candidate/SHA256SUMS --clobber
+
+  publish-image:
+    needs: [version, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: linux-x64-candidate
+          path: candidate
+      - name: Publish exactly the verified image
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker load -i candidate/container-image.tar
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE:$VERSION" "$IMAGE:sha-$GITHUB_SHA"
+          # The registry can refuse one push of a burst with a 403 that a second attempt clears (seen by Halcyon's CD). If all three
+          # attempts fail, the package's access setting is the next suspect (docs/containers.md).
+          for tag in "$VERSION" "sha-$GITHUB_SHA"; do
+            for attempt in 1 2 3; do
+              if docker push "$IMAGE:$tag"; then continue 2; fi
+              echo "::warning::docker push $IMAGE:$tag failed on attempt $attempt of 3"
+              sleep 20
+            done
+            exit 1
+          done

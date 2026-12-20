@@ -2,21 +2,29 @@ name: Build and verify Linux archive
 on:
   # Pull requests, forks included, run with a read-only token and no secrets (ADR 0062); pull_request_target is deliberately not used.
   pull_request:
+  # Every push to master, so the commit about to be tagged has a result of its own (ADR 0084).
+  push:
+    branches:
+      - master
+  # A dry run: the whole verification on any branch, with a chosen version, and nothing published (ADR 0084).
   workflow_dispatch:
     inputs:
-      publish_image:
-        description: Explicitly publish the verified image to GHCR
-        type: boolean
-        default: false
       version:
-        description: Three-part release candidate version
+        description: Three-part release candidate version (nothing is published)
         default: 1.0.0-ci
+        required: true
+  # The release workflow runs this verification once and promotes its artifact (ADR 0084).
+  workflow_call:
+    inputs:
+      version:
+        type: string
         required: true
 permissions:
   contents: read
-# A newer push to the same pull request cancels the superseded run; manual runs are never cancelled.
+# A newer push to the same pull request cancels the superseded run. A push to master never cancels the run in progress, so the
+# commit about to be tagged keeps its result. Manual and release runs are never cancelled and never wait for each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: build-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/master' && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   linux:
@@ -29,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      - run: mise run test:release
       - run: mise run restore
       - run: mise run build
       - run: mise run build-release
@@ -57,29 +66,3 @@ jobs:
           name: linux-x64-candidate
           path: artifacts/releases/*
           if-no-files-found: error
-
-  publish-image:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_image }}
-    needs: linux
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
-    env:
-      RELEASE_VERSION: ${{ inputs.version }}
-      GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: linux-x64-candidate
-          path: candidate
-      - name: Publish exactly the verified image
-        shell: bash
-        run: |
-          set -euo pipefail
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker load -i candidate/container-image.tar
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker tag "$IMAGE:$RELEASE_VERSION" "$IMAGE:sha-$GITHUB_SHA"
-          docker push "$IMAGE:$RELEASE_VERSION"
-          docker push "$IMAGE:sha-$GITHUB_SHA"

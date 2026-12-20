@@ -45,6 +45,10 @@ run = "dotnet build Anaximander.slnx -c Release"
 description = "Run fast container-free unit and HTTP tests"
 run = "dotnet test Anaximander.slnx --filter TestCategory!=Integration"
 
+[tasks."test:release"]
+description = "Check the release script's version and tag rules (Python only; no .NET, Docker or network)"
+run = "python3 -I eng/test-release.py"
+
 [tasks.test-foundation]
 description = "Run pure geometry and prim transform tests"
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualifiedName~PrimTransformTests"

@@ -152,7 +152,9 @@ native SkiaSharp asset (`libSkiaSharp.so`) arrive as the packages' own files.
 Use a private operator configuration and separate output when running it.
 
 SDK-generated assembly metadata takes `Version` and `InformationalVersion` build
-properties; default Version is 1.0.0 and AssemblyVersion is 1.0.0.0.
+properties; a build that is not a release is Version 0.0.0-dev, so it cannot be taken
+for one (the release version comes only from the tag, [ADR 0084](adr/0084-release-from-a-version-tag.md)),
+and AssemblyVersion is 1.0.0.0.
 For distribution, use [release packaging](delivery.md), which exports committed
 source, collects notices and verifies the extracted archive. A local publish alone
 does not perform those release checks.
