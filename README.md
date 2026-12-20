@@ -20,6 +20,10 @@ The tested platform is **Linux x64**. The framework-dependent distribution
 requires both the **.NET 11 and ASP.NET Core 11 runtimes**. Other operating
 systems and self-contained distributions have not been verified.
 
+Each [release](https://github.com/kf6kjg/Anaximander2/releases) is also published as a
+[container image](https://github.com/kf6kjg/Anaximander2/pkgs/container/anaximander2) (`ghcr.io/kf6kjg/anaximander2:VERSION`); see
+[containers](docs/containers.md) for its mounts and probes.
+
 Extract a verified release archive into its own installation directory. Keep
 configuration, maps and asset storage outside it. Copy the included
 `Anaximander.sample.toml` to a private configuration file. When working from source,

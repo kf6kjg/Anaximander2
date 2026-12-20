@@ -8,8 +8,8 @@ The image contract is `ghcr.io/kf6kjg/anaximander2:VERSION` and
 `:sha-COMMIT`, Linux amd64, built from the verified framework-dependent release
 archive and pinned ASP.NET 11 base. Version tags identify release candidates;
 use a registry digest for immutable deployment. No `latest` tag is maintained.
-The registry package is not claimed available before the owner publishes it.
-GHCR package visibility must be set public by the owner for anonymous pulls.
+Published versions are listed on the [package page](https://github.com/kf6kjg/Anaximander2/pkgs/container/anaximander2); the package is
+public, so pulling needs no login.
 
 Build locally after source packaging:
 
