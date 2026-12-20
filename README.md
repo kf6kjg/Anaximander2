@@ -1,14 +1,18 @@
 # Anaximander2
 
 Anaximander2 generates map tiles for Halcyon virtual-world grids. It reads core
-and region MySQL databases and WHIP texture assets, renders terrain and oriented
-prim bounds, and writes tiles for individual regions and the zoom levels above
-them. It runs independently of the simulator.
+and region MySQL databases and WHIP texture assets, renders each region from
+above, and writes tiles for individual regions and the zoom levels above them.
+It runs independently of the simulator.
 
 Use **batch mode** for a complete render, or **server mode** to render once and
 then accept authenticated change notifications. Serve the generated map files
-with a separate web server. The renderer draws bounding boxes for prims; it does
-not render full mesh geometry, depth intersection or face alpha.
+with a separate web server. The renderer draws prims as their shapes (parametric
+prims, sculpts and meshes) through a top-down depth buffer, so terrain and prims
+intersect and translucent faces blend. Linden trees and grass are drawn too. On grids
+whose region databases have the EEP schema, each region is lit, shadowed and hazed
+by its own environment; without it the picture is the classic unlit one. Geometry
+it cannot draw with certainty is left out; see [rendering](docs/rendering.md).
 
 ## Run the application
 
@@ -42,7 +46,8 @@ dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.to
 
 Server mode uses port 6473 by default. `/health/ready` returns HTTP 200 after the
 initial render completes. Change notifications send a raw API key in the
-`Authorization` header; a successful HTTP 204 means the update has finished.
+`Authorization` header; HTTP 204 means the update has finished, except for an
+`Environment`-only change, which is accepted and rendered after a delay.
 See the [HTTP API](docs/http-api.md) for requests, TLS and overload handling.
 
 SIGINT/SIGTERM trigger cancellation and resource draining. Allow the process to
@@ -82,6 +87,7 @@ then `mise run dev`. Use `mise run dev:container` for the container loop; the
 - [Documentation index](docs/README.md)
 - [Configuration and lifecycle](docs/configuration-and-lifecycle.md) and [setting defaults](docs/configuration-reference.md)
 - [Containers, Compose and Kubernetes](docs/containers.md)
+- [Live map relay](docs/live-map-relay.md), the optional separate executable for live object positions
 - [Architecture](docs/architecture.md), [rendering](docs/rendering.md) and [database compatibility](docs/database-compatibility.md)
 - [Integration tests](docs/integration-tests.md)
 - [Project history](docs/history.md) and [architecture decisions](docs/adr/README.md)
