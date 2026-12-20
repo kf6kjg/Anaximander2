@@ -118,6 +118,7 @@ namespace Anaximander.Tiles3D.Structures {
 			Eep.EnvironmentField environment;
 			IReadOnlyList<PrimLight> lights;
 			IReadOnlyList<AdjacentTerrain> adjacent;
+			ViewerTerrain.TerrainMaterialSet terrainMaterials;
 			// The region's reads come under the render deadline, as the 2D drape's did, its adjacent regions' terrains among them
 			//; the key, record and file checks after them do not.
 			using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)) {
@@ -129,27 +130,31 @@ namespace Anaximander.Tiles3D.Structures {
 					environment = await _renderer.ResolveEnvironmentFieldAsync(region, ct).ConfigureAwait(false);
 					lights = await _renderer.ResolveFieldLightsAsync(region, environment, ct).ConfigureAwait(false);
 					adjacent = await region.GetAdjacentTerrainsAsync(ct).ConfigureAwait(false);
+					terrainMaterials = await _renderer.ReadTerrainMaterialsAsync(region, ct).ConfigureAwait(false);
 				}
 				catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
 					throw new TimeoutException($"The reads for the 3D bake of region {region.Id} passed the render deadline of {_deadline.TotalSeconds:0} s.");
 				}
 			}
 			return await BakeRegionAsync(region.Id, x, y, terrain, prims, neighbours, region.Location.Value, environment, lights, publishedStructure, publishedTerrain,
-				cancellationToken, hood: Neighbourhood.Of(region.Id, terrain, adjacent), publishedPlants: publishedPlants).ConfigureAwait(false);
+				cancellationToken, hood: Neighbourhood.Of(region.Id, terrain, adjacent), publishedPlants: publishedPlants, terrainMaterials: terrainMaterials).ConfigureAwait(false);
 		}
 
 		/// <summary>As the production overload, from rows already read (tests and the measurement harness).</summary>
 		/// <param name="environment">The region's resolved environment field; null when environments are disabled.</param>
 		/// <param name="hood">The region's and its adjacent regions' terrains; null for the region's own terrain only.</param>
+		/// <param name="terrainMaterials">The region's PBR terrain set (ADR 0086); null for the legacy textures.</param>
 		internal Task<RegionBake> BakeRegionAsync(Guid regionId, int x, int y, Terrain terrain, IReadOnlyList<Prim> prims, int neighbours,
 				LibreMetaverse.Vector2 location, Eep.EnvironmentField environment, IReadOnlyList<PrimLight> lights, Func<string, bool> publishedStructure,
 				Func<string, bool> publishedTerrain, CancellationToken cancellationToken, BakeMeasurement measurement = null, Neighbourhood hood = null,
-				Func<string, bool> publishedPlants = null) =>
-			BakeCoreAsync(regionId, x, y, terrain, prims, neighbours, new DrapeInputs(location, environment, lights), publishedTerrain, publishedStructure, measurement,
-				cancellationToken, hood, publishedPlants);
+				Func<string, bool> publishedPlants = null, ViewerTerrain.TerrainMaterialSet terrainMaterials = null) =>
+			BakeCoreAsync(regionId, x, y, terrain, prims, neighbours, new DrapeInputs(location, environment, lights, terrainMaterials), publishedTerrain,
+				publishedStructure, measurement, cancellationToken, hood, publishedPlants);
 
-		/// <summary>The drape's inputs beyond the terrain: the grid location, the environment field (null: disabled) and the lights.</summary>
-		private sealed record DrapeInputs(LibreMetaverse.Vector2 Location, Eep.EnvironmentField Environment, IReadOnlyList<PrimLight> Lights);
+		/// <summary>The drape's inputs beyond the terrain: the grid location, the environment field (null: disabled), the lights and the PBR terrain
+		/// set (null: the legacy textures).</summary>
+		private sealed record DrapeInputs(LibreMetaverse.Vector2 Location, Eep.EnvironmentField Environment, IReadOnlyList<PrimLight> Lights,
+			ViewerTerrain.TerrainMaterialSet TerrainMaterials = null);
 
 		/// <summary>The drape's size is the key's first value: a drape drawn at another size (before ADR 0067 the drape followed PixelScale, 512 px
 		/// at the development grid) is never reused for this one. The rest of the key: its field (frames and cell map) and, when enabled, the terrain pass's version, its lights, the
@@ -184,6 +189,9 @@ namespace Anaximander.Tiles3D.Structures {
 				terrain.ElevationSWLow, terrain.ElevationSWHigh, terrain.ElevationSELow, terrain.ElevationSEHigh, terrain.TerrainHeightMin])
 				w.Double(e);
 			_renderer.WriteDrapeKey(w);
+			// PBR terrain (ADR 0086): only a region with a set writes its ids, override bytes and the PBR terrain pass's version,
+			// so no other region's key changes and TerrainComposition.Version is untouched. It changes the classic drape too.
+			drape.TerrainMaterials?.WriteKey(w);
 		}
 
 		/// <summary>The reuse key of a structures-only bake (no drape, no lighting) of <paramref name="prims"/>: tests compute a record's key with it.</summary>
@@ -196,8 +204,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// given, so a test can show where <see cref="ViewerTerrain.TerrainComposition.Version"/> enters the key.
 		/// </summary>
 		internal string DrapeKey(Guid regionId, int x, int y, Terrain terrain, IEnumerable<Prim> prims, LibreMetaverse.Vector2 location,
-				Eep.EnvironmentField environment, IReadOnlyList<PrimLight> lights, int terrainPassVersion = ViewerTerrain.TerrainComposition.Version) {
-			var drape = new DrapeInputs(location, environment, lights);
+				Eep.EnvironmentField environment, IReadOnlyList<PrimLight> lights, int terrainPassVersion = ViewerTerrain.TerrainComposition.Version,
+				ViewerTerrain.TerrainMaterialSet terrainMaterials = null) {
+			var drape = new DrapeInputs(location, environment, lights, terrainMaterials);
 			var rows = prims as IReadOnlyList<Prim> ?? new List<Prim>(prims);
 			var plants = Plants.RegionPlants.Inputs(rows, StructureBake.MaxPrimHeight(terrain));
 			return KeyOf(regionId, x, y, terrain, InputsOf(regionId, terrain, rows, StructureBake.AllNeighbours, null), StructureBake.AllNeighbours, null,
@@ -348,7 +357,8 @@ namespace Anaximander.Tiles3D.Structures {
 					if (drape != null) {
 						// The drape with the structures' traced shadows (ADR 0063) and the plants' (ADR 0080), at the drape's own size; the grid is released after it.
 						bitmap = new DirectBitmap(_drapeSize, _drapeSize);
-						await _renderer.RenderDrapeAsync(terrain, drape.Location, bitmap, ct, drape.Environment, drape.Lights, shadows).ConfigureAwait(false);
+						await _renderer.RenderDrapeAsync(terrain, drape.Location, bitmap, ct, drape.Environment, drape.Lights, shadows, drape.TerrainMaterials)
+							.ConfigureAwait(false);
 						// The water's side panes follow what lies across each edge; the neighbourhood is in the reuse key.
 						if (bitmap.Water != null) bitmap.Water.Across = DrapeWater.AcrossOf(hood);
 						Done("drape");

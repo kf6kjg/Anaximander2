@@ -222,6 +222,22 @@ internal sealed class LightGrade {
     }
 
     /// <summary>
+    /// A PBR terrain pixel (ADR 0086): the mixed material <paramref name="sample"/> (its normal already the hillshade normal perturbed by the mixed normal
+    /// map) seen straight down, lit in linear light and not clamped, by the deferred pass (terrain is opaque). The 2D tile and the 3D drape share it.
+    /// The sky's reflection is read from the 65 x 65 reflected-sky table, not evaluated: terrain only.
+    /// </summary>
+    internal Vec3 ShadePbrTerrainLinear(in PbrSample sample, in SurfacePoint point) {
+        double lit = 1 - Math.Clamp(double.IsNaN(point.Shadow) ? 0 : point.Shadow, 0, 1);
+        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), PbrLightPass.Deferred, skyTable: true);
+    }
+
+    /// <summary>As <see cref="ShadePbrTerrainLinear"/>, clamped and encoded as <see cref="Shade"/> encodes, with <paramref name="alpha"/>.</summary>
+    internal SKColor ShadePbrTerrain(in PbrSample sample, in SurfacePoint point, byte alpha) {
+        var linear = ShadePbrTerrainLinear(sample, point);
+        return new SKColor(Encode(linear.X), Encode(linear.Y), Encode(linear.Z), alpha);
+    }
+
+    /// <summary>
     /// A PBR texel of the 3D structure bake (ADR 0083), seen head-on (the view is the texel's own
     /// unit <paramref name="normal"/>, so a flat roof is lit as its 2D pixel is) and graded as <see cref="ShadePbr(SKColor, PbrFaceShading, in SurfacePoint)"/>
     /// grades one: <paramref name="rgb"/> (0xRRGGBB) is the transfer's base colour, <paramref name="shadow"/> the sun's blocked share (0 lit, 1 shadowed).

@@ -63,6 +63,9 @@ internal enum PbrLightPass { Deferred, Forward }
 /// view directions about the mode's view (<see cref="PbrCone"/>); the viewer's single view puts every flat metal roof in the sun's glint on a map
 /// that sees every pixel straight down. The image-based specular and the diffuse keep the single view. <c>coneAveraged: false</c> is the viewer's
 /// own chain.</item>
+/// <item><b>The terrain's sky table</b>: PBR terrain, always seen straight down, reads the sky's reflection from
+/// <see cref="SkyRadiance.Reflected"/>'s 65 x 65 table instead of evaluating the sky per pixel (<c>skyTable</c> of <see cref="ShadeLinear"/>);
+/// every PBR face keeps the exact sky.</item>
 /// <item><b>Fullbright and glow</b> do not apply to a PBR face: the emissive term is its light.</item>
 /// </list>
 /// Immutable after construction; one instance serves any number of threads.
@@ -128,6 +131,13 @@ internal sealed class PbrShade {
     /// </summary>
     internal Vec3 SkyStandIn(Vec3 r, double roughness) => Vec3.Lerp(_radiance.Linear(r), SkyMean, Clamp01(roughness));
 
+    /// <summary>
+    /// <see cref="SkyStandIn"/> for a view straight down about the unit normal <paramref name="n"/>, with the reflected sky read from
+    /// <see cref="SkyRadiance.Reflected"/>'s 65 x 65 table (interpolated; exact for a normal that does not point up) instead of evaluated: the
+    /// approximation of PBR terrain.
+    /// </summary>
+    internal Vec3 SkyStandInDown(Vec3 n, double roughness) => Vec3.Lerp(_radiance.Reflected(n), SkyMean, Clamp01(roughness));
+
     private static Vec3 HemisphereMean(SkyRadiance radiance) {
         // Cosine-weighted directions: sin^2 theta uniform in rings, azimuth uniform in sectors, each cell's midpoint.
         Vec3 sum = default;
@@ -159,25 +169,43 @@ internal sealed class PbrShade {
     /// vector of no length (the light exactly behind the eye's opposite) is taken as the normal.
     /// </summary>
     internal static Punctual PunctualTerms(Vec3 diffuseColor, Vec3 specularColor, double roughness, Vec3 n, Vec3 v, Vec3 l, double widening = 0) {
-        roughness = Math.Max(roughness, MinRoughness);
-        double alpha = roughness * roughness, alpha2 = alpha * alpha;
-        double reflectance = Math.Max(specularColor.X, Math.Max(specularColor.Y, specularColor.Z));
-        double r90 = Math.Clamp(reflectance * 25, 0, 1);
-        var sum = l + v;
-        double length = sum.Length;
-        var h = length > 1e-12 && double.IsFinite(length) ? sum * (1 / length) : n;
-        double nl = Math.Clamp(n.Dot(l), MinCosine, 1), nv = Math.Clamp(Math.Abs(n.Dot(v)), MinCosine, 1);
-        double nh = Math.Clamp(n.Dot(h), 0, 1), vh = Math.Clamp(v.Dot(h), 0, 1);
-        double schlick = Math.Pow(Math.Clamp(1 - vh, 0, 1), 5);
-        var f = specularColor + (new Vec3(r90, r90, r90) - specularColor) * schlick;
-        double g = 2 * nl / (nl + Math.Sqrt(alpha2 + (1 - alpha2) * nl * nl)) * (2 * nv / (nv + Math.Sqrt(alpha2 + (1 - alpha2) * nv * nv)));
-        // The cone's widening (see ConePunctualTerms) joins the lobe alone: the occlusion terms keep the material's own roughness.
-        double lobe = alpha2 + widening;
-        double denominator = (nh * lobe - nh) * nh + 1;
-        double d = lobe / (Math.PI * denominator * denominator);
-        var diffuse = (new Vec3(1, 1, 1) - f) * diffuseColor * (1 / Math.PI);
-        var specular = f * (g * d / (4 * nl * nv));
-        return new Punctual(nl, diffuse, specular);
+        var geometry = new PunctualGeometry(specularColor, n, v, l);
+        return new Punctual(geometry.NdotL, geometry.Diffuse(diffuseColor), geometry.Specular(roughness, widening));
+    }
+
+    /// <summary>
+    /// What <c>pbrPunctual</c> works out before it looks at the roughness: the floored <c>n.l</c> and <c>|n.v|</c>, <c>n.h</c> and the Fresnel term.
+    /// The diffuse needs only these, so a caller that wants no specular (or a second lobe of the same geometry) skips (or reuses) the rest.
+    /// </summary>
+    private readonly struct PunctualGeometry {
+        internal readonly double NdotL, NdotV, NdotH;
+        private readonly Vec3 _fresnel;
+
+        internal PunctualGeometry(Vec3 specularColor, Vec3 n, Vec3 v, Vec3 l) {
+            double reflectance = Math.Max(specularColor.X, Math.Max(specularColor.Y, specularColor.Z));
+            double r90 = Math.Clamp(reflectance * 25, 0, 1);
+            var sum = l + v;
+            double length = sum.Length;
+            var h = length > 1e-12 && double.IsFinite(length) ? sum * (1 / length) : n;
+            NdotL = Math.Clamp(n.Dot(l), MinCosine, 1); NdotV = Math.Clamp(Math.Abs(n.Dot(v)), MinCosine, 1);
+            NdotH = Math.Clamp(n.Dot(h), 0, 1);
+            double vh = Math.Clamp(v.Dot(h), 0, 1);
+            double schlick = Math.Pow(Math.Clamp(1 - vh, 0, 1), 5);
+            _fresnel = specularColor + (new Vec3(r90, r90, r90) - specularColor) * schlick;
+        }
+
+        internal Vec3 Diffuse(Vec3 diffuseColor) => (new Vec3(1, 1, 1) - _fresnel) * diffuseColor * (1 / Math.PI);
+
+        /// <summary>The GGX specular at perceptual <paramref name="roughness"/> (floored at 8/255). The cone's <paramref name="widening"/> joins the lobe alone: the occlusion terms keep the material's own roughness.</summary>
+        internal Vec3 Specular(double roughness, double widening) {
+            roughness = Math.Max(roughness, MinRoughness);
+            double alpha = roughness * roughness, alpha2 = alpha * alpha;
+            double g = 2 * NdotL / (NdotL + Math.Sqrt(alpha2 + (1 - alpha2) * NdotL * NdotL)) * (2 * NdotV / (NdotV + Math.Sqrt(alpha2 + (1 - alpha2) * NdotV * NdotV)));
+            double lobe = alpha2 + widening;
+            double denominator = (NdotH * lobe - NdotH) * NdotH + 1;
+            double d = lobe / (Math.PI * denominator * denominator);
+            return _fresnel * (g * d / (4 * NdotL * NdotV));
+        }
     }
 
     /// <summary>
@@ -187,27 +215,32 @@ internal sealed class PbrShade {
     /// (<see cref="PbrCone.ConeHalfAngle"/>): none at roughness 0, which is the single view.
     /// </summary>
     internal static Punctual ConePunctualTerms(Vec3 diffuseColor, Vec3 specularColor, double roughness, Vec3 n, Vec3 v, Vec3 l) {
-        var single = PunctualTerms(diffuseColor, specularColor, roughness, n, v, l);
+        var geometry = new PunctualGeometry(specularColor, n, v, l);
+        var diffuse = geometry.Diffuse(diffuseColor);
         // The cone shrinks with the roughness to none at 0, so a perfect mirror keeps the single view.
-        if (!(roughness > 0)) return single;
+        if (!(roughness > 0)) return new Punctual(geometry.NdotL, diffuse, geometry.Specular(roughness, 0));
         double cosTilt = Math.Min(Math.Abs(n.Dot(v)), 1);
         double tilt = double.IsNaN(cosTilt) ? Math.PI / 2 : Math.Acos(cosTilt);
         double weight = PbrCone.ToksvigWeight(tilt);
         Vec3 specular = default;
         if (weight < 1) {
-            var (a, b) = PbrCone.Lookup(roughness, Math.Acos(Math.Clamp(single.NdotL, 0, 1)));
+            var (a, b) = PbrCone.Lookup(roughness, Math.Acos(Math.Clamp(geometry.NdotL, 0, 1)));
             double reflectance = Math.Max(specularColor.X, Math.Max(specularColor.Y, specularColor.Z));
             double r90 = Math.Clamp(reflectance * 25, 0, 1);
             specular = new Vec3(specularColor.X * a + (r90 - specularColor.X) * b, specularColor.Y * a + (r90 - specularColor.Y) * b,
                 specularColor.Z * a + (r90 - specularColor.Z) * b);
             // Below the table's first row (the roughness floor) the cone is smaller than that row's: the single view blends in toward roughness 0.
-            if (roughness < PbrCone.MinRoughness) specular = single.Specular + (specular - single.Specular) * (roughness / PbrCone.MinRoughness);
+            // The single view's specular is worked out only here: it is the one place it is used.
+            if (roughness < PbrCone.MinRoughness) {
+                var single = geometry.Specular(roughness, 0);
+                specular = single + (specular - single) * (roughness / PbrCone.MinRoughness);
+            }
         }
         if (weight > 0) {
-            var widened = PunctualTerms(diffuseColor, specularColor, roughness, n, v, l, PbrCone.WideningAt(roughness)).Specular;
+            var widened = geometry.Specular(roughness, PbrCone.WideningAt(roughness));
             specular = weight >= 1 ? widened : specular * (1 - weight) + widened * weight;
         }
-        return new Punctual(single.NdotL, single.Diffuse, specular);
+        return new Punctual(geometry.NdotL, diffuse, specular);
     }
 
     private Punctual Terms(Vec3 diffuseColor, Vec3 specularColor, double roughness, Vec3 n, Vec3 v, Vec3 l) =>
@@ -223,11 +256,15 @@ internal sealed class PbrShade {
     /// <summary>
     /// The lit fragment in linear light, not clamped to 1: <paramref name="view"/> is the unit direction from the surface to the eye (straight up
     /// for a 2D tile or a sprite, the normal for a 3D texel), <paramref name="lit"/> the sun's unshadowed share (0..1, the
-    /// viewer's <c>scol</c>), <paramref name="position"/> the point in region metres (for the local lights).
+    /// viewer's <c>scol</c>), <paramref name="position"/> the point in region metres (for the local lights). <paramref name="skyTable"/> reads the
+    /// sky's reflection from the 65 x 65 table (<see cref="SkyStandInDown"/>) when the view is straight up; only PBR terrain asks for it
+    ///, every face takes the exact sky.
     /// </summary>
-    internal Vec3 ShadeLinear(in PbrSample sample, Vec3 view, double lit, Vec3 position = default, PbrLightPass pass = PbrLightPass.Deferred) {
+    internal Vec3 ShadeLinear(in PbrSample sample, Vec3 view, double lit, Vec3 position = default, PbrLightPass pass = PbrLightPass.Deferred,
+            bool skyTable = false) {
         var s = Sanitize(sample);
         var v = Unit(view, SurfacePoint.Up);
+        skyTable &= !_yawAveraged && v.X == 0 && v.Y == 0 && v.Z == 1;
         double scol = double.IsNaN(lit) ? 1 : Math.Clamp(lit, 0, 1);
         var (diffuseColor, specularColor) = DiffuseSpecular(s.Base, s.Metallic);
         if (_yawAveraged) {
@@ -236,11 +273,11 @@ internal sealed class PbrShade {
             for (int i = 0; i < YawSamples; ++i) {
                 double angle = 2 * Math.PI * i / YawSamples, cos = Math.Cos(angle), sin = Math.Sin(angle);
                 var turned = new Vec3(n.X * cos - n.Y * sin, n.X * sin + n.Y * cos, n.Z);
-                sum += Finish(SkyTerms(s, diffuseColor, specularColor, turned, v, scol) + s.Emissive, default, pass);
+                sum += Finish(SkyTerms(s, diffuseColor, specularColor, turned, v, scol, false) + s.Emissive, default, pass);
             }
             return sum * (1d / YawSamples);
         }
-        var sky = SkyTerms(s, diffuseColor, specularColor, s.Normal, v, scol) + s.Emissive;
+        var sky = SkyTerms(s, diffuseColor, specularColor, s.Normal, v, scol, skyTable) + s.Emissive;
         var lights = LocalLights(s, diffuseColor, specularColor, position, v, pass);
         return Finish(sky, lights, pass);
     }
@@ -260,12 +297,16 @@ internal sealed class PbrShade {
     private static double ClampHdr(double value) => double.IsNaN(value) ? 0 : double.IsInfinity(value) ? 1 : Math.Clamp(value, 0, HdrRangeCeiling);
 
     /// <summary><c>pbrBaseLight</c> without the emissive, for a unit normal.</summary>
-    private Vec3 SkyTerms(in PbrSample s, Vec3 diffuseColor, Vec3 specularColor, Vec3 n, Vec3 v, double scol) {
+    private Vec3 SkyTerms(in PbrSample s, Vec3 diffuseColor, Vec3 specularColor, Vec3 n, Vec3 v, double scol, bool skyTable) {
         double nv = Math.Clamp(Math.Abs(n.Dot(v)), MinCosine, 1);
-        var r = n * (2 * n.Dot(v)) - v;
-        double rLength = r.Length;
-        r = rLength > 1e-12 && double.IsFinite(rLength) ? r * (1 / rLength) : n;
-        var radiance = SkyStandIn(r, s.Roughness);
+        Vec3 radiance;
+        if (skyTable) radiance = SkyStandInDown(n, s.Roughness);
+        else {
+            var r = n * (2 * n.Dot(v)) - v;
+            double rLength = r.Length;
+            r = rLength > 1e-12 && double.IsFinite(rLength) ? r * (1 / rLength) : n;
+            radiance = SkyStandIn(r, s.Roughness);
+        }
         var irradiance = Irradiance(n);
         var (iblDiffuse, iblSpecular) = Ibl(diffuseColor, specularColor, radiance, irradiance, s.Occlusion, nv, s.Roughness);
         var p = Terms(diffuseColor, specularColor, s.Roughness, n, v, _sky.Direction);

@@ -35,6 +35,50 @@ public class PbrConeTests {
         return sum * (1d / count);
     }
 
+    /// <summary>The cone terms as they were before ADR 0086, each part worked out whether or not it is used: the single view's
+    /// whole <c>pbrPunctual</c> first, then the table, then the widened lobe's whole <c>pbrPunctual</c>.</summary>
+    private static PbrShade.Punctual ConeTermsEveryPartWorkedOut(Vec3 diffuseColor, Vec3 specularColor, double roughness, Vec3 n, Vec3 v, Vec3 l) {
+        var single = PbrShade.PunctualTerms(diffuseColor, specularColor, roughness, n, v, l);
+        if (!(roughness > 0)) return single;
+        double cosTilt = Math.Min(Math.Abs(n.Dot(v)), 1);
+        double tilt = double.IsNaN(cosTilt) ? Math.PI / 2 : Math.Acos(cosTilt);
+        double weight = PbrCone.ToksvigWeight(tilt);
+        Vec3 specular = default;
+        if (weight < 1) {
+            var (a, b) = PbrCone.Lookup(roughness, Math.Acos(Math.Clamp(single.NdotL, 0, 1)));
+            double reflectance = Math.Max(specularColor.X, Math.Max(specularColor.Y, specularColor.Z));
+            double r90 = Math.Clamp(reflectance * 25, 0, 1);
+            specular = new Vec3(specularColor.X * a + (r90 - specularColor.X) * b, specularColor.Y * a + (r90 - specularColor.Y) * b,
+                specularColor.Z * a + (r90 - specularColor.Z) * b);
+            if (roughness < PbrCone.MinRoughness) specular = single.Specular + (specular - single.Specular) * (roughness / PbrCone.MinRoughness);
+        }
+        if (weight > 0) {
+            var widened = PbrShade.PunctualTerms(diffuseColor, specularColor, roughness, n, v, l, PbrCone.WideningAt(roughness)).Specular;
+            specular = weight >= 1 ? widened : specular * (1 - weight) + widened * weight;
+        }
+        return new PbrShade.Punctual(single.NdotL, single.Diffuse, specular);
+    }
+
+    /// <summary>Skipping the single view's specular where it is unused and sharing the geometry between the lobes changes no bit.</summary>
+    [Test]
+    public void TheConeTermsAreBitIdenticalToTheVersionThatWorkedEveryPartOut() {
+        int checkedCount = 0;
+        foreach (var (_, baseColor, metallic) in Materials())
+            foreach (double roughness in new[] { 0, 0.002, 0.01, 0.0313, 0.05, 0.1, 0.3, 0.5, 0.9, 1 })
+                foreach (double tiltDegrees in new[] { 0, 1, 2.9, 4, 8, 14.9, 15, 25, 50, 80 })
+                    foreach (double sunHeight in new[] { 3, 17, 45, 80 }) {
+                        var (diffuse, specular) = PbrShade.DiffuseSpecular(baseColor, metallic);
+                        double tilt = tiltDegrees * Math.PI / 180, azimuth = 0.7;
+                        var n = new Vec3(Math.Sin(tilt) * Math.Cos(azimuth), Math.Sin(tilt) * Math.Sin(azimuth), Math.Cos(tilt));
+                        var l = SunAt(sunHeight, 2.1);
+                        var expected = ConeTermsEveryPartWorkedOut(diffuse, specular, roughness, n, Up, l);
+                        var actual = PbrShade.ConePunctualTerms(diffuse, specular, roughness, n, Up, l);
+                        Assert.That(actual, Is.EqualTo(expected), $"roughness {roughness}, tilt {tiltDegrees}, sun {sunHeight}");
+                        ++checkedCount;
+                    }
+        Assert.That(checkedCount, Is.GreaterThan(1000));
+    }
+
     private static Vec3 SunAt(double height, double azimuth = 0) => TestFrames.Toward(height, azimuth);
 
     private static double Display(double linear, double gamma) => DisplayTransform.Display(linear, gamma);

@@ -17,7 +17,8 @@
   elevation settings and water") with environments enabled; the classic path keeps it. Refines
   [0033](0033-region-environment-frame-and-water.md) E1, only the bed colour: "submerged terrain uses its own terrain-palette colour as
   the bed" becomes the bed's colour from this pass, still fogged by E1. Everything else in these records stands
-- Superseded by: None
+- Superseded by: [0086](0086-pbr-terrain.md), only the known limit that PBR terrain shows its legacy textures: a region with a
+  complete terrain material set draws it (2026-12-19)
 
 ## Context
 
@@ -87,6 +88,8 @@ changes.
   4.9 m); the "closest level" can keep a beat of content at that level's own Nyquist (a 2-texel period after averaging), which
   source detail never reaches: about 8/255 RMS in components longer than 16 px for black and white stripes at that period, pinned by a
   test; PBR terrain shows its legacy textures.
+  Note 2026-12-19: superseded in part by [0086](0086-pbr-terrain.md); a region with a complete terrain material set now draws
+  it on this composition (the viewer's thresholded weights), and falls back to the legacy textures when a material or texture fails.
 - Mip level (owner, 2026-12-15): "closest" is kept. If the beat ever needs softening, the remedy is to blend the two nearest levels by their log
   distance to the footprint, as the viewer's trilinear filtering does (twice the samples), not 0027's rule.
 - Alternatives not taken: the ramp image as data; MSVC tables; 0027's "no level finer than the footprint", which removes that last

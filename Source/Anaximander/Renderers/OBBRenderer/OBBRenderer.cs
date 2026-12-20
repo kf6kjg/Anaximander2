@@ -212,7 +212,8 @@ namespace Anaximander {
 			cancellationToken.ThrowIfCancellationRequested();
 			NotePaths(region.Id, environment);
 			var lights = await ResolveFieldLightsAsync(region, environment, cancellationToken).ConfigureAwait(false);
-			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken, environment, lights).ConfigureAwait(false);
+			var terrainMaterials = await ReadTerrainMaterialsAsync(region, cancellationToken).ConfigureAwait(false);
+			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken, environment, lights, terrainMaterials).ConfigureAwait(false);
 		}
 
 		/// <summary>
@@ -354,19 +355,23 @@ namespace Anaximander {
 		// Prim lights are taken only from `lights` (the light query), never from `prims`: a lamp that draws nothing still lights the map, and
 		// a lamp that draws is not counted twice.
 		internal Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
-				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null, IEnumerable<PrimLight> lights = null) =>
-			RenderAsync(terrain, location, prims, bitmap, cancellationToken, EnvironmentField.Uniform(environment), lights);
+				DirectBitmap bitmap, CancellationToken cancellationToken = default, EnvironmentFrame environment = null, IEnumerable<PrimLight> lights = null,
+				ViewerTerrain.TerrainMaterialSet terrainMaterials = null) =>
+			RenderAsync(terrain, location, prims, bitmap, cancellationToken, EnvironmentField.Uniform(environment), lights, terrainMaterials);
 
 		// The same, for a field of frames (ADR 0036): each pixel takes the frame of its 4 m cell. Only a null field takes exactly the configured
-		// MapTileInfo path; a field of default frames is drawn by its own values like any other (ADR 0049).
+		// MapTileInfo path; a field of default frames is drawn by its own values like any other (ADR 0049). A terrain material set (ADR 0086) draws
+		// PBR terrain; null, or a set that cannot be drawn, the legacy textures.
 		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
-				DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentField environment, IEnumerable<PrimLight> lights = null) {
+				DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentField environment, IEnumerable<PrimLight> lights = null,
+				ViewerTerrain.TerrainMaterialSet terrainMaterials = null) {
 			var pixels = environment == null ? null : new PixelEnvironment(environment, bitmap.Width, bitmap.Height);
 			// E2 grades the terrain's own colour before the water fog, so an environment keeps each pixel's unfogged colour until
 			// the prims (and so the lights) are known. Only a render without environments allocates nothing.
 			var terrainColors = pixels == null ? null : new SKColor[checked(bitmap.Width * bitmap.Height)];
-			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, pixels, terrainColors).ConfigureAwait(false);
-			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, pixels, terrainColors, lights, location).ConfigureAwait(false);
+			var pbrTerrain = await LoadPbrTerrainAsync(terrainMaterials, cancellationToken).ConfigureAwait(false);
+			var pbrField = await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, pixels, terrainColors, pbrTerrain).ConfigureAwait(false);
+			await DrawObjectsAsync(prims, terrain, bitmap, cancellationToken, pixels, terrainColors, lights, location, pbrTerrain: pbrField).ConfigureAwait(false);
 			return bitmap;
 		}
 
@@ -407,20 +412,25 @@ namespace Anaximander {
 
 		// The terrain pass. With environments disabled (no PixelEnvironment) it is the classic pass, unchanged: the four textures' means
 		// interpolated in HSV over three bands with OpenSim's noise, and palette water (byte-identical). With environments enabled it is the
-		// viewer's legacy terrain (ADR 0065): every pixel's unfogged colour goes to terrainColors for E2, E1 and E7, as before.
-		internal Task TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				PixelEnvironment environment, SKColor[] terrainColors) =>
-			environment == null
-				? ClassicTerrainToBitmapAsync(terrain, location, mapbmp, cancellationToken)
-				: ViewerTerrainToBitmapAsync(terrain, location, mapbmp, cancellationToken, environment, terrainColors);
+		// viewer's legacy terrain (ADR 0065): every pixel's unfogged colour goes to terrainColors for E2, E1 and E7, as before. With a PBR terrain set
+		// (ADR 0086) the classic pass takes the materials' mean colours and the enabled pass the materials; the enabled pass then returns the field
+		// the light grade samples the materials from, else null.
+		internal async Task<ViewerTerrain.PbrTerrainField> TerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
+				PixelEnvironment environment, SKColor[] terrainColors, ViewerTerrain.PbrTerrain pbr = null) {
+			if (environment == null) { await ClassicTerrainToBitmapAsync(terrain, location, mapbmp, cancellationToken, pbr).ConfigureAwait(false); return null; }
+			return await ViewerTerrainToBitmapAsync(terrain, location, mapbmp, cancellationToken, environment, terrainColors, pbr).ConfigureAwait(false);
+		}
 
 		private static readonly Color[] TerrainDefaults = { Texture.TERRAIN_TEXTURE_1_COLOR, Texture.TERRAIN_TEXTURE_2_COLOR, Texture.TERRAIN_TEXTURE_3_COLOR, Texture.TERRAIN_TEXTURE_4_COLOR };
 
-		private async Task ClassicTerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken) {
+		private async Task ClassicTerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
+				ViewerTerrain.PbrTerrain pbr = null) {
 			var ids = new[] { terrain.TerrainTexture1, terrain.TerrainTexture2, terrain.TerrainTexture3, terrain.TerrainTexture4 };
 			var defaults = TerrainDefaults;
 			var textures = new Texture[4];
-			for (int i = 0; i < 4; ++i) {
+			// PBR terrain: the materials' mean base colours replace the textures' means; no legacy texture is read.
+			for (int i = 0; i < 4 && pbr != null; ++i) textures[i] = new Texture(pbr.MeanColor(i));
+			for (int i = 0; i < 4 && pbr == null; ++i) {
 				cancellationToken.ThrowIfCancellationRequested();
 				try { textures[i] = await _textures.GetAsync(ids[i], defaults[i], cancellationToken).ConfigureAwait(false); }
 				catch (TextureDecodeException error) {
@@ -532,8 +542,9 @@ namespace Anaximander {
 		// lattice, the alpha ramp's four weights, and the four detail textures sampled at 12 m repeats in global grid metres from the mip closest
 		// to the pixel's footprint, mixed in stored sRGB. Above water that is the pixel; under water it is the bed, seen through E1's fog
 		// (every frame, the default's included: ADR 0049; no palette, no WaterOverlay). GradeTerrain then lights it from terrainColors.
-		private async Task ViewerTerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
-				PixelEnvironment environment, SKColor[] terrainColors) {
+		private async Task<ViewerTerrain.PbrTerrainField> ViewerTerrainToBitmapAsync(Terrain terrain, Vector2 location, DirectBitmap mapbmp,
+				CancellationToken cancellationToken, PixelEnvironment environment, SKColor[] terrainColors, ViewerTerrain.PbrTerrain pbr = null) {
+			if (pbr != null) return PbrTerrainToBitmap(terrain, location, mapbmp, cancellationToken, pbr);
 			var started = System.Diagnostics.Stopwatch.StartNew();
 			var ids = new[] { terrain.TerrainTexture1, terrain.TerrainTexture2, terrain.TerrainTexture3, terrain.TerrainTexture4 };
 			var textures = new Texture[4];
@@ -587,6 +598,42 @@ namespace Anaximander {
 			});
 			pixels.Changed();
 			Volatile.Write(ref _lastTerrainMilliseconds, started.ElapsedMilliseconds);
+			return null;
+		}
+
+		// PBR terrain (ADR 0086): ADR 0065's composition, lattice and ramp unchanged, the ramp's weights thresholded as the
+		// viewer's PBR terrain thresholds them, and the four materials sampled at 8 m repeats in region metres through their own transforms and mixed in
+		// linear light. The light grade samples the whole material (PbrTerrainField) at every pixel and lights it with PbrShade, replacing the pixel
+		// and reading nothing of the first pass (every terrain pixel is opaque), so this pass only binds the field; the unfogged mixed base colour is
+		// worked out only for a pixel that has no look (PbrGroundPixel, from GradeTerrain; every frame has one once the looks are built, so none
+		// is). The first-pass base sample of every pixel was overwritten unread.
+		private ViewerTerrain.PbrTerrainField PbrTerrainToBitmap(Terrain terrain, Vector2 location, DirectBitmap mapbmp, CancellationToken cancellationToken,
+				ViewerTerrain.PbrTerrain pbr) {
+			var started = System.Diagnostics.Stopwatch.StartNew();
+			int width = mapbmp.Width, height = mapbmp.Height;
+			var composition = ViewerTerrain.TerrainComposition.Build(terrain, location, cancellationToken);
+			var field = pbr.Bind(composition, Math.Max(255d / (width - 1), 255d / (height - 1)));
+			Volatile.Write(ref _lastTerrainMilliseconds, started.ElapsedMilliseconds);
+			return field;
+		}
+
+		/// <summary>
+		/// What the PBR terrain pass drew at bitmap pixel (<paramref name="x"/>, <paramref name="yr"/>) before the light grade replaced it: the mixed base
+		/// colour, encoded (returned as <paramref name="ground"/>, the pixel's unfogged colour), or under water the bed seen through the frame's fog.
+		/// </summary>
+		internal static SKColor PbrGroundPixel(Terrain terrain, ViewerTerrain.PbrTerrainField field, PixelEnvironment environment, int width, int height, int x, int yr,
+				out SKColor ground) {
+			int y = (height - 1) - yr; // bitmap row 0 is north; y counts from the south
+			var rowRatio = (double)y / (height - 1);
+			double my = width == 256 ? y : 255 * rowRatio;
+			var columnRatio = (double)x / (width - 1);
+			// The pixel's terrain position, exactly as its height is read (ADR 0065).
+			double mx = width == 256 ? x : 255 * columnRatio;
+			var heightvalue = width == 256 ? terrain.GetBlendedHeight(x, y) : terrain.GetBlendedHeight(255 * columnRatio, 255 * rowRatio);
+			if (double.IsInfinity(heightvalue) || double.IsNaN(heightvalue)) heightvalue = 0d;
+			ground = WaterFog.Encode(field.BaseAt(mx, my), 255);
+			var result = heightvalue > terrain.WaterHeight ? ground : WaterFog.Shade(ground, terrain.WaterHeight - heightvalue, environment.WaterAt(x, yr));
+			return new SKColor(result.Red, result.Green, result.Blue);
 		}
 
 		/// <summary>A blended stored value to a byte, half up.</summary>
@@ -594,7 +641,7 @@ namespace Anaximander {
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
 				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location, bool overheadHaze = true,
-				IDrapeShadows traced = null) {
+				IDrapeShadows traced = null, ViewerTerrain.PbrTerrainField pbrTerrain = null) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
 			// The tile's prims (ADR 0056): the region square, the asset share counted as the rasterizer will count it, emissive faces under an environment.
 			PrimPass objects = null;
@@ -700,7 +747,7 @@ namespace Anaximander {
 				mapbmp.Water?.Dispose();
 				mapbmp.Water = water = new Tiles3D.DrapeWater(mapbmp.Width, mapbmp.Height);
 			}
-			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken, drape: traced != null, water);
+			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken, drape: traced != null, water, pbrTerrain);
 			// The overlay is indexed as the terrain pass has always indexed it: by the south-up row, the loop's `y`, while the rasterizer speaks
 			// image rows (row 0 north). Both must read the same overlay texel at the same image pixel. With environments there is no overlay
 			// (ADR 0049): the water is the frame's.
@@ -975,8 +1022,10 @@ namespace Anaximander {
 		// E4: a terrain pixel is shadowed by the caster field at the water-clamped height of the same terrain sample the field used.
 		// The 3D drape (ADR 0063) lights each pixel at its own terrain sample, the point of the 3D ground it is draped on, so its
 		// traced projector and local-light shadows start where the mesh is; the 2D picture keeps its pixel centres.
+		// PBR terrain (ADR 0086): each pixel's material is sampled from the field at the pixel's terrain position and lit by PbrShade at the hillshade
+		// normal perturbed by the mixed normal map, seen straight down (the drape is the same top-down picture).
 		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, WaterSurfaceMask surface,
-				CancellationToken cancellationToken, bool drape = false, Tiles3D.DrapeWater water = null) {
+				CancellationToken cancellationToken, bool drape = false, Tiles3D.DrapeWater water = null, ViewerTerrain.PbrTerrainField pbr = null) {
 			int width = mapbmp.Width, height = mapbmp.Height;
 			// Rows in parallel (ADR 0085): the looks, shadows and lights are built before this pass and only read (LightGrade's PBR shading is
 			// built once, thread-safely, on first use); each pixel writes only its own bitmap pixel and its own index of the masks.
@@ -988,7 +1037,15 @@ namespace Anaximander {
 				for (int x = 0; x < width; ++x) {
 					var columnRatio = (double)x / (width - 1);
 					var look = environment.LookAt(x, yr);
-					if (look == null) continue;
+					if (look == null) {
+						// A pixel without a look keeps what the terrain pass draws; the PBR pass left it to be worked out here (it has none to lose).
+						if (pbr != null) {
+							var drawn = PbrGroundPixel(terrain, pbr, environment, width, height, x, yr, out var unfogged);
+							terrainColors[yr * width + x] = unfogged;
+							pixelRow[x] = pixels.Write(drawn);
+						}
+						continue;
+					}
 					var shadow = environment.ShadowAt(x, yr);
 					// The same terrain coordinates the terrain pass sampled for this pixel.
 					double sampleX = width == 256 ? x : 255 * columnRatio, sampleY = width == 256 ? y : 255 * rowRatio;
@@ -1002,16 +1059,21 @@ namespace Anaximander {
 					var point = drape ? new SurfacePoint(sampleX, sampleY, ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded)
 						: new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
 					var bed = terrainColors[yr * width + x];
-					if (ground > terrain.WaterHeight) { pixelRow[x] = pixels.Write(look.Light.Shade(bed, point)); continue; }
+					byte alpha = pbr == null ? bed.Alpha : (byte)255; // every terrain pixel is opaque; the PBR pass leaves terrainColors unwritten
+					var material = pbr == null ? default : pbr.SampleAt(sampleX, sampleY, point.Normal);
+					if (ground > terrain.WaterHeight) {
+						pixelRow[x] = pixels.Write(pbr == null ? look.Light.Shade(bed, point) : look.Light.ShadePbrTerrain(material, point, alpha));
+						continue;
+					}
 					if (surface != null) surface.Water[yr * width + x] = true;
 					// The lit bed reaches the fog in linear light, unclamped, as in the viewer (ADR 0049 amendment, L4).
-					var litBed = look.Light.ShadeLinear(bed, point);
-					pixelRow[x] = pixels.Write(WaterFog.Encode(WaterFog.ShadeLinear(litBed, terrain.WaterHeight - ground, look.Frame), bed.Alpha));
+					var litBed = pbr == null ? look.Light.ShadeLinear(bed, point) : look.Light.ShadePbrTerrainLinear(material, point);
+					pixelRow[x] = pixels.Write(WaterFog.Encode(WaterFog.ShadeLinear(litBed, terrain.WaterHeight - ground, look.Frame), alpha));
 					if (water != null) {
 						// The same lit bed before the fog, the depth, and the surface's sun share as the water surface pass reads it.
 						int index = yr * width + x;
 						water.Submerged[index] = true;
-						water.LitBed[index] = WaterFog.Encode(litBed, bed.Alpha);
+						water.LitBed[index] = WaterFog.Encode(litBed, alpha);
 						water.Depth[index] = WaterView.DepthCode(terrain.WaterHeight - ground);
 						double lit = shadow == null ? 1 : 1 - shadow.Occlusion(x, yr, terrain.WaterHeight);
 						water.Lit[index] = (byte)Math.Clamp((int)Math.Round(lit * 255, MidpointRounding.AwayFromZero), 0, 255);

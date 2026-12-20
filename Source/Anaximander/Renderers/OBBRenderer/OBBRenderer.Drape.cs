@@ -30,7 +30,8 @@ namespace Anaximander {
 			var environment = await ResolveEnvironmentFieldAsync(region, cancellationToken).ConfigureAwait(false);
 			cancellationToken.ThrowIfCancellationRequested();
 			var lights = await ResolveFieldLightsAsync(region, environment, cancellationToken).ConfigureAwait(false);
-			await RenderDrapeAsync(terrain, region.Location.Value, bitmap, cancellationToken, environment, lights).ConfigureAwait(false);
+			var terrainMaterials = await ReadTerrainMaterialsAsync(region, cancellationToken).ConfigureAwait(false);
+			await RenderDrapeAsync(terrain, region.Location.Value, bitmap, cancellationToken, environment, lights, terrainMaterials: terrainMaterials).ConfigureAwait(false);
 			return terrain;
 		}
 
@@ -60,14 +61,17 @@ namespace Anaximander {
 			w.Int((CastShadows ? 1 : 0) | (CastProjectorShadows ? 2 : 0) | (DrawWaterSurface ? 4 : 0));
 		}
 
-		/// <summary>The drape of a terrain at a grid location (see the file comment); a null field is the classic MapTileInfo path.</summary>
+		/// <summary>The drape of a terrain at a grid location (see the file comment); a null field is the classic MapTileInfo path. A terrain material set
+		/// (ADR 0086) draws PBR terrain, through the same passes as the 2D tile.</summary>
 		internal async Task<DirectBitmap> RenderDrapeAsync(Terrain terrain, Vector2 location, DirectBitmap bitmap, CancellationToken cancellationToken,
-				EnvironmentField environment = null, IEnumerable<PrimLight> lights = null, IDrapeShadows traced = null) {
+				EnvironmentField environment = null, IEnumerable<PrimLight> lights = null, IDrapeShadows traced = null,
+				ViewerTerrain.TerrainMaterialSet terrainMaterials = null) {
 			var pixels = environment == null ? null : new PixelEnvironment(environment, bitmap.Width, bitmap.Height);
 			var terrainColors = pixels == null ? null : new SkiaSharp.SKColor[checked(bitmap.Width * bitmap.Height)];
-			await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, pixels, terrainColors).ConfigureAwait(false);
-			await DrawObjectsAsync(Array.Empty<Prim>(), terrain, bitmap, cancellationToken, pixels, terrainColors, lights, location, overheadHaze: false, traced)
-				.ConfigureAwait(false);
+			var pbrTerrain = await LoadPbrTerrainAsync(terrainMaterials, cancellationToken).ConfigureAwait(false);
+			var pbrField = await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, pixels, terrainColors, pbrTerrain).ConfigureAwait(false);
+			await DrawObjectsAsync(Array.Empty<Prim>(), terrain, bitmap, cancellationToken, pixels, terrainColors, lights, location, overheadHaze: false, traced,
+				pbrField).ConfigureAwait(false);
 			return bitmap;
 		}
 	}

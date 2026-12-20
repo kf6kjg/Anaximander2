@@ -157,7 +157,7 @@ public sealed partial class TextureCache {
             return true;
         }
 
-        // Kind 5 holds a terrain slot's chain (at most four a region, never dropped) and, since ADR 0083, one chain per distinct PBR base colour or
+        // Kind 5 holds a terrain slot's chain (a legacy slot's, or a texture of a PBR terrain material set, ADR 0086: at most 16 a region, never dropped) and, since ADR 0083, one chain per distinct PBR base colour or
         // data texture (any number, droppable). An id any terrain slot used stays exempt even when a PBR face used it too.
         private readonly HashSet<Guid> _terrainDetails = new(), _pbrDetails = new();
 
