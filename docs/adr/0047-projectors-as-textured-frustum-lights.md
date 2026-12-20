@@ -274,3 +274,10 @@ case 11 (under the eave) is unchanged, as it must be for a depth map, and no oth
 regions rendered with `8b07a9d` and with the fixes: 13 of 14 files byte-identical, Map Lab Night differs by 14 pixels along the top of lab case
 3's wall (at most 2 levels darker: the receiver-plane lookup), and the render logs 15 maps, 8 caster triangles and 100 106 texel tests. Pending:
 database counts, the owner's look in a viewer at the highest shadow setting.
+
+## Note 2026-12-18: PBR faces (ADR 0083)
+
+The PBR branch of `spotLightF.glsl` (161-187: `n.l`, the punctual term toward the frustum origin, 3.25) was left aside above because the map
+drew no PBR face. Since [0083](0083-pbr-materials.md) a PBR face is lit by it through `PbrShade`, with this record's frustum,
+texels, fades, ambiance input and projector shadows unchanged; a `BLEND` face takes the forward pass's cone without the image, as the viewer sets
+it up. Legacy faces keep this record's legacy branch.

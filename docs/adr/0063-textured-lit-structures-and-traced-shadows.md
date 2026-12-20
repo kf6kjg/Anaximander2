@@ -234,3 +234,17 @@ first); a fixed east or north owner for faces in the edge plane (replaced by the
   record format 4, the memory phases at the production lines, a parent keeping a sheet's other side only next to its border and keeping
   the upper copy elsewhere in either triangle order (a vertical sheet its first), and sibling parents placing a border vertex alike when
   one child holds its position twice.
+
+## Amendment 2026-12-19: the transfer carries the PBR sample (ADR 0083)
+
+The colour transfer of this decision (a texel's colour from the nearest source hit, graded by `LightGrade` with an emissive flag) now also carries the
+hit's material. A texel whose hit is a PBR face (ADR 0083) is lit by `PbrShade`, with the view straight along its normal and the cone of
+ADR 0083's averaged specular, and everything else, plants included, by `LightGrade` as before; the traced shadow, the display step and the parents' copying of
+their children's lit pages (no relighting) are unchanged.
+
+- The sample is not stored per triangle or per texel: the source triangle's sampler holds the face's material, the texel's data (including a
+  normal-map tilt) is evaluated at the hit's barycentric weights into a stack-only record, and a kept sample (the nearest-sample fallback) holds a
+  16-bit index into a per-region table of distinct face materials, in padding that was already there. `SourceTriangle` and `Sample` do not grow, so the
+  memory phases and their stop lines are those of this decision.
+- The reuse key gains a term only for a region with a PBR face (`PbrLightingVersion` 2), so every other region keeps its key and its bytes.
+- Evidence: `StructureTextureTests.APbrRoofTexelIsLitAsThe2DTileLightsIt` and `AKeptSampleIsNoLargerThanItWasBeforeThePbrSideTable`.

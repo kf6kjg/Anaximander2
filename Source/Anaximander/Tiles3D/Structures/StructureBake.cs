@@ -159,9 +159,20 @@ namespace Anaximander.Tiles3D.Structures {
 		/// The version of the shared per-prim path the bake reads, part of the reuse key: raise it whenever a change to placement,
 		/// the parametric, sculpt or mesh geometry and its simplification tiers, the asset geometry cache, the face sampler (colours, alpha,
 		/// materials) or an omission rule can change any triangle, texture coordinate or colour a prim submits. A 2D-only change (raster, shading,
-		/// environment) does not. <see cref="TextureCache.ProcessorVersion"/> is in the key as well.
+		/// environment) does not. <see cref="TextureCache.ProcessedValuesVersion"/> is in the key as well.
 		/// </summary>
 		internal const int GeometryVersion = 1;
+		/// <summary>
+		/// The PBR terms of the reuse key (ADR 0083), written <b>only</b> when a bake's input prims hold a PBR face (a render-material parameter,
+		/// <see cref="PbrFaceSet"/>), so a region without one keeps the key it had and is not baked again. <see cref="PbrGeometryVersion"/> is the
+		/// geometry side (which PBR faces are drawn or omitted, and with what colour: 1, every PBR face omitted; 2, ADR 0083, a face whose
+		/// material has factors and at most a base colour texture is drawn in its base colour, the stored checked materials of
+		/// <see cref="ProcessedKinds.PbrMaterial"/> included; 3, ADR 0083 amended, a face with a normal, metallic-roughness or emissive texture is drawn too,
+		/// its data textures read as kind 5 chains), and <see cref="PbrLightingVersion"/> the lighting side (1: PBR texels are lit as
+		/// legacy ones, by <see cref="LightGrade"/>; 2, ADR 0083 amended, a texel whose hit is a PBR face is lit by <see cref="PbrShade"/>, viewed head-on,
+		/// from the material sample the transfer carries). Raise each when a PBR change alters what a PBR region bakes.
+		/// </summary>
+		internal const int PbrGeometryVersion = 3, PbrLightingVersion = 2;
 		/// <summary>The region tile's voxel, metres.</summary>
 		internal const double RegionVoxel = 0.25;
 		/// <summary>Columns of margin round a region's square, metres.</summary>
@@ -348,6 +359,8 @@ namespace Anaximander.Tiles3D.Structures {
 			internal int[] Indices { get; init; }
 			internal VoxelGrid Grid { get; init; }
 			internal List<Sample> Samples { get; init; }
+			/// <summary>The PBR faces' side table: a kept sample's <see cref="Sample.Pbr"/> is one more than its entry's index, 0 for a legacy face.</summary>
+			internal List<PbrFaceShading> PbrFaces { get; init; }
 			/// <summary>Whether a point of a source triangle (foreign or not) is visible: in a column the region draws, above the ground and water.</summary>
 			internal Func<double, double, double, bool, bool> Visible { get; init; }
 		}
@@ -808,8 +821,9 @@ namespace Anaximander.Tiles3D.Structures {
 		private const double FixedScale = 1 << 20;
 		private static Int128 Fixed(double value) => (Int128)Math.Round(value * FixedScale);
 
-		/// <summary>A kept coloured sample: its point, colour and whether its face is emissive.</summary>
-		internal readonly record struct Sample(float X, float Y, float Z, int Rgb, bool Emissive);
+		/// <summary>A kept coloured sample: its point, colour, whether its face is emissive and, for a PBR face, one more than its entry's
+		/// index in <see cref="RegionGeometry.PbrFaces"/> (the side table; a 16-bit field in the padding the record already had, so the sample is no larger).</summary>
+		internal readonly record struct Sample(float X, float Y, float Z, int Rgb, bool Emissive, ushort Pbr = 0);
 
 		private static RegionGeometry Surface(List<SourceTriangle> sources, double v, int level, double originX, double originY, int columnsX, int columnsY,
 				double[] ground, sbyte[] bandSolid, List<(int I0, int J0, int NI, int NJ)> strips, List<int> xLines, List<int> yLines, double z0, double topLine,
@@ -884,11 +898,19 @@ namespace Anaximander.Tiles3D.Structures {
 
 			// Coloured samples at one voxel: visible, kept by the caller's test, and facing exterior air.
 			var samples = new List<Sample>();
+			var pbrFaces = new List<PbrFaceShading>();
+			var pbrIndex = new Dictionary<PbrFaceShading, ushort>();
 			foreach (var t in sources) {
 				cancellationToken.ThrowIfCancellationRequested();
 				if (!t.Normal(out double nx, out double ny, out double nz, out _)) continue;
 				var mip = SurfaceLattice.Level(t, v);
 				bool foreign = t.Foreign, emissive = t.Emissive;
+				// A PBR face's entry in the side table: the nearest-sample fallback of the transfer lights it as the face is lit. Past 65,534
+				// distinct entries a face is kept as a legacy sample (code 0).
+				ushort pbr = 0;
+				if (t.Sampler?.Pbr is { } face) {
+					if (!pbrIndex.TryGetValue(face, out pbr) && pbrFaces.Count < ushort.MaxValue - 1) { pbrFaces.Add(face); pbrIndex[face] = pbr = (ushort)pbrFaces.Count; }
+				}
 				SurfaceLattice.Sample(t, v, (x, y, z, w0, w1, w2) => {
 					if (z > top || !keep(x, y, z, foreign) || !SurfaceLattice.Colour(t, mip, w0, w1, w2, out int rgb)) return;
 					var (ax, ay, az) = grid.VoxelOf(x + nx * 0.75 * v, y + ny * 0.75 * v, z + nz * 0.75 * v);
@@ -898,7 +920,7 @@ namespace Anaximander.Tiles3D.Structures {
 					if (!grid.Inside(sx, sy, sz)) return;
 					if (samples.Count >= limits.KeptSamples) throw new StructureLimitException($"more than {limits.KeptSamples} kept surface samples");
 					grid.MarkSample(sx, sy, sz);
-					samples.Add(new Sample((float)x, (float)y, (float)z, rgb, emissive));
+					samples.Add(new Sample((float)x, (float)y, (float)z, rgb, emissive, pbr));
 				}, cancellationToken, world.East, world.North);
 			}
 			// The sources are spent: free them before the surface work.
@@ -947,7 +969,7 @@ namespace Anaximander.Tiles3D.Structures {
 			var (finalPositions, finalIndices) = Decimator.Decimate(positions, cut, v / 2, 256, cancellationToken);
 			Done($"decimation ({finalIndices.Length / 3} triangles)");
 			if (finalIndices.Length == 0) return null;
-			return new RegionGeometry { Voxel = v, Level = level, Positions = finalPositions, Indices = finalIndices, Grid = grid, Samples = samples, Visible = keep };
+			return new RegionGeometry { Voxel = v, Level = level, Positions = finalPositions, Indices = finalIndices, Grid = grid, Samples = samples, PbrFaces = pbrFaces, Visible = keep };
 		}
 
 		/// <summary>The cage of the colour transfer (ADR 0063): how far along a texel's normal, each way, it looks for a source face, in voxels.</summary>
@@ -976,12 +998,14 @@ namespace Anaximander.Tiles3D.Structures {
 				double texel = v * (1 << coarsening);
 				Array.Clear(mipKnown);
 				var hits = new List<(double T, int Index, double W0, double W1, double W2)>();
+				var frames = new Dictionary<int, PbrTriangleFrame>();
 				int Colour(int triangle, Vec3 point, Vec3 normal) {
 					hits.Clear();
 					bvh.Hits(point, normal, -TransferCage * v, TransferCage * v, hits);
 					hits.Sort((a, b) => { int d = Math.Abs(a.T).CompareTo(Math.Abs(b.T)); return d != 0 ? d : a.Index.CompareTo(b.Index); });
 					int rgb = -1;
 					bool emissive = false;
+					PbrTexel pbr = default;
 					foreach (var hit in hits) {
 						var source = sources[hit.Index];
 						if (!(sources.Normal(hit.Index).Dot(normal) > 0)) continue;
@@ -990,14 +1014,19 @@ namespace Anaximander.Tiles3D.Structures {
 						if (!mipKnown[hit.Index]) { mips[hit.Index] = SurfaceLattice.Level(source, texel); mipKnown[hit.Index] = true; }
 						if (!SurfaceLattice.Colour(source, mips[hit.Index], hit.W0, hit.W1, hit.W2, out int found)) continue;
 						rgb = found; emissive = source.Emissive;
+						if (source.Sampler?.Pbr is { } face) pbr = PbrSampleAt(face, frames, sources, hit.Index, hit.W0, hit.W2, texel);
 						break;
 					}
 					if (rgb < 0) {
 						int nearest = index.Nearest(point.X, point.Y, point.Z);
-						if (nearest >= 0) { rgb = geometry.Samples[nearest].Rgb; emissive = geometry.Samples[nearest].Emissive; }
+						if (nearest >= 0) {
+							var kept = geometry.Samples[nearest];
+							rgb = kept.Rgb; emissive = kept.Emissive;
+							if (kept.Pbr > 0) pbr = new PbrTexel(geometry.PbrFaces[kept.Pbr - 1], false, default, default);
+						}
 						else rgb = FallbackGrey;
 					}
-					return shade == null ? rgb : shade(rgb, emissive, point, normal);
+					return shade == null ? rgb : shade(rgb, emissive, point, normal, pbr);
 				}
 				try {
 					var mesh = StructureAtlas.Bake(geometry.Positions, geometry.Indices, texel, limits.AtlasTexels, Colour, cancellationToken);
@@ -1007,6 +1036,40 @@ namespace Anaximander.Tiles3D.Structures {
 				}
 				catch (StructureLimitException) when (coarsening < MaxTexelCoarsening) { }
 			}
+		}
+
+		/// <summary>
+		/// The material sample of a texel whose hit is a PBR face: the face's side-table entry and, for a face with data textures, the hit
+		/// fragment's own terms from the source triangle's tangent frame (built once per source and coarsening, its texture levels chosen for the texel's
+		/// footprint as the base colour's are). <paramref name="w0"/> and <paramref name="w2"/> are the hit's barycentric weights of the source's first and third vertex.
+		/// </summary>
+		private static PbrTexel PbrSampleAt(PbrFaceShading face, Dictionary<int, PbrTriangleFrame> frames, SourceIndex sources, int index, double w0, double w2, double texel) {
+			if (face.Data == null) return new PbrTexel(face, false, default, default);
+			var normal = sources.Normal(index);
+			if (!frames.TryGetValue(index, out var frame)) frames[index] = frame = FrameOf(face, sources[index], normal, texel);
+			// The frame stores its vertices as A, C, B, and its weights are those of A and C.
+			return new PbrTexel(face, true, frame.Evaluate(face, w0, w2), normal);
+		}
+
+		/// <summary>
+		/// A source triangle's data-texture frame for the bake: the rasterizer's own factory, given the triangle laid out in its plane at one pixel per
+		/// <paramref name="spacing"/> metres (so the levels are chosen as the footprint of a texel of this size).
+		/// </summary>
+		private static PbrTriangleFrame FrameOf(PbrFaceShading face, SourceTriangle t, Vec3 normal, double spacing) {
+			var a = new Vec3(t.Ax, t.Ay, t.Az);
+			var e1 = new Vec3(t.Bx - t.Ax, t.By - t.Ay, t.Bz - t.Az);
+			double length = e1.Length;
+			var u = length > 0 ? e1 * (1 / length) : new Vec3(1, 0, 0);
+			var w = new Vec3(normal.Y * u.Z - normal.Z * u.Y, normal.Z * u.X - normal.X * u.Z, normal.X * u.Y - normal.Y * u.X);
+			PbrTriangleFrame.Point At(double x, double y, double z) {
+				var d = new Vec3(x, y, z) - a;
+				// The rasterizer's image rows run down, which makes its area positive for the counter-clockwise front.
+				return new PbrTriangleFrame.Point(d.Dot(u) / spacing, -d.Dot(w) / spacing);
+			}
+			var pa = At(t.Ax, t.Ay, t.Az); var pb = At(t.Cx, t.Cy, t.Cz); var pc = At(t.Bx, t.By, t.Bz);
+			double area = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
+			return PbrTriangleFrame.Create(face.Data, (t.Ax, t.Ay, t.Az), (t.Bx, t.By, t.Bz), (t.Cx, t.Cy, t.Cz),
+				t.Sampler.NativeOf(t.Ua), t.Sampler.NativeOf(t.Ub), t.Sampler.NativeOf(t.Uc), normal, pa, pb, pc, area);
 		}
 
 		/// <summary>The kept samples by cells of two voxels, for each texel's fallback: the nearest within <see cref="ColourReach"/> voxels.</summary>

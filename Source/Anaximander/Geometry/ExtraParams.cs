@@ -30,6 +30,8 @@ internal readonly record struct LightImageParams(Guid Texture, float Fov, float 
 
 internal static class ExtraParams {
     internal const ushort SculptKind = 0x30, LightKind = 0x20, LightImageKind = 0x40;
+    /// <summary>The render-material parameter (the viewers' <c>PARAMS_RENDER_MATERIAL</c>): where Halcyon carries a face's PBR material (ADR 0083).</summary>
+    internal const ushort RenderMaterialKind = 0x80;
     /// <summary>The light-image parameter: a 16-byte texture UUID then three little-endian floats (FOV, focus, ambiance).</summary>
     internal const int LightImageTextureLength = 16, LightImageLength = 28;
     /// <summary>The light parameter is 16 bytes: R, G, B and intensity bytes, then little-endian float radius, cutoff and falloff.</summary>
@@ -57,10 +59,20 @@ internal static class ExtraParams {
     /// skipped UUID does not move the viewer's cursor. Extra bytes are ignored. So a repeated entry is laid over the earlier ones and the
     /// last entry long enough for a field wins it. No value is validated. A light-image parameter never refuses the blob.
     /// </summary>
-    internal static bool TryRead(ReadOnlySpan<byte> bytes, out SculptReference? sculpt, out PrimLightParams? light, out LightImageParams? lightImage) {
+    internal static bool TryRead(ReadOnlySpan<byte> bytes, out SculptReference? sculpt, out PrimLightParams? light, out LightImageParams? lightImage) =>
+        TryRead(bytes, out sculpt, out light, out lightImage, out _);
+
+    /// <summary>
+    /// As the four-value overload, and also the render-material parameter (0x80), read as Halcyon reads it (ADR 0083, <see cref="PbrFaceSet.TryRead"/>):
+    /// <paramref name="pbr"/> is the faces that name a PBR material, or <see cref="PbrFaceSet.Empty"/>. A render-material parameter that is not the
+    /// size its count byte says, or whose count is 0 or above 14, is ignored (Halcyon would never have written it), and a later valid one replaces an
+    /// earlier. It never refuses the blob.
+    /// </summary>
+    internal static bool TryRead(ReadOnlySpan<byte> bytes, out SculptReference? sculpt, out PrimLightParams? light, out LightImageParams? lightImage, out PbrFaceSet pbr) {
         sculpt = null;
         light = null;
         lightImage = null;
+        pbr = PbrFaceSet.Empty;
         if (bytes.IsEmpty) return true;
         if (bytes.Length > 65536) return false;
         int count = bytes[0]; bytes = bytes[1..];
@@ -74,6 +86,10 @@ internal static class ExtraParams {
             bytes = bytes[6..];
             if (length > bytes.Length) return false;
             var value = bytes[..(int)length]; bytes = bytes[(int)length..];
+            if (kind == RenderMaterialKind) {
+                if (PbrFaceSet.TryRead(value, out var faces)) pbr = faces;
+                continue;
+            }
             if (kind == LightKind) {
                 if (found.HasValue || lightSpoiled || !TryReadLight(value, out var parsed)) { lightSpoiled = true; found = null; }
                 else found = parsed;

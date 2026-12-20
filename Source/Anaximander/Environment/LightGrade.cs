@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using SkiaSharp;
 
 namespace Anaximander.Eep;
@@ -109,6 +110,10 @@ internal sealed class SkyLight {
             + LuminanceWeights.Z * WaterFog.SrgbToLinear(_ambientBase.Z * facing)) * AmbientSetting;
     }
 
+    /// <summary>Classic mode's <c>amblit</c> on a surface with the given unit normal: coloured and not linearized,
+    /// <c>pow(tmpAmbient, 0.9) * 0.57 * ambientLighting</c> times <c>RenderSkyAmbientScale</c> (<c>atmosphericsFuncs.glsl</c> 125, 137-164).</summary>
+    internal Vec3 ClassicAmblit(Vec3 normal) => _ambientBase * (AmbientFacing(normal) * AmbientSetting);
+
     /// <summary>Linear irradiance from the sky on an unshadowed surface with the given unit normal.</summary>
     internal Vec3 Irradiance(Vec3 normal) => Irradiance(normal, 0);
 
@@ -177,6 +182,68 @@ internal sealed class LightGrade {
 
     internal SkyLight Sky => _sky;
     internal SceneLights Lights => _lights;
+
+    private PbrShade _pbr;
+    /// <summary>
+    /// The PBR shading of the same frame and lights (ADR 0083), yaw-averaged when this grade is: built on first use, so a picture
+    /// without a PBR fragment never pays for it. Thread-safe.
+    /// </summary>
+    internal PbrShade Pbr => LazyInitializer.EnsureInitialized(ref _pbr, () => new PbrShade(_sky.Frame, _lights, _yawAveraged));
+
+    /// <summary>
+    /// A PBR fragment (ADR 0083) seen straight down (the 2D tile's and a sprite's camera), lit in linear light and not
+    /// clamped: its 8-bit sRGB base colour (the sampler's <c>texel * factor</c>) read back to linear light, the face's other factors, the
+    /// fragment's normal, its lit share and position. Fullbright and glow do not apply.
+    /// </summary>
+    internal Vec3 ShadePbrLinear(SKColor surface, PbrFaceShading face, in SurfacePoint point) {
+        var sample = face.Sample(new Vec3(ToLinear[surface.Red], ToLinear[surface.Green], ToLinear[surface.Blue]), point.Normal);
+        double lit = 1 - Math.Clamp(double.IsNaN(point.Shadow) ? 0 : point.Shadow, 0, 1);
+        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), face.Pass);
+    }
+
+    /// <summary>As <see cref="ShadePbrLinear(SKColor, PbrFaceShading, in SurfacePoint)"/> for a fragment of a face with data textures:
+    /// the fragment's own occlusion, metallic, roughness, emissive and shading normal replace the face's factors.</summary>
+    internal Vec3 ShadePbrLinear(SKColor surface, PbrFaceShading face, in PbrFragmentData data, in SurfacePoint point) {
+        var sample = face.Sample(new Vec3(ToLinear[surface.Red], ToLinear[surface.Green], ToLinear[surface.Blue]), data);
+        double lit = 1 - Math.Clamp(double.IsNaN(point.Shadow) ? 0 : point.Shadow, 0, 1);
+        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), face.Pass);
+    }
+
+    /// <summary>As <see cref="ShadePbrLinear(SKColor, PbrFaceShading, in PbrFragmentData, in SurfacePoint)"/>, clamped and encoded; alpha is kept.</summary>
+    internal SKColor ShadePbr(SKColor surface, PbrFaceShading face, in PbrFragmentData data, in SurfacePoint point) {
+        var linear = ShadePbrLinear(surface, face, data, point);
+        return new SKColor(Encode(linear.X), Encode(linear.Y), Encode(linear.Z), surface.Alpha);
+    }
+
+    /// <summary>As <see cref="ShadePbrLinear"/>, clamped to 0..1 and encoded as <see cref="Shade"/> encodes; alpha is kept.</summary>
+    internal SKColor ShadePbr(SKColor surface, PbrFaceShading face, in SurfacePoint point) {
+        var linear = ShadePbrLinear(surface, face, point);
+        return new SKColor(Encode(linear.X), Encode(linear.Y), Encode(linear.Z), surface.Alpha);
+    }
+
+    /// <summary>
+    /// A PBR texel of the 3D structure bake (ADR 0083), seen head-on (the view is the texel's own
+    /// unit <paramref name="normal"/>, so a flat roof is lit as its 2D pixel is) and graded as <see cref="ShadePbr(SKColor, PbrFaceShading, in SurfacePoint)"/>
+    /// grades one: <paramref name="rgb"/> (0xRRGGBB) is the transfer's base colour, <paramref name="shadow"/> the sun's blocked share (0 lit, 1 shadowed).
+    /// For a face with data textures the fragment's normal-map tilt (its normal against the source triangle's) turns the texel's own normal, so a
+    /// curved or smoothed texel keeps its own geometry. Returns 0xRRGGBB, not displayed (the caller applies its frame's display step).
+    /// </summary>
+    internal int ShadePbrTexel(int rgb, in PbrTexel texel, Vec3 point, Vec3 normal, double shadow) {
+        var face = texel.Face;
+        var baseLinear = new Vec3(ToLinear[(rgb >> 16) & 255], ToLinear[(rgb >> 8) & 255], ToLinear[rgb & 255]);
+        PbrSample sample;
+        if (texel.HasData) {
+            var turned = normal + (texel.Data.Normal - texel.SourceNormal);
+            double length = turned.Length;
+            sample = face.Sample(baseLinear, texel.Data with { Normal = length > 1e-9 && double.IsFinite(length) ? turned * (1 / length) : normal });
+        }
+        else sample = face.Sample(baseLinear, normal);
+        double lit = 1 - Math.Clamp(double.IsNaN(shadow) ? 0 : shadow, 0, 1);
+        var linear = Pbr.ShadeLinear(sample, normal, lit, point, face.Pass);
+        return Encode(linear.X) << 16 | Encode(linear.Y) << 8 | Encode(linear.Z);
+    }
+
+    private static byte Encode(double linear) => DisplayTransform.ToByte(WaterFog.LinearToSrgb(Math.Clamp(double.IsNaN(linear) ? 0 : linear, 0, 1)));
 
     internal LightGrade(EnvironmentFrame frame, SceneLights lights) : this(frame, lights, yawAveraged: false) { }
 

@@ -60,7 +60,7 @@ namespace Anaximander {
 			Edge Edge0, Edge Edge1, Edge Edge2, double InverseArea,
 			double Z0, double Z1, double Z2, int Left, int Top, int Right, int Bottom, int Order, SKColor Color,
 			TextureCoordinate UV0, TextureCoordinate UV1, TextureCoordinate UV2, FaceTextureSampler Sampler, TextureMip Mip,
-			Vec3 Normal, bool Emissive);
+			Vec3 Normal, bool Emissive, PbrTriangleFrame PbrFrame = null);
 
 		// Index is the fragment's triangle in the sorted triangle list (-1 for the terrain), which E2 reads the face normal and the
 		// emissive flag from; Order is the submission order used only to break depth ties.
@@ -110,10 +110,17 @@ namespace Anaximander {
                     (dv1*y2-dv2*y1)/area, (dv2*x1-dv1*x2)/area);
             }
 
+			// A PBR face with data textures gets its per-triangle tangent frame and the textures' coordinates and levels once here.
+			var faceNormal = FaceNormal(a, b, c);
+			PbrTriangleFrame frame = null;
+			if (sampler?.Pbr?.Data is { } data)
+				frame = PbrTriangleFrame.Create(data, (a.X, a.Y, a.Z), (b.X, b.Y, b.Z), (c.X, c.Y, c.Z), sampler.NativeOf(uvA), sampler.NativeOf(uvB), sampler.NativeOf(uvC), faceNormal,
+					new PbrTriangleFrame.Point(pa.X, pa.Y), new PbrTriangleFrame.Point(pb.X, pb.Y), new PbrTriangleFrame.Point(pc.X, pc.Y), area);
+
 			_sorted = false;
 			_triangles.Add(new Triangle(new Edge(pb, pc), new Edge(pc, pa), new Edge(pa, pb), 1 / area,
 				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color, uvA, uvC, uvB, sampler, mip,
-				FaceNormal(a, b, c), emissive));
+				faceNormal, emissive, frame));
 		}
 
 		// Unit normal of a face wound counterclockwise seen from above, region axes; straight up when the face is degenerate.
@@ -316,8 +323,15 @@ namespace Anaximander {
 			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
 				triangle.Normal, triangle.Emissive, shaded);
+			// A PBR fragment (ADR 0083) takes the PBR model; its face's factors are the side table its sampler carries.
+			if (triangle.Sampler?.Pbr is { } pbr)
+				return triangle.PbrFrame != null ? light.ShadePbr(fragment.Color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbr(fragment.Color, pbr, point);
 			return light.Shade(fragment.Color, point);
 		}
+
+		// The data textures' terms at the pixel centre, from the triangle's own interpolation weights.
+		private static PbrFragmentData FragmentData(in Triangle triangle, PbrFaceShading pbr, int x, int y) =>
+			triangle.PbrFrame.Evaluate(pbr, triangle.Edge0.Evaluate(x + 0.5, y + 0.5) * triangle.InverseArea, triangle.Edge1.Evaluate(x + 0.5, y + 0.5) * triangle.InverseArea);
 
 		// E2 then E1 for a submerged fragment in linear light, with no clamp in between (ADR 0049 amendment, L4).
 		private SKColor GradeAndFog(Fragment fragment, LightGrade light, ISunShadow shadow, double waterHeight, EnvironmentFrame frame, int x, int y) {
@@ -326,7 +340,10 @@ namespace Anaximander {
 			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
 				triangle.Normal, triangle.Emissive, shaded);
-			return WaterFog.Encode(WaterFog.ShadeLinear(light.ShadeLinear(fragment.Color, point), waterHeight - fragment.Depth, frame), fragment.Color.Alpha);
+			var lit = triangle.Sampler?.Pbr is { } pbr
+				? (triangle.PbrFrame != null ? light.ShadePbrLinear(fragment.Color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbrLinear(fragment.Color, pbr, point))
+				: light.ShadeLinear(fragment.Color, point);
+			return WaterFog.Encode(WaterFog.ShadeLinear(lit, waterHeight - fragment.Depth, frame), fragment.Color.Alpha);
 		}
 
 		private SKColor ApplyWaterFog(Fragment fragment, SKColor water, double waterHeight, EnvironmentFrame frame,

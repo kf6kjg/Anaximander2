@@ -52,7 +52,7 @@ internal sealed record MaterialLimits {
 /// and mode/cutoff above 255 reject the whole blob. Unknown fields of wire types 0, 1, 2 and 5 are skipped, bounded.
 /// </summary>
 internal static class MaterialBlob {
-    private const int WireVarint = 0, WireFixed64 = 1, WireLengthDelimited = 2, WireFixed32 = 5;
+    internal const int WireVarint = 0, WireFixed64 = 1, WireLengthDelimited = 2, WireFixed32 = 5;
 
     /// <summary>
     /// Reads the blob. Returns false with a reason for malformed or over-limit data (the caller omits every face that
@@ -86,7 +86,7 @@ internal static class MaterialBlob {
         return true;
     }
 
-    private sealed class State(MaterialLimits limits, CancellationToken ct) {
+    internal sealed class State(MaterialLimits limits, CancellationToken ct) {
         internal readonly MaterialLimits Limits = limits;
         private readonly CancellationToken _ct = ct;
         private int _fields;
@@ -129,7 +129,7 @@ internal static class MaterialBlob {
         return true;
     }
 
-    private static bool ReadGuid(ReadOnlySpan<byte> message, int depth, State state, out Guid guid, out string error) {
+    internal static bool ReadGuid(ReadOnlySpan<byte> message, int depth, State state, out Guid guid, out string error) {
         guid = default;
         if (depth > state.Limits.MaxNesting) { error = "Materials blob nests too deeply."; return false; }
         Span<byte> bytes = stackalloc byte[16];
@@ -187,7 +187,7 @@ internal static class MaterialBlob {
         return true;
     }
 
-    private static bool ReadTag(ref ReadOnlySpan<byte> rest, State state, out int field, out int wire, out string error) {
+    internal static bool ReadTag(ref ReadOnlySpan<byte> rest, State state, out int field, out int wire, out string error) {
         field = 0; wire = 0;
         if (!state.Count(out error)) return false;
         if (!ReadVarint(ref rest, state.Limits.MaxVarintBytes, out ulong tag) || tag > uint.MaxValue) { error = "Invalid protobuf tag."; return false; }
@@ -200,7 +200,7 @@ internal static class MaterialBlob {
         return true;
     }
 
-    private static bool ReadLength(ref ReadOnlySpan<byte> rest, State state, out ReadOnlySpan<byte> body, out string error) {
+    internal static bool ReadLength(ref ReadOnlySpan<byte> rest, State state, out ReadOnlySpan<byte> body, out string error) {
         body = default;
         if (!ReadVarint(ref rest, state.Limits.MaxVarintBytes, out ulong length) || length > (ulong)rest.Length) {
             error = "Invalid or truncated length-delimited protobuf field."; return false;
@@ -211,7 +211,7 @@ internal static class MaterialBlob {
         return true;
     }
 
-    private static bool SkipValue(ref ReadOnlySpan<byte> rest, int wire, State state, out string error) {
+    internal static bool SkipValue(ref ReadOnlySpan<byte> rest, int wire, State state, out string error) {
         error = null;
         switch (wire) {
             case WireVarint:
@@ -228,7 +228,7 @@ internal static class MaterialBlob {
         }
     }
 
-    private static bool ReadVarint(ref ReadOnlySpan<byte> rest, int maxBytes, out ulong value) {
+    internal static bool ReadVarint(ref ReadOnlySpan<byte> rest, int maxBytes, out ulong value) {
         value = 0;
         for (int i = 0; i < maxBytes && i < 10; ++i) {
             if (rest.IsEmpty) return false;

@@ -97,7 +97,16 @@ passes every step, in this order. The first failing step is the vector's
 4. Repeats, offsets and rotation are finite (`non-finite-mapping`).
 5. Mapping is default (0) or planar (2); spherical (4) and cylindrical (6) are
    not modelled (`unsupported-mapping`).
-6. Material: a nonzero render (PBR) material ID omits the face (`material-pbr`).
+6. Material: a face named by the prim's PBR extra parameter (`0x80`, Halcyon's storage; ADR 0083) omits the face (`material-pbr`), as does a
+   nonzero render (PBR) material ID in the texture entry. A producer reading the render material from the texture entry alone misses every
+   Halcyon PBR face. The alpha-mode rules for PBR faces are not yet defined; they go with the producer's PBR work.
+   **Tile renderer only, since ADR 0083 (2026-12-18):** the tile renderer draws a `0x80` face from its material instead of
+   omitting it, and rules 1 to 4 do not apply to it (the viewer ignores the texture entry's texture, colour, alpha and transforms on a PBR
+   face; only rule 5's mapping is read). It still omits the face when its override set is uncertain, its material is missing or not
+   Halcyon's canonical document, the material names a normal, metallic-roughness or emissive texture (until ADR 0083's 2026-12-19 amendment), a base colour
+   texture is missing or undecodable, a `MASK` cannot pass any texel (`t / 255 × a_F ≥ cutoff` for no byte `t` from 1), or a `BLEND` has
+   factor alpha byte 0. `OPAQUE` ignores the texture's alpha entirely. The live producer is unchanged and still omits every PBR face: the
+   divergence is on the safe side (the map shows less live than on the tile) until the producer's work defines these rules here.
    A legacy material ID of zero means no material. Otherwise the prim's
    materials must parse (`material-malformed`) and contain the ID
    (`material-missing`). Alpha mode 4 ("default", a viewer sentinel) and modes

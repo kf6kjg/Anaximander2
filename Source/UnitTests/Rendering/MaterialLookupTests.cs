@@ -1,7 +1,9 @@
 using System;
 using System.Linq;
 using Anaximander;
+using Anaximander.Geometry;
 using LibreMetaverse;
+using UnitTests.Geometry;
 using NUnit.Framework;
 
 namespace UnitTests.Rendering;
@@ -48,7 +50,26 @@ public class MaterialLookupTests {
     }
 
     [Test]
-    public void ANonzeroPbrIdentityOmitsTheFaceWhateverTheLegacyIdentityAndNeverSelectsTheDictionary() {
+    public void AFaceInTheRenderMaterialParameterIsAPbrFaceWhateverItsTextureEntryAndNeverSelectsTheDictionary() {
+        // The real source (ADR 0083): Halcyon lists PBR faces in the 0x80 extra parameter and never writes a texture-entry render-material id. The
+        // texture entry here carries a legacy mask material on every face, as a face drawn before the viewer applied its PBR material would. Since
+        // ADR 0083 a certain PBR face resolves to the PBR kind, drawn from its material document; the legacy material is never consulted.
+        var entry = Entry(e => e.DefaultTexture.MaterialID = new UUID(Legacy));
+        Assert.That(ExtraParams.TryRead(ExtraParamsLightTests.Blob((0x80, PbrWire.RenderMaterialValue((1, Pbr), (3, Pbr)))), out _, out _, out _, out var faces), Is.True);
+        var materials = new PrimMaterials(MaterialBlobTests.Blob((Legacy, MaterialAlphaMode.Mask, 128)), pbr: faces);
+        foreach (int face in new[] { 1, 3 })
+            Assert.That(materials.Resolve(entry.GetFace((uint)face), face), Is.EqualTo(FaceMaterial.DrawnPbr), "face " + face);
+        foreach (int face in new[] { 0, 2, 4 })
+            Assert.That(materials.Resolve(entry.GetFace((uint)face), face).Kind, Is.EqualTo(FaceMaterialKind.Mask), "face " + face + " is not a PBR face");
+        // A PBR face needs no blob at all, and the parameter's faces are the only ones it names.
+        var none = new PrimMaterials(null, pbr: faces);
+        Assert.That(none.Resolve(entry.GetFace(1), 1), Is.EqualTo(FaceMaterial.DrawnPbr));
+        Assert.That(none.ParseCount, Is.Zero);
+        Assert.That(none.Resolve(entry.GetFace(2), 2).Reason, Is.EqualTo(MaterialOmission.UnknownMaterial), "face 2 is a legacy face with no blob to find its material in");
+    }
+
+    [Test]
+    public void ANonzeroPbrIdentityInTheTextureEntryStillOmitsTheFaceAsASecondTriggerWhateverTheLegacyIdentityAndNeverSelectsTheDictionary() {
         var entry = Entry(e => {
             e.DefaultTexture.MaterialID = new UUID(Legacy);
             e.CreateFace(1).RenderMaterialID = new UUID(Pbr);                // legacy inherited AND pbr set

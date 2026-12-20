@@ -228,6 +228,67 @@ public class MaterialRenderTests {
         Assert.That(assets.Reads, Is.Zero, "every case is decided from the entry and blob alone");
     }
 
+    /// <summary>The prim's extra parameters with a render-material parameter (0x80) appended that lists the given faces (ADR 0083).</summary>
+    private static byte[] WithPbrFaces(byte[] extraParams, params byte[] faces) {
+        var parameters = extraParams is { Length: > 0 } ? extraParams : [0];
+        var entries = PbrWire.RenderMaterialValue(faces.Select(f => (f, Pbr)).ToArray());
+        var bytes = new List<byte> { (byte)(parameters[0] + 1) };
+        bytes.AddRange(parameters.AsSpan(1).ToArray());
+        bytes.AddRange(BitConverter.GetBytes((ushort)0x80)); bytes.AddRange(BitConverter.GetBytes(entries.Length)); bytes.AddRange(entries);
+        return bytes.ToArray();
+    }
+
+    [Test]
+    public async Task AFaceNamedByTheRenderMaterialParameterIgnoresItsTextureEntryAndIsOmittedWhenItsMaterialIsMissing() {
+        // The texture entry is an ordinary opaque texture with a legacy mask material: before ADR 0083 this drew, because Halcyon never writes the
+        // texture-entry render-material id the old rule looked at. Halcyon lists the PBR face in the 0x80 extra parameter instead. Since
+        // ADR 0083 the face is drawn from its material document; this one's (Pbr) is not in the store, so the face is omitted.
+        var (assets, texture) = AlphaMask();
+        Prim PbrBox(params byte[] faces) {
+            var prim = Box(Entry(texture.Id), Blob(MaterialAlphaMode.Mask, 128));
+            Fixtures.Set(prim, "ExtraParams", WithPbrFaces(null, faces));
+            return prim;
+        }
+        using var plain = await Render(assets, Box(Entry(texture.Id), Blob(MaterialAlphaMode.Mask, 128)));
+        Assert.That(AllPixels(plain).Any(p => p.Color == Orange), Is.True, "the same box draws without the parameter");
+        var readsBefore = assets.Reads;
+        using (var top = await Render(assets, PbrBox(0)))
+            Assert.That(AllPixels(top).All(p => p.Color == Terrain), Is.True, "face 0 is the top, the only face seen from above: the box vanishes");
+        Assert.That(assets.Reads, Is.EqualTo(readsBefore + 1), "the missing material is read once and the texture entry's texture never");
+        // A PBR face that is not the top leaves the top as it was.
+        using (var side = await Render(assets, PbrBox(1, 2, 3, 4, 5)))
+            Assert.That(AllPixels(side).Select(p => p.Color), Is.EqualTo(AllPixels(plain).Select(p => p.Color)));
+        // A listed face that is 45 or more, or has a null id, is no PBR face.
+        var dropped = Box(Entry(texture.Id), Blob(MaterialAlphaMode.Mask, 128));
+        Fixtures.Set(dropped, "ExtraParams", ExtraParamsLightTests.Blob((0x80, PbrWire.RenderMaterialValue((45, Pbr), (0, Guid.Empty)))));
+        using (var kept = await Render(assets, dropped))
+            Assert.That(AllPixels(kept).Select(p => p.Color), Is.EqualTo(AllPixels(plain).Select(p => p.Color)));
+    }
+
+    [Test]
+    public async Task EveryFaceOfAMeshNamedByTheRenderMaterialParameterSkipsTheMeshReadOnlyWhenNoneCanBeDrawn() {
+        var assets = new SculptRenderTests.Assets(); var mesh = assets.Add(MeshTestAssets.FixtureBytes("high-only.llmesh"), MeshAssetType);
+        var entry = new Primitive.TextureEntry(new UUID(Guid.Parse(Texture.BLANK_TEXTURE_ID)));
+        entry.DefaultTexture.RGBA = new Color4(0f, 1f, 0f, 1f);
+        Prim MeshPrim(byte[] materials, params byte[] pbrFaces) {
+            var prim = MeshRenderTests.MeshPrim(mesh.Id, 0, new Vector3(128, 128, 60), new Vector3(100, 100, 40), entry: entry);
+            if (pbrFaces.Length > 0) Fixtures.Set(prim, "ExtraParams", WithPbrFaces(SculptRenderTests.BuildExtraParams(mesh.Id, 5), pbrFaces));
+            if (materials != null) Fixtures.Set(prim, "Materials", materials);
+            return prim;
+        }
+        using (var drawn = await Render(assets, MeshPrim(null))) Assert.That(AllPixels(drawn).Any(p => p.Color == SKColors.Lime), Is.True);
+        // Since ADR 0083 a certain PBR face is drawn from its material, which is read after the geometry: the mesh is read. This material is
+        // missing, so every face is still omitted.
+        var readsBefore = assets.Reads;
+        using (var missing = await Render(assets, MeshPrim(null, 0, 1, 2, 3, 4, 5, 6, 7))) Assert.That(AllPixels(missing).All(p => p.Color == Terrain), Is.True);
+        Assert.That(assets.Reads, Is.GreaterThan(readsBefore), "a certain PBR face may draw: the mesh asset is read");
+        // Uncertain PBR faces (an override set naming ten faces, which no viewer applies) are omitted before any read.
+        var uncertain = PbrWire.Materials(null, Enumerable.Range(0, 10).Select(f => PbrWire.Record(f, PbrWire.Fixed32(8, 0.5f))).ToArray());
+        readsBefore = assets.Reads;
+        using (var none = await Render(assets, MeshPrim(uncertain, 0, 1, 2, 3, 4, 5, 6, 7))) Assert.That(AllPixels(none).All(p => p.Color == Terrain), Is.True);
+        Assert.That(assets.Reads, Is.EqualTo(readsBefore), "all eight possible faces are uncertain PBR faces: the mesh asset is not read");
+    }
+
     [Test]
     public async Task AMalformedBlobOmitsOnlyFacesThatReferenceAMaterialOnAMeshAndPbrOmitsOnlyItsFace() {
         var assets = new SculptRenderTests.Assets(); var mesh = assets.Add(MeshTestAssets.FixtureBytes("high-only.llmesh"), MeshAssetType);

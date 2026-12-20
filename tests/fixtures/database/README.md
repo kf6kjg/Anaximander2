@@ -8,6 +8,9 @@ Halcyon's HEAD advanced independently during this session. File hashes identify
 the actual inputs. No simulator assembly, library source, owner dump or credential
 was imported. SQL schemas retain their source licensing; fixtures contain no rows.
 
+`region-terrain-materials.sql` is a synthesized equivalent of the `region_terrain_materials` table Halcyon's region upgrade 4 creates (PBR
+terrain, ADR 0083), with no rows; `provenance.json` records the reference file's hash.
+
 `parcel_environment` in `region-environment.sql` and the `land` table in `land.sql` (the base dump's statement, unchanged) back the parcel
 environment read (ADR 0036); `provenance.json` records the Halcyon sources cited for the bitmap layout and the
 parcel override gate.

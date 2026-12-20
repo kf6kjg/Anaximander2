@@ -124,6 +124,25 @@ public class ProcessedGeometryStoreTests {
     }
 
     [Test]
+    public async Task RestartReusesAPbrMaterialsStoredValuesAndItsBaseColourChainWithNoUpstreamRead() {
+        // ADR 0083: kind 6 holds the material's checked values, never the document; its OPAQUE base colour chain is kind 5.
+        using var temp = new TempStore(); var world = new World(); var region = Guid.NewGuid();
+        var material = PbrScene.Material(world.Assets, PbrScene.Json([0.9f, 0.6f, 0.2f, 1f], 1, 0.5f, baseTexture: world.ColorTexture.Id));
+        var factors = PbrScene.Material(world.Assets, PbrScene.Json([0.3f, 0.6f, 0.25f, 1f], 0, 1));
+        var prims = new[] { PbrScene.Panel(60, 60, material), PbrScene.Panel(160, 160, factors) };
+        byte[] first;
+        await using (var cache = new TextureCache(world.Assets.Read)) first = await Render(cache, temp.Store, region, prims);
+        Assert.That(Drawn(first), Is.GreaterThan(400));
+        Assert.That(temp.KindsOf(region), Is.EquivalentTo(new[] { ProcessedKinds.PbrMaterial, ProcessedKinds.TerrainDetail }));
+        var stored = temp.Store.Load(region, TextureCache.ProcessorVersion).Where(p => p.Key.Kind == ProcessedKinds.PbrMaterial).ToList();
+        Assert.That(stored.Select(p => p.Key.Id).ToHashSet(), Is.EquivalentTo(new[] { material, factors }));
+        Assert.That(stored.All(p => p.Value.Length <= 100), Is.True, "about 100 bytes a material, never the document");
+        await using var restarted = Forbidden(out var reads);
+        Assert.That(await Render(restarted, temp.Store, region, prims), Is.EqualTo(first), "identical pixels");
+        Assert.That(reads(), Is.Zero, "no asset read: the material values came from the processed store");
+    }
+
+    [Test]
     public async Task ASecondCommitFromStoredValuesAndAnIndependentFirstRenderAreByteIdentical() {
         using var a = new TempStore(); using var b = new TempStore(); var world = new World(); var region = Guid.NewGuid(); var prims = world.Prims(Kinds.All);
         await using (var cache = new TextureCache(world.Assets.Read)) await Render(cache, a.Store, region, prims);
@@ -446,6 +465,39 @@ public class ProcessedGeometryStoreTests {
         Assert.That(kept.Count, Is.LessThan(count), "some groups were dropped");
         Assert.That(TextureCache.RegionScope.FileOverheadBytes + (long)entries.Count * TextureCache.RegionScope.IndexRowBytes + entries.Values.Sum(v => (long)v.Length), Is.EqualTo(fileLength),
             "the budget arithmetic equals the real file size");
+    }
+
+    [Test]
+    public void ARegionWithManyDistinctPbrTexturesStillSavesAndDropsOnlyThePbrOnlyChains() {
+        // Kind 5 holds a chain per distinct PBR texture (any number, up to about 22 KB each), so enough of them exceed the file limit. They are
+        // droppable (the next render recomputes them); a terrain slot's chain, even one a PBR face also used, a colour and a material are never dropped.
+        using var temp = new TempStore(); var region = Guid.NewGuid();
+        var pixels = new byte[64 * 64 * 4];
+        new Random(7).NextBytes(pixels);
+        var chain = Texture.FromRgba(64, 64, pixels, default, 64, ignoreAlpha: true);
+        int one = TextureSummaryCodec.EncodeDetail(chain).Length;
+        int count = RegionTable.MaxFileBytes / one + 40;
+        var ids = Enumerable.Range(0, count).Select(i => new Guid(i + 1, 0, 0, new byte[8])).ToArray();
+        var terrainId = Guid.NewGuid(); var sharedId = Guid.NewGuid(); var colorId = Guid.NewGuid();
+        var cache = new TextureCache((_, _) => throw new IOException("unused"));
+        using (var scope = cache.BeginRegion(temp.Store, region)) {
+            foreach (var id in ids) scope.UseDetail(id, chain, forPbr: true);
+            scope.UseDetail(terrainId, chain);
+            scope.UseDetail(sharedId, chain, forPbr: true); scope.UseDetail(sharedId, chain); // a PBR face and a terrain slot used it
+            scope.Use(colorId, Texture.FromRgba(2, 2, new byte[16]));
+            Assert.DoesNotThrow(() => scope.Commit(), "the commit survives");
+        }
+        long fileLength = new FileInfo(temp.Path(region)).Length;
+        Assert.That(fileLength, Is.LessThanOrEqualTo(RegionTable.MaxFileBytes));
+        var entries = temp.Store.Load(region, TextureCache.ProcessorVersion);
+        Assert.That(entries, Is.Not.Null);
+        Assert.That(entries.ContainsKey(new ProcessedAssetKey(ProcessedKinds.TerrainDetail, terrainId)), Is.True, "a terrain chain is kept");
+        Assert.That(entries.ContainsKey(new ProcessedAssetKey(ProcessedKinds.TerrainDetail, sharedId)), Is.True, "a chain a terrain slot also used is kept");
+        Assert.That(entries.ContainsKey(new ProcessedAssetKey(ProcessedKinds.Color, colorId)), Is.True);
+        var kept = entries.Keys.Where(k => k.Kind == ProcessedKinds.TerrainDetail && ids.Contains(k.Id)).Select(k => k.Id).ToHashSet();
+        Assert.That(kept.Count, Is.GreaterThan(1000).And.LessThan(count), "some PBR chains were dropped, most were kept");
+        Assert.That(kept.SetEquals(ids.OrderByDescending(i => i).Take(kept.Count)), Is.True, "deterministic: equal sizes drop the lowest ids first");
+        foreach (var id in kept.Take(5)) Assert.DoesNotThrow(() => TextureSummaryCodec.DecodeDetail(entries[new ProcessedAssetKey(ProcessedKinds.TerrainDetail, id)]));
     }
 
     [Test]

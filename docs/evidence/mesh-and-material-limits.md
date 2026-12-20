@@ -337,6 +337,10 @@ face override, explicit zero and a different nonzero PBR ID. Unsupported PBR
 presence should conservatively omit that face rather than reinterpret it as a
 legacy record; PBR texture/alpha state is not established by this database blob.
 
+> Update 2026-12-18 ([ADR 0083](../adr/0083-pbr-materials.md), partly superseding ADR 0030): Halcyon stores a face's PBR material in the prim's
+> extra parameter `0x80`, not in the texture entry's render-material section, so the omission now follows `0x80`; the texture-entry rule stays as a
+> second trigger. The legacy dictionary is still selected only by `MaterialID`.
+
 Use a small bounded span protobuf reader for just this schema rather than
 bringing simulator references into the application. Validate length-delimited
 extents and wire types; permit bounded unknown wire0/1/2/5 fields and reject

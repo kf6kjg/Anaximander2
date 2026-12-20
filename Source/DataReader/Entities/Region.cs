@@ -138,6 +138,17 @@ namespace DataReader {
             }
             catch { ReadFailed?.Invoke(); throw; }
         }
+        /// <summary>
+        /// The region's PBR terrain material row (<c>region_terrain_materials</c>, Halcyon region upgrade 4), read-only. A database without the table, or a
+        /// region without a row, answers a status of its own, not a failure (the legacy terrain textures); any other read failure throws and revokes cleanup
+        /// authority like the other reads.
+        /// </summary>
+        public async Task<TerrainMaterialsRow> GetTerrainMaterialsAsync(CancellationToken cancellationToken = default) {
+            try {
+                return await TerrainMaterialsRow.LoadAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false);
+            }
+            catch { ReadFailed?.Invoke(); throw; }
+        }
         public bool HasKnownCoordinates() => Location.HasValue;
         public bool IsListedAsOnline() => Name != null;
         public bool IsCurrentlyAccessable() => IsCurrentlyAccessibleAsync().GetAwaiter().GetResult();

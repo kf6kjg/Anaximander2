@@ -1,10 +1,12 @@
 using System;
+using Anaximander.Eep;
 using Anaximander.Geometry;
 using LibreMetaverse;
 using SkiaSharp;
 
 namespace Anaximander;
 
+// Two doubles on purpose: the 3D bake's source triangle holds three of them and its memory budget is counted in them.
 internal readonly record struct TextureCoordinate(double U, double V) {
     internal bool IsFinite => double.IsFinite(U) && double.IsFinite(V);
 }
@@ -21,6 +23,12 @@ internal sealed class FaceTextureSampler {
     internal bool IsInvisible { get; }
     /// <summary>The decoded texture the face samples (the 3D plant content, ADR 0080, ships a Linden plant's species texture from it).</summary>
     internal Texture Texture => _texture;
+    // PBR faces only (ADR 0083): the face's draw-ready material and its base colour per texel byte, or null for a legacy face.
+    private readonly PbrFaceMaterial _pbr;
+    private readonly byte[] _pbrRed, _pbrGreen, _pbrBlue;
+    /// <summary>The per-face part of a PBR fragment's material sample (the light stage's side table), or null for a legacy face.</summary>
+    internal PbrFaceShading Pbr => _pbrShading;
+    private readonly PbrFaceShading _pbrShading;
 
     /// <param name="hardCutoff">A sampled alpha (after the face colour's alpha) at or above this is 255 and below it is 0; null leaves the alpha as sampled.</param>
     internal FaceTextureSampler(Texture texture, Primitive.TextureEntryFace face, byte? hardCutoff = null) {
@@ -42,6 +50,69 @@ internal sealed class FaceTextureSampler {
                 }
     }
 
+    /// <summary>
+    /// A PBR face (ADR 0083). Nothing of the texture entry is read but its texture generation (default or
+    /// planar): the colour, alpha, repeats, offsets and rotation are the viewer's to ignore. <paramref name="texture"/> is the base colour chain
+    /// of the material's alpha mode: alpha-ignored (kind 5) for <c>OPAQUE</c>, the mask variant at <see cref="PbrFaceMaterial.Threshold"/>
+    /// (kind 4) for <c>MASK</c>, the alpha-weighted chain (kind 1) for <c>BLEND</c>, or one white texel for no texture. A texel's colour is
+    /// <c>linear_to_srgb(srgb_to_linear(texel) * factor)</c> as a byte, which the light stage reads back as the linear base colour (within half
+    /// a step of the 8-bit sRGB fragment). Its alpha: 255 (<c>OPAQUE</c>, the texture's alpha ignored entirely), the variant's passing share
+    /// (<c>MASK</c>, ADR 0030's source-texel coverage with the factor's alpha folded into the threshold) or <c>texel alpha * factor alpha</c>
+    /// rounded (<c>BLEND</c>).
+    /// </summary>
+    /// <param name="data">The face's decoded data textures, or null when it names none.</param>
+    internal FaceTextureSampler(Texture texture, PbrFaceMaterial pbr, bool planar, PbrDataSampler data = null) {
+        ArgumentNullException.ThrowIfNull(texture); ArgumentNullException.ThrowIfNull(pbr);
+        _texture = texture; _pbr = pbr; _planar = planar;
+        _pbrShading = data == null ? pbr.Shading : pbr.Shading with { Data = data };
+        var transform = pbr.BaseTransform;
+        _repeatU = transform.ScaleX; _repeatV = transform.ScaleY; _offsetU = transform.OffsetX; _offsetV = transform.OffsetY;
+        _cos = Math.Cos(transform.Rotation); _sin = Math.Sin(transform.Rotation);
+        _pbrRed = BaseColorTable(pbr.FactorRed); _pbrGreen = BaseColorTable(pbr.FactorGreen); _pbrBlue = BaseColorTable(pbr.FactorBlue);
+        IsInvisible = true;
+        // The data textures' coordinates start from the face's native coordinate, which a base transform that collapses an axis (scale 0) cannot give
+        // back (see NativeOf); such a face is not drawn, as an uncertain one is not (a degenerate case no real material has).
+        if (data != null && !(Math.Abs(transform.ScaleX) > 1e-9 && Math.Abs(transform.ScaleY) > 1e-9)) return;
+        foreach (var level in texture.Levels)
+            for (int offset = 3; offset < level.Pixels.Length; offset += 4)
+                if (PbrAlpha(level.Pixels[offset]) > SurfaceRasterizer.InvisibleAlpha) {
+                    IsInvisible = false;
+                    return;
+                }
+    }
+
+    /// <summary>
+    /// The face's native texture coordinate (default or planar mapping, before any transform) of a coordinate <see cref="Transform"/> made, for a PBR
+    /// face: the base colour's <c>KHR_texture_transform</c> undone. The data textures apply their own transform to the native coordinate.
+    /// Exact to rounding because the constructor refuses a face whose base scale is zero on an axis.
+    /// </summary>
+    internal TextureCoordinate NativeOf(TextureCoordinate transformed) {
+        double du = transformed.U - _offsetU, dv = transformed.V - _offsetV;
+        double su = _cos * du - _sin * dv, sv = _sin * du + _cos * dv;
+        return new TextureCoordinate(su / _repeatU, sv / _repeatV);
+    }
+
+    private static readonly double[] SrgbToLinear = BuildSrgbToLinear();
+
+    private static double[] BuildSrgbToLinear() {
+        var table = new double[256];
+        for (int i = 0; i < 256; ++i) table[i] = WaterFog.SrgbToLinear(i / 255d);
+        return table;
+    }
+
+    /// <summary>The base colour byte of every texel byte for one factor byte: <c>linear_to_srgb(srgb_to_linear(texel) * factor / 255)</c>, rounded.</summary>
+    private static byte[] BaseColorTable(byte factor) {
+        var table = new byte[256];
+        for (int i = 0; i < 256; ++i) table[i] = DisplayTransform.ToByte(WaterFog.LinearToSrgb(Math.Clamp(SrgbToLinear[i] * (factor / 255d), 0, 1)));
+        return table;
+    }
+
+    private byte PbrAlpha(byte texel) => _pbr.AlphaMode switch {
+        PbrMaterialValues.AlphaOpaque => 255,
+        PbrMaterialValues.AlphaMask => texel,
+        _ => (byte)((texel * _pbr.FactorAlpha + 127) / 255),
+    };
+
     private byte CutAlpha(byte alpha) => _hardCutoff is byte cutoff ? (alpha >= cutoff ? (byte)255 : (byte)0) : alpha;
 
     internal TextureCoordinate Transform(MeshVertex vertex, Vector3 scale) {
@@ -58,6 +129,13 @@ internal sealed class FaceTextureSampler {
                 z = (double)vertex.Position.Z * scale.Z;
             u = .5 + 2 * (binormal.X*x + binormal.Y*y + binormal.Z*z);
             v = .5 + 2 * (tangent.X*x + tangent.Y*y + tangent.Z*z);
+        }
+        if (_pbr != null) {
+            // KHR_texture_transform (class1/deferred/textureUtilV.glsl 35-79): the viewer flips V, applies offset * rotation * scale (GLSL's
+            // column-major rotation, [cos sin; -sin cos] as rows) and flips V back. Its flip is our image-row conversion (imageRowV = 1 - nativeV),
+            // so in image-row coordinates the transform applies as it is and the conversion stays the single place V is flipped.
+            double su = u * _repeatU, sv = v * _repeatV;
+            return new TextureCoordinate(_cos * su + _sin * sv + _offsetU, -_sin * su + _cos * sv + _offsetV);
         }
         // Conjugate the viewer's bottom-origin centered transform by V -> 1-V:
         // image U'=repeatU*(cos*dU-sin*dV)+offsetU+.5
@@ -89,6 +167,8 @@ internal sealed class FaceTextureSampler {
         int y = WrappedIndex(v, level.Height);
         int offset = (y*level.Width + x)*4;
         var pixels = level.Pixels;
+        if (_pbr != null)
+            return new SKColor(_pbrRed[pixels[offset]], _pbrGreen[pixels[offset+1]], _pbrBlue[pixels[offset+2]], PbrAlpha(pixels[offset+3]));
         return new SKColor((byte)((int)(_tint.R*255f)*pixels[offset]/255),
             (byte)((int)(_tint.G*255f)*pixels[offset+1]/255),
             (byte)((int)(_tint.B*255f)*pixels[offset+2]/255), CutAlpha((byte)(_tint.A*pixels[offset+3])));

@@ -29,6 +29,8 @@ public class ProcessedVersionTripwireTests {
     private const string MaskGroupSha256 = "8f0ab3fc5a1f61c631b40563ef6234bb50adcf2e419e1a8f8f5c2528b4b0ef83";
     private const string ColorSummarySha256 = "9af507cb3bb15e35906f67dce05ed855b1e33e5e01d1bc0d804649950a192a22";
     private const string TerrainDetailSha256 = "c29ad729e9898648178499ce43b6391df394af4d323bb639c0c73ca73ed5c85c";
+    // Kind 6, PBR material values (processor version 6, ADR 0083): 148 bytes, pinned when the kind was introduced.
+    private const string PbrMaterialSha256 = "7b674e740cb6e6907602de8c4cc8b43443cfdd2d875668796f96920e19f4ef52";
 
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
@@ -62,6 +64,14 @@ public class ProcessedVersionTripwireTests {
     public void TerrainDetailBytesArePinned() =>
         Pin("terrain detail", TextureSummaryCodec.EncodeDetail(Anaximander.ViewerTerrain.TerrainDetail.FromAsset(
             TextureDecodeTests.Asset("textures/fence-cutout.jp2"), default)), TerrainDetailSha256);
+
+    /// <summary>Kind 6 (processor version 6): the stored values of the PBR reader's full reference document, with a base colour transform.</summary>
+    [Test]
+    public void PbrMaterialBytesArePinned() {
+        Assert.That(PbrMaterialDocument.TryReadJson(PbrWire.FullJson(PbrWire.TextureA, PbrWire.TextureB, PbrWire.MaterialA, PbrWire.MaterialB), out var values, out var reason), Is.True, reason);
+        values.Transforms[PbrMaterialValues.BaseColorSlot] = new PbrTransform(0.25f, 0.1f, 2, 3, 0.5f);
+        Pin("PBR material", PbrMaterialCodec.Encode(values), PbrMaterialSha256);
+    }
 
     [Test]
     public void ColorSummaryBytesArePinned() =>

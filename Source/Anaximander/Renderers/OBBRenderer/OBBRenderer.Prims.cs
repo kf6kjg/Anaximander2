@@ -79,6 +79,7 @@ namespace Anaximander {
 					case AssetMissKind.Texture: return await _textures.GetIfPresentAsync(miss.Id, cancellationToken).ConfigureAwait(false) == null;
 					case AssetMissKind.Mask: return await _textures.GetMaskAsync(miss.Id, (byte)miss.Arg, cancellationToken).ConfigureAwait(false) == null;
 					case AssetMissKind.Mesh: return await _assetGeometry.GetMeshAsync(miss.Id, miss.Arg, cancellationToken).ConfigureAwait(false) == null;
+					case AssetMissKind.Material: return (await _textures.GetMaterialAsync(miss.Id, cancellationToken).ConfigureAwait(false)).Status != PbrMaterialStatus.Ok;
 					case AssetMissKind.Sculpt:
 						var (type, mirror, invert, sides) = AssetMiss.SplitSculptArg(miss.Arg);
 						return await _assetGeometry.GetSculptAsync(new SculptReference(miss.Id, type, mirror, invert), sides, cancellationToken).ConfigureAwait(false) == null;
@@ -148,21 +149,23 @@ namespace Anaximander {
 
 			/// <summary>Submits the triangles of one non-plant prim placed by <see cref="TryPlace"/>.</summary>
 			internal async Task AddAsync(Prim prim, Vector3 pos, Quaternion rot, CancellationToken cancellationToken) {
-				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape)) return;
+				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape, out _, out _, out var pbrFaces)) return;
 				// Once the share is spent no further asset prim can fit: do not even read its asset.
 				if (assetShape != null && AssetTriangles >= AssetTriangleShare) { ++ShareOmitted; return; }
 				GeometryMesh mesh;
 				Primitive.TextureEntry entry = null;
 				// Legacy materials apply to every prim kind through the one per-face sampler function below.
 				// The blob is parsed at most once, and only if some face of this prim references a material.
-				var materials = new PrimMaterials(prim.Materials, ct: cancellationToken);
+				// A face the render-material parameter lists is a PBR face, drawn from its material (ADR 0083).
+				var materials = new PrimMaterials(prim.Materials, ct: cancellationToken, pbr: pbrFaces);
 				var faceTextures = new Dictionary<int, FaceTextureSampler>();
 				var meshPlanarFilter = false;
 				if (assetShape is SculptReference meshReference && meshReference.Type == AssetGeometryCache.MeshType) {
 					// Type 5: an uploaded mesh. Its simplified HIGH LOD becomes ordinary coarse geometry with the asset's
 					// face ordinals as TE faces. Anything invalid, unsupported, missing, oversized or undecodable is
-					// omitted: never a box or parametric fallback, never cached as success. Faces whose legacy material
-					// cannot be drawn with certainty (PBR, malformed blob, unknown id, default mode) are omitted too.
+					// omitted: never a box or parametric fallback, never cached as success. Faces whose material cannot be
+					// drawn with certainty (an uncertain or undrawable PBR material, malformed blob, unknown id, default mode)
+					// are omitted too.
 					if (prim.Shape == null || prim.Shape.PCode != 9) return;
 					float meshReach = prim.Scale.Length() * 0.5f;
 					if (_regionBounded && !Unbounded && (pos.X + meshReach <= -RegionMargin || pos.X - meshReach >= 256 + RegionMargin || pos.Y + meshReach <= -RegionMargin || pos.Y - meshReach >= 256 + RegionMargin)) return;
@@ -244,9 +247,10 @@ namespace Anaximander {
 						casters.Add(seeing, prim.Id, ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), sampler,
 							sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale), sampler.Transform(mesh.Vertices[c], prim.Scale));
 					if (downward && !AllFacings) continue;
-					// Fullbright and glow are read from the face's texture-entry fields (bump byte bit 5; the glow byte).
+					// Fullbright and glow are read from the face's texture-entry fields (bump byte bit 5; the glow byte). A PBR face is lit whatever
+					// they say: its emissive term is its light.
 					bool emissive = false;
-					if (faceEmissive != null && !faceEmissive.TryGetValue(face, out emissive)) {
+					if (faceEmissive != null && sampler.Pbr == null && !faceEmissive.TryGetValue(face, out emissive)) {
 						var texture = entry.GetFace((uint)face);
 						faceEmissive.Add(face, emissive = texture.Fullbright || texture.Glow > 0);
 					}

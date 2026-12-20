@@ -69,12 +69,18 @@ public sealed partial class TextureCache {
         return new Texture(fallback);
     }
 
-    private async Task<Texture> GetTerrainDetailIfPresentAsync(Guid id, CancellationToken cancellationToken) {
+    /// <summary>
+    /// As <see cref="GetTerrainDetailAsync"/>, but null when the id is null or the asset is missing (nothing is noted: the caller notes its own
+    /// miss). The same alpha-ignored chain is a PBR <c>OPAQUE</c> face's base colour (ADR 0083), whose texture alpha the viewer
+    /// ignores entirely, and a PBR data texture's chain (metallic-roughness, emissive, normal). <paramref name="forPbr"/> says a PBR face asks:
+    /// the stored chain is then droppable under the store's limits, which a terrain slot's never is.
+    /// </summary>
+    internal async Task<Texture> GetTerrainDetailIfPresentAsync(Guid id, CancellationToken cancellationToken, bool forPbr = false) {
         cancellationToken.ThrowIfCancellationRequested();
         DetailFlight flight;
         bool bake = AssetMisses.InBake; // Read on the caller's flow: the flight below runs without it.
         var scope = _regionScope.Value;
-        if (scope != null && scope.TryGetDetail(id, out var stored)) {
+        if (scope != null && scope.TryGetDetail(id, out var stored, forPbr)) {
             lock (_gate) {
                 ObjectDisposedException.ThrowIf(_disposal != null, this);
                 RememberDetail(id, stored);
@@ -86,7 +92,7 @@ public sealed partial class TextureCache {
             if (id == Guid.Empty) return null;
             if (_details.TryGetValue(id, out var cached)) {
                 _detailLru.Remove(cached.Node); _detailLru.AddFirst(cached.Node);
-                scope?.UseDetail(id, cached.Texture);
+                scope?.UseDetail(id, cached.Texture, forPbr);
                 return cached.Texture;
             }
             if (!_detailFlights.TryGetValue(id, out flight)) {
@@ -104,7 +110,7 @@ public sealed partial class TextureCache {
             var texture = await flight.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             // Only a caller still waiting registers the chain as used by its render; a late read never does.
-            if (texture != null) scope?.UseDetail(id, texture);
+            if (texture != null) scope?.UseDetail(id, texture, forPbr);
             return texture;
         }
         finally {

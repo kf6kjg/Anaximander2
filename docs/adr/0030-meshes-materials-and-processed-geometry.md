@@ -6,7 +6,8 @@
 - Kind: Change
 - Implementation: meshes, materials and processed geometry; checks and independent reviews recorded
 - Supersedes: [0026](0026-coarse-prim-meshes-and-depth.md), only the omission of mesh references (sculpt type 5) that remained after [0029](0029-viewer-faithful-sculpt-geometry.md)
-- Superseded by: None
+- Superseded by: in part, [0083](0083-pbr-materials.md): the source of a PBR identity (now the prim's `0x80` extra parameter, not the texture entry's
+  render-material field) and "only a legacy material is interpreted" (a PBR material is read, and its face omitted until drawn)
 
 Refines [0025](0025-private-processed-region-store.md) (new entry kinds, processor version 4) and
 [0027](0027-area-averaged-texture-mips.md) (source-texel mask variants beside the color mips) without

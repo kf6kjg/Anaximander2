@@ -287,6 +287,55 @@ namespace UnitTests.Rendering {
 			Assert.That(new Probe(albedo).At(128.5, 128.5, 28), Is.EqualTo(new SKColor(204, 89, 51)).Or.EqualTo(new SKColor(204, 89, 51)));
 		}
 
+		/// <summary>
+		/// ADR 0083: a texel whose hit is a PBR face is lit by the PBR model viewed head-on (the transfer carries the material sample), so a
+		/// flat roof reads as its 2D pixel does (the 2D tile sees it straight down, which is head-on for a roof; within 4/255, because the 3D texel is graded to bytes and then displayed, where 2D keeps linear light to its display step); the legacy grade would not
+		/// (a metal is dark in diffuse and bright in specular). A legacy roof is unchanged. The mirror is allowed 7: it reflects the sky along the texel's own normal, and the bake's surface normals lean a degree or two off the roof's.
+		/// </summary>
+		[Test]
+		public async Task APbrRoofTexelIsLitAsThe2DTileLightsIt() {
+			var terrain = Fixtures.Terrain((_, _) => 20);
+			var assets = new SculptRenderTests.Assets();
+			var materials = new (string Name, string Json)[] {
+				("F2 rough gold", PbrScene.Json([0.9f, 0.6f, 0.2f, 1f], 1, 0.5f)),
+				("F3 mirror", PbrScene.Json([0.95f, 0.95f, 0.95f, 1f], 1, 0)),
+				("F4 blue metal", PbrScene.Json([0.2f, 0.6f, 0.9f, 1f], 0.8f, 0.3f)),
+				("F1 rough dielectric", PbrScene.Json([0.3f, 0.6f, 0.25f, 1f], 0, 1)),
+				("F7 emissive", PbrScene.Json([0.05f, 0.05f, 0.05f, 1f], 0, 0.9f, emissive: [1, 0.5f, 0])),
+			};
+			foreach (var frame in new[] { EnvironmentShadowTests.SunAt(55, 30), EnvironmentFrame.Default, TestFrames.Fixed(s => s with { SunRotation = TestFrames.Body(20, 200) }) }) {
+				foreach (var (name, json) in materials) {
+					var box = PbrScene.Panel(128, 128, PbrScene.Material(assets, json), z: 24, scale: new Vector3(10, 10, 8));
+					using var tile = await PbrScene.RenderAsync(assets, frame, [box], terrain: terrain);
+					var (mesh, geometry) = await BakeAsync(terrain, [box], new StructureLighting(EnvironmentField.Uniform(frame), SceneLights.None), assets: assets);
+					Assert.That(geometry.PbrFaces, Is.Not.Empty, "the kept samples' side table holds the face");
+					Assert.That(geometry.Samples.Any(s => s.Pbr > 0), Is.True);
+					var haze = new Haze(frame);
+					var probe = new Probe(mesh);
+					foreach (var (x, y) in new[] { (128, 128), (126, 130), (130, 126), (131, 125) }) {
+						var texel = probe.At(x + 0.5, y + 0.5, 28);
+						var tile2D = PbrScene.At(tile, x, y);
+						TestContext.Out.WriteLine($"{name} at {x},{y}: texel {haze.Apply(texel)}, 2D {tile2D}");
+						Assert.That(Difference(haze.Apply(texel), tile2D), Is.LessThanOrEqualTo(name.StartsWith("F3") ? 7 : 4), $"{name} at {x},{y}: texel {haze.Apply(texel)}, 2D {tile2D}");
+					}
+					if (name.StartsWith("F2") && frame == EnvironmentFrame.Default) {
+						// The legacy grade lights the same face differently (diffuse of a metal is nothing; the sun's glint is not there): it is not the PBR model.
+						var twin = StructureBakeTests.Box(new Vector3(128, 128, 24), new Vector3(10, 10, 8), new Color4(0.9f, 0.6f, 0.2f, 1f));
+						var (legacy, legacyGeometry) = await BakeAsync(terrain, [twin], new StructureLighting(EnvironmentField.Uniform(frame), SceneLights.None));
+						Assert.That(legacyGeometry.PbrFaces, Is.Empty);
+						Assert.That(Difference(new Probe(legacy).At(128.5, 128.5, 28), probe.At(128.5, 128.5, 28)), Is.GreaterThan(20), "PBR metal against its legacy twin");
+					}
+				}
+			}
+		}
+
+		[Test]
+		public void AKeptSampleIsNoLargerThanItWasBeforeThePbrSideTable() {
+			// The side table's index lives in the padding the record already had (float x 3, int, bool = 20 bytes with its alignment).
+			Assert.That(System.Runtime.CompilerServices.Unsafe.SizeOf<StructureBake.Sample>(), Is.LessThanOrEqualTo(20));
+			Assert.That(System.Runtime.CompilerServices.Unsafe.SizeOf<SourceTriangle>(), Is.LessThanOrEqualTo(StructureLimits.BytesPerSourceTriangle));
+		}
+
 		[Test]
 		public async Task FullbrightFacesAreBakedUnshaded() {
 			var frame = TestFrames.Moonlit(0.15);

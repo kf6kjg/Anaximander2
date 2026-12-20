@@ -44,6 +44,7 @@ classic mode (`llsettingssky.cpp` 1177-1185, 1825-1833; `llsettingsvo.cpp` 810),
 | Sunlit | that colour times `exp(-light_atten / max(1e-6, L.z))` (`atmosphericsFuncs.glsl` 66, 75-76), `srgb_to_linear`, times `RenderHDRSkySunlightScale` 1.0 (158, 163; `settings.xml` 13370) | followed |
 | Amblit | `pow(ambient + (1 - ambient) cloud_shadow 0.5, 0.9) * 0.57` (113, 125) times `ambientLighting = 1 - (0.5 min(abs(n . L), 1))^2` (137-152), `srgb_to_linear`, luminance (156-157), times `RenderSkyAmbientScale` 1.0 (164; 13381); with probe ambiance 0 the probes return this amblit (`reflectionProbeF.glsl` 569-571, `llreflectionmapmanager.cpp` 1142, 1220) | followed |
 | Surface | legacy (non-PBR) branch, outside classic mode: `albedo * (amblit + min(da, scol) * sunlit)` (`class3/deferred/softenLightF.glsl` 208-240), final scale 1 (279-283); local lights add linear light, unscaled (`pointLightF.glsl`, `multiPointLightF.glsl`, `spotLightF.glsl`) | followed; `scol` is E4's `1 - shadow`; prim lights and projectors as in [0034](0034-environment-light-and-haze.md) and [0047](0047-projectors-as-textured-frustum-lights.md) |
+| Surface, PBR faces (row added by the 2026-12-18 amendment below) | PBR branch (Firestorm `f73fec741f`): `pbrBaseLight` and `pbrPunctual` with the split-sum IBL in the deferred pass (`OPAQUE`, `MASK`), `pbralphaF.glsl` in the forward pass (`BLEND`); emissive added unlit; fullbright and glow do not apply | followed by `PbrShade` ([0083](0083-pbr-materials.md)): view straight down in 2D, yaw-averaged in sprites, `scol` as above; the probes are a sky stand-in; unlit base colour when environments are disabled |
 | Haze | `srgb_to_linear(2 * additive) * sky_hdr_scale` blended as `source + destination * atten.r` (`hazeF.glsl` 89-91; `pipeline.cpp` 9966); `sky_hdr_scale` is 1 for probe ambiance 0 (`llsettingsvo.cpp` 856) | followed, for E3's nominal overhead camera |
 | Exposure | `RenderExposure` 1.0 (clamped 0.5..4) times an auto-exposure map measured from the screen (`pipeline.cpp` 7776-7887, 7937-7945) | **not applied by the viewer on this path**: `NO_POST` never calls `toneMap` (`postDeferredTonemap.glsl` 58-62), so the scale is exactly 1 and no camera measurement exists to imitate |
 | Tonemap | ACES (`RenderTonemapType` 1) mixed by `RenderTonemapMix` 0.7 (`tonemapUtilF.glsl` 121-150; `llsettingsvo.cpp` 812-815) | **not applied by the viewer on this path**, for the same reason |
@@ -223,3 +224,10 @@ nine `PlantReviewTests` hashes); the environment fixtures `murky-water.llsd`, `c
 `reflection_probe_ambiance`, so their skies are now classic (up to 17 levels: brighter, coloured ambient, stronger glints in
 `WaterSurfaceRenderTests.GoldenCustom`); the projector goldens and the disabled hashes are unchanged.
 
+## Amendment 2026-12-18: the surface table's PBR branch (ADR 0083)
+
+The surface table above gains a row for PBR faces. Until then every face took the legacy branch, because the map drew no PBR face (it drew a PBR
+face's texture entry before [0083](0083-pbr-materials.md), and then omitted the face until 0083's shading-model amendment). Since then a PBR face is shaded by
+`PbrShade` from the same frame values (sunlit, amblit, `scol`, the display), with the viewer's PBR branch in place of the legacy one; its
+departures (the sky stand-in for the probes, the G-buffer's precision, the `BLEND` haze ordering and light set) are recorded in 0083's amendments on the baked shading model and
+on PBR faces drawn in 2D. Legacy faces, terrain and water are unchanged and every existing golden is byte-identical.

@@ -5,7 +5,11 @@ using System.Threading;
 namespace Anaximander;
 
 /// <summary>What kind of read an <see cref="AssetMiss"/> was, so the same read can be repeated.</summary>
-internal enum AssetMissKind { Texture = 1, Mask = 2, Sculpt = 3, Mesh = 4 }
+internal enum AssetMissKind {
+    Texture = 1, Mask = 2, Sculpt = 3, Mesh = 4,
+    /// <summary>A PBR material asset (ADR 0083) that is missing or is not Halcyon's canonical document.</summary>
+    Material = 5,
+}
 
 /// <summary>
 /// One asset read of the 3D structure bake that came back with nothing (ADR 0060). <see cref="Arg"/> is what the read needs

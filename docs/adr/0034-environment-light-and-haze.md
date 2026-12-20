@@ -202,3 +202,10 @@ night tile lit only by a 0.3 m phantom lamp, and a disabled renderer that never 
 duplicates, the query not run for disabled, default, water-only and horizon-only frames; review image `environment-night-small-lamps.png`).
 Upstream (read only): Firestorm `object_flags.h`, `pipeline.cpp` `calcNearbyLights`, `llvovolume.cpp` `getIsLight`; Halcyon `SceneObjectPart.cs`
 (`ObjectFlags`, `GetEffectiveObjectFlags`, `IsAttachment`), `SceneObjectGroup.cs`, `MySQLRegionData.cs`, `PermissionsModule.cs`.
+
+## Note 2026-12-18: PBR faces (ADR 0083)
+
+The point-light paragraph above leaves the viewer's PBR path aside ("its extra `x3` is not modelled"). That remains true of legacy faces. For a
+PBR face, drawn since [0083](0083-pbr-materials.md), the PBR light branches are now modelled by `PbrShade`: the deferred point
+lights at 3.25 for `OPAQUE` and `MASK` and the forward branch at 3 for `BLEND` (0083's shading-model amendment corrects the `x3` this record
+cites, which is the forward pass's), over the same light set, ranking, attenuation and 128-light cap. Sprites still take no local lights.

@@ -115,6 +115,10 @@ internal sealed class SceneLights {
 
     private static int Cell(double metres) => (int)Math.Clamp(Math.Floor(metres / CellSize), 0, Cells - 1);
 
+    /// <summary>The indices into <see cref="Lights"/>, in canonical order, of the lights that can reach a point at (<paramref name="x"/>,
+    /// <paramref name="y"/>): the coarse cell's list, so the caller still tests each light's sphere.</summary>
+    internal ReadOnlySpan<int> Near(double x, double y) => _lights.Length == 0 ? ReadOnlySpan<int>.Empty : _cells[Cell(y) * Cells + Cell(x)];
+
     internal static SceneLights Create(IEnumerable<SceneLight> offered) {
         var usable = new List<SceneLight>();
         int offeredCount = 0;

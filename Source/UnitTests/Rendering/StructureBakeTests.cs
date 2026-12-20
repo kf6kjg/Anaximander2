@@ -836,7 +836,61 @@ namespace UnitTests.Rendering {
 			Assert.That(Key([own], code: StructureInputKey.CodeVersion), Is.EqualTo(baseline));
 			Assert.That(Key([own], code: StructureInputKey.CodeVersion + " "), Is.Not.EqualTo(baseline));
 			Assert.That(StructureInputKey.CodeVersion, Is.EqualTo(
-				$"bake {StructureBake.BakeVersion}; geometry {StructureBake.GeometryVersion}; lighting {StructureBake.LightingVersion}; processor {TextureCache.ProcessorVersion}"));
+				$"bake {StructureBake.BakeVersion}; geometry {StructureBake.GeometryVersion}; lighting {StructureBake.LightingVersion}; processor {TextureCache.ProcessedValuesVersion}"));
+		}
+
+		[Test]
+		public async Task APbrFaceIsDrawnFromItsMaterialOrOmittedAndTheKeyCarriesThePbrVersionsOnlyWhenOneIsPresent() {
+			var terrain = Fixtures.Terrain((_, _) => 20);
+			var assets = new SculptRenderTests.Assets();
+			var red = PbrScene.Material(assets, PbrScene.Json([1f, 0f, 0f, 1f], 0, 1));
+			var missing = Guid.Parse("fedcba98-7654-3210-0123-456789abcdef");
+			Prim Listed(Guid material, params byte[] faces) {
+				var prim = StructureBakeTests.Box(new Vector3(100, 100, 24), new Vector3(6, 6, 8));
+				Fixtures.Set(prim, "ExtraParams", ExtraParamsLightTests.Blob((0x80, PbrWire.RenderMaterialValue(faces.Select(f => (f, material)).ToArray()))));
+				return prim;
+			}
+			var plain = StructureBakeTests.Box(new Vector3(100, 100, 24), new Vector3(6, 6, 8));
+			var pbr = Listed(missing, 0, 1, 2, 3, 4, 5);
+			// A PBR face whose material cannot be read is omitted in 3D as in 2D: no triangle of the box reaches the structure, while the same box
+			// without the parameter has its six faces.
+			var drawn = await StructureBakeTests.BakeAsync(terrain, [plain]);
+			var omitted = await StructureBakeTests.BakeAsync(terrain, [pbr], assets);
+			Assert.That(drawn.VertexCount, Is.GreaterThan(0));
+			Assert.That(omitted, Is.Null, "every face of the box names a missing material, so nothing is baked");
+			// Only the top face listed: the walls and the rest stay, the top goes.
+			var topOnly = Listed(missing, 0);
+			var partial = await StructureBakeTests.BakeAsync(terrain, [topOnly], assets);
+			async Task<IReadOnlyList<SourceTriangle>> Triangles(Prim prim) {
+				await using var cache = new TextureCache(assets.Read);
+				return (await StructureBake.EmitAsync(new OBBRenderer(Fixtures.Config("."), cache), terrain, [prim], CancellationToken.None)).Triangles;
+			}
+			Assert.That(partial, Is.Not.Null, "the walls remain");
+			Assert.That((await Triangles(topOnly)).Count, Is.GreaterThan(0).And.LessThan((await Triangles(plain)).Count), "only the top face's triangles are gone");
+			// A readable material draws every face: the same triangles as the plain box, the base colour from the material's factor.
+			var fromMaterial = await Triangles(Listed(red, 0, 1, 2, 3, 4, 5));
+			Assert.That(fromMaterial.Count, Is.EqualTo((await Triangles(plain)).Count));
+			Assert.That(fromMaterial.All(t => t.Sampler?.Pbr != null && !t.Emissive), Is.True, "every triangle carries the PBR sampler, none baked unshaded");
+			var sample = fromMaterial[0].Sampler.Sample(fromMaterial[0].Sampler.Texture.Levels[0], fromMaterial[0].Ua.U, fromMaterial[0].Ua.V);
+			Assert.That((sample.Red, sample.Green, sample.Blue, sample.Alpha), Is.EqualTo(((byte)255, (byte)0, (byte)0, (byte)255)), "white texel times the red factor");
+			Assert.That(await StructureBakeTests.BakeAsync(terrain, [Listed(red, 0, 1, 2, 3, 4, 5)], assets), Is.Not.Null);
+
+			// The PBR terms are written only when a PBR face is among the prims.
+			static string Hex(Action<StructureInputKey.Writer> write) {
+				using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+				write(new StructureInputKey.Writer(hash));
+				return Convert.ToHexStringLower(hash.GetHashAndReset());
+			}
+			string empty = Hex(_ => { });
+			Assert.That(Hex(w => StructureInputKey.WritePbrTerms(w, false)), Is.EqualTo(empty), "no PBR face: nothing is written");
+			Assert.That(Hex(w => StructureInputKey.WritePbrTerms(w, true)), Is.Not.EqualTo(empty));
+			Assert.That(Hex(w => StructureInputKey.WritePbrTerms(w, true)), Is.EqualTo(Hex(w => { w.Text("pbr"); w.Int(StructureBake.PbrGeometryVersion); w.Int(StructureBake.PbrLightingVersion); })));
+			string Key(params Prim[] prims) => StructureInputKey.Compute(0, 0, (hx, hy) => terrain.GetBlendedHeight(hx, hy), terrain.WaterHeight, StructureBake.Inputs(prims, StructureBake.MaxPrimHeight(terrain)), CancellationToken.None);
+			Assert.That(Key(pbr), Is.Not.EqualTo(Key(plain)));
+			Assert.That(Key(plain, StructureBakeTests.Box(new Vector3(50, 50, 24), new Vector3(6, 6, 8))), Is.Not.EqualTo(Key(plain)));
+			// A parameter whose only entry is no PBR face (face 45) is no PBR region: its key is the plain key with that prim's own bytes, written once.
+			Assert.That(PbrFaceSet.HasAny(ExtraParamsLightTests.Blob((0x80, PbrWire.RenderMaterialValue((45, Guid.Parse("fedcba98-7654-3210-0123-456789abcdef")))))), Is.False);
+			Assert.That(StructureBake.PbrGeometryVersion, Is.EqualTo(3), "ADR 0083 draws PBR faces and then those with data textures too"); Assert.That(StructureBake.PbrLightingVersion, Is.EqualTo(2), "ADR 0083 lights PBR texels by the PBR model");
 		}
 
 		[Test]

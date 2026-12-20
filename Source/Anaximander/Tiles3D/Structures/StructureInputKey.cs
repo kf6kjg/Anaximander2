@@ -17,7 +17,7 @@ namespace Anaximander.Tiles3D.Structures {
 	internal static class StructureInputKey {
 		/// <summary>The code that decides a bake's output: the bake, the shared per-prim path and the texture processing.</summary>
 		internal static readonly string CodeVersion =
-			$"bake {StructureBake.BakeVersion}; geometry {StructureBake.GeometryVersion}; lighting {StructureBake.LightingVersion}; processor {TextureCache.ProcessorVersion}";
+			$"bake {StructureBake.BakeVersion}; geometry {StructureBake.GeometryVersion}; lighting {StructureBake.LightingVersion}; processor {TextureCache.ProcessedValuesVersion}";
 
 		/// <summary>The tagged, length-prefixed field writer of a key (no two inputs share an encoding).</summary>
 		internal sealed class Writer {
@@ -56,12 +56,22 @@ namespace Anaximander.Tiles3D.Structures {
 				for (int hy = 0; hy < 256; ++hy) Double(height(hx, hy));
 			}
 			Double(waterHeight);
+			bool anyPbr = false;
 			foreach (var prim in prims) {
 				cancellationToken.ThrowIfCancellationRequested();
 				WritePrim(writer, prim, foreign == null ? null : foreign(prim));
+				anyPbr |= PbrFaceSet.HasAny(prim.ExtraParams);
 			}
+			// ADR 0083: the PBR versions are part of a key only when a PBR face is among its prims, so no other region is baked again.
+			WritePbrTerms(writer, anyPbr);
 			if (context != null) { Int(0x636F6E74); context(writer); } // "cont"
 			return Convert.ToHexStringLower(hash.GetHashAndReset());
+		}
+
+		/// <summary>The conditional PBR terms (ADR 0083): nothing at all unless a PBR face is among the key's prims, so no other region's key changes.</summary>
+		internal static void WritePbrTerms(Writer writer, bool anyPbr) {
+			if (!anyPbr) return;
+			writer.Text("pbr"); writer.Int(StructureBake.PbrGeometryVersion); writer.Int(StructureBake.PbrLightingVersion);
 		}
 
 		/// <summary>One prim row of a key, as <see cref="Compute(string, int, int, Func{int, int, double}, double, IEnumerable{Prim}, CancellationToken, Func{Prim, bool}, Action{Writer})"/>

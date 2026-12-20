@@ -14,7 +14,15 @@
       "src/Halcyon.Region/Data/MySQL/MySQLRegionData.cs": "561e0acc5e1a26e7526c3164655415682784db5ea28eb2c9d5d5813bd49598ce"
     }
   },
-  "mysql_image": "mysql@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902",
+  "region_terrain_materials": {
+    "fixture": "region-terrain-materials.sql",
+    "head": "8c4dd0908b2c873c541d8b91d24abe12150beb47",
+    "source_files": {
+      "database/upgrades/rdb/0004-terrain-pbr-materials.sql": "6802434acbe29d1f37346766ac0fa7d7bd8ced60de3827f99121001d0f18532e"
+    },
+    "notes": "Synthesized CREATE TABLE equivalent to Halcyon region upgrade 4 (region_id char(36) primary key, material_1..4 char(36) defaulting to the null id, overrides blob NULL as a protobuf list in field 1 with the slot as the face, updated int unsigned). No rows."
+  },
+  "mysql_image":"mysql@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902",
   "legacy_texture_entry": {
     "package": "LibreMetaverse 1.2.5.188 (and matching Types/StructuredData)",
     "namespace": "OpenMetaverse",

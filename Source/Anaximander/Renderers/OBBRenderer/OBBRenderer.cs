@@ -1058,6 +1058,10 @@ namespace Anaximander {
 		private static bool AllMeshFacesInvisible(Primitive.TextureEntry entry, PrimMaterials materials) {
 			for (uint face = 0; face < 8; ++face) {
 				var texture = entry.GetFace(face);
+				// A PBR face (ADR 0083) reads nothing of its texture entry but the texture generation, so only its material can omit it, and that
+				// is read after the geometry.
+				if (materials.PbrFaces.Contains((int)face) && texture.TexMapType is MappingType.Default or MappingType.Planar
+					&& materials.Resolve(texture, (int)face).Kind == FaceMaterialKind.Pbr) return false;
 				var tint = texture.RGBA;
 				var id = texture.TextureID.Guid;
 				bool omitted = id == Guid.Empty || InvisibleTextureIds.Contains(id)
@@ -1067,7 +1071,7 @@ namespace Anaximander {
 					|| !float.IsFinite(texture.OffsetU) || !float.IsFinite(texture.OffsetV)
 					|| !float.IsFinite(texture.Rotation)
 					|| texture.TexMapType is not (MappingType.Default or MappingType.Planar)
-					|| materials.Resolve(texture).Kind == FaceMaterialKind.Omit;
+					|| materials.Resolve(texture, (int)face).Kind == FaceMaterialKind.Omit;
 				if (!omitted) return false;
 			}
 			return true;
@@ -1213,6 +1217,9 @@ namespace Anaximander {
 		internal static async Task<FaceTextureSampler> MakeFaceSamplerAsync(TextureCache textures, Primitive.TextureEntryFace faceTexture,
 				PrimMaterials materials, CancellationToken cancellationToken, FaceMaterial? forcedMaterial = null,
 				Action<Guid> chargeRead = null, Prim prim = null, uint face = 0) {
+			// A PBR face (ADR 0083) is drawn from its material: none of the texture-entry tests below applies to it.
+			if (forcedMaterial == null && materials != null && materials.PbrFaces.Contains((int)face))
+				return await MakePbrSamplerAsync(textures, faceTexture, materials, cancellationToken, chargeRead, prim, face).ConfigureAwait(false);
 			var tint = faceTexture.RGBA;
 			var id = faceTexture.TextureID.Guid;
 			if (id == Guid.Empty || InvisibleTextureIds.Contains(id)
@@ -1224,7 +1231,7 @@ namespace Anaximander {
 				|| faceTexture.TexMapType is not (MappingType.Default or MappingType.Planar))
 				return default;
 
-			var material = forcedMaterial ?? materials.Resolve(faceTexture);
+			var material = forcedMaterial ?? materials.Resolve(faceTexture, (int)face);
 			if (material.Kind == FaceMaterialKind.Omit) {
 				// Attributed by the face's own reason: only a parse failure is a data fault worth a warning, and only once per prim.
 				if (material.Reason == MaterialOmission.MalformedBlob && materials.TryTakeMalformedNotice())
@@ -1265,6 +1272,101 @@ namespace Anaximander {
 			// A plant's forced alpha mask is cut at the sampled alpha (ADR 0039); every other face keeps the alpha it samples.
 			var sampler = new FaceTextureSampler(texture, faceTexture,
 				forcedMaterial is { Kind: FaceMaterialKind.Mask } forced ? PrimMaterials.EffectiveThreshold(forced.Cutoff) : null);
+			return sampler.IsInvisible ? null : sampler;
+		}
+
+		/// <summary>
+		/// A PBR face's sampler (ADR 0083), or null to omit the face. Of the texture entry only the texture
+		/// generation is read (default or planar; anything else is omitted, as for a legacy face). The face is omitted, never drawn as its legacy
+		/// entry: when its override cannot be relied on, its material is missing or not Halcyon's canonical document, the
+		/// effective material cannot be drawn (<see cref="PbrFaceMaterial.TryCreate"/>), or its base colour, metallic-roughness, emissive or normal
+		/// texture (ADR 0083: kind 5 chains, alpha ignored) is missing or undecodable. A missing material or texture is noted for a 3D
+		/// bake's reuse record. Transport failures, the read deadline and cancellation propagate, as for every asset (ADR 0024).
+		/// </summary>
+		private static async Task<FaceTextureSampler> MakePbrSamplerAsync(TextureCache textures, Primitive.TextureEntryFace faceTexture,
+				PrimMaterials materials, CancellationToken cancellationToken, Action<Guid> chargeRead, Prim prim, uint face) {
+			string Where() => prim == null ? $"sprite face {face}" : $"face {face} of prim {prim.Id}";
+			if (faceTexture.TexMapType is not (MappingType.Default or MappingType.Planar)) return default;
+			if (materials.Resolve(faceTexture, (int)face).Kind != FaceMaterialKind.Pbr || materials.PbrFaceAt((int)face) is not { Certain: true } pbr) {
+				LOG.Debug($"Omitting PBR {Where()}: {materials.PbrFaceAt((int)face)?.UncertainReason ?? "its material cannot be relied on"}.");
+				return default;
+			}
+			if (textures == null) return null;
+			chargeRead?.Invoke(pbr.Material);
+			var read = await textures.GetMaterialAsync(pbr.Material, cancellationToken).ConfigureAwait(false);
+			cancellationToken.ThrowIfCancellationRequested();
+			if (read.Status != PbrMaterialStatus.Ok) {
+				AssetMisses.Note(AssetMissKind.Material, pbr.Material); // A 3D bake's reuse record lists it (ADR 0063).
+				LOG.Debug($"Omitting PBR {Where()}: material {pbr.Material} {(read.Status == PbrMaterialStatus.Missing ? "is missing" : "is not readable: " + read.Reason)}.");
+				return default;
+			}
+			var drawable = PbrFaceMaterial.TryCreate(PbrMaterialMerge.Apply(read.Values, pbr.Override), out var reason);
+			if (drawable == null) {
+				LOG.Debug($"Omitting PBR {Where()}: {reason}.");
+				return default;
+			}
+			Texture texture;
+			var id = drawable.BaseTexture;
+			if (id == Guid.Empty) texture = Texture.DEFAULT; // The viewer binds white: the factor alone shows.
+			else {
+				chargeRead?.Invoke(id);
+				try {
+					switch (drawable.AlphaMode) {
+						case PbrMaterialValues.AlphaOpaque:
+							// The texture's alpha is ignored entirely: the alpha-ignored chain (kind 5) keeps every texel's stored colour.
+							texture = await textures.GetTerrainDetailIfPresentAsync(id, cancellationToken, forPbr: true).ConfigureAwait(false);
+							if (texture == null) AssetMisses.Note(AssetMissKind.Texture, id);
+							break;
+						case PbrMaterialValues.AlphaMask:
+							var variant = await textures.GetMaskAsync(id, drawable.Threshold, cancellationToken).ConfigureAwait(false);
+							if (variant == null) AssetMisses.Note(AssetMissKind.Mask, id, drawable.Threshold);
+							texture = variant?.ToTexture();
+							break;
+						default:
+							texture = await textures.GetIfPresentAsync(id, cancellationToken).ConfigureAwait(false);
+							if (texture == null) AssetMisses.Note(AssetMissKind.Texture, id);
+							break;
+					}
+				}
+				catch (TextureDecodeException error) {
+					LOG.Warn($"Cannot decode the base colour texture {id} of PBR {Where()}{(prim == null ? "" : $" in region {prim.RegionId}")}; omitting the face.", error);
+					return default;
+				}
+				if (texture == null) {
+					LOG.Debug($"Omitting PBR {Where()}: its base colour texture {id} is missing.");
+					return default;
+				}
+			}
+			// The data textures: each a kind 5 chain (alpha ignored), read as bytes the viewer reads linear (metallic-roughness, normal) or
+			// as sRGB (emissive). A missing or undecodable one omits the face, as a missing base colour texture does.
+			PbrDataSampler data = null;
+			if (drawable.MetallicRoughnessTexture != Guid.Empty || drawable.EmissiveTexture != Guid.Empty || drawable.NormalTexture != Guid.Empty) {
+				async Task<(bool Ok, Texture Texture)> LoadData(Guid dataId, string what) {
+					if (dataId == Guid.Empty) return (true, null);
+					chargeRead?.Invoke(dataId);
+					try {
+						var loaded = await textures.GetTerrainDetailIfPresentAsync(dataId, cancellationToken, forPbr: true).ConfigureAwait(false);
+						if (loaded == null) {
+							AssetMisses.Note(AssetMissKind.Texture, dataId);
+							LOG.Debug($"Omitting PBR {Where()}: its {what} texture {dataId} is missing.");
+							return (false, null);
+						}
+						return (true, loaded);
+					}
+					catch (TextureDecodeException error) {
+						LOG.Warn($"Cannot decode the {what} texture {dataId} of PBR {Where()}{(prim == null ? "" : $" in region {prim.RegionId}")}; omitting the face.", error);
+						return (false, null);
+					}
+				}
+				var (okMr, mr) = await LoadData(drawable.MetallicRoughnessTexture, "metallic-roughness").ConfigureAwait(false);
+				if (!okMr) return default;
+				var (okEmissive, emissive) = await LoadData(drawable.EmissiveTexture, "emissive").ConfigureAwait(false);
+				if (!okEmissive) return default;
+				var (okNormal, normal) = await LoadData(drawable.NormalTexture, "normal").ConfigureAwait(false);
+				if (!okNormal) return default;
+				data = new PbrDataSampler(mr, drawable.MetallicRoughnessTransform, emissive, drawable.EmissiveTransform, normal, drawable.NormalTransform);
+			}
+			var sampler = new FaceTextureSampler(texture, drawable, faceTexture.TexMapType == MappingType.Planar, data);
 			return sampler.IsInvisible ? null : sampler;
 		}
 
