@@ -56,6 +56,19 @@ namespace Anaximander.LiveMap.Relay.Tests
         }
 
         [Test]
+        public async Task ASubscriberIsRegisteredBeforeItRuns()
+        {
+            // A region's appearance notifies registered subscribers only, so one that ran before it was registered could handle its
+            // first Subscribe, miss the region and never be told (the relay memory process test on PR #39's hosted runs).
+            var registeredWhenStarting = new List<bool>();
+            _relay.Core.SubscriberStarting = c => { lock (registeredWhenStarting) { registeredWhenStarting.Add(_relay.Core.Subscribers.Contains(c)); } };
+            var sub = await Connect();
+            await sub.SubscribeAsync(1, 100, 100, 100, 100);
+            Assert.That(await Wait.For(() => { lock (registeredWhenStarting) { return registeredWhenStarting.Count == 1; } }), Is.True);
+            Assert.That(registeredWhenStarting, Is.EqualTo(new[] { true }));
+        }
+
+        [Test]
         public async Task WelcomeComesFirstAlone()
         {
             var s = await Connect();
