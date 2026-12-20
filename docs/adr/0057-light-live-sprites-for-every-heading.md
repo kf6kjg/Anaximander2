@@ -9,6 +9,7 @@
 - Supersedes: None
 - Superseded by: None
 - Extends: [0056](0056-anax-rendered-live-demo-sprites.md)
+- See also: [0088](0088-live-map-orientation-and-the-producer-appearance-snapshot.md): the heading that selects the sprite's rotation is now derived from the full root orientation; the lighting here is unchanged
 
 ## Context
 

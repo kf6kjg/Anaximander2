@@ -105,13 +105,59 @@ namespace UnitTests.Rendering {
 		}
 
 		[Test]
-		public async Task AChildIsPlacedByTheRootRotationAsInTheDatabase() {
-			// The root turned a quarter turn counterclockwise: a child 4 m east of it in the root's frame lies 4 m north.
+		public void ARotatedRootIsRejectedBecauseTheLiveOrientationCarriesIt() {
+			// ADR 0088: the root's whole rotation travels as the live orientation, so the snapshot's root is unrotated (either sign of identity).
 			float s = (float)Math.Sin(Math.PI / 4), c = (float)Math.Cos(Math.PI / 4);
-			var snapshot = new SpriteSnapshot([Box(1, 0, 0, 0, 1, 1, 1) with { Rotation = [0, 0, s, c] }, Box(2, 4, 0, 0, 1, 1, 1)]);
+			Assert.Throws<InvalidDataException>(() => new SpriteSnapshot([Box(1, 0, 0, 0, 1, 1, 1) with { Rotation = [0, 0, s, c] }, Box(2, 4, 0, 0, 1, 1, 1)]).ToPrims());
+			Assert.Throws<InvalidDataException>(() => new SpriteSnapshot([Box(1, 0, 0, 0, 1, 1, 1) with { Rotation = [0.05f, 0, 0, 0.99875f] }]).ToPrims());
+			Assert.That(new SpriteSnapshot([Box(1, 0, 0, 0, 1, 1, 1) with { Rotation = [0, 0, 0, -1] }, Box(2, 4, 0, 0, 1, 1, 1)]).ToPrims(), Has.Count.EqualTo(2));
+		}
+
+		[Test]
+		public async Task AChildIsPlacedInTheRootsFrame() {
+			var snapshot = new SpriteSnapshot([Box(1, 0, 0, 0, 1, 1, 1), Box(2, 4, 0, 0, 1, 1, 1)]);
 			var sprite = await Renderer().RenderSpriteAsync(snapshot.ToPrims(), 256, null, CancellationToken.None);
-			Assert.That((sprite.WidthM, sprite.HeightM), Is.EqualTo((1d, 5d)));
-			Assert.That(sprite.PivotY, Is.EqualTo(4.5 / 5).Within(1e-6), "the root is at the south end");
+			Assert.That((sprite.WidthM, sprite.HeightM), Is.EqualTo((5d, 1d)), "a child 4 m east of the root");
+		}
+
+		[Test]
+		public void TheSnapshotCarriesEveryPrimFieldTheStructureBakeReads() {
+			// Coverage for ADR 0088: a document with every member of the contract becomes prims carrying each field the region bake reads of a
+			// prim row (Position, Rotation, Scale, the 19 shape columns, Texture, ExtraParams, Materials; the root frame stands for GroupPosition
+			// and RootRotation). The fields the bake also writes into its input key but a live linkset has no use for are listed in the ADR.
+			string json = """
+			{"parts":[
+			 {"linkNumber":1,"position":[0,0,0],"rotation":[0,0,0,1],"scale":[0.5,0.5,0.5],"textureEntry":"AQID",
+			  "shape":{"pCode":9,"pathCurve":32,"pathBegin":10,"pathEnd":20,"pathScaleX":90,"pathScaleY":80,"pathShearX":3,"pathShearY":4,
+			           "pathSkew":-5,"pathRadiusOffset":-6,"pathRevolutions":7,"pathTaperX":-8,"pathTaperY":9,"pathTwist":-10,"pathTwistBegin":11,
+			           "profileCurve":1,"profileBegin":12,"profileEnd":13,"profileHollow":14}},
+			 {"linkNumber":2,"position":[1,2,3],"rotation":[0,0,0.7071068,0.7071068],"scale":[4,5,6],"textureEntry":"BAUG",
+			  "extraParams":"AQAAAAAA","materials":"Bwg=",
+			  "shape":{"pCode":9,"pathCurve":16,"profileCurve":0}}]}
+			""";
+			var snapshot = System.Text.Json.JsonSerializer.Deserialize<SpriteSnapshot>(json, Anaximander.Sprites.SpriteHost.Json);
+			var prims = snapshot.ToPrims();
+			var root = prims[0];
+			Assert.That(root.Shape, Is.EqualTo(new PrimShape {
+				PCode = 9, PathCurve = 32, PathBegin = 10, PathEnd = 20, PathScaleX = 90, PathScaleY = 80, PathShearX = 3, PathShearY = 4,
+				PathSkew = -5, PathRadiusOffset = -6, PathRevolutions = 7, PathTaperX = -8, PathTaperY = 9, PathTwist = -10, PathTwistBegin = 11,
+				ProfileCurve = 1, ProfileBegin = 12, ProfileEnd = 13, ProfileHollow = 14 }));
+			Assert.That(root.Texture, Is.EqualTo(new byte[] { 1, 2, 3 }));
+			Assert.That(root.RootRotation, Is.Null, "the root is unrotated: the live orientation carries its rotation");
+			Assert.That(root.ExtraParams, Is.Null);
+			Assert.That(root.Materials, Is.Null);
+			var child = prims[1];
+			Assert.That(child.Position, Is.EqualTo(new Vector3(1, 2, 3)));
+			Assert.That(child.Scale, Is.EqualTo(new Vector3(4, 5, 6)));
+			Assert.That(child.Rotation.Value.Z, Is.EqualTo(0.7071068f).Within(1e-6));
+			Assert.That(child.ExtraParams, Is.EqualTo(new byte[] { 1, 0, 0, 0, 0, 0 }));
+			Assert.That(child.Materials, Is.EqualTo(new byte[] { 7, 8 }));
+			Assert.That(child.PCode, Is.EqualTo(9));
+			Assert.That(child.IsPlant, Is.False);
+			// A member the contract does not name (a name, an owner, a prim id) is refused, not ignored.
+			Assert.Throws<System.Text.Json.JsonException>(() => System.Text.Json.JsonSerializer.Deserialize<SpriteSnapshot>(
+				"{\"parts\":[{\"linkNumber\":1,\"name\":\"Truck\",\"position\":[0,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,1],\"textureEntry\":\"AQ==\",\"shape\":{\"pCode\":9}}]}",
+				Anaximander.Sprites.SpriteHost.Json));
 		}
 
 		[Test]

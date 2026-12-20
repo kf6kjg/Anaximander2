@@ -32,7 +32,8 @@ internal sealed class SpriteHost : IAsyncDisposable {
     private readonly byte[] _key;
     private readonly Func<bool> _tileBusy;
     private Task _worker;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) {
+    /// <summary>How a snapshot's JSON is read: web names, numbers as numbers, and no member the contract does not name (docs/live-map/appearance-snapshot.md).</summary>
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) {
         MaxDepth = 8, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, RespectRequiredConstructorParameters = true,
         NumberHandling = JsonNumberHandling.Strict
     };

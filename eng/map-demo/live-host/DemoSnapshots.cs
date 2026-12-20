@@ -86,7 +86,6 @@ internal sealed class DemoSnapshots : IAsyncDisposable
         var a = obj.Appearance;
         a.Linkset = Guid.NewGuid().ToString("N");
         a.Revision = "1";
-        a.RootYaw = 0;
         a.FootprintWidthCm = (uint)Math.Ceiling(100 * (parts.Max(p => p.X + p.ScaleX / 2) - parts.Min(p => p.X - p.ScaleX / 2)));
         a.FootprintHeightCm = (uint)Math.Ceiling(100 * (parts.Max(p => p.Y + p.ScaleY / 2) - parts.Min(p => p.Y - p.ScaleY / 2)));
         _snapshots[(x, y, a.Linkset, a.Revision)] = parts.Select((part, index) => Row(index + 1, part)).ToArray();

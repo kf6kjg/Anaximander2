@@ -31,20 +31,18 @@ namespace Anaximander.LiveMap.Tests
         }
 
         [Test]
-        public void SpriteYawAndAppearanceTravelTogether()
+        public void SpriteFieldsTravelTogether()
         {
-            EntityState Vehicle(string linkset, string reference, uint? yaw) => new EntityState
+            EntityState Vehicle(string linkset, string reference) => new EntityState
             {
                 Index = 1, Op = Op.Added, Kind = EntityKind.Vehicle, Linkset = linkset, Revision = linkset == null ? null : "1",
-                SpriteReference = reference, RootYaw = yaw,
+                SpriteReference = reference,
                 FootprintWidthCm = linkset != null || reference != null ? 800u : 0, FootprintHeightCm = linkset != null || reference != null ? 1200u : 0,
             };
-            Assert.That(StateRules.ValidateComplete(Vehicle("a", null, 0)), Is.Null);
-            Assert.That(StateRules.ValidateComplete(Vehicle(null, "0123456789abcdef", 255)), Is.Null);
-            Assert.That(StateRules.ValidateComplete(Vehicle("a", null, null)), Is.Not.Null, "an appearance needs its yaw");
-            Assert.That(StateRules.ValidateComplete(Vehicle(null, "0123456789abcdef", null)), Is.Not.Null, "a reference needs its yaw");
-            Assert.That(StateRules.ValidateComplete(Vehicle(null, null, 0)), Is.Not.Null, "yaw needs a sprite");
-            Assert.That(StateRules.ValidateComplete(Vehicle(null, "", 0)), Is.Not.Null, "an empty reference is not a sprite");
+            Assert.That(StateRules.ValidateComplete(Vehicle("a", null)), Is.Null);
+            Assert.That(StateRules.ValidateComplete(Vehicle(null, "0123456789abcdef")), Is.Null);
+            Assert.That(StateRules.ValidateComplete(Vehicle("a", "0123456789abcdef")), Is.Not.Null, "a state names a linkset or a reference, not both");
+            Assert.That(StateRules.ValidateComplete(Vehicle(null, "")), Is.Not.Null, "an empty reference is not a sprite");
         }
 
         [Test]

@@ -30,6 +30,9 @@ namespace Anaximander.LiveMap.Tests
             ["motion-index-zero"] = "index-zero", ["aggregate-length"] = "aggregate-length", ["paused-with-frames"] = "paused-with-frames",
             ["oversize-producer-message"] = "message-size", ["too-many-entities"] = "states-per-frame",
             ["control-out-of-range"] = "control-max-entities",
+            ["orientation-stride"] = "orientation-stride", ["orientation-reserved-bit"] = "orientation-code", ["orientation-component-127"] = "orientation-code",
+            ["orientation-index-zero"] = "index-zero", ["orientation-for-avatar"] = "snapshot-orientation-sets",
+            ["snapshot-appearance-without-orientation"] = "snapshot-orientation-sets",
             ["subscribe-bad-zoom"] = "subscribe-zoom", ["subscribe-unaligned"] = "subscribe-aligned", ["subscribe-inverted"] = "subscribe-inverted",
             ["subscribe-too-many-tiles"] = "subscribe-tiles", ["subscriber-level-mismatch"] = "level-mismatch",
         };
@@ -43,7 +46,7 @@ namespace Anaximander.LiveMap.Tests
         public void FileMetadata()
         {
             var root = Vectors.Load("wire.json");
-            Assert.That(root.GetProperty("spec_version").GetString(), Is.EqualTo("1.0"));
+            Assert.That(root.GetProperty("spec_version").GetString(), Is.EqualTo("1.1"));
             Assert.That(root.GetProperty("generator").GetString(), Is.EqualTo("eng/live-map/generate_vectors.py"));
         }
 
@@ -281,6 +284,12 @@ namespace Anaximander.LiveMap.Tests
             if (vectorId == "region-data-coarse-multi-frame")
             {
                 live.Add((new EntityState { Index = 3, Kind = EntityKind.Avatar }, new MotionRecord(3, 9, 20, 2, 1, -1, 0), 0));
+            }
+
+            if (vectorId == "region-data-orientation-delta")
+            {
+                live.Add((new EntityState { Index = 3, Kind = EntityKind.Vehicle, Linkset = "6f2c1a9d03b84e57a1d2c3e4f5061728", Revision = "1", FootprintWidthCm = 800, FootprintHeightCm = 1200 },
+                    new MotionRecord(3, 9, 20, 2, 1, -1, 0), 0));
             }
 
             uint epoch = first?.Epoch ?? 1;

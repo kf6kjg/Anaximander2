@@ -111,6 +111,8 @@ namespace Anaximander.LiveMap
     public static class Constants
     {
         public const string Subprotocol = "anax-live.v1";
+        /// <summary>The minor version of protocol.md this code implements (1.1: the sprite feature and orientation records).</summary>
+        public const uint MinorVersion = 1;
         public const string ProducerPathPrefix = "live/v1/producer/";
         public const string SubscriberPath = "live/v1/subscriber";
         public const uint RegionSizeM = 256;

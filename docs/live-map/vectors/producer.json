@@ -2877,5 +2877,5 @@
   ],
   "description": "Region-local float32 position and velocity to motion record fields (index omitted). Inputs are decimal strings rounded to the nearest float32 (NaN and inf are the float values). Avatars first replace z by the centre of its 4 m band. expect null means the entity is not reported in this region."
  },
- "spec_version": "1.0"
+ "spec_version": "1.1"
 }

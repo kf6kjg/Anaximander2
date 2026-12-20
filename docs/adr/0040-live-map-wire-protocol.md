@@ -13,7 +13,7 @@
   No relay, simulator producer or subscriber exists yet
 - Supersedes: None
 - Superseded by: None
-- Extended by: [0053](0053-classify-live-avatars.md), optional avatar role
+- Extended by: [0053](0053-classify-live-avatars.md), optional avatar role; [0088](0088-live-map-orientation-and-the-producer-appearance-snapshot.md), protocol 1.1 (orientation, the sprite feature bit, the producer appearance snapshot)
 
 ## Context
 

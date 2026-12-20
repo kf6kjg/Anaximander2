@@ -16,6 +16,8 @@ namespace Anaximander.LiveMap.StandIn
         public float Vx { get; set; }
         public float Vy { get; set; }
         public float Vz { get; set; }
+        /// <summary>The root's orientation (x, y, z, w), sent for an entity whose appearance names a linkset; identity when unknown.</summary>
+        public System.Numerics.Quaternion Rotation { get; set; } = System.Numerics.Quaternion.Identity;
         /// <summary>Visible by visibility.md (avatars always). An invisible candidate is hidden.</summary>
         public bool Visible { get; set; } = true;
         /// <summary>Kind, size class, colour and particles (index and op are ignored).</summary>

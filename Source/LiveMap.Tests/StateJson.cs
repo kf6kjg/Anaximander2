@@ -26,6 +26,7 @@ namespace Anaximander.LiveMap.Tests
                 var rec = new JsonArray();
                 foreach (int x in kv.Value.Record.Fields(s.EpochLayout)) { rec.Add(x); }
                 o["motion"] = rec;
+                if (kv.Value.HasOrientation) { o["orientation"] = (long)kv.Value.Orientation; }
                 live[kv.Key.ToString()] = o;
             }
 

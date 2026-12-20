@@ -1,0 +1,162 @@
+{
+ "cases": [
+  {
+   "code": 4161279,
+   "code_hex": "3f7eff",
+   "decoded": [0.0, 0.0, 0.0, 1.0],
+   "description": "No rotation: the dropped component is w, the kept three are zero.",
+   "error_deg": 0.0,
+   "heading_turns": 0.0,
+   "id": "identity",
+   "input": ["0", "0", "0", "1"]
+  },
+  {
+   "code": 32510,
+   "code_hex": "007efe",
+   "decoded": [0.0, 0.0, 0.707106781187, -0.707106781187],
+   "description": "A quarter turn clockwise seen from above (about -z): heading 0.25.",
+   "error_deg": 0.0,
+   "heading_turns": 0.25,
+   "id": "yaw-90-clockwise",
+   "input": ["0", "0", "-0.70710678", "0.70710678"]
+  },
+  {
+   "code": 8290046,
+   "code_hex": "7e7efe",
+   "decoded": [0.0, 0.0, 0.707106781187, 0.707106781187],
+   "description": "A quarter turn counterclockwise: heading 0.75.",
+   "error_deg": 0.0,
+   "heading_turns": 0.75,
+   "id": "yaw-90-counterclockwise",
+   "input": ["0", "0", "0.70710678", "0.70710678"]
+  },
+  {
+   "code": 4161278,
+   "code_hex": "3f7efe",
+   "decoded": [0.0, 0.0, 1.0, 0.0],
+   "description": "A half turn about up: w is zero and z is the dropped component.",
+   "error_deg": 0.0,
+   "heading_turns": 0.5,
+   "id": "yaw-180",
+   "input": ["0", "0", "1", "0"]
+  },
+  {
+   "code": 32510,
+   "code_hex": "007efe",
+   "decoded": [0.0, 0.0, 0.707106781187, -0.707106781187],
+   "description": "The negated quaternion is the same rotation and has the same code (the dropped component is made nonnegative).",
+   "error_deg": 0.0,
+   "heading_turns": 0.25,
+   "id": "negated",
+   "input": ["0", "0", "0.70710678", "-0.70710678"]
+  },
+  {
+   "code": 4161276,
+   "code_hex": "3f7efc",
+   "decoded": [1.0, 0.0, 0.0, 0.0],
+   "description": "A quaternion of length 2 is normalized first: the same code as (1, 0, 0, 0).",
+   "error_deg": 0.0,
+   "heading_turns": 0.0,
+   "id": "not-normalized",
+   "input": ["2", "0", "0", "0"]
+  },
+  {
+   "code": 4161276,
+   "code_hex": "3f7efc",
+   "decoded": [1.0, 0.0, 0.0, 0.0],
+   "description": "A half turn about x: the dropped component is x.",
+   "error_deg": 0.0,
+   "heading_turns": 0.0,
+   "id": "roll-180",
+   "input": ["1", "0", "0", "0"]
+  },
+  {
+   "code": 7133616,
+   "code_hex": "6cd9b0",
+   "decoded": [0.484452141652, 0.505076272276, 0.505076272276, 0.505076272276],
+   "description": "Equal magnitudes: the lowest component index (x) is dropped.",
+   "error_deg": 2.0468,
+   "heading_turns": 0.746751009,
+   "id": "tie",
+   "input": ["0.5", "0.5", "0.5", "0.5"]
+  },
+  {
+   "code": 755822,
+   "code_hex": "0b886e",
+   "decoded": [-0.404061017821, 0.056119585808, 0.702100652527, -0.583643692408],
+   "description": "Yaw -90 degrees (clockwise), pitch 30 degrees, roll 40 degrees (R = Rz(yaw) Ry(pitch) Rx(roll)): the heading is 0.25.",
+   "error_deg": 0.869,
+   "heading_turns": 0.248562789,
+   "id": "yaw-pitch-roll",
+   "input": ["0.4055798", "-0.0616284", "-0.7044160", "0.5792280"]
+  },
+  {
+   "code": 32509,
+   "code_hex": "007efd",
+   "decoded": [0.0, 0.707106781187, 0.0, -0.707106781187],
+   "description": "Nose straight up: the heading comes from the rotated +Y axis.",
+   "error_deg": 0.0,
+   "heading_turns": 0.0,
+   "id": "pitch-vertical",
+   "input": ["0", "-0.70710678", "0", "0.70710678"]
+  },
+  {
+   "code": 4161279,
+   "code_hex": "3f7eff",
+   "decoded": [0.0, 0.0, 0.0, 1.0],
+   "description": "A zero-length quaternion is sent as the identity.",
+   "heading_turns": 0.0,
+   "id": "zero",
+   "input": ["0", "0", "0", "0"]
+  },
+  {
+   "code": 4161279,
+   "code_hex": "3f7eff",
+   "decoded": [0.0, 0.0, 0.0, 1.0],
+   "description": "A non-finite component is sent as the identity.",
+   "heading_turns": 0.0,
+   "id": "nan",
+   "input": ["nan", "0", "0", "1"]
+  },
+  {
+   "code": 4161279,
+   "code_hex": "3f7eff",
+   "decoded": [0.0, 0.0, 0.0, 1.0],
+   "description": "A non-finite component is sent as the identity.",
+   "heading_turns": 0.0,
+   "id": "infinity",
+   "input": ["0", "inf", "0", "1"]
+  }
+ ],
+ "description": "Orientation codec: the code of a rotation (inputs are decimal strings rounded to float32 first; nan and inf are literal), its decoded unit quaternion (x, y, z, w), the map heading in turns clockwise from north, and the angle between input and decoded rotation. invalid lists codes a receiver rejects. measured is the error over 100,000 deterministic pseudo-random rotations (xorshift64*, seed 0x9E3779B97F4A7C15).",
+ "generator": "eng/live-map/generate_vectors.py",
+ "invalid": [
+  {
+   "code": 8388608,
+   "reason": "bit 23 is reserved"
+  },
+  {
+   "code": 8388607,
+   "reason": "every kept component stores 127"
+  },
+  {
+   "code": 508,
+   "reason": "the first kept component stores 127"
+  },
+  {
+   "code": 65024,
+   "reason": "the second kept component stores 127"
+  },
+  {
+   "code": 8323072,
+   "reason": "the third kept component stores 127"
+  }
+ ],
+ "measured": {
+  "max_error_deg": 1.958,
+  "mean_error_deg": 0.685,
+  "samples": 100000
+ },
+ "scale": "63 * sqrt(2)",
+ "spec_version": "1.1"
+}

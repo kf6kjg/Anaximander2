@@ -236,7 +236,7 @@ namespace Anaximander.LiveMap.Relay
         private static RegionUpdate StartStream(SubRegion s, HubView h, RegionHub hub, in DeliveryContext c)
         {
             var p = Delivered(h.Effective, c, s.Capped);
-            List<(uint Index, EntityState State, MotionRecord Record)> live = null;
+            List<(uint Index, EntityState State, MotionRecord Record, uint? Orientation)> live = null;
             if (!h.Stale && NeedLive(h, p) && (live = hub.CopyLive(h.Seq)) == null)
             {
                 s.MorePending = true; // the region moved on while we looked: build from the newer view
@@ -278,7 +278,7 @@ namespace Anaximander.LiveMap.Relay
         private static RegionUpdate Jump(SubRegion s, HubView h, RegionHub hub, in DeliveryContext c)
         {
             var p = Delivered(h.Effective, c, s.Capped);
-            List<(uint Index, EntityState State, MotionRecord Record)> live = null;
+            List<(uint Index, EntityState State, MotionRecord Record, uint? Orientation)> live = null;
             if (NeedLive(h, p) && !(s.HasFrame && h.LastT <= s.LastProducerT) && (live = hub.CopyLive(h.Seq)) == null)
             {
                 s.MorePending = true;
@@ -309,7 +309,7 @@ namespace Anaximander.LiveMap.Relay
         }
 
         /// <summary>A frame from the region's current state: an aggregate frame when the delivered parameters aggregate, otherwise a snapshot with the next epoch.</summary>
-        private static Frame CurrentFrame(SubRegion s, HubView h, List<(uint Index, EntityState State, MotionRecord Record)> live, in DeliveryContext c, Params p)
+        private static Frame CurrentFrame(SubRegion s, HubView h, List<(uint Index, EntityState State, MotionRecord Record, uint? Orientation)> live, in DeliveryContext c, Params p)
         {
             if (h.Mode == ParamsRules.Mode.Paused || p.Paused || !h.HasFrame)
             {
@@ -332,7 +332,8 @@ namespace Anaximander.LiveMap.Relay
                 bool coarsen = p.Layout == LiveMap.Layout.Coarse && h.Layout == LiveMap.Layout.Full;
                 var states = new List<EntityState>();
                 var records = new List<MotionRecord>();
-                foreach (var (index, state, record) in live)
+                var orientation = new List<OrientationRecord>();
+                foreach (var (index, state, record, code) in live)
                 {
                     if ((allowed & EntityKind.Bit(state.Kind)) == 0)
                     {
@@ -344,9 +345,10 @@ namespace Anaximander.LiveMap.Relay
                     st.Op = Op.Added;
                     states.Add(st);
                     records.Add(coarsen ? Quantizer.Coarsen(record) : record);
+                    if (code is uint q) { orientation.Add(new OrientationRecord(index, q)); }
                 }
 
-                f = new Frame { Kind = FrameKind.Snapshot, Epoch = s.Epoch + 1, States = states, Motion = MotionBlob.Write(records, p.Layout) };
+                f = new Frame { Kind = FrameKind.Snapshot, Epoch = s.Epoch + 1, States = states, Motion = MotionBlob.Write(records, p.Layout), Orientation = OrientationBlob.Write(orientation) };
                 s.SentMode = ParamsRules.Mode.Dots;
                 s.SentLayout = p.Layout;
             }
@@ -544,7 +546,7 @@ namespace Anaximander.LiveMap.Relay
             long estimate = 0;
             foreach (var (f, _) in frames)
             {
-                estimate += f.States.Count * 40L + (f.Motion?.Length ?? 0) + 32;
+                estimate += f.States.Count * 40L + (f.Motion?.Length ?? 0) + (f.Orientation?.Length ?? 0) + 32;
             }
 
             if (frames.Count > 1 && estimate > Limits.RelayToSubscriberBytes / 2)
@@ -583,11 +585,11 @@ namespace Anaximander.LiveMap.Relay
                 template = MergeDelta(new List<HubEvent> { e }, 0, 0, startMask, endMask, layout);
                 if (e.Merged.Count < MaxTemplatesPerFrame && e.Merged.TryAdd(key, template) && template != null)
                 {
-                    hub.CountTemplate(e, 96 + template.States.Count * 72 + (template.Motion?.Length ?? 0));
+                    hub.CountTemplate(e, 96 + template.States.Count * 72 + (template.Motion?.Length ?? 0) + (template.Orientation?.Length ?? 0));
                 }
             }
 
-            return template == null ? null : new Frame { Kind = FrameKind.Delta, States = template.States, Motion = template.Motion };
+            return template == null ? null : new Frame { Kind = FrameKind.Delta, States = template.States, Motion = template.Motion, Orientation = template.Orientation };
         }
 
         private sealed class Net
@@ -601,6 +603,13 @@ namespace Anaximander.LiveMap.Relay
             public MotionRecord Record;
             public bool HasRecord;
             public bool RecordChanged;
+            public uint Orientation;
+            public bool HasOrientation;
+            public bool OrientationChanged;
+            /// <summary>Whether the state the subscriber held at the start of the gap named an appearance (known entities only).</summary>
+            public bool StartAppearance;
+            /// <summary>Whether <see cref="StartAppearance"/> is known: an entity first seen in a motion record has not had a state change yet.</summary>
+            public bool StartKnown;
             public bool Ended;
         }
 
@@ -637,6 +646,8 @@ namespace Anaximander.LiveMap.Relay
                             n.KindStart = ch.OldKind;
                             n.Live = true;
                             n.Kind = ch.OldKind;
+                            n.StartAppearance = ch.Op == Op.Updated && ch.OldAppearance;
+                            n.StartKnown = true;
                         }
 
                         net[ch.Index] = n;
@@ -655,8 +666,16 @@ namespace Anaximander.LiveMap.Relay
                             n.State = ch.State;
                             n.Record = ch.Record;
                             n.HasRecord = true;
+                            n.Orientation = ch.Orientation;
+                            n.HasOrientation = ch.HasOrientation;
                             break;
                         case Op.Updated:
+                            if (!n.StartKnown)
+                            {
+                                n.StartAppearance = ch.OldAppearance;
+                                n.StartKnown = true;
+                            }
+
                             n.State = ch.State;
                             n.Kind = ch.State.Kind;
                             n.StateChanged = true;
@@ -665,6 +684,9 @@ namespace Anaximander.LiveMap.Relay
                                 n.Record = ch.Record;
                                 n.HasRecord = true;
                             }
+
+                            n.Orientation = ch.Orientation;
+                            n.HasOrientation = ch.HasOrientation;
 
                             break;
                         default:
@@ -686,11 +708,26 @@ namespace Anaximander.LiveMap.Relay
                     n.HasRecord = true;
                     n.RecordChanged = true;
                 }
+
+                foreach (var (rec, kind) in e.Orientation)
+                {
+                    if (!net.TryGetValue(rec.Index, out var n))
+                    {
+                        // Known from before the gap with an appearance (an orientation exists only for such an entity).
+                        n = new Net { KnownStart = true, KindStart = kind, Live = true, Kind = kind, StartAppearance = true, StartKnown = true };
+                        net[rec.Index] = n;
+                    }
+
+                    n.Orientation = rec.Code;
+                    n.HasOrientation = true;
+                    n.OrientationChanged = true;
+                }
             }
 
             bool coarsen = layout == LiveMap.Layout.Coarse && sourceLayout == LiveMap.Layout.Full;
             var states = new List<EntityState>();
             var records = new List<MotionRecord>();
+            var orientation = new List<OrientationRecord>();
             foreach (var kv in net)
             {
                 var n = kv.Value;
@@ -712,6 +749,15 @@ namespace Anaximander.LiveMap.Relay
                     st.Op = Op.Added;
                     states.Add(st);
                     records.Add(coarsen ? Quantizer.Coarsen(n.Record) : n.Record);
+                    if (st.HasAppearance)
+                    {
+                        if (!n.HasOrientation)
+                        {
+                            return null;
+                        }
+
+                        orientation.Add(new OrientationRecord(kv.Key, n.Orientation));
+                    }
                 }
                 else if (known && live)
                 {
@@ -727,15 +773,27 @@ namespace Anaximander.LiveMap.Relay
                     {
                         records.Add(coarsen ? Quantizer.Coarsen(n.Record) : n.Record);
                     }
+
+                    // An orientation record when the orientation changed, or the entity gained an appearance in the gap; none once it lost it.
+                    bool endAppearance = n.State != null ? n.State.HasAppearance : n.OrientationChanged;
+                    if (endAppearance && (n.OrientationChanged || !n.StartAppearance))
+                    {
+                        if (!n.HasOrientation)
+                        {
+                            return null;
+                        }
+
+                        orientation.Add(new OrientationRecord(kv.Key, n.Orientation));
+                    }
                 }
             }
 
-            if (states.Count > Limits.PerFrameCount || records.Count > Limits.PerFrameCount)
+            if (states.Count > Limits.PerFrameCount || records.Count > Limits.PerFrameCount || orientation.Count > Limits.PerFrameCount)
             {
                 return null;
             }
 
-            return new Frame { Kind = FrameKind.Delta, States = states, Motion = MotionBlob.Write(records, layout) };
+            return new Frame { Kind = FrameKind.Delta, States = states, Motion = MotionBlob.Write(records, layout), Orientation = OrientationBlob.Write(orientation) };
         }
 
         /// <summary>Re-bins aggregate counts to a coarser cell (sums saturate at 255) and zeroes kinds outside the mask. Null for an impossible pair.</summary>

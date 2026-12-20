@@ -1,7 +1,11 @@
-# Live map wire protocol, version 1.0
+# Live map wire protocol, version 1.1
 
 Status: Accepted with [ADR 0040](../adr/0040-live-map-wire-protocol.md),
-revised after review. The relay side is implemented by `Source/LiveMap.Relay`
+revised after the first review and extended by [ADR 0088](../adr/0088-live-map-orientation-and-the-producer-appearance-snapshot.md)
+(orientation, the sprite feature and the producer appearance snapshot).
+**Version 1.1 is the version the simulator side implements against**; no producer
+of 1.0 is deployed, so there is no compatibility path to it (see
+[Versioning and capabilities](#versioning-and-capabilities)). The relay side is implemented by `Source/LiveMap.Relay`
 ([ADR 0045](../adr/0045-live-map-relay.md)), with the readings listed in
 [relay-gaps.md](relay-gaps.md) where this text is open. The
 [2D map demos](../map-demo.md) implement a shared browser subscriber. The
@@ -147,11 +151,29 @@ first message. The subscriber sends `Subscribe` within 10 s of opening
   messages, new enumeration values behind a feature bit. Every receiver skips
   unknown fields. Senders never rely on the other side knowing a newer minor.
 - `features` is a capability bit mask, in `ProducerHello`, `RelayHello`,
-  `Subscribe` and `SubscriberWelcome`. 1.0 defines no bits. The relay answers
+  `Subscribe` and `SubscriberWelcome`. 1.1 defines bit 1 (value 1), the
+  [sprite feature](#sprite-feature-bit-1). The relay answers
   with the subset of the client's bits it accepts; a feature is in use only when
   both sides have it. Unknown bits are ignored. Anything that changes the
   meaning of existing data (a new motion layout, a new frame kind) needs a
   feature bit; a value that needs one but was not negotiated is a protocol error.
+
+### Version history
+
+| Version | Change |
+| --- | --- |
+| 1.0 | The first version: motion layouts 1 and 2, three frame kinds, the control channel and the quality ladder. It defined no feature bit. |
+| 1.1 | **Minor.** Defines feature bit 1 (sprites): the `EntityState` appearance fields (`sprite_reference`, `linkset`, `revision`, `footprint_width_cm`, `footprint_height_cm`) and the new `Frame.orientation` blob (field 8), with the rules in [Orientation records](#orientation-records) and [Sprite feature](#sprite-feature-bit-1). Field 9 (`root_yaw`, which only demonstration builds ever sent) is `reserved` and never reused. |
+
+Why 1.1 is a minor version ([ADR 0040](../adr/0040-live-map-wire-protocol.md)
+rules): everything new is a new field or new bytes behind a feature bit, no
+existing field changes meaning, and a peer that negotiates no feature sees exactly
+the 1.0 bytes. The sprite fields existed before only as a negotiated
+demonstration extension that 1.0 neither defined nor sent, which is why the
+yaw-only form could be replaced by orientation with no compatibility path.
+Hellos carry `minor_version` 1; a receiver MUST still accept 0 (an
+earlier-minor peer) and any larger value (a later minor), skipping what it does
+not know.
 
 ## Coordinates
 
@@ -194,6 +216,89 @@ parcel cell (and the same 1 m cell) as the true one:
 - A non-finite velocity component is sent as 0. Velocity is the entity's own
   velocity in m/s, 0 when unknown. Rounding is half up on purpose, so ±0.125 m/s
   decode as +0.25 and 0.
+
+### Orientation records
+
+Only with the [sprite feature](#sprite-feature-bit-1). `Frame.orientation` is a
+concatenation of fixed-width little-endian records of **5 bytes**: index u16, then
+a 24-bit orientation code (u24). Its length MUST be a multiple of 5 and records
+are in strictly ascending index order, like motion records. It is not part of the
+motion layout, so it is the same in layouts 1 and 2 and never changes with them.
+
+**Who carries one.** An entity carries an orientation exactly when its state
+names an appearance (on the producer leg a `linkset`, on the public leg a
+`sprite_reference`), which only physical objects and vehicles can. Avatars,
+emitters and objects without an appearance carry none: an orientation record for
+one is a violation, and so is one with an index that is not live, was hidden or
+removed in the same frame. Orientation is **pose,
+not appearance**: it is sent with every frame in which it changed and is **not**
+subject to `Control.state_min_interval_ms`, which limits only `updated` states.
+
+**What it says.** The code is the rotation of the object's root prim in the
+region's frame (x east, y north, z up), as a unit quaternion (x, y, z, w) of the
+simulator's own convention (the rotation that turns the root prim's local axes,
+which are the object's axes at rest, into region axes). The appearance snapshot's
+root has the identity rotation, so the orientation is the root's **whole**
+rotation, yaw, pitch and roll; a child prim's rotation in the snapshot is
+relative to the root. A subscriber places the sprite or model by rotating the
+snapshot's frame by this quaternion.
+
+**Encoding (24-bit "smallest three").** The unit quaternion's largest component
+by magnitude is dropped (the lowest index of x, y, z, w on a tie) and the other
+three are kept in ascending component order.
+
+| Bits | Content |
+| --- | --- |
+| 0-1 | index of the dropped component: 0 x, 1 y, 2 z, 3 w |
+| 2-8, 9-15, 16-22 | the three kept components in ascending component order, each stored as q + 63 |
+| 23 | reserved, MUST be 0 |
+
+Encoder: take the four components widened to double; if any is not finite or the
+length is below 1e-6, the code is the identity, `0x3F7EFF` (dropped w, all kept
+components 0). Otherwise normalize, find the dropped component, **negate the whole
+quaternion when the dropped component is negative** (the canonical sign: q and -q
+are one rotation, and the dropped component is always nonnegative), and store each
+kept component as q = clamp(floor(c × 63 × sqrt(2) + 0.5), -63, 63). A kept
+component never exceeds 1/sqrt(2) in magnitude, so the range is full and a stored
+127 is invalid (a protocol violation, 4000, on the producer leg; a region
+violation on the subscriber leg), as is bit 23.
+
+Decoder: for each kept component c = (stored - 63) / (63 × sqrt(2)); the dropped
+component is sqrt(max(0, 1 - sum of the squares)); normalize the four. The
+decoded value is within **1.96 degrees** of the true rotation at worst (0.69
+degrees on average over 100,000 uniform rotations, measured in
+`vectors/orientation.json`), and the same code always decodes to the same value.
+
+**Updates.** A delta carries a record only for an entity whose code changed since
+the previous frame (an entity at rest costs nothing), or that gained an
+appearance in this frame, which needs a record in the same frame (`added` with an
+appearance, or `updated` from none to one). An `updated` that drops the appearance
+discards the entity's orientation. A snapshot carries a record for exactly the
+entities whose state names an appearance. A producer quantizes the current
+rotation at each frame, so a vehicle that keeps its attitude sends nothing.
+
+**Interpolation.** A subscriber MAY interpolate an entity's orientation between
+the records it holds, with slerp or nlerp. Because of the canonical sign two
+consecutive codes of a smoothly turning object can have opposite signs after
+decoding; a subscriber MUST flip one of them (negate the quaternion) when the dot
+product is negative, so that the blend takes the short way. The protocol does not
+require interpolation: snapping to the newest record is conforming, and the 2D
+demonstration derives only a heading from each record
+([map heading](#map-heading)). Extrapolation is not defined; hold the newest
+orientation.
+
+#### Map heading
+
+A top-down map needs only a direction. The heading is the angle, clockwise seen
+from above and measured from north, of the horizontal direction of the rotated
++X axis (the front of a vehicle); when that axis is within about 6 degrees of
+vertical (its horizontal length is below 0.1), the rotated +Y axis, turned a
+quarter, is used instead. The identity rotation has heading 0, and the sprite
+picture, which is rendered in the root's frame with x east and y north
+([ADR 0056](../adr/0056-anax-rendered-live-demo-sprites.md)), is then drawn unrotated;
+a counterclockwise yaw of θ gives heading -θ, so the picture turns clockwise by
+the heading about the root's pivot. The vectors in
+`vectors/orientation.json` list the heading of every case.
 
 ### Regions for subscribers
 
@@ -323,6 +428,10 @@ an `updated` changes an entity's state, never its last record.
 
 - kind: 1 avatar, 2 physical object, 3 vehicle, 4 particle emitter, as
   [producer.md](producer.md#entities) defines them.
+- With the [sprite feature](#sprite-feature-bit-1), a physical object or vehicle
+  also carries an appearance (`linkset`, `revision`, `footprint_width_cm`,
+  `footprint_height_cm`; on the public leg `sprite_reference` instead of the
+  first two) and an [orientation](#orientation-records).
 - size_class: 0 to 7 by the largest extent (< 0.5 m, < 1, < 2, < 4, < 8, < 16,
   < 32, otherwise).
 - color: 0 for none, otherwise 0x01RRGGBB (bit 24 set, bits 25-31 clear).
@@ -357,7 +466,9 @@ in this order and reject anything that breaks a rule:
    current one plus one when a new epoch is required (first frame of a stream,
    after aggregate frames, after a pause, after a layout change, at a
    rotation), and otherwise the current one or the current one plus one. Every
-   state is `added`; the set of state indices equals the set of motion indices.
+   state is `added`; the set of state indices equals the set of motion indices,
+   and the set of orientation indices equals the set of states that name an
+   appearance.
    The snapshot is **authoritative**: it replaces the whole live set. In a
    same-epoch snapshot an index that was live before is the same entity
    (receivers keep its interpolation history), an index not in the snapshot has
@@ -377,13 +488,17 @@ in this order and reject anything that breaks a rule:
    live before it, and an index that first appears in a same-epoch snapshot has its
    interval start at that snapshot (B-05).
 4. **Aggregate**: allowed only while `aggregate_cell_m` is nonzero; no states,
-   no motion; the epoch equals the current one (1 at a stream start). It empties
+   no motion, no orientation; the epoch equals the current one (1 at a stream start). It empties
    the live set. Only an aggregate frame carries `aggregate` bytes; a count for a
    kind outside `Params.kinds` (on the subscriber leg also outside the subscriber's
    own kinds) other than 0 is a violation (B-19).
 5. Then motion: every record's index is live after step 2 or 3. An index made
    `hidden` or `removed` in this frame is no longer live, so a record for it is
    an error. Every index `added` in a delta has a record in the same frame.
+   Then orientation: every record's index is live, its state names an
+   appearance and its code is valid; every entity that was `added` with an
+   appearance, or `updated` from none to one, has a record in the same frame
+   ([Orientation records](#orientation-records)).
 6. At the end of the frame every live entity's kind is in `Params.kinds` (on
    the subscriber leg, in `Params.kinds` intersected with the subscriber's own
    `kinds`), and (producer leg) the live count is at most the named control's
@@ -421,6 +536,39 @@ j·c ≤ y < (j + 1)·c and is byte j·n + i of its block. Each count saturates 
 255 (meaning 255 or more). Kinds not in `Params.kinds`, and on the subscriber
 leg kinds outside the subscriber's own `kinds`, count 0. Opted-out and invisible
 entities are never counted ([producer.md](producer.md#opt-outs)).
+
+### Sprite feature (bit 1)
+
+The feature gives physical objects and vehicles a picture instead of a dot. It is
+negotiated in the hellos (`ProducerHello.features` bit 1, accepted by the relay in
+`RelayHello.features`) and in `Subscribe.features` for the public leg. Without it
+no appearance field and no orientation is sent, and a producer that sends one
+without having negotiated it is closed (4000).
+
+Producer leg, kind 2 or 3 only, on `added` and `updated`:
+
+| Field | Meaning |
+| --- | --- |
+| `linkset` | the producer's private name for the linkset, 1 to 128 characters, opaque to the relay; unrelated to any simulator UUID the producer does not choose to use as a name |
+| `revision` | 1 to 128 characters, changes whenever the appearance changes; see [the snapshot contract](appearance-snapshot.md#when-the-revision-must-change) |
+| `footprint_width_cm`, `footprint_height_cm` | the extent of the unrotated linkset (x and y in the root's frame) in centimetres, both above 0 |
+
+`linkset` and `revision` appear together or not at all, `sprite_reference` never
+on the producer leg, and the footprint is present exactly when the appearance is.
+The relay reads the private appearance snapshot named by `(grid_x, grid_y,
+linkset, revision)` ([appearance-snapshot.md](appearance-snapshot.md)); the
+producer serves it, the relay never forwards it.
+
+Public leg: the relay replaces `linkset` and `revision` with `sprite_reference`,
+a random 128-bit value as 32 hexadecimal characters that the relay makes (a new
+one whenever the linkset or the revision changes); the footprint is forwarded. A subscriber
+fetches the picture from the relay's sprite route with it and never learns the
+linkset or the revision. A subscriber that did not negotiate the feature receives
+no appearance field and no orientation: the entity is an ordinary dot.
+
+Only the producer's state rate limits apply to the appearance fields: an `updated`
+that changes `linkset`, `revision` or the footprint is at least
+`state_min_interval_ms` after the entity's previous state. Orientation is exempt.
 
 ## Subscriber streams
 
@@ -474,6 +622,14 @@ What a subscriber receives may be less rich than what the producer sends:
   coarse quantization would give; they are never compared. A layout change on a
   stream starts the next epoch with a snapshot. Vectors: `relay.json`
   `layout_conversion`.
+- **Appearance and orientation**: with the sprite feature, the relay replaces
+  `linkset` and `revision` by its own `sprite_reference` and forwards the
+  orientation records unchanged; a coalesced delta carries the newest code of
+  every entity whose code changed, and an entity that gained an appearance has
+  its record in the frame that carries the state. A subscriber without the
+  feature, and a stale region, gets neither the fields nor the blob. A kind
+  filter treats orientation like motion: the record follows its entity.
+  Vectors: `relay.json`.
 - **Aggregates**: computed from positions with the cell rules above.
 - **Kinds filter**: `Subscribe.kinds` is the subscriber's own filter, not a
   quality reduction, and does not change `params.kinds` or `level`. The relay
@@ -689,6 +845,9 @@ producer only needs the richest level any of its subscribers can use.
   then hold the position. A subscriber SHOULD render one message span behind the
   newest frame and only interpolate, so a hide arrives before the dot is drawn
   toward an opted-out parcel.
+- **Orientation**: hold the newest orientation of an entity; a subscriber MAY
+  blend between records ([Orientation records](#orientation-records), with the
+  sign flip for the short way) but never extrapolates it.
 - `status` 1 (stale): stop extrapolating and show the region as stale.
 - Level 6: show "live data paused" and draw no entities. Level 5: draw the
   cells, no dots.
@@ -706,7 +865,7 @@ regions over several messages; one region's `RegionUpdate` is never split.
 | Relay to producer message | 4,096 bytes | 1009 |
 | Subscriber message | 1,024 bytes | 1009 |
 | Relay to subscriber message | 1,048,576 bytes | 1009 |
-| States per frame, motion records per frame, live entities per stream | 4,096 each | 1008 |
+| States per frame, motion records per frame, orientation records per frame, live entities per stream | 4,096 each | 1008 |
 | Frames per message | `frames_per_message`, itself 1 to 10 | 4000 |
 | `software` | 64 bytes on the wire | 4000 |
 | Producer data messages | the averaged bound in [Messages and frames](#messages-and-frames) (messages with frames, with the exemptions and the window rule there), and at most 20 data messages, heartbeats included, per second; both as token buckets with a 10 s burst, and `t_ms` at most 5 s ahead of the relay's clock (B-12, B-14, B-15, R2-2) | 4004 |
@@ -788,7 +947,8 @@ new streams.
 Full layout: 11 bytes per moving entity per frame, plus about 16 bytes per frame
 and 20 per message. 100 moving entities at 5 fps is about 5.7 KB/s per region
 before WebSocket framing; 1,000 such regions about 5.7 MB/s into the relay. An
-estimate to measure, not a limit.
+estimate to measure, not a limit. An oriented entity (a sprite) adds 5 bytes to
+a frame in which its orientation changed and nothing in a frame where it did not.
 
 ## Conformance
 
@@ -797,7 +957,8 @@ estimate to measure, not a limit.
 in the state its message implies (B-03): dots live in the message's epoch and layout,
 the previous frame one `frame_interval_ms` earlier (one second earlier for an aggregate
 frame), `message_seq` one less, the default control, and the entities its records
-move already live as avatars (`region-data-coarse-multi-frame`: index 3). A codec
+move already live as avatars (`region-data-coarse-multi-frame`: index 3). The orientation encoding has its own vector file
+(`vectors/orientation.json`: codes, invalid codes, the measured error). A codec
 conforms when it decodes every accepted vector to the listed message,
 re-encodes canonical vectors byte for byte, and rejects every rejected vector
 with the listed error class. A relay conforms on the producer leg when it

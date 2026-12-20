@@ -155,7 +155,7 @@ namespace Anaximander.LiveMap.Relay
                             int step = _core.InitialStep(RegionId);
                             var hello = new RelayMessage
                             {
-                                Hello = new RelayHello { MinorVersion = 0, Features = _features, Control = Ladder.ControlFor(step, 1, _core.Options.InitialControl) },
+                                Hello = new RelayHello { MinorVersion = Constants.MinorVersion, Features = _features, Control = Ladder.ControlFor(step, 1, _core.Options.InitialControl) },
                             };
                             if (!await SendRelayMessageAsync(hello).ConfigureAwait(false))
                             {

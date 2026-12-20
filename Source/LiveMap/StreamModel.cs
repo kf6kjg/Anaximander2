@@ -60,7 +60,11 @@ namespace Anaximander.LiveMap
             {
                 foreach (var (state, record, stateT) in live)
                 {
-                    m.Live[state.Index] = new LiveEntity { State = state.Clone(), Record = record, HasRecord = true, StateT = stateT };
+                    m.Live[state.Index] = new LiveEntity
+                    {
+                        State = state.Clone(), Record = record, HasRecord = true, StateT = stateT,
+                        HasOrientation = state.HasAppearance, Orientation = state.HasAppearance ? Anaximander.LiveMap.Orientation.Identity : 0,
+                    };
                     m.Live[state.Index].State.Op = 0;
                 }
             }
@@ -92,6 +96,11 @@ namespace Anaximander.LiveMap
             if (recordSize > 0 && (f.Motion?.Length ?? 0) / recordSize > Limits.PerFrameCount)
             {
                 return Violation.Count("motion-per-frame", "more than 4,096 motion records in a frame");
+            }
+
+            if ((f.Orientation?.Length ?? 0) / OrientationBlob.RecordSize > Limits.PerFrameCount)
+            {
+                return Violation.Count("orientation-per-frame", "more than 4,096 orientation records in a frame");
             }
 
             if (f.Kind > FrameKind.Aggregate)
@@ -179,9 +188,9 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("aggregate-in-dots", "an aggregate frame is allowed only while aggregate_cell_m is nonzero");
             }
 
-            if (f.States.Count != 0 || f.Motion != null)
+            if (f.States.Count != 0 || f.Motion != null || f.Orientation != null)
             {
-                return Violation.Semantic("aggregate-content", "an aggregate frame carries no states and no motion");
+                return Violation.Semantic("aggregate-content", "an aggregate frame carries no states, no motion and no orientation");
             }
 
             uint expectedEpoch = HasFrame ? Epoch : 1;
@@ -267,7 +276,19 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("snapshot-sets", "the set of state indices equals the set of motion indices");
             }
 
+            var orientation = ReadOrientation(f, out var ov);
+            if (ov != null)
+            {
+                return ov;
+            }
+
+            if (!orientation.Select(r => r.Index).SequenceEqual(states.Where(x => x.HasAppearance).Select(x => x.Index)))
+            {
+                return Violation.Semantic("snapshot-orientation-sets", "a snapshot carries an orientation record for exactly the entities whose state names an appearance");
+            }
+
             var next = new SortedDictionary<uint, LiveEntity>();
+            var oriented = orientation.ToDictionary(r => r.Index, r => r.Code);
             for (int i = 0; i < states.Count; i++)
             {
                 var s = states[i];
@@ -283,7 +304,8 @@ namespace Anaximander.LiveMap
                     stateT = old.StateT;
                 }
 
-                next[s.Index] = new LiveEntity { State = ToState(s), Record = records[i], HasRecord = true, StateT = stateT };
+                bool hasOrientation = oriented.TryGetValue(s.Index, out uint code);
+                next[s.Index] = new LiveEntity { State = ToState(s), Record = records[i], HasRecord = true, StateT = stateT, Orientation = code, HasOrientation = hasOrientation };
             }
 
             Live = next;
@@ -395,7 +417,14 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("motion-order", "motion records must be in strictly ascending index order");
             }
 
+            var orientation = ReadOrientation(f, out var ov);
+            if (ov != null)
+            {
+                return ov;
+            }
+
             // Apply states, then motion. The caller discards the model on a violation, so mutating here is fine.
+            var needsOrientation = new List<uint>();
             foreach (var s in f.States)
             {
                 switch (s.Op)
@@ -403,11 +432,17 @@ namespace Anaximander.LiveMap
                     case Op.Added:
                         live[s.Index] = new LiveEntity { State = ToState(s), StateT = f.TMs };
                         added.Add(s.Index);
+                        if (s.HasAppearance) { needsOrientation.Add(s.Index); }
                         break;
                     case Op.Updated:
-                        live[s.Index].State = ToState(s);
-                        live[s.Index].StateT = f.TMs;
+                    {
+                        var le = live[s.Index];
+                        if (s.HasAppearance && !le.HasOrientation) { needsOrientation.Add(s.Index); }
+                        if (!s.HasAppearance) { le.HasOrientation = false; le.Orientation = 0; }
+                        le.State = ToState(s);
+                        le.StateT = f.TMs;
                         break;
+                    }
                     default:
                         live.Remove(s.Index);
                         break;
@@ -434,6 +469,31 @@ namespace Anaximander.LiveMap
                 }
             }
 
+            foreach (var r in orientation)
+            {
+                if (!live.TryGetValue(r.Index, out var le))
+                {
+                    var hid = f.States.Any(s => s.Index == r.Index && (s.Op == Op.Hidden || s.Op == Op.Removed));
+                    return Violation.Semantic(hid ? "orientation-for-ended" : "orientation-not-live", hid ? "orientation for an index hidden or removed in the same frame" : "orientation for an index that is not live");
+                }
+
+                if (!le.State.HasAppearance)
+                {
+                    return Violation.Semantic("orientation-without-appearance", "orientation for an entity whose state names no appearance");
+                }
+
+                le.Orientation = r.Code;
+                le.HasOrientation = true;
+            }
+
+            foreach (uint i in needsOrientation)
+            {
+                if (live.TryGetValue(i, out var le) && !orientation.Any(r => r.Index == i))
+                {
+                    return Violation.Semantic("appearance-without-orientation", "an entity that gains an appearance needs an orientation record in the same frame");
+                }
+            }
+
             return null;
         }
 
@@ -442,6 +502,40 @@ namespace Anaximander.LiveMap
             var c = s.Clone();
             c.Op = 0;
             return c;
+        }
+
+        private static List<OrientationRecord> ReadOrientation(Frame f, out Violation v)
+        {
+            v = null;
+            if (OrientationBlob.Count(f.Orientation) < 0)
+            {
+                v = Violation.Semantic("orientation-stride", "orientation length not a multiple of the record size");
+                return null;
+            }
+
+            var records = f.Orientation == null ? new List<OrientationRecord>() : OrientationBlob.Read(f.Orientation);
+            foreach (var r in records)
+            {
+                if (r.Index == 0)
+                {
+                    v = Violation.Semantic("index-zero", "index 0 is reserved");
+                    return null;
+                }
+
+                if (!Orientation.IsValid(r.Code))
+                {
+                    v = Violation.Semantic("orientation-code", "orientation code outside the encoding (reserved bit set or a component at 127)");
+                    return null;
+                }
+            }
+
+            if (!records.Select(r => r.Index).ToList().StrictlyAscending())
+            {
+                v = Violation.Semantic("orientation-order", "orientation records must be in strictly ascending index order");
+                return null;
+            }
+
+            return records;
         }
 
         private List<MotionRecord> ReadMotion(Frame f, Params e, out Violation v)

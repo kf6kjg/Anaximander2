@@ -50,12 +50,10 @@ namespace Anaximander.LiveMap
                 return Violation.Semantic("avatar-role", "avatar_role must be 0 to 2 and may only classify an avatar");
             }
 
-            if (s.HasSpriteFields && (s.Kind is not (EntityKind.Physical or EntityKind.Vehicle) || s.RootYaw > 255
+            if (s.HasSpriteFields && (s.Kind is not (EntityKind.Physical or EntityKind.Vehicle)
                 || s.Linkset?.Length > 128 || s.Revision?.Length > 128 || s.SpriteReference?.Length > 64
                 || (s.Linkset == null) != (s.Revision == null) || s.Linkset == "" || s.Revision == "" || s.SpriteReference == ""
                 || (s.SpriteReference != null && s.Linkset != null)
-                // Yaw belongs to a sprite: subscribers reject either one without the other.
-                || s.RootYaw.HasValue != (s.SpriteReference != null || s.Linkset != null)
                 || (s.SpriteReference != null || s.Linkset != null) != (s.FootprintWidthCm > 0 && s.FootprintHeightCm > 0)
                 || (s.FootprintWidthCm == 0) != (s.FootprintHeightCm == 0)))
             {
@@ -100,8 +98,11 @@ namespace Anaximander.LiveMap
         public MotionRecord Record { get; set; }
         public bool HasRecord { get; set; }
         public ulong StateT { get; set; }
+        /// <summary>The 24-bit orientation code (<see cref="LiveMap.Orientation"/>); meaningful only while <see cref="HasOrientation"/>, which holds exactly for an entity whose state names an appearance.</summary>
+        public uint Orientation { get; set; }
+        public bool HasOrientation { get; set; }
 
-        public LiveEntity Clone() => new LiveEntity { State = State.Clone(), Record = Record, HasRecord = HasRecord, StateT = StateT };
+        public LiveEntity Clone() => new LiveEntity { State = State.Clone(), Record = Record, HasRecord = HasRecord, StateT = StateT, Orientation = Orientation, HasOrientation = HasOrientation };
     }
 
     internal static class ListExtensions

@@ -20,6 +20,11 @@ namespace Anaximander.LiveMap.StandIn
         public bool Moving { get; set; } = true;
         /// <summary>Load hook: when set, the object's x position at each sample is this clock (milliseconds, low 16 bits) in 1/256 m: see <see cref="ClockProbe"/>.</summary>
         public Func<long> ClockX { get; set; }
+        /// <summary>The root's orientation; a moving vehicle with <see cref="Tumbles"/> set has it driven by <see cref="SyntheticWorld.Step"/>.</summary>
+        public System.Numerics.Quaternion Rotation { get; set; } = System.Numerics.Quaternion.Identity;
+        /// <summary>A vehicle that heads along its velocity and pitches and rolls as it goes (a deterministic wobble).</summary>
+        public bool Tumbles { get; set; }
+        public double Age { get; set; }
         public EntityState Appearance { get; set; }
         public UserFlag UserOptOut { get; set; } = UserFlag.Off;
         public List<SyntheticObject> Seated { get; } = new List<SyntheticObject>();
@@ -68,6 +73,7 @@ namespace Anaximander.LiveMap.StandIn
         public SyntheticObject AddVehicle(float x, float y, float z, uint sizeClass = 4, uint color = 0x01202020)
         {
             var o = New(EntityKind.Vehicle, x, y, z);
+            o.Tumbles = true;
             o.Appearance = new EntityState { Kind = EntityKind.Vehicle, SizeClass = sizeClass, Color = color };
             return o;
         }
@@ -121,6 +127,14 @@ namespace Anaximander.LiveMap.StandIn
         public void Step(int dtMs)
         {
             float dt = dtMs / 1000f;
+            foreach (var o in Objects.Where(o => o.Tumbles && o.Moving))
+            {
+                // Heads along its velocity (x is forward) and rocks: pitch up to 0.2 rad over 7 s, roll up to 0.3 rad over 5 s (per vehicle phase).
+                o.Age += dt;
+                double yaw = o.Vx == 0 && o.Vy == 0 ? 0 : Math.Atan2(o.Vy, o.Vx);
+                o.Rotation = FromEuler(yaw, 0.2 * Math.Sin(o.Age * Math.Tau / 7 + o.Id), 0.3 * Math.Sin(o.Age * Math.Tau / 5 + 2 * o.Id));
+            }
+
             foreach (var o in Objects.Where(o => o.Moving))
             {
                 o.X += o.Vx * dt;
@@ -135,6 +149,18 @@ namespace Anaximander.LiveMap.StandIn
             AfterStep?.Invoke(this, dtMs);
         }
 
+        /// <summary>
+        /// The rotation of yaw about +Z (counterclockwise seen from above), then pitch about the turned Y, then roll about the turned X (the
+        /// vehicle's own front): R = Rz(yaw) Ry(pitch) Rx(roll), as a unit quaternion.
+        /// </summary>
+        public static System.Numerics.Quaternion FromEuler(double yaw, double pitch, double roll)
+        {
+            double cy = Math.Cos(yaw / 2), sy = Math.Sin(yaw / 2), cp = Math.Cos(pitch / 2), sp = Math.Sin(pitch / 2), cr = Math.Cos(roll / 2), sr = Math.Sin(roll / 2);
+            return new System.Numerics.Quaternion(
+                (float)(sr * cp * cy - cr * sp * sy), (float)(cr * sp * cy + sr * cp * sy),
+                (float)(cr * cp * sy - sr * sp * cy), (float)(cr * cp * cy + sr * sp * sy));
+        }
+
         public Sample TakeSample()
         {
             var s = new Sample { OptOuts = OptOuts };
@@ -144,7 +170,7 @@ namespace Anaximander.LiveMap.StandIn
                 var c = new Candidate
                 {
                     Id = o.Id, X = o.X, Y = o.Y, Z = o.Z, Vx = o.Vx, Vy = o.Vy, Vz = o.Vz,
-                    Visible = o.Visible, Appearance = o.Appearance,
+                    Visible = o.Visible, Appearance = o.Appearance, Rotation = o.Rotation,
                     OptOut = new OptOutEntity { IsAvatar = o.Kind == EntityKind.Avatar, User = o.UserOptOut },
                 };
                 foreach (var seat in o.Seated)

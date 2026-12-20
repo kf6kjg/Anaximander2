@@ -54,11 +54,12 @@ namespace Anaximander.LiveMap.Relay.Tests
             {
                 new EntityState
                 {
-                    Index = 1, Op = Op.Added, Kind = EntityKind.Vehicle, Linkset = "truck", Revision = "1", RootYaw = 0,
+                    Index = 1, Op = Op.Added, Kind = EntityKind.Vehicle, Linkset = "truck", Revision = "1",
                     FootprintWidthCm = 800, FootprintHeightCm = 1200,
                 },
             },
             Motion = MotionBlob.Write(new List<MotionRecord> { HandProducer.Rec(1, 128 * 256) }, Layout.Full),
+            Orientation = OrientationBlob.Write(new List<OrientationRecord> { new OrientationRecord(1, Orientation.Identity) }),
         };
 
         private static async Task<string> PublishedReference(TestRelay relay)
@@ -114,6 +115,85 @@ namespace Anaximander.LiveMap.Relay.Tests
             Assert.That(valid.Headers.GetValues("X-Anax-Pivot-X").Single(), Is.EqualTo("0.5"));
             Assert.That(await valid.Content.ReadAsByteArrayAsync(), Is.EqualTo(Png));
             Assert.That(renderer.Calls, Is.EqualTo(2));
+        }
+
+        private static Frame Turn(ulong t, uint code) => new Frame
+        {
+            Kind = FrameKind.Delta, TMs = t, Epoch = 1,
+            Orientation = OrientationBlob.Write(new List<OrientationRecord> { new OrientationRecord(1, code) }),
+        };
+
+        private static uint Quarter() => Orientation.Encode(0, 0, (float)Math.Sin(Math.PI / 4), (float)Math.Cos(Math.PI / 4));
+
+        [Test]
+        public async Task OrientationTravelsWithTheSpriteReferenceAndNeverTheLinkset()
+        {
+            await using var relay = await TestRelay.StartAsync(TestRelay.Options(o =>
+            {
+                o.SpriteRenderUrl = () => new Uri("http://127.0.0.1:1/render");
+                o.SpriteRenderKey = "render-key";
+                return o;
+            }));
+            await using var p = await HandProducer.Open(relay.Base, Guid.NewGuid(), 140, 140, features: 1);
+            var effective = DefaultLadder.Level(1);
+            await p.Data(effective, Vehicle());
+            await using var s = await TestSubscriber.ConnectAsync(relay.Base);
+            await s.SubscribeAsync(1, 140, 140, 140, 140, features: 1);
+            Assert.That(await Wait.For(() => s.Region(140, 140)?.Stream.HasFrame == true), Is.True);
+
+            uint turned = Quarter();
+            await p.Data(effective, Turn(effective.FrameIntervalMs, turned));
+            Assert.That(await Wait.For(() => s.Region(140, 140)?.Stream.Live.Values.Any(e => e.Orientation == turned) == true), Is.True, s.Problems);
+            var live = s.Region(140, 140).Stream.Live.Values.Single();
+            Assert.That(live.State.SpriteReference, Is.Not.Null.And.Not.Empty);
+            Assert.That(live.State.Linkset, Is.Null, "the linkset is private to the relay");
+            Assert.That(live.State.Revision, Is.Null);
+            Assert.That(s.Problems, Is.Empty);
+            lock (s.Gate)
+            {
+                Assert.That(s.Messages.SelectMany(m => m.Regions).SelectMany(r => r.Frames).Any(f => f.Orientation != null), Is.True);
+            }
+        }
+
+        [Test]
+        public async Task ASubscriberWithoutTheSpriteFeatureGetsNoOrientation()
+        {
+            await using var relay = await TestRelay.StartAsync(TestRelay.Options(o =>
+            {
+                o.SpriteRenderUrl = () => new Uri("http://127.0.0.1:1/render");
+                o.SpriteRenderKey = "render-key";
+                return o;
+            }));
+            await using var p = await HandProducer.Open(relay.Base, Guid.NewGuid(), 140, 140, features: 1);
+            var effective = DefaultLadder.Level(1);
+            await p.Data(effective, Vehicle());
+            await using var s = await TestSubscriber.ConnectAsync(relay.Base);
+            await s.SubscribeAsync(1, 140, 140, 140, 140);
+            Assert.That(await Wait.For(() => s.Region(140, 140)?.Stream.HasFrame == true), Is.True);
+            await p.Data(effective, Turn(effective.FrameIntervalMs, Quarter()), HandProducer.Move(2UL * effective.FrameIntervalMs, 1, 1, 130 * 256));
+            Assert.That(await Wait.For(() => s.Region(140, 140)?.Stream.Live.Values.Any(e => e.Record.X == 130 * 256) == true), Is.True, s.Problems);
+            Assert.That(s.Problems, Is.Empty);
+            lock (s.Gate)
+            {
+                Assert.That(s.Messages.SelectMany(m => m.Regions).SelectMany(r => r.Frames).All(f => f.Orientation == null), Is.True);
+            }
+            Assert.That(s.Region(140, 140).Stream.Live.Values.Single().State.SpriteReference, Is.Null);
+        }
+
+        [Test]
+        public async Task AnOrientationForAnAvatarClosesTheProducer()
+        {
+            await using var relay = await TestRelay.StartAsync(TestRelay.Options(o =>
+            {
+                o.SpriteRenderUrl = () => new Uri("http://127.0.0.1:1/render");
+                o.SpriteRenderKey = "render-key";
+                return o;
+            }));
+            await using var p = await HandProducer.Open(relay.Base, Guid.NewGuid(), 140, 140, features: 1);
+            var snapshot = HandProducer.Snapshot(0, 1, 1);
+            snapshot.Orientation = OrientationBlob.Write(new List<OrientationRecord> { new OrientationRecord(1, Orientation.Identity) });
+            await p.Data(DefaultLadder.Level(1), snapshot);
+            Assert.That(await Wait.For(() => p.CloseStatus != null), Is.True, "the producer is closed for orienting an avatar");
         }
 
         [Test]

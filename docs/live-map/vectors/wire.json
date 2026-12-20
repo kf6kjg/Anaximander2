@@ -1,7 +1,7 @@
 {
  "description": "Single-message codec vectors. hex is the complete WebSocket message payload. Rejections name the error class and the close code.",
  "generator": "eng/live-map/generate_vectors.py",
- "spec_version": "1.0",
+ "spec_version": "1.1",
  "vectors": [
   {
    "description": "The producer's first message.",
@@ -113,6 +113,97 @@
       }
      ],
      "message_seq": 7
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello (features 1) and the relay's hello in a new session",
+   "description": "A first snapshot with an avatar and a vehicle that names its appearance (a linkset and its private revision, with the footprint; the sprite feature, bit 1, negotiated). The vehicle's orientation record follows the motion blob in field 8: index u16 and the 24-bit code, here the identity (3 + 63 << 2 + 63 << 9 + 63 << 16). The avatar has none.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "1279080110011a0908c80110011801200f22680801180120012a060805100118012a3908ac0210011803200428a0c08009522036663263316139643033623834653537613164326333653466353036313732385a013160a00668b009321605000064006490010400002c0100800040900108fe0042052c01ff7e3f",
+   "id": "region-data-sprite-snapshot",
+   "length": 123,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 1,
+       "kind": 1,
+       "motion": [
+        [5, 25600, 25600, 400, 4, 0, 0],
+        [300, 32768, 16384, 400, 8, -2, 0]
+       ],
+       "orientation": [
+        [300, 4161279]
+       ],
+       "states": [
+        {
+         "index": 5,
+         "kind": 1,
+         "op": 1
+        },
+        {
+         "color": 18882592,
+         "footprint_height_cm": 1200,
+         "footprint_width_cm": 800,
+         "index": 300,
+         "kind": 3,
+         "linkset": "6f2c1a9d03b84e57a1d2c3e4f5061728",
+         "op": 1,
+         "revision": "1",
+         "size_class": 4
+        }
+       ],
+       "t_ms": 0
+      }
+     ],
+     "message_seq": 1
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "mid-session; index 3 is a live vehicle with an appearance (as the sprite snapshot's)",
+   "description": "A delta that turns an entity without moving it: an orientation record and no motion record. Pitch and roll are in the code: a quarter turn clockwise with the nose pitched 10 degrees.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "121f080210011a0908c80110011801200f220e080210c801200142050300ea8800",
+   "id": "region-data-orientation-delta",
+   "length": 33,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 2,
+       "orientation": [
+        [3, 35050]
+       ],
+       "t_ms": 200
+      }
+     ],
+     "message_seq": 2
     }
    },
    "type": "ProducerMessage"
@@ -261,6 +352,60 @@
     }
    },
    "type": "RelayMessage"
+  },
+  {
+   "context": "after the welcome",
+   "description": "A region starting stream 1 with a vehicle that carries a sprite reference (the relay's replacement for linkset and revision) and its footprint, and its orientation record: a quarter turn counterclockwise.",
+   "direction": "relay-to-subscriber",
+   "expect": {
+    "result": "accept"
+   },
+   "hex": "1a6708e80710e9071801320908c80110011801200f3a520801180120012a3608ab3410011803200428a0c080094220303132333435363738396162636465663031323334353637383961626364656660a00668b009320b2b1a00800040900104fe0042052b1afe7e7e",
+   "id": "subscriber-update-sprite",
+   "length": 105,
+   "message": {
+    "regions": [
+     {
+      "frames": [
+       {
+        "epoch": 1,
+        "frame_seq": 1,
+        "kind": 1,
+        "motion": [
+         [6699, 32768, 16384, 400, 4, -2, 0]
+        ],
+        "orientation": [
+         [6699, 8290046]
+        ],
+        "states": [
+         {
+          "color": 18882592,
+          "footprint_height_cm": 1200,
+          "footprint_width_cm": 800,
+          "index": 6699,
+          "kind": 3,
+          "op": 1,
+          "size_class": 4,
+          "sprite_reference": "0123456789abcdef0123456789abcdef"
+         }
+        ],
+        "t_ms": 0
+       }
+      ],
+      "grid_x": 1000,
+      "grid_y": 1001,
+      "level": 0,
+      "params": {
+       "frame_interval_ms": 200,
+       "frames_per_message": 1,
+       "kinds": 15,
+       "layout": 1
+      },
+      "stream": 1
+     }
+    ]
+   },
+   "type": "RelayToSubscriber"
   },
   {
    "description": "A subscriber viewport: zoom 2 (tiles of 2 x 2 regions), 2 x 2 tiles, all kinds.",
@@ -944,6 +1089,319 @@
       }
      ],
      "message_seq": 2
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello (features 1) and the relay's hello in a new session",
+   "description": "An orientation blob of 6 bytes (records are 5 bytes).",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "orientation length not a multiple of the record size",
+    "result": "reject"
+   },
+   "hex": "1267080110011a0908c80110011801200f22560801180120012a3908ac0210011803200428a0c08009522036663263316139643033623834653537613164326333653466353036313732385a013160a00668b009320b2c0100800040900100000042062c0100000000",
+   "id": "orientation-stride",
+   "length": 105,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 1,
+       "kind": 1,
+       "motion": [
+        [300, 32768, 16384, 400, 0, 0, 0]
+       ],
+       "orientation_hex": "2c0100000000",
+       "states": [
+        {
+         "color": 18882592,
+         "footprint_height_cm": 1200,
+         "footprint_width_cm": 800,
+         "index": 300,
+         "kind": 3,
+         "linkset": "6f2c1a9d03b84e57a1d2c3e4f5061728",
+         "op": 1,
+         "revision": "1",
+         "size_class": 4
+        }
+       ],
+       "t_ms": 0
+      }
+     ],
+     "message_seq": 1
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello (features 1) and the relay's hello in a new session",
+   "description": "An orientation code with bit 23, which is reserved, set.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "orientation code outside the encoding",
+    "result": "reject"
+   },
+   "hex": "1266080110011a0908c80110011801200f22550801180120012a3908ac0210011803200428a0c08009522036663263316139643033623834653537613164326333653466353036313732385a013160a00668b009320b2c0100800040900100000042052c01ff7ebf",
+   "id": "orientation-reserved-bit",
+   "length": 104,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 1,
+       "kind": 1,
+       "motion": [
+        [300, 32768, 16384, 400, 0, 0, 0]
+       ],
+       "orientation": [
+        [300, 12549887]
+       ],
+       "states": [
+        {
+         "color": 18882592,
+         "footprint_height_cm": 1200,
+         "footprint_width_cm": 800,
+         "index": 300,
+         "kind": 3,
+         "linkset": "6f2c1a9d03b84e57a1d2c3e4f5061728",
+         "op": 1,
+         "revision": "1",
+         "size_class": 4
+        }
+       ],
+       "t_ms": 0
+      }
+     ],
+     "message_seq": 1
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello (features 1) and the relay's hello in a new session",
+   "description": "An orientation code whose second kept component stores 127 (components run 0 to 126, q + 63 for q from -63 to 63).",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "orientation code outside the encoding",
+    "result": "reject"
+   },
+   "hex": "1266080110011a0908c80110011801200f22550801180120012a3908ac0210011803200428a0c08009522036663263316139643033623834653537613164326333653466353036313732385a013160a00668b009320b2c0100800040900100000042052c01fffe3f",
+   "id": "orientation-component-127",
+   "length": 104,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 1,
+       "kind": 1,
+       "motion": [
+        [300, 32768, 16384, 400, 0, 0, 0]
+       ],
+       "orientation": [
+        [300, 4194047]
+       ],
+       "states": [
+        {
+         "color": 18882592,
+         "footprint_height_cm": 1200,
+         "footprint_width_cm": 800,
+         "index": 300,
+         "kind": 3,
+         "linkset": "6f2c1a9d03b84e57a1d2c3e4f5061728",
+         "op": 1,
+         "revision": "1",
+         "size_class": 4
+        }
+       ],
+       "t_ms": 0
+      }
+     ],
+     "message_seq": 1
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello (features 1) and the relay's hello in a new session",
+   "description": "An orientation record with index 0.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "index 0 is reserved",
+    "result": "reject"
+   },
+   "hex": "1266080110011a0908c80110011801200f22550801180120012a3908ac0210011803200428a0c08009522036663263316139643033623834653537613164326333653466353036313732385a013160a00668b009320b2c0100800040900100000042050000ff7e3f",
+   "id": "orientation-index-zero",
+   "length": 104,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 1,
+       "kind": 1,
+       "motion": [
+        [300, 32768, 16384, 400, 0, 0, 0]
+       ],
+       "orientation": [
+        [0, 4161279]
+       ],
+       "states": [
+        {
+         "color": 18882592,
+         "footprint_height_cm": 1200,
+         "footprint_width_cm": 800,
+         "index": 300,
+         "kind": 3,
+         "linkset": "6f2c1a9d03b84e57a1d2c3e4f5061728",
+         "op": 1,
+         "revision": "1",
+         "size_class": 4
+        }
+       ],
+       "t_ms": 0
+      }
+     ],
+     "message_seq": 1
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello (features 1) and the relay's hello in a new session",
+   "description": "A snapshot with an orientation record for an avatar, which carries no appearance.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "an orientation record only for an entity that names an appearance",
+    "result": "reject"
+   },
+   "hex": "1233080110011a0908c80110011801200f22220801180120012a06080510011801320b050000640064900104000042050500ff7e3f",
+   "id": "orientation-for-avatar",
+   "length": 53,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 1,
+       "kind": 1,
+       "motion": [
+        [5, 25600, 25600, 400, 4, 0, 0]
+       ],
+       "orientation": [
+        [5, 4161279]
+       ],
+       "states": [
+        {
+         "index": 5,
+         "kind": 1,
+         "op": 1
+        }
+       ],
+       "t_ms": 0
+      }
+     ],
+     "message_seq": 1
+    }
+   },
+   "type": "ProducerMessage"
+  },
+  {
+   "context": "after producer-hello (features 1) and the relay's hello in a new session",
+   "description": "A snapshot with a vehicle that names its appearance and no orientation record.",
+   "direction": "producer-to-relay",
+   "expect": {
+    "close_code": 4000,
+    "error": "semantic",
+    "reason": "a snapshot carries an orientation record for exactly the entities that name an appearance",
+    "result": "reject"
+   },
+   "hex": "125f080110011a0908c80110011801200f224e0801180120012a3908ac0210011803200428a0c08009522036663263316139643033623834653537613164326333653466353036313732385a013160a00668b009320b2c01008000409001000000",
+   "id": "snapshot-appearance-without-orientation",
+   "length": 97,
+   "message": {
+    "data": {
+     "control_seq": 1,
+     "effective": {
+      "frame_interval_ms": 200,
+      "frames_per_message": 1,
+      "kinds": 15,
+      "layout": 1
+     },
+     "frames": [
+      {
+       "epoch": 1,
+       "frame_seq": 1,
+       "kind": 1,
+       "motion": [
+        [300, 32768, 16384, 400, 0, 0, 0]
+       ],
+       "states": [
+        {
+         "color": 18882592,
+         "footprint_height_cm": 1200,
+         "footprint_width_cm": 800,
+         "index": 300,
+         "kind": 3,
+         "linkset": "6f2c1a9d03b84e57a1d2c3e4f5061728",
+         "op": 1,
+         "revision": "1",
+         "size_class": 4
+        }
+       ],
+       "t_ms": 0
+      }
+     ],
+     "message_seq": 1
     }
    },
    "type": "ProducerMessage"

@@ -23,12 +23,16 @@ namespace Anaximander.LiveMap.Tests
             ["fewer-frames-per-message-than-control"] = "richer-frames-per-message", ["update-rate-limit"] = "update-rate", ["added-without-motion"] = "added-without-motion",
             ["added-twice"] = "added-live", ["states-unordered"] = "states-order", ["motion-duplicate-index"] = "motion-order", ["avatar-appearance"] = "avatar-appearance",
             ["emitter-without-particles"] = "emitter-particles", ["over-dot-cap"] = "max-entities",
+            ["orientation-missing-on-add"] = "appearance-without-orientation", ["orientation-without-appearance"] = "orientation-without-appearance",
+            ["orientation-for-ended"] = "orientation-for-ended", ["orientation-after-dropping-appearance"] = "orientation-without-appearance",
+            ["update-gains-appearance-without-orientation"] = "appearance-without-orientation", ["snapshot-orientation-set"] = "snapshot-orientation-sets",
         };
 
         private static readonly Dictionary<string, string> SubscriberRule = new Dictionary<string, string>
         {
             ["gap-then-resync"] = "frame-seq", ["hidden-on-subscriber-leg"] = "hidden-on-subscriber-leg", ["stream-start-wrong-epoch"] = "snapshot-epoch",
             ["kinds-filter"] = "kind-not-allowed", ["relay-layout-change"] = "layout-change-needs-snapshot", ["region-twice"] = "region-twice", ["no-welcome"] = "welcome-first",
+            ["sprite-without-orientation"] = "snapshot-orientation-sets",
         };
 
         public static IEnumerable<TestCaseData> ProducerCases() =>

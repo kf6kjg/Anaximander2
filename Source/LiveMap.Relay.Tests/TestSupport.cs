@@ -196,9 +196,9 @@ namespace Anaximander.LiveMap.Relay.Tests
         public void Pause() => _reading.Reset();
         public void Resume() => _reading.Set();
 
-        public Task SubscribeAsync(uint zoom, uint x0, uint y0, uint x1, uint y1, uint kinds = 0)
+        public Task SubscribeAsync(uint zoom, uint x0, uint y0, uint x1, uint y1, uint kinds = 0, ulong features = 0)
         {
-            var sub = new Subscribe { Zoom = zoom, TileXMin = x0, TileYMin = y0, TileXMax = x1, TileYMax = y1, Kinds = kinds };
+            var sub = new Subscribe { Zoom = zoom, TileXMin = x0, TileYMin = y0, TileXMax = x1, TileYMax = y1, Kinds = kinds, Features = features };
             lock (Gate) { Model.OnSubscribeSent(sub); }
             return SendAsync(Wire.Encode(new SubscriberMessage { Subscribe = sub }));
         }

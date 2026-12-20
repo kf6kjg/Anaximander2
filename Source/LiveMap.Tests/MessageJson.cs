@@ -46,9 +46,13 @@ namespace Anaximander.LiveMap.Tests
                     case bool b:
                         if (b) { obj[name] = true; }
                         break;
+                    case string str:
+                        if (str.Length > 0) { obj[name] = str; }
+                        break;
                     case byte[] bytes:
                         if (o is Frame && name == "motion") { AddMotion(obj, bytes, ctx); }
                         else if (o is Frame && name == "aggregate") { AddAggregate(obj, bytes, ctx); }
+                        else if (o is Frame && name == "orientation") { AddOrientation(obj, bytes); }
                         else if (name == "software") { obj[name] = Encoding.UTF8.GetString(bytes); }
                         else { obj[name + "_hex"] = Convert.ToHexString(bytes).ToLowerInvariant(); }
                         break;
@@ -87,6 +91,19 @@ namespace Anaximander.LiveMap.Tests
             }
 
             obj["motion"] = arr;
+        }
+
+        private static void AddOrientation(JsonObject obj, byte[] bytes)
+        {
+            if (OrientationBlob.Count(bytes) < 0)
+            {
+                obj["orientation_hex"] = Convert.ToHexString(bytes).ToLowerInvariant();
+                return;
+            }
+
+            var arr = new JsonArray();
+            foreach (var r in OrientationBlob.Read(bytes)) { arr.Add(new JsonArray((JsonNode)(long)r.Index, (long)r.Code)); }
+            obj["orientation"] = arr;
         }
 
         private static void AddAggregate(JsonObject obj, byte[] bytes, Params ctx)
@@ -136,6 +153,13 @@ namespace Anaximander.LiveMap.Tests
                     continue;
                 }
 
+                if (t == typeof(Frame) && name == "orientation")
+                {
+                    if (e.TryGetProperty("orientation", out var oj)) { prop.SetValue(o, ReadOrientation(oj)); }
+                    else if (e.TryGetProperty("orientation_hex", out var oh)) { prop.SetValue(o, Convert.FromHexString(oh.GetString())); }
+                    continue;
+                }
+
                 if (t == typeof(Frame) && name == "aggregate")
                 {
                     if (e.TryGetProperty("aggregate", out var a)) { prop.SetValue(o, ReadAggregate(a)); }
@@ -151,6 +175,7 @@ namespace Anaximander.LiveMap.Tests
                     prop.SetValue(o, v.ValueKind == JsonValueKind.String ? ulong.Parse(v.GetString(), CultureInfo.InvariantCulture) : (ulong)v.GetInt64());
                 }
                 else if (pt == typeof(bool)) { prop.SetValue(o, v.GetBoolean()); }
+                else if (pt == typeof(string)) { prop.SetValue(o, v.GetString()); }
                 else if (pt == typeof(byte[])) { prop.SetValue(o, Encoding.UTF8.GetBytes(v.GetString())); }
                 else if (pt.IsGenericType && pt.GetGenericTypeDefinition() == typeof(List<>))
                 {
@@ -174,6 +199,9 @@ namespace Anaximander.LiveMap.Tests
 
             return MotionBlob.Write(records, ctx.Layout);
         }
+
+        private static byte[] ReadOrientation(JsonElement a) =>
+            OrientationBlob.Write(a.EnumerateArray().Select(r => new OrientationRecord(r[0].GetUInt32(), r[1].GetUInt32())).ToList());
 
         private static byte[] ReadAggregate(JsonElement a)
         {

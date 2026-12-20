@@ -4,7 +4,7 @@
 - Date: 2026-12-01
 - Kind: Change
 - Extends: [0054](0054-synthetic-demo-scale-and-sprites.md), [0045](0045-live-map-relay.md)
-- Extended by: [0057](0057-light-live-sprites-for-every-heading.md)
+- Extended by: [0057](0057-light-live-sprites-for-every-heading.md); [0088](0088-live-map-orientation-and-the-producer-appearance-snapshot.md), which replaces `root_yaw` with the full root orientation and writes the producer's snapshot contract
 
 ## Decision
 

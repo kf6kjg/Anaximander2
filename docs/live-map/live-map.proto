@@ -1,4 +1,4 @@
-// Anaximander live map wire protocol, major version 1, minor version 0.
+// Anaximander live map wire protocol, major version 1, minor version 1.
 //
 // Normative schema. The prose rules in protocol.md (ordering, ranges, limits,
 // errors) apply on top of it; a message that parses against this schema can
@@ -41,6 +41,7 @@ message Frame {
   repeated EntityState states = 5;  // strictly ascending index
   bytes motion = 6;       // fixed-width records, strictly ascending index (protocol.md, "Motion records")
   bytes aggregate = 7;    // aggregate frames only: 4 * n * n count bytes, n = 256 / aggregate_cell_m
+  bytes orientation = 8;  // feature bit 1 (sprites): 5-byte records, strictly ascending index (protocol.md, "Orientation records")
 }
 
 message EntityState {
@@ -50,13 +51,17 @@ message EntityState {
   uint32 size_class = 4;  // added/updated only: 0..7
   uint32 color = 5;       // added/updated only: 0 = none, else 0x01RRGGBB
   ParticleSummary particles = 6;  // added/updated only; required for emitters
-  string sprite_reference = 8; // public leg only
-  optional uint32 root_yaw = 9; // clockwise from north, 1/256 turn
-  string linkset = 10; // producer leg only
-  string revision = 11; // producer leg only
-  uint32 footprint_width_cm = 12;
-  uint32 footprint_height_cm = 13;
   uint32 avatar_role = 7;  // avatar added/updated only: 0 unknown, 1 person, 2 bot
+
+  // Sprite feature (feature bit 1; protocol.md, "Sprite feature"). Physical and vehicle entities only.
+  string sprite_reference = 8;  // public leg only: an opaque random reference the relay made
+  // field 9 was root_yaw (minor 0 demonstration builds only); never reused. Orientation travels in Frame.orientation.
+  string linkset = 10;    // producer leg only: the producer's private name for the linkset, 1..128 characters
+  string revision = 11;   // producer leg only: changes whenever the appearance changes, 1..128 characters
+  uint32 footprint_width_cm = 12;   // the unrotated linkset's extent in metres * 100
+  uint32 footprint_height_cm = 13;
+  reserved 9;
+  reserved "root_yaw";
 }
 
 message ParticleSummary {
@@ -79,7 +84,7 @@ message ProducerMessage {
 
 message ProducerHello {
   uint32 minor_version = 1;
-  uint64 features = 2;        // none defined in 1.0; unknown bits are ignored
+  uint64 features = 2;        // bit 1 (value 1): sprites; unknown bits are ignored
   uint32 grid_x = 3;          // region grid coordinate, in region units (metres / 256)
   uint32 grid_y = 4;
   uint32 region_size_m = 5;   // MUST be 256 in version 1
@@ -143,7 +148,7 @@ message Subscribe {
   uint32 tile_x_max = 5;  // aligned, inclusive
   uint32 tile_y_max = 6;
   uint32 kinds = 7;       // the subscriber's own filter, bit mask as in Params; 0 = all kinds
-  uint64 features = 8;    // none defined in 1.0
+  uint64 features = 8;    // bit 1 (value 1): sprites (public sprite_reference and orientation)
 }
 
 message Resync {

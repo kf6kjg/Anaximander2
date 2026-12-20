@@ -219,7 +219,7 @@ namespace Anaximander.LiveMap.Relay
             var ct = _stop.Token;
             var welcome = new RelayToSubscriber
             {
-                Welcome = new SubscriberWelcome { MinorVersion = 0, Features = _core.Options.Features, MaxTiles = _core.Options.MaxTiles, MaxRegions = _core.Options.MaxRegions },
+                Welcome = new SubscriberWelcome { MinorVersion = Constants.MinorVersion, Features = _core.Options.Features, MaxTiles = _core.Options.MaxTiles, MaxRegions = _core.Options.MaxRegions },
             };
             if (!await SendAsync(Wire.Encode(welcome), ct).ConfigureAwait(false))
             {
@@ -381,6 +381,8 @@ namespace Anaximander.LiveMap.Relay
                     {
                         foreach (var frame in u.Frames)
                         {
+                            // Orientation belongs to an appearance: without the feature (or while stale) there is none to send.
+                            frame.Orientation = null;
                             if (!frame.States.Any(state => state.HasSpriteFields)) continue;
                             frame.States = frame.States.Select(state =>
                             {

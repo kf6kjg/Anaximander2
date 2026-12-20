@@ -1,4 +1,4 @@
-# Live map producer, version 1.0
+# Live map producer, version 1.1
 
 An avatar's optional `avatar_role` comes from an authoritative simulator
 classification. In Halcyon, the scene presence's bot flag is available for
@@ -6,7 +6,8 @@ simulator-managed bots. Leave the role unknown when the producer lacks a
 classification. Role does not alter avatar visibility or opt-outs.
 
 Status: Proposed with [ADR 0040](../adr/0040-live-map-wire-protocol.md), revised
-after review. This is
+after the first review and extended by [ADR 0088](../adr/0088-live-map-orientation-and-the-producer-appearance-snapshot.md)
+(version 1.1, the version the simulator side implements against). This is
 what a simulator module must do so that only permitted, visible, identity-free
 data reaches the [wire protocol](protocol.md). It is written so that a
 simulator implementer can build it without Anaximander in the loop; nothing
@@ -68,6 +69,33 @@ Each sampled frame considers these candidates. Anything else is never sent.
   posture, shape, outfit colour and attachments would all help tie a dot to a
   person.
 
+### Sprites: appearance and orientation
+
+Only with the sprite feature (bit 1, [protocol.md](protocol.md#sprite-feature-bit-1)),
+and only for kind 2 and 3 entities:
+
+- **Appearance.** The state names the linkset's `linkset` handle, `revision` and
+  footprint, and the producer serves the private snapshot those name
+  ([appearance-snapshot.md](appearance-snapshot.md): route, key, the prim rows in
+  the root's frame, limits, errors, and what MUST never be in it). The revision
+  MUST change whenever any prim's shape, texture entry, extra parameters,
+  materials or scale changes, a prim is added, removed or relinked, **or a child
+  prim's position or rotation relative to the root changes**; never for the
+  root's world pose. A change reaches subscribers as an `updated`, so it is
+  limited to one per `state_min_interval_ms`, keeping the latest.
+- **Orientation.** The root prim's whole rotation (yaw, pitch and roll) in
+  region coordinates, quantized as in
+  [protocol.md](protocol.md#orientation-records) (24-bit smallest-three, canonical
+  sign, a non-finite or zero-length rotation sent as the identity). It is pose, not
+  appearance: it travels with the motion of every frame in which the quantized
+  value changed and is **not** limited by `state_min_interval_ms`; an object that
+  keeps its attitude sends nothing. A new appearance (`added` or `updated` from
+  none) needs an orientation record in the same frame, a snapshot one for every
+  entity with an appearance. The producer never sends an orientation for an
+  avatar, an emitter or an object without an appearance.
+- The snapshot's root carries the identity rotation because the orientation is the
+  root's whole rotation; do not fold the root's rotation into the snapshot.
+
 ## Sampling
 
 - Sampling is decoupled from the simulation tick. The producer samples the
@@ -82,8 +110,10 @@ Each sampled frame considers these candidates. Anything else is never sent.
   never waits for them. Until they are known the face does not count (omit
   while uncertain), and an object whose visibility becomes established later is
   `added` then.
-- Appearance (texture entry, materials, particle system, flags, extent) is
-  re-evaluated when it changes, not every frame.
+- Appearance (texture entry, materials, particle system, flags, extent, and for a
+  sprite the child prims' poses) is re-evaluated when it changes, not every
+  frame. A sprite's orientation is read in the same pass as its position and
+  velocity, every sample.
 - A delta carries a motion record for every live entity whose quantized record
   differs from the last one it sent, and none for the rest. Records are only
   ever compared within one epoch, which has one layout.
@@ -326,6 +356,10 @@ A producer MUST:
 6. Follow every ordering, mode-change and snapshot rule of
    [protocol.md](protocol.md), and never send more than the current control
    allows.
-7. Protect the simulation: bounded sampling cost, no blocking on assets or the
+7. With the sprite feature, send the root's full orientation with the motion of
+   every frame in which it changed (never limited as appearance), change the
+   revision for every appearance and child-pose change, and serve and protect the
+   private snapshot as [appearance-snapshot.md](appearance-snapshot.md) requires.
+8. Protect the simulation: bounded sampling cost, no blocking on assets or the
    network, discard unsent stale messages instead of queueing them, and heal with
    a snapshot.

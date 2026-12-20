@@ -89,7 +89,7 @@ namespace Anaximander.LiveMap.Tests
         public void FileHeader(string file)
         {
             var root = Vectors.Load(file);
-            Assert.That(root.GetProperty("spec_version").GetString(), Is.EqualTo("1.0"));
+            Assert.That(root.GetProperty("spec_version").GetString(), Is.EqualTo("1.1"));
             Assert.That(root.GetProperty("generator").GetString(), Is.EqualTo("eng/live-map/generate_vectors.py"));
         }
     }

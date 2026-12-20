@@ -50,19 +50,21 @@ namespace Anaximander.LiveMap
         [ProtoMember(7, Name = "avatar_role")] public uint AvatarRole { get; set; }
 
         [ProtoMember(8, Name = "sprite_reference")] public string SpriteReference { get; set; }
-        [ProtoMember(9, Name = "root_yaw")] public uint? RootYaw { get; set; }
         [ProtoMember(10, Name = "linkset")] public string Linkset { get; set; }
         [ProtoMember(11, Name = "revision")] public string Revision { get; set; }
         [ProtoMember(12, Name = "footprint_width_cm")] public uint FootprintWidthCm { get; set; }
         [ProtoMember(13, Name = "footprint_height_cm")] public uint FootprintHeightCm { get; set; }
 
-        public bool HasSpriteFields => SpriteReference != null || RootYaw.HasValue || Linkset != null || Revision != null
+        /// <summary>Field 9 was the quantized yaw of version 1.0's sprite demonstration; it is reserved. Orientation travels in <see cref="Frame.Orientation"/>.</summary>
+        public bool HasSpriteFields => SpriteReference != null || Linkset != null || Revision != null
             || FootprintWidthCm != 0 || FootprintHeightCm != 0;
+
+        /// <summary>Whether the state names an appearance (a linkset on the producer leg, a sprite reference on the public leg): such an entity carries orientation.</summary>
+        public bool HasAppearance => SpriteReference != null || Linkset != null;
 
         public void ClearSpriteFields()
         {
             SpriteReference = Linkset = Revision = null;
-            RootYaw = null;
             FootprintWidthCm = FootprintHeightCm = 0;
         }
 
@@ -75,7 +77,7 @@ namespace Anaximander.LiveMap
 
         /// <summary>Equality of the entity's state fields apart from index and op.</summary>
         public bool SameAppearance(EntityState o) => o != null && Kind == o.Kind && SizeClass == o.SizeClass && Color == o.Color
-            && AvatarRole == o.AvatarRole && SpriteReference == o.SpriteReference && RootYaw == o.RootYaw
+            && AvatarRole == o.AvatarRole && SpriteReference == o.SpriteReference
             && Linkset == o.Linkset && Revision == o.Revision && FootprintWidthCm == o.FootprintWidthCm && FootprintHeightCm == o.FootprintHeightCm
             && (Particles == null ? o.Particles == null : Particles.ValueEquals(o.Particles));
     }
@@ -85,6 +87,7 @@ namespace Anaximander.LiveMap
     {
         private byte[] _motion;
         private byte[] _aggregate;
+        private byte[] _orientation;
 
         [ProtoMember(1, Name = "frame_seq")] public ulong FrameSeq { get; set; }
         [ProtoMember(2, Name = "t_ms")] public ulong TMs { get; set; }
@@ -93,6 +96,7 @@ namespace Anaximander.LiveMap
         [ProtoMember(5, Name = "states")] public List<EntityState> States { get; set; } = new List<EntityState>();
         [ProtoMember(6, Name = "motion")] public byte[] Motion { get => _motion; set => _motion = Norm(value); }
         [ProtoMember(7, Name = "aggregate")] public byte[] Aggregate { get => _aggregate; set => _aggregate = Norm(value); }
+        [ProtoMember(8, Name = "orientation")] public byte[] Orientation { get => _orientation; set => _orientation = Norm(value); }
 
         internal static byte[] Norm(byte[] v) => v == null || v.Length == 0 ? null : v;
     }

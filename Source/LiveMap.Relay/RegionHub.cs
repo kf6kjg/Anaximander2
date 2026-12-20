@@ -26,6 +26,9 @@ namespace Anaximander.LiveMap.Relay
         public uint OldKind;         // updated and removed: the kind before the change
         public MotionRecord Record;  // added; updated when the kind changed (the latest record, for a subscriber's kinds filter)
         public bool HasRecord;
+        public uint Orientation;     // added and updated: the entity's latest orientation code, when it has one
+        public bool HasOrientation;
+        public bool OldAppearance;   // updated: whether the state before named an appearance
     }
 
     /// <summary>One published producer frame (or pause), in the form subscriber streams are built from.</summary>
@@ -38,6 +41,8 @@ namespace Anaximander.LiveMap.Relay
         public uint Layout;
         public List<Change> Changes;
         public List<(MotionRecord Record, uint Kind)> Motion;
+        /// <summary>Orientation records published by this frame, with the entity's kind (as for motion).</summary>
+        public List<(OrientationRecord Record, uint Kind)> Orientation = new List<(OrientationRecord, uint)>();
         /// <summary>Producer aggregate counts and their cell.</summary>
         public byte[] Aggregate;
         public uint AggregateCell;
@@ -127,6 +132,8 @@ namespace Anaximander.LiveMap.Relay
     {
         public EntityState State;
         public MotionRecord Record;
+        public uint Orientation;
+        public bool HasOrientation;
     }
 
     /// <summary>
@@ -214,7 +221,7 @@ namespace Anaximander.LiveMap.Relay
         public long TemplateBytes => Interlocked.Read(ref _templateBytes);
 
         /// <summary>A copy of the live set if the view <paramref name="seq"/> is still current (otherwise null: build from a newer view).</summary>
-        public List<(uint Index, EntityState State, MotionRecord Record)> CopyLive(long seq)
+        public List<(uint Index, EntityState State, MotionRecord Record, uint? Orientation)> CopyLive(long seq)
         {
             lock (Gate)
             {
@@ -223,8 +230,8 @@ namespace Anaximander.LiveMap.Relay
                     return null;
                 }
 
-                var list = new List<(uint, EntityState, MotionRecord)>(Live.Count);
-                foreach (var kv in Live) { list.Add((kv.Key, kv.Value.State, kv.Value.Record)); }
+                var list = new List<(uint, EntityState, MotionRecord, uint?)>(Live.Count);
+                foreach (var kv in Live) { list.Add((kv.Key, kv.Value.State, kv.Value.Record, kv.Value.HasOrientation ? kv.Value.Orientation : null)); }
                 return list;
             }
         }
@@ -559,13 +566,15 @@ namespace Anaximander.LiveMap.Relay
         private HubEvent ApplySnapshot(Frame f, Params e)
         {
             var records = MotionBlob.Count(f.Motion, e.Layout) > 0 ? MotionBlob.Read(f.Motion, e.Layout) : new List<MotionRecord>();
+            var orientations = OrientationsOf(f);
+            HubEntity Entity(int i) => NewEntity(f.States[i], records[i], orientations);
             bool reset = !HasFrame || Mode != ParamsRules.Mode.Dots || f.Epoch != Epoch || e.Layout != Layout;
             if (reset)
             {
                 Live.Clear();
                 for (int i = 0; i < f.States.Count; i++)
                 {
-                    Live[f.States[i].Index] = new HubEntity { State = Plain(f.States[i]), Record = records[i] };
+                    Live[f.States[i].Index] = Entity(i);
                 }
 
                 Mode = ParamsRules.Mode.Dots;
@@ -578,10 +587,11 @@ namespace Anaximander.LiveMap.Relay
             // A same-epoch snapshot: authoritative; published as the changes it makes (an index that was live is the same entity).
             var changes = new List<Change>();
             var motion = new List<(MotionRecord, uint)>();
+            var orientation = new List<(OrientationRecord, uint)>();
             var next = new SortedDictionary<uint, HubEntity>();
             for (int i = 0; i < f.States.Count; i++)
             {
-                next[f.States[i].Index] = new HubEntity { State = Plain(f.States[i]), Record = records[i] };
+                next[f.States[i].Index] = Entity(i);
             }
 
             using (var oldIt = Live.GetEnumerator())
@@ -598,8 +608,9 @@ namespace Anaximander.LiveMap.Relay
                     else if (hasNew && (!hasOld || newIt.Current.Key < oldIt.Current.Key))
                     {
                         var n = newIt.Current.Value;
-                        changes.Add(new Change { Index = newIt.Current.Key, Op = Op.Added, State = n.State, Record = n.Record, HasRecord = true });
+                        changes.Add(new Change { Index = newIt.Current.Key, Op = Op.Added, State = n.State, Record = n.Record, HasRecord = true, Orientation = n.Orientation, HasOrientation = n.HasOrientation });
                         motion.Add((n.Record, n.State.Kind));
+                        if (n.HasOrientation) { orientation.Add((new OrientationRecord(newIt.Current.Key, n.Orientation), n.State.Kind)); }
                         hasNew = newIt.MoveNext();
                     }
                     else
@@ -612,12 +623,18 @@ namespace Anaximander.LiveMap.Relay
                             {
                                 Index = newIt.Current.Key, Op = Op.Updated, State = n.State, OldKind = o.State.Kind,
                                 Record = n.Record, HasRecord = o.State.Kind != n.State.Kind,
+                                Orientation = n.Orientation, HasOrientation = n.HasOrientation, OldAppearance = o.State.HasAppearance,
                             });
                         }
 
                         if (!o.Record.SameMotion(n.Record))
                         {
                             motion.Add((n.Record, n.State.Kind));
+                        }
+
+                        if (n.HasOrientation && (!o.HasOrientation || o.Orientation != n.Orientation))
+                        {
+                            orientation.Add((new OrientationRecord(newIt.Current.Key, n.Orientation), n.State.Kind));
                         }
 
                         hasOld = oldIt.MoveNext();
@@ -628,7 +645,7 @@ namespace Anaximander.LiveMap.Relay
 
             Live.Clear();
             foreach (var kv in next) { Live[kv.Key] = kv.Value; }
-            return new HubEvent { Kind = HubEventKind.Delta, Changes = changes, Motion = motion, Bytes = 32 + changes.Count * 40 + motion.Count * 32 };
+            return new HubEvent { Kind = HubEventKind.Delta, Changes = changes, Motion = motion, Orientation = orientation, Bytes = 32 + changes.Count * 40 + motion.Count * 32 + orientation.Count * 32 };
         }
 
         private HubEvent ApplyDelta(Frame f, Params e)
@@ -636,6 +653,7 @@ namespace Anaximander.LiveMap.Relay
             var records = MotionBlob.Count(f.Motion, e.Layout) > 0 ? MotionBlob.Read(f.Motion, e.Layout) : new List<MotionRecord>();
             var byIndex = new Dictionary<uint, MotionRecord>(records.Count);
             foreach (var r in records) { byIndex[r.Index] = r; }
+            var orientations = OrientationsOf(f);
             var changes = new List<Change>(f.States.Count);
             foreach (var s in f.States)
             {
@@ -644,9 +662,9 @@ namespace Anaximander.LiveMap.Relay
                     case Op.Added:
                     {
                         var rec = byIndex[s.Index];
-                        var state = Plain(s);
-                        Live[s.Index] = new HubEntity { State = state, Record = rec };
-                        changes.Add(new Change { Index = s.Index, Op = Op.Added, State = state, Record = rec, HasRecord = true });
+                        var added = NewEntity(s, rec, orientations);
+                        Live[s.Index] = added;
+                        changes.Add(new Change { Index = s.Index, Op = Op.Added, State = added.State, Record = rec, HasRecord = true, Orientation = added.Orientation, HasOrientation = added.HasOrientation });
                         break;
                     }
 
@@ -654,10 +672,17 @@ namespace Anaximander.LiveMap.Relay
                     {
                         var le = Live[s.Index];
                         uint oldKind = le.State.Kind;
+                        bool oldAppearance = le.State.HasAppearance;
                         var state = Plain(s);
                         le.State = state;
+                        if (!state.HasAppearance) { le.HasOrientation = false; le.Orientation = 0; }
+                        if (orientations.TryGetValue(s.Index, out uint code)) { le.Orientation = code; le.HasOrientation = state.HasAppearance; }
                         var rec = byIndex.TryGetValue(s.Index, out var r) ? r : le.Record;
-                        changes.Add(new Change { Index = s.Index, Op = Op.Updated, State = state, OldKind = oldKind, Record = rec, HasRecord = oldKind != state.Kind });
+                        changes.Add(new Change
+                        {
+                            Index = s.Index, Op = Op.Updated, State = state, OldKind = oldKind, Record = rec, HasRecord = oldKind != state.Kind,
+                            Orientation = le.Orientation, HasOrientation = le.HasOrientation, OldAppearance = oldAppearance,
+                        });
                         break;
                     }
 
@@ -679,7 +704,30 @@ namespace Anaximander.LiveMap.Relay
                 motion.Add((r, le.State.Kind));
             }
 
-            return new HubEvent { Kind = HubEventKind.Delta, Changes = changes, Motion = motion, Bytes = 32 + changes.Count * 40 + motion.Count * 32 };
+            var orientation = new List<(OrientationRecord, uint)>(orientations.Count);
+            foreach (var kv in orientations.OrderBy(k => k.Key))
+            {
+                var le = Live[kv.Key];
+                le.Orientation = kv.Value;
+                le.HasOrientation = true;
+                orientation.Add((new OrientationRecord(kv.Key, kv.Value), le.State.Kind));
+            }
+
+            return new HubEvent { Kind = HubEventKind.Delta, Changes = changes, Motion = motion, Orientation = orientation, Bytes = 32 + changes.Count * 40 + motion.Count * 32 + orientation.Count * 32 };
+        }
+
+        private static Dictionary<uint, uint> OrientationsOf(Frame f)
+        {
+            var d = new Dictionary<uint, uint>();
+            if (OrientationBlob.Count(f.Orientation) > 0) { foreach (var r in OrientationBlob.Read(f.Orientation)) { d[r.Index] = r.Code; } }
+            return d;
+        }
+
+        private HubEntity NewEntity(EntityState s, MotionRecord record, Dictionary<uint, uint> orientations)
+        {
+            var e = new HubEntity { State = Plain(s), Record = record };
+            if (e.State.HasAppearance && orientations.TryGetValue(s.Index, out uint code)) { e.Orientation = code; e.HasOrientation = true; }
+            return e;
         }
 
         private readonly Dictionary<uint, (SpriteKey Key, string Reference)> _sprites = new();

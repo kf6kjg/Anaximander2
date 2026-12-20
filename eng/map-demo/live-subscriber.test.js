@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {decodeRelay, encodeSubscribe, encodeResync} from './live-wire.js';
+import {decodeOrientation, decodeRelay, encodeOrientation, encodeSubscribe, encodeResync, orientationHeadingTurns} from './live-wire.js';
 import {AvatarRole, createSubscriber, DemoActivityKinds, SubscriberModel, viewportSubscription} from './live-subscriber.js';
 
 const vectors = name => JSON.parse(readFileSync(new URL('../../docs/live-map/vectors/' + name + '.json', import.meta.url)));
@@ -44,6 +44,11 @@ for (const session of sessions) test('subscriber session / ' + session.id, () =>
         const {x, y} = entity.samples.at(-1);
         assert.equal(x, (exp.motion[0] + .5) / divisor);
         assert.equal(y, (exp.motion[1] + .5) / divisor);
+        assert.equal(!!entity.sprite, !!exp.sprite_reference);
+        if (exp.orientation !== undefined) {
+          // The viewer holds the heading its newest orientation record gave (1/256 turns, clockwise from north).
+          assert.equal(entity.sprite.yaw.value, orientationHeadingTurns(decodeOrientation(exp.orientation)) * 256);
+        }
       }
     }
   }
@@ -80,19 +85,52 @@ test('an avatar role changes the marker without changing its motion and is inval
   assert.equal(m.receive(invalid, 1).length, 1);
 });
 
-test('sprite metadata preserves zero yaw and skips producer-only private fields', () => {
+const orientationBytes = records => Uint8Array.from(records.flatMap(([index, code]) =>
+  [index & 255, index >> 8, code & 255, (code >> 8) & 255, code >> 16]));
+const heading = (...q) => orientationHeadingTurns(decodeOrientation(encodeOrientation(...q)));
+
+test('orientation codes decode to the rotation and its map heading', () => {
+  const s = Math.SQRT1_2;
+  assert.equal(encodeOrientation(0, 0, 0, 1), 3 | (63 << 2) | (63 << 9) | (63 << 16), 'identity');
+  assert.equal(heading(0, 0, 0, 1), 0);
+  // A quarter turn counterclockwise from above is three quarters clockwise; a quarter turn clockwise is a quarter.
+  assert.ok(Math.abs(heading(0, 0, s, s) - .75) < .003);
+  assert.ok(Math.abs(heading(0, 0, -s, s) - .25) < .003);
+  assert.ok(Math.abs(heading(0, 0, 1, 0) - .5) < .003, 'a half turn about up');
+  // The negated quaternion is the same rotation and the same code.
+  assert.equal(encodeOrientation(0, 0, -s, -s), encodeOrientation(0, 0, s, s));
+  // Pitch and roll do not turn the heading: nose up 30 degrees, rolled 40 degrees, turned 90 degrees clockwise.
+  const rad = d => d * Math.PI / 180, [y, p, r] = [rad(-90) / 2, rad(30) / 2, rad(40) / 2];
+  const q = [Math.sin(r) * Math.cos(p) * Math.cos(y) - Math.cos(r) * Math.sin(p) * Math.sin(y),
+    Math.cos(r) * Math.sin(p) * Math.cos(y) + Math.sin(r) * Math.cos(p) * Math.sin(y),
+    Math.cos(r) * Math.cos(p) * Math.sin(y) - Math.sin(r) * Math.sin(p) * Math.cos(y),
+    Math.cos(r) * Math.cos(p) * Math.cos(y) + Math.sin(r) * Math.sin(p) * Math.sin(y)];
+  assert.ok(Math.abs(heading(...q) - .25) < .003);
+  // Non-finite and zero rotations are the identity.
+  assert.equal(encodeOrientation(NaN, 0, 0, 1), encodeOrientation(0, 0, 0, 1));
+  assert.equal(encodeOrientation(0, 0, 0, 0), encodeOrientation(0, 0, 0, 1));
+});
+
+test('sprite metadata skips producer-only private fields and the reserved yaw field', () => {
   const wrap = (field, body) => [field * 8 + 2, body.length, ...body];
   const token = '0123456789abcdef';
-  const state = [8, 1, 16, 1, 24, 3, ...wrap(8, Buffer.from(token)), 72, 0,
+  const state = [8, 1, 16, 1, 24, 3, ...wrap(8, Buffer.from(token)), 72, 77,
     ...wrap(10, [120]), ...wrap(11, [121]), 96, 100, 104, 100];
   const bytes = wrap(3, wrap(7, wrap(5, state)));
-  assert.deepEqual(decodeRelay(Uint8Array.from(bytes)).regions[0].frames[0].states[0].root_yaw, 0);
+  assert.equal(decodeRelay(Uint8Array.from(bytes)).regions[0].frames[0].states[0].root_yaw, undefined);
   const m = new SubscriberModel();
   m.receive(decode(welcome.hex), 0);
   const message = decode(sceneUpdate.hex);
   const frame = message.regions[0].frames[0];
-  Object.assign(frame.states[0], {kind: 3, sprite_reference: token, root_yaw: 0,
-    footprint_width_cm: 800, footprint_height_cm: 1200});
+  Object.assign(frame.states[0], {kind: 3, sprite_reference: token, footprint_width_cm: 800, footprint_height_cm: 1200});
+  const index = frame.states[0].index;
+  frame.orientation = orientationBytes([[index, encodeOrientation(0, 0, 0, 1)]]);
+  // A sprite without its orientation record is a violation of the region.
+  const bare = structuredClone(message);
+  bare.regions[0].frames[0].orientation = undefined;
+  const strict = new SubscriberModel();
+  strict.receive(decode(welcome.hex), 0);
+  assert.equal(strict.receive(bare, 0).length, 1);
   // Moving south while facing north must not turn the sprite around.
   new DataView(frame.motion.buffer, frame.motion.byteOffset).setInt8(9, -8);
   assert.deepEqual(m.receive(message, 0), []);
@@ -101,9 +139,9 @@ test('sprite metadata preserves zero yaw and skips producer-only private fields'
 
   const [region] = message.regions;
   const update = (t, frames, status = 0) => m.receive({gone: [], regions: [{...region, frames, status}]}, t);
-  const turn = {...frame.states[0], op: 2, root_yaw: 64};
-  assert.deepEqual(update(1000, [{...frame, kind: 0, frame_seq: 2n, t_ms: 1000n, states: [turn], motion: undefined}]), []);
-  assert.equal(m.scene(3000)[0].dots[0].heading, Math.PI / 2);
+  const turned = orientationBytes([[index, encodeOrientation(0, 0, -Math.SQRT1_2, Math.SQRT1_2)]]);
+  assert.deepEqual(update(1000, [{...frame, kind: 0, frame_seq: 2n, t_ms: 1000n, states: [], motion: undefined, orientation: turned}]), []);
+  assert.ok(Math.abs(m.scene(3000)[0].dots[0].heading - Math.PI / 2) < .02);
   assert.deepEqual(update(3000, [], 1), []);
   assert.equal(m.scene(3000)[0].dots[0].sprite, undefined);
 });

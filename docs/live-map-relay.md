@@ -6,7 +6,7 @@ them out to public map pages (subscribers), as the [live map specification](live
 needs no database, asset server or Halcyon library package. The Halcyon producer is built in Halcyon; this repository's
 simulator-free stand-in producer (`Source/LiveMap.StandIn`) is what the relay is tested against.
 
-Status: version 1.0 of the protocol on both legs, with the quality ladder policy of
+Status: version 1.1 of the protocol on both legs (1.0 plus the sprite feature and orientation, [ADR 0088](adr/0088-live-map-orientation-and-the-producer-appearance-snapshot.md)), with the quality ladder policy of
 [ADR 0046](adr/0046-live-map-quality-policy.md): each producer is sent the poorest level its subscribers need and the relay's
 load allows, and a slow subscriber is made coarser before its budget closes it. The CPU and inbound budgets are set from the
 load measurements ([live-map-load.md](live-map-load.md), for a relay on four cores); the other thresholds are the

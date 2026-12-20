@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs" / "live-map" / "vectors"
-SPEC_VERSION = "1.0"
+SPEC_VERSION = "1.1"
 
 # ---------------------------------------------------------------------------
 # Minimal proto3 encoder driven by a copy of live-map.proto's field table.
@@ -41,9 +41,12 @@ SCHEMA = {
     "Params": [(1, "frame_interval_ms", U), (2, "frames_per_message", U), (3, "layout", U),
                (4, "kinds", U), (5, "aggregate_cell_m", U), (6, "paused", B)],
     "Frame": [(1, "frame_seq", U), (2, "t_ms", U), (3, "kind", U), (4, "epoch", U),
-              (5, "states", "rep:EntityState"), (6, "motion", "motion"), (7, "aggregate", "aggregate")],
+              (5, "states", "rep:EntityState"), (6, "motion", "motion"), (7, "aggregate", "aggregate"),
+              (8, "orientation", "orientation")],
     "EntityState": [(1, "index", U), (2, "op", U), (3, "kind", U), (4, "size_class", U), (5, "color", U),
-                    (6, "particles", "msg:ParticleSummary")],
+                    (6, "particles", "msg:ParticleSummary"), (7, "avatar_role", U), (8, "sprite_reference", STR),
+                    (10, "linkset", STR), (11, "revision", STR), (12, "footprint_width_cm", U),
+                    (13, "footprint_height_cm", U)],
     "ParticleSummary": [(1, "count", U), (2, "color", U), (3, "alpha", U), (4, "size_cm", U)],
     "ProducerMessage": [(1, "hello", "msg:ProducerHello"), (2, "data", "msg:RegionData")],
     "ProducerHello": [(1, "minor_version", U), (2, "features", U), (3, "grid_x", U), (4, "grid_y", U),
@@ -98,6 +101,11 @@ def pack_motion(records, layout):
     return b"".join(struct.pack(fmt, *r) for r in records)
 
 
+def pack_orientation(records):
+    """Each record: index u16 and the 24-bit code, little-endian (protocol.md, Orientation records)."""
+    return b"".join(struct.pack("<H", i) + code.to_bytes(3, "little") for i, code in records)
+
+
 def pack_aggregate(agg, cell_m):
     n = 256 // cell_m
     out = bytearray()
@@ -117,7 +125,7 @@ def encode(type_name, value, ctx=None):
         ctx["cell"] = value.get(holder, {}).get("aggregate_cell_m", 0)
     out = bytearray()
     for field, name, kind in SCHEMA[type_name]:
-        if name not in value and not (name in ("motion", "aggregate") and name + "_hex" in value):
+        if name not in value and not (name in ("motion", "aggregate", "orientation") and name + "_hex" in value):
             continue
         v = value.get(name)
         if kind == U:
@@ -132,6 +140,10 @@ def encode(type_name, value, ctx=None):
                 out += ld(field, v.encode("utf-8"))
         elif kind == "motion":
             raw = bytes.fromhex(value["motion_hex"]) if "motion_hex" in value else pack_motion(v, ctx["layout"])
+            if raw:
+                out += ld(field, raw)
+        elif kind == "orientation":
+            raw = bytes.fromhex(value["orientation_hex"]) if "orientation_hex" in value else pack_orientation(v)
             if raw:
                 out += ld(field, raw)
         elif kind == "aggregate":
@@ -221,6 +233,77 @@ LEVEL_PARAMS = {
     3: {"frame_interval_ms": 1000, "frames_per_message": 1, "layout": 2, "kinds": 15},
     5: {"frame_interval_ms": 2000, "frames_per_message": 1, "layout": 2, "kinds": 15, "aggregate_cell_m": 32},
 }
+
+
+# ---------------------------------------------------------------------------
+# Orientation: 24-bit smallest-three codes (protocol.md, "Orientation records")
+# ---------------------------------------------------------------------------
+
+ORIENT_STEPS = 63
+ORIENT_SCALE = ORIENT_STEPS * math.sqrt(2)
+ORIENT_IDENTITY = 3 | (63 << 2) | (63 << 9) | (63 << 16)
+
+
+def orientation_valid(code):
+    return 0 <= code <= 0x7FFFFF and all(((code >> sh) & 127) <= 2 * ORIENT_STEPS for sh in (2, 9, 16))
+
+
+def orientation_encode(x, y, z, w):
+    """The code of a rotation given as four floats (already float32 values, widened to double)."""
+    c = [x, y, z, w]
+    if not all(math.isfinite(v) for v in c):
+        return ORIENT_IDENTITY
+    sq = 0.0
+    for v in c:
+        sq += v * v
+    if not sq >= 1e-12 or not math.isfinite(sq):
+        return ORIENT_IDENTITY
+    inv = 1 / math.sqrt(sq)
+    largest = 0
+    for i in range(4):
+        c[i] *= inv
+        if abs(c[i]) > abs(c[largest]):
+            largest = i
+    sign = -1.0 if c[largest] < 0 else 1.0
+    code, shift = largest, 2
+    for i in range(4):
+        if i == largest:
+            continue
+        q = min(ORIENT_STEPS, max(-ORIENT_STEPS, math.floor(sign * c[i] * ORIENT_SCALE + 0.5)))
+        code |= (q + ORIENT_STEPS) << shift
+        shift += 7
+    return code
+
+
+def orientation_decode(code):
+    largest = code & 3
+    c, total, shift = [0.0] * 4, 0.0, 2
+    for i in range(4):
+        if i == largest:
+            continue
+        c[i] = (((code >> shift) & 127) - ORIENT_STEPS) / ORIENT_SCALE
+        total += c[i] * c[i]
+        shift += 7
+    c[largest] = math.sqrt(max(0.0, 1 - total))
+    length = math.sqrt(total + c[largest] * c[largest])
+    return [v / length for v in c]
+
+
+def orientation_heading_turns(q):
+    """Clockwise from north, in turns [0, 1): the horizontal direction of the rotated +X axis (+Y when +X is within about 6 degrees of vertical)."""
+    x, y, z, w = q
+    ax, ay = 1 - 2 * (y * y + z * z), 2 * (x * y + w * z)
+    if math.hypot(ax, ay) >= 0.1:
+        ccw = math.atan2(ay, ax)
+    else:
+        ccw = math.atan2(1 - 2 * (x * x + z * z), 2 * (x * y - w * z)) - math.pi / 2
+    turns = -ccw / (2 * math.pi)
+    return turns - math.floor(turns)
+
+
+def orientation_angle_deg(a, b):
+    dot = min(1.0, abs(sum(p * q for p, q in zip(a, b))))
+    return math.degrees(2 * math.acos(dot))
 
 
 def f32(text):
@@ -514,6 +597,23 @@ def check_state_fields(s, leg):
         raise SessionError("avatar appearance")
     if s["kind"] == 4 and "particles" not in s:
         raise SessionError("emitter without particles")
+    sprite = ("sprite_reference", "linkset", "revision", "footprint_width_cm", "footprint_height_cm")
+    if any(k in s for k in sprite):
+        if s["kind"] not in (2, 3):
+            raise SessionError("sprite fields on a kind that carries none")
+        link, ref, rev = s.get("linkset"), s.get("sprite_reference"), s.get("revision")
+        if (link is None) != (rev is None) or "" in (link, ref, rev) or (link is not None and ref is not None):
+            raise SessionError("sprite fields")
+        if len(link or "") > 128 or len(rev or "") > 128 or len(ref or "") > 64:
+            raise SessionError("sprite fields")
+        wide, high = s.get("footprint_width_cm", 0), s.get("footprint_height_cm", 0)
+        if has_appearance(s) != (wide > 0 and high > 0) or (wide == 0) != (high == 0):
+            raise SessionError("sprite footprint")
+
+
+def has_appearance(s):
+    """A state that names a linkset (producer leg) or a sprite reference (public leg) carries an orientation."""
+    return "linkset" in s or "sprite_reference" in s
 
 
 class Stream:
@@ -558,18 +658,24 @@ class Stream:
                 raise SessionError("stream starts at t_ms 0")
             kind, ep = fr.get("kind", 0), fr.get("epoch", 0)
             states, motion = fr.get("states", []), fr.get("motion", [])
+            orient = fr.get("orientation", [])
             idx = [s.get("index", 0) for s in states]
             midx = [r[0] for r in motion]
+            oidx = [r[0] for r in orient]
             if idx != sorted(set(idx)):
                 raise SessionError("states order")
             if midx != sorted(set(midx)):
                 raise SessionError("motion order")
-            if any(i == 0 for i in midx):
+            if oidx != sorted(set(oidx)):
+                raise SessionError("orientation order")
+            if any(i == 0 for i in midx + oidx):
                 raise SessionError("index 0")
+            if not all(orientation_valid(r[1]) for r in orient):
+                raise SessionError("orientation code")
             for s in states:
                 check_state_fields(s, self.leg)
             if kind == 2:
-                if not cell or states or motion:
+                if not cell or states or motion or orient:
                     raise SessionError("aggregate frame")
                 if ep != max(1, self.epoch):
                     raise SessionError("aggregate epoch")
@@ -584,6 +690,8 @@ class Stream:
                     raise SessionError("epoch")
                 if any(s["op"] != 1 for s in states) or set(idx) != set(midx):
                     raise SessionError("snapshot content")
+                if oidx != [s["index"] for s in states if has_appearance(s)]:
+                    raise SessionError("a snapshot carries an orientation record for exactly the entities with an appearance")
                 exempt = self.forced or self.last_snapshot_t is None
                 if self.leg == "producer" and not exempt and t - self.last_snapshot_t < control["state_min_interval_ms"]:
                     raise SessionError("snapshots closer than state_min_interval_ms")
@@ -597,6 +705,7 @@ class Stream:
             elif kind == 0:
                 if cell or self.mode != "dots" or self.forced or ep != self.epoch:
                     raise SessionError("delta without a valid base")
+                needs = []
                 for s in states:
                     i, op = s["index"], s["op"]
                     if op == 1:
@@ -604,6 +713,8 @@ class Stream:
                             raise SessionError("added for a live index")
                         self.live[i] = state_fields(s)
                         self.updated_at[i] = t
+                        if has_appearance(s):
+                            needs.append(i)
                     else:
                         if i not in self.live:
                             raise SessionError("op for an index that is not live")
@@ -614,9 +725,15 @@ class Stream:
                             if (self.live[i]["kind"] == 1) != (s["kind"] == 1):
                                 raise SessionError("avatar kind change")
                             motion_keep = self.live[i].get("motion")
+                            orientation_keep = self.live[i].get("orientation")
                             self.live[i] = state_fields(s)
                             if motion_keep is not None:
                                 self.live[i]["motion"] = motion_keep
+                            if has_appearance(s):
+                                if orientation_keep is None:
+                                    needs.append(i)
+                                else:
+                                    self.live[i]["orientation"] = orientation_keep
                             self.updated_at[i] = t
                         else:
                             del self.live[i]
@@ -628,6 +745,13 @@ class Stream:
             for r in motion:
                 if r[0] not in self.live:
                     raise SessionError("motion for an index that is not live")
+            for r in orient:
+                if r[0] not in self.live:
+                    raise SessionError("orientation for an index that is not live")
+                if not has_appearance(self.live[r[0]]):
+                    raise SessionError("orientation for an entity without an appearance")
+            if kind == 0 and any(i not in oidx for i in needs):
+                raise SessionError("an entity that gains an appearance needs an orientation record")
             if kind != 2:
                 for e in self.live.values():
                     if not (allowed >> (e["kind"] - 1)) & 1:
@@ -636,6 +760,8 @@ class Stream:
                     raise SessionError("max_entities")
                 for r in motion:
                     self.live[r[0]]["motion"] = list(r[1:])
+                for r in orient:
+                    self.live[r[0]]["orientation"] = r[1]
             self.frame_seq, self.t = fr["frame_seq"], t
 
 
@@ -790,6 +916,28 @@ FOUNTAIN = {"op": 1, "kind": 4, "size_class": 3,
             "particles": {"count": 300, "color": 0x0180C0FF, "alpha": 200, "size_cm": 50}}
 
 
+LINKSET = "6f2c1a9d03b84e57a1d2c3e4f5061728"
+SPRITE_REF = "0123456789abcdef0123456789abcdef"
+# A vehicle that names its appearance: the producer leg names the linkset and its private appearance revision, the public leg a sprite
+# reference; both carry the footprint (the root-frame box, in centimetres). Either way the entity carries an orientation.
+TRUCK = {"op": 1, "kind": 3, "size_class": 4, "color": 0x01202020, "linkset": LINKSET, "revision": "1",
+         "footprint_width_cm": 800, "footprint_height_cm": 1200}
+PUBLIC_TRUCK = {"op": 1, "kind": 3, "size_class": 4, "color": 0x01202020, "sprite_reference": SPRITE_REF,
+                "footprint_width_cm": 800, "footprint_height_cm": 1200}
+SQ = f32("0.70710678")
+
+
+def oc(x, y, z, w):
+    """The orientation code of a rotation given as decimal strings or floats (each rounded to float32 first)."""
+    return orientation_encode(f32(str(x)), f32(str(y)), f32(str(z)), f32(str(w)))
+
+
+Q_IDENTITY = oc(0, 0, 0, 1)
+Q_CLOCKWISE_90 = oc(0, 0, -SQ, SQ)      # turned a quarter turn clockwise from above: heading 0.25
+Q_COUNTER_90 = oc(0, 0, SQ, SQ)         # a quarter turn counterclockwise: heading 0.75
+Q_TILTED = oc("0.0616284", "-0.0616284", "-0.7044160", "0.7044160")  # yaw -90 (clockwise), pitch 10: R = Rz Ry Rx
+
+
 def st(index, base, **kw):
     s = dict(base)
     s["index"] = index
@@ -837,6 +985,19 @@ def wire_vectors():
         data(7, [{"frame_seq": 31, "t_ms": 6000, "epoch": 2, "motion": [[3, 10, 20, 2, 1, -1]]},
                  {"frame_seq": 32, "t_ms": 6200, "epoch": 2, "motion": [[3, 11, 20, 2, 1, -1]]}], coarse),
         context="mid-session, coarse epoch 2; frame 31 follows frame 30")
+    add("region-data-sprite-snapshot", "A first snapshot with an avatar and a vehicle that names its appearance (a linkset "
+        "and its private revision, with the footprint; the sprite feature, bit 1, negotiated). The vehicle's orientation "
+        "record follows the motion blob in field 8: index u16 and the 24-bit code, here the identity (3 + 63 << 2 + 63 << 9 + "
+        "63 << 16). The avatar has none.", "producer-to-relay", "ProducerMessage",
+        data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1,
+                  "states": [st(5, AV), st(300, TRUCK)],
+                  "motion": [[5, 25600, 25600, 400, 4, 0, 0], [300, 32768, 16384, 400, 8, -2, 0]],
+                  "orientation": [[300, Q_IDENTITY]]}]),
+        context="after producer-hello (features 1) and the relay's hello in a new session")
+    add("region-data-orientation-delta", "A delta that turns an entity without moving it: an orientation record and no motion "
+        "record. Pitch and roll are in the code: a quarter turn clockwise with the nose pitched 10 degrees.", "producer-to-relay",
+        "ProducerMessage", data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "orientation": [[3, Q_TILTED]]}]),
+        context="mid-session; index 3 is a live vehicle with an appearance (as the sprite snapshot's)")
     add("region-data-heartbeat", "A heartbeat: no frames.", "producer-to-relay", "ProducerMessage", data(9, []),
         context="mid-session")
     agg_params = dict(FULL, frame_interval_ms=1000, aggregate_cell_m=64)
@@ -854,6 +1015,14 @@ def wire_vectors():
     add("control-level-4", "A control that drops particle emitters (kinds 7) at a lower rate.", "relay-to-producer",
         "RelayMessage", {"control": dict(CONTROL, control_seq=2,
                                          params=dict(FULL, frame_interval_ms=500, frames_per_message=2, kinds=7))})
+    add("subscriber-update-sprite", "A region starting stream 1 with a vehicle that carries a sprite reference (the relay's "
+        "replacement for linkset and revision) and its footprint, and its orientation record: a quarter turn counterclockwise.",
+        "relay-to-subscriber", "RelayToSubscriber",
+        {"regions": [{"grid_x": 1000, "grid_y": 1001, "stream": 1, "level": 0, "params": FULL,
+                      "frames": [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1,
+                                  "states": [st(0x1A2B, PUBLIC_TRUCK)],
+                                  "motion": [[0x1A2B, 32768, 16384, 400, 4, -2, 0]],
+                                  "orientation": [[0x1A2B, Q_COUNTER_90]]}]}]}, context="after the welcome")
     add("subscribe", "A subscriber viewport: zoom 2 (tiles of 2 x 2 regions), 2 x 2 tiles, all kinds.",
         "subscriber-to-relay", "SubscriberMessage",
         {"subscribe": {"minor_version": 0, "zoom": 2, "tile_x_min": 1000, "tile_y_min": 1000, "tile_x_max": 1002,
@@ -962,6 +1131,32 @@ def wire_vectors():
     add("motion-stride", "A full-layout motion blob of 12 bytes (not a multiple of 11).", "producer-to-relay",
         "ProducerMessage", data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "motion_hex": "00" * 12}]),
         expect=rej("semantic", 4000, "motion length not a multiple of the record size"), context="mid-session")
+    def veh_snapshot(**kw):
+        return data(1, [dict({"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(300, TRUCK)],
+                              "motion": [[300, 32768, 16384, 400, 0, 0, 0]]}, **kw)])
+
+    ctx_new = "after producer-hello (features 1) and the relay's hello in a new session"
+    add("orientation-stride", "An orientation blob of 6 bytes (records are 5 bytes).", "producer-to-relay", "ProducerMessage",
+        veh_snapshot(orientation_hex="2c0100000000"),
+        expect=rej("semantic", 4000, "orientation length not a multiple of the record size"), context=ctx_new)
+    add("orientation-reserved-bit", "An orientation code with bit 23, which is reserved, set.", "producer-to-relay",
+        "ProducerMessage", veh_snapshot(orientation=[[300, Q_IDENTITY | 0x800000]]),
+        expect=rej("semantic", 4000, "orientation code outside the encoding"), context=ctx_new)
+    add("orientation-component-127", "An orientation code whose second kept component stores 127 (components run 0 to 126, "
+        "q + 63 for q from -63 to 63).", "producer-to-relay", "ProducerMessage",
+        veh_snapshot(orientation=[[300, (Q_IDENTITY & ~(127 << 9)) | (127 << 9)]]),
+        expect=rej("semantic", 4000, "orientation code outside the encoding"), context=ctx_new)
+    add("orientation-index-zero", "An orientation record with index 0.", "producer-to-relay", "ProducerMessage",
+        veh_snapshot(orientation=[[0, Q_IDENTITY]]), expect=rej("semantic", 4000, "index 0 is reserved"), context=ctx_new)
+    add("orientation-for-avatar", "A snapshot with an orientation record for an avatar, which carries no appearance.",
+        "producer-to-relay", "ProducerMessage",
+        data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(5, AV)],
+                  "motion": [[5, 25600, 25600, 400, 4, 0, 0]], "orientation": [[5, Q_IDENTITY]]}]),
+        expect=rej("semantic", 4000, "an orientation record only for an entity that names an appearance"), context=ctx_new)
+    add("snapshot-appearance-without-orientation", "A snapshot with a vehicle that names its appearance and no orientation "
+        "record.", "producer-to-relay", "ProducerMessage", veh_snapshot(),
+        expect=rej("semantic", 4000, "a snapshot carries an orientation record for exactly the entities that name an appearance"),
+        context=ctx_new)
     add("motion-index-zero", "A motion record with index 0.", "producer-to-relay", "ProducerMessage",
         data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "motion": [[0, 1, 1, 1, 0, 0, 0]]}]),
         expect=rej("semantic", 4000, "index 0 is reserved"), context="mid-session")
@@ -1087,6 +1282,64 @@ def producer_sessions():
                               "motion": [[4242, 25000, 25600, 400, -4, 0, 0]]}])},
         {"message": data(4, [{"frame_seq": 4, "t_ms": 1600, "epoch": 1, "states": [st(5, CAR)],
                               "motion": [[5, 1, 1, 1, 0, 0, 0]]}])},
+    ])
+    veh = {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1,
+                                "states": [st(5, AV), st(300, TRUCK)],
+                                "motion": [[5, 25600, 25600, 400, 4, 0, 0], [300, 32768, 16384, 400, 8, -2, 0]],
+                                "orientation": [[300, Q_IDENTITY]]}])}
+    shello = {"message": {"hello": dict(HELLO["hello"], minor_version=1, features=1)}}
+    plain_car = {"op": 2, "kind": 3, "size_class": 4, "color": 0x01202020}
+    session("orientation-lifecycle", "Orientation is pose: it rides with motion, every frame it changes and not limited by "
+            "state_min_interval_ms. A snapshot carries a record for every entity that names an appearance; afterwards a record "
+            "only when the code changed (alone, or with motion), one for an entity added with an appearance, and one for an "
+            "entity that gains an appearance through an update. An update that drops the appearance ends the entity's "
+            "orientation, and a later update that names one again needs a record.", [
+        shello, rhello, veh,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "orientation": [[300, Q_CLOCKWISE_90]]}])},
+        {"message": data(3, [{"frame_seq": 3, "t_ms": 400, "epoch": 1, "motion": [[300, 33000, 16384, 400, 8, -2, 0]],
+                              "orientation": [[300, Q_TILTED]]}])},
+        {"message": data(4, [{"frame_seq": 4, "t_ms": 600, "epoch": 1, "states": [st(77, TRUCK, linkset="b" * 32)],
+                              "motion": [[77, 1000, 1000, 330, 40, 0, 0]], "orientation": [[77, Q_COUNTER_90]]}])},
+        {"message": data(5, [{"frame_seq": 5, "t_ms": 1400, "epoch": 1, "states": [st(300, plain_car)]}])},
+        {"message": data(6, [{"frame_seq": 6, "t_ms": 2600, "epoch": 1, "states": [st(300, TRUCK, op=2, revision="2")],
+                              "orientation": [[300, Q_IDENTITY]]}])},
+        {"message": data(7, [{"frame_seq": 7, "t_ms": 2800, "epoch": 1, "states": [end(77, 3)]}])},
+    ])
+    session("orientation-missing-on-add", "A vehicle added with an appearance and no orientation record.", [
+        shello, rhello, veh,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [st(77, TRUCK, linkset="b" * 32)],
+                              "motion": [[77, 1000, 1000, 330, 40, 0, 0]]}]),
+         "expect": "an entity added with an appearance needs an orientation record in the same frame"},
+    ])
+    session("orientation-without-appearance", "An orientation record for an avatar in a delta.", [
+        shello, rhello, veh,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "orientation": [[5, Q_CLOCKWISE_90]]}]),
+         "expect": "orientation for an entity that names no appearance"},
+    ])
+    session("orientation-for-ended", "An orientation record in the frame that removes the entity.", [
+        shello, rhello, veh,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 200, "epoch": 1, "states": [end(300, 4)],
+                              "orientation": [[300, Q_CLOCKWISE_90]]}]),
+         "expect": "orientation for an index removed in the same frame"},
+    ])
+    session("orientation-after-dropping-appearance", "An update drops the linkset; a later orientation record for the entity.", [
+        shello, rhello, veh,
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 1400, "epoch": 1, "states": [st(300, plain_car)]}])},
+        {"message": data(3, [{"frame_seq": 3, "t_ms": 1600, "epoch": 1, "orientation": [[300, Q_CLOCKWISE_90]]}]),
+         "expect": "orientation for an entity that names no appearance"},
+    ])
+    session("update-gains-appearance-without-orientation", "An entity gains an appearance through an update without a record.", [
+        shello, rhello,
+        {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(300, CAR)],
+                              "motion": [[300, 32768, 16384, 400, 8, -2, 0]]}])},
+        {"message": data(2, [{"frame_seq": 2, "t_ms": 1400, "epoch": 1, "states": [st(300, TRUCK, op=2)]}]),
+         "expect": "an entity that gains an appearance needs an orientation record in the same frame"},
+    ])
+    session("snapshot-orientation-set", "A snapshot that omits the orientation of an entity that names an appearance.", [
+        shello, rhello,
+        {"message": data(1, [{"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(300, TRUCK)],
+                              "motion": [[300, 32768, 16384, 400, 8, -2, 0]]}]),
+         "expect": "a snapshot carries an orientation record for exactly the entities that name an appearance"},
     ])
     session("hidden-with-fields", "A hidden state that also carries a kind.", [
         hello, rhello, snap1,
@@ -1429,6 +1682,22 @@ def subscriber_sessions():
         {"message": upd([{"frame_seq": 4, "t_ms": 600, "epoch": 1, "states": [st(5, AV)],
                           "motion": [[5, 1, 1, 1, 0, 0, 0]]}]), "resync": [[1000, 1000]]},
     ])
+    truck_snap = {"frame_seq": 1, "t_ms": 0, "kind": 1, "epoch": 1, "states": [st(5, AV), st(900, PUBLIC_TRUCK)],
+                  "motion": [[5, 25600, 25600, 400, 4, 0, 0], [900, 12800, 51200, 320, 0, 0, 0]],
+                  "orientation": [[900, Q_IDENTITY]]}
+    session("sprite-orientation", "A sprite-bearing vehicle on the public leg: its state names a sprite reference and the "
+            "footprint, and its orientation record rides in the frame. A later frame turns it without moving it.", [
+        welcome, sub(),
+        {"message": upd([truck_snap])},
+        {"message": upd([{"frame_seq": 2, "t_ms": 200, "epoch": 1, "orientation": [[900, Q_CLOCKWISE_90]]}])},
+        {"message": upd([{"frame_seq": 3, "t_ms": 400, "epoch": 1, "motion": [[900, 12900, 51200, 320, 4, 0, 0]],
+                          "orientation": [[900, Q_TILTED]]}])},
+    ])
+    session("sprite-without-orientation", "A snapshot whose vehicle names a sprite reference but has no orientation record: "
+            "a region-level violation (discard and Resync).", [
+        welcome, sub(),
+        {"message": upd([dict(truck_snap, orientation=[])]), "resync": [[1000, 1000]]},
+    ])
     session("relay-layout-change", "The relay coarsens a region for this subscriber (a floor at level 2): a snapshot "
             "at the next epoch in the coarse layout. A coarse delta without it is a violation.", [
         welcome, sub(), {"message": upd([snap])},
@@ -1757,6 +2026,69 @@ def texture_entry(face_overrides=None):
     return out + b"\x00"  # glow default; the last field may end without its terminator
 
 
+def orientation_vectors():
+    """Reference results of the orientation codec (protocol.md, Orientation records)."""
+    ident = ["0", "0", "0", "1"]
+    half = "0.70710678"
+    cases = [
+        ("identity", "No rotation: the dropped component is w, the kept three are zero.", ident),
+        ("yaw-90-clockwise", "A quarter turn clockwise seen from above (about -z): heading 0.25.", ["0", "0", "-" + half, half]),
+        ("yaw-90-counterclockwise", "A quarter turn counterclockwise: heading 0.75.", ["0", "0", half, half]),
+        ("yaw-180", "A half turn about up: w is zero and z is the dropped component.", ["0", "0", "1", "0"]),
+        ("negated", "The negated quaternion is the same rotation and has the same code (the dropped component is made "
+                    "nonnegative).", ["0", "0", half, "-" + half]),
+        ("not-normalized", "A quaternion of length 2 is normalized first: the same code as (1, 0, 0, 0).", ["2", "0", "0", "0"]),
+        ("roll-180", "A half turn about x: the dropped component is x.", ["1", "0", "0", "0"]),
+        ("tie", "Equal magnitudes: the lowest component index (x) is dropped.", ["0.5", "0.5", "0.5", "0.5"]),
+        ("yaw-pitch-roll", "Yaw -90 degrees (clockwise), pitch 30 degrees, roll 40 degrees (R = Rz(yaw) Ry(pitch) Rx(roll)): the heading is 0.25.",
+         ["0.4055798", "-0.0616284", "-0.7044160", "0.5792280"]),
+        ("pitch-vertical", "Nose straight up: the heading comes from the rotated +Y axis.",
+         ["0", "-0.70710678", "0", "0.70710678"]),
+        ("zero", "A zero-length quaternion is sent as the identity.", ["0", "0", "0", "0"]),
+        ("nan", "A non-finite component is sent as the identity.", ["nan", "0", "0", "1"]),
+        ("infinity", "A non-finite component is sent as the identity.", ["0", "inf", "0", "1"]),
+    ]
+    out = []
+    for cid, desc, q in cases:
+        code = orientation_encode(*[f32(c) for c in q])
+        dec = orientation_decode(code)
+        entry = {"id": cid, "description": desc, "input": q, "code": code, "code_hex": "%06x" % code,
+                 "decoded": [round(v, 12) + 0.0 for v in dec], "heading_turns": round(orientation_heading_turns(dec), 9) + 0.0}
+        ref = [f32(c) for c in q]
+        if all(math.isfinite(v) for v in ref) and any(ref):
+            n = math.sqrt(sum(v * v for v in ref))
+            entry["error_deg"] = round(orientation_angle_deg([v / n for v in ref], dec), 4)
+        out.append(entry)
+    # A deterministic sample (xorshift64*, rejection from the cube) for the measured precision.
+    state, errors = 0x9E3779B97F4A7C15, []
+    while len(errors) < 100000:
+        v = []
+        for _ in range(4):
+            state ^= state >> 12
+            state ^= (state << 25) & 0xFFFFFFFFFFFFFFFF
+            state ^= state >> 27
+            v.append(((state * 0x2545F4914F6CDD1D) & 0xFFFFFFFFFFFFFFFF) / 2 ** 63 - 1)
+        n = math.sqrt(sum(c * c for c in v))
+        if not 0.1 < n <= 1:
+            continue
+        q = [c / n for c in v]
+        errors.append(orientation_angle_deg(q, orientation_decode(orientation_encode(*q))))
+    invalid = [
+        {"code": 0x800000, "reason": "bit 23 is reserved"},
+        {"code": 0x7FFFFF, "reason": "every kept component stores 127"},
+        {"code": 127 << 2, "reason": "the first kept component stores 127"},
+        {"code": 127 << 9, "reason": "the second kept component stores 127"},
+        {"code": 127 << 16, "reason": "the third kept component stores 127"},
+    ]
+    return {"description": "Orientation codec: the code of a rotation (inputs are decimal strings rounded to float32 first; "
+            "nan and inf are literal), its decoded unit quaternion (x, y, z, w), the map heading in turns clockwise from "
+            "north, and the angle between input and decoded rotation. invalid lists codes a receiver rejects. measured is "
+            "the error over 100,000 deterministic pseudo-random rotations (xorshift64*, seed 0x9E3779B97F4A7C15).",
+            "scale": "63 * sqrt(2)", "cases": out, "invalid": invalid,
+            "measured": {"samples": len(errors), "max_error_deg": round(max(errors), 3),
+                         "mean_error_deg": round(sum(errors) / len(errors), 3)}}
+
+
 def te_vectors():
     cases = []
     ok = texture_entry()
@@ -1809,6 +2141,7 @@ def build():
         "producer.json": dump(dict(header, **producer_vectors())),
         "relay.json": dump(dict(header, **relay_vectors())),
         "texture-entry.json": dump(dict(header, **te_vectors())),
+        "orientation.json": dump(dict(header, **orientation_vectors())),
     }
 
 

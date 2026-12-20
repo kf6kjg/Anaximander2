@@ -130,7 +130,8 @@ internal static class Program
             bot.Y = 192 + 24 * (float)Math.Cos(angle);
             vehicle.X = 128 + 64 * (float)Math.Cos(angle / 2);
             vehicle.Y = 128 + 16 * (float)Math.Sin(angle / 2);
-            if (snapshots != null) vehicle.Appearance.RootYaw = (uint)(elapsed * 256 / 16000 % 256);
+            // One clockwise turn in 16 s (the picture turns with the heading), the vehicle rocking nose and side as it goes.
+            if (snapshots != null) vehicle.Rotation = SyntheticWorld.FromEuler(-Math.Tau * elapsed / 16000, 0.2 * Math.Sin(elapsed * Math.Tau / 7000), 0.3 * Math.Sin(elapsed * Math.Tau / 5000));
             vehicle.Vx = -64 * (float)(Math.Tau / 16 * Math.Sin(angle / 2));
             vehicle.Vy = 16 * (float)(Math.Tau / 16 * Math.Cos(angle / 2));
             objectInMotion.X = 176 + 16 * (float)Math.Sin(angle);

@@ -1,4 +1,5 @@
-import {BROWSER_MAX_REGIONS, decodeRelay, encodeSubscribe, encodeResync, ProtocolError} from './live-wire.js';
+import {BROWSER_MAX_REGIONS, decodeOrientation, decodeRelay, encodeSubscribe, encodeResync, orientationHeadingTurns, orientationValid,
+  ProtocolError} from './live-wire.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const regionKey = ({grid_x, grid_y}) => grid_x + ',' + grid_y;
@@ -33,9 +34,9 @@ function validateState(s, old) {
     p.alpha >= 64 && p.alpha <= 255 && p.size_cm >= 1 && p.size_cm <= 400);
   if (old) requireRegion((old.kind === 1) === (s.kind === 1));
   if (s.sprite_reference) requireRegion((s.kind === 2 || s.kind === 3) &&
-    /^[A-Za-z0-9_-]{16,64}$/.test(s.sprite_reference) && Number.isInteger(s.root_yaw) && s.root_yaw <= 255 &&
+    /^[A-Za-z0-9_-]{16,64}$/.test(s.sprite_reference) &&
     s.footprint_width_cm > 0 && s.footprint_height_cm > 0);
-  else requireRegion(s.root_yaw === undefined && !s.footprint_width_cm && !s.footprint_height_cm);
+  else requireRegion(!s.footprint_width_cm && !s.footprint_height_cm);
 }
 
 function applyDots(r, f, p, mask) {
@@ -55,7 +56,7 @@ function applyDots(r, f, p, mask) {
     const old = oldSet.get(i);
     if (s.op === 4) {
       requireRegion(!snapshot && old && !s.kind && !s.size_class && !s.color && !s.particles && !s.avatar_role);
-      requireRegion(!s.sprite_reference && s.root_yaw === undefined && !s.footprint_width_cm && !s.footprint_height_cm);
+      requireRegion(!s.sprite_reference && !s.footprint_width_cm && !s.footprint_height_cm);
       r.live.delete(i);
       r.people?.dots.delete(i);
       continue;
@@ -66,10 +67,10 @@ function applyDots(r, f, p, mask) {
     validateState(s, previous);
     const entity = {kind: s.kind, avatarRole: s.avatar_role, samples: previous?.samples || []};
     if (s.sprite_reference) {
-      const yaw = {value: s.root_yaw, time: f.t_ms};
+      // The heading arrives in an orientation record (below); one already held for this entity carries over a state change.
       const prior = previous?.sprite;
-      entity.sprite = {reference: s.sprite_reference, width: s.footprint_width_cm / 100,
-        length: s.footprint_height_cm / 100, yaw, previousYaw: prior?.reference === s.sprite_reference ? prior.yaw : yaw};
+      entity.sprite = {reference: s.sprite_reference, width: s.footprint_width_cm / 100, length: s.footprint_height_cm / 100,
+        yaw: prior?.yaw, previousYaw: prior?.yaw ? prior.previousYaw : undefined};
     }
     r.live.set(i, entity);
   }
@@ -101,6 +102,28 @@ function applyDots(r, f, p, mask) {
     // Keep enough positions for a full batch plus its preceding endpoint.
     if (samples.length > 12) samples.splice(0, samples.length - 12);
   }
+  // Orientation records: one per entity whose state names an appearance in a snapshot, afterwards the entities whose orientation changed
+  // and any that gained an appearance. The heading is kept in 1/256 turns, interpolated the short way between updates.
+  const orientation = f.orientation || new Uint8Array();
+  countLimit(Math.floor(orientation.length / 5) <= 4096);
+  requireRegion(orientation.length % 5 === 0);
+  const turns = new DataView(orientation.buffer, orientation.byteOffset, orientation.length);
+  lastIndex = 0;
+  let records = 0;
+  for (let pos = 0; pos < orientation.length; pos += 5, records++) {
+    const index = turns.getUint16(pos, true);
+    const code = turns.getUint16(pos + 2, true) | (turns.getUint8(pos + 4) << 16);
+    const entity = r.live.get(index);
+    requireRegion(index > lastIndex && entity?.sprite && orientationValid(code));
+    lastIndex = index;
+    const sprite = entity.sprite;
+    const yaw = {value: orientationHeadingTurns(decodeOrientation(code)) * 256, time: f.t_ms};
+    sprite.previousYaw = sprite.yaw || yaw;
+    sprite.yaw = yaw;
+  }
+  let sprites = 0;
+  for (const e of r.live.values()) if (e.sprite) { sprites++; requireRegion(e.sprite.yaw); }
+  requireRegion(!snapshot || records === sprites);
   countLimit(r.live.size <= 4096);
   for (const e of r.live.values()) requireRegion(e.samples.length && (mask & (1 << (e.kind - 1))));
   r.cells = [];

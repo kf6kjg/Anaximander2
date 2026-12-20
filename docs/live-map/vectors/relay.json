@@ -197,5 +197,5 @@
   ],
   "description": "Relay derivation of coarse records from full ones (protocol.md, Relay derivations): x, y, z = q >> 8; v = clamp(floor((q + 2) / 4)); vz dropped. derived_coarse may differ from producer_coarse by one unit; the two are never compared. Records here omit the index."
  },
- "spec_version": "1.0"
+ "spec_version": "1.1"
 }

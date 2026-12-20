@@ -9,7 +9,7 @@ namespace Anaximander.LiveMap.Tests
     /// <summary>Loads the conformance vector files from docs/live-map/vectors at test time.</summary>
     public static class Vectors
     {
-        public static readonly string[] KnownFiles = { "producer.json", "relay.json", "sessions.json", "texture-entry.json", "wire.json" };
+        public static readonly string[] KnownFiles = { "orientation.json", "producer.json", "relay.json", "sessions.json", "texture-entry.json", "wire.json" };
 
         private static readonly Dictionary<string, JsonElement> Cache = new Dictionary<string, JsonElement>();
 

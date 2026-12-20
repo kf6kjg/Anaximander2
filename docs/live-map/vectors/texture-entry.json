@@ -69,5 +69,5 @@
  ],
  "description": "Texture entry framing (visibility.md, Texture entry framing). A prim whose texture entry fails framing has no visible face.",
  "generator": "eng/live-map/generate_vectors.py",
- "spec_version": "1.0"
+ "spec_version": "1.1"
 }

@@ -34,6 +34,9 @@ namespace Anaximander.LiveMap.StandIn
             public bool EverEnded;
             public MotionRecord Last;
             public bool HasLast;
+            /// <summary>The orientation code last sent for this entity, while its sent state names an appearance.</summary>
+            public uint LastOrientation;
+            public bool HasOrientation;
             public bool Seen;
 
             public Entry Clone() { var c = (Entry)MemberwiseClone(); c.Sent = Sent?.Clone(); return c; }
@@ -181,6 +184,8 @@ namespace Anaximander.LiveMap.StandIn
             return mode == ParamsRules.Mode.Aggregate ? BuildAggregate(tMs, evals, e) : BuildDots(tMs, evals, e, c);
         }
 
+        private static uint Encode(Candidate c) => LiveMap.Orientation.Encode(c.Rotation.X, c.Rotation.Y, c.Rotation.Z, c.Rotation.W);
+
         private BuiltFrame BuildAggregate(long t, List<Eval> evals, Params e)
         {
             var counts = AggregateCells.Compute(e.AggregateCellM, e.Kinds, evals.Where(x => x.Shown).Select(x => (x.C.Appearance.Kind, x.C.X, x.C.Y)));
@@ -301,6 +306,7 @@ namespace Anaximander.LiveMap.StandIn
             included.Sort((a, b) => a.Entry.Index.CompareTo(b.Entry.Index));
             var frame = new Frame { TMs = (ulong)t, Kind = FrameKind.Snapshot, Epoch = epoch };
             var records = new List<MotionRecord>(included.Count);
+            var orientation = new List<OrientationRecord>();
             foreach (var (en, ev) in included)
             {
                 var st = en.Sent.Clone();
@@ -311,9 +317,20 @@ namespace Anaximander.LiveMap.StandIn
                 records.Add(rec);
                 en.Last = rec;
                 en.HasLast = true;
+                if (st.HasAppearance)
+                {
+                    en.LastOrientation = Encode(ev.C);
+                    en.HasOrientation = true;
+                    orientation.Add(new OrientationRecord(en.Index, en.LastOrientation));
+                }
+                else
+                {
+                    en.HasOrientation = false;
+                }
             }
 
             frame.Motion = MotionBlob.Write(records, e.Layout);
+            frame.Orientation = OrientationBlob.Write(orientation);
             _chain.Started = true;
             _chain.Epoch = epoch;
             _chain.Mode = ParamsRules.Mode.Dots;
@@ -335,6 +352,7 @@ namespace Anaximander.LiveMap.StandIn
             var frame = new Frame { TMs = (ulong)t, Kind = FrameKind.Delta, Epoch = _chain.Epoch };
             var states = new List<EntityState>();
             var records = new List<MotionRecord>();
+            var orientation = new List<OrientationRecord>();
             bool urgent = false;
             var used = new HashSet<uint>(_entries.Values.Where(x => x.Live).Select(x => x.Index));
             var ended = new HashSet<uint>();
@@ -373,6 +391,22 @@ namespace Anaximander.LiveMap.StandIn
                         records.Add(rec);
                         en.Last = rec;
                         en.HasLast = true;
+                    }
+
+                    // Orientation is pose: it follows the entity every frame (not the state interval), while the state that was sent names an appearance.
+                    if (en.Sent.HasAppearance)
+                    {
+                        uint code = Encode(ev.C);
+                        if (!en.HasOrientation || en.LastOrientation != code)
+                        {
+                            orientation.Add(new OrientationRecord(en.Index, code));
+                            en.LastOrientation = code;
+                            en.HasOrientation = true;
+                        }
+                    }
+                    else
+                    {
+                        en.HasOrientation = false;
                     }
                 }
                 else if (ev.Shown)
@@ -416,12 +450,20 @@ namespace Anaximander.LiveMap.StandIn
                 records.Add(rec);
                 en.Last = rec;
                 en.HasLast = true;
+                en.HasOrientation = st.HasAppearance;
+                if (st.HasAppearance)
+                {
+                    en.LastOrientation = Encode(ev.C);
+                    orientation.Add(new OrientationRecord(en.Index, en.LastOrientation));
+                }
             }
 
             states.Sort((a, b) => a.Index.CompareTo(b.Index));
             records.Sort((a, b) => a.Index.CompareTo(b.Index));
+            orientation.Sort((a, b) => a.Index.CompareTo(b.Index));
             foreach (var s in states) { frame.States.Add(s); }
             frame.Motion = MotionBlob.Write(records, e.Layout);
+            frame.Orientation = OrientationBlob.Write(orientation);
             _chain.SinceSnapshot++;
             return new BuiltFrame { Frame = frame, UrgentHide = urgent };
         }

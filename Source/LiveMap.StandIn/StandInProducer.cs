@@ -180,7 +180,7 @@ namespace Anaximander.LiveMap.StandIn
             if (nonce == 0) { nonce = 1; }
             var hello = new ProducerHello
             {
-                Features = _o.EnableSprites ? 1ul : 0ul, MinorVersion = 0, GridX = _o.GridX, GridY = _o.GridY, RegionSizeM = Constants.RegionSizeM, SessionNonce = nonce,
+                Features = _o.EnableSprites ? 1ul : 0ul, MinorVersion = Constants.MinorVersion, GridX = _o.GridX, GridY = _o.GridY, RegionSizeM = Constants.RegionSizeM, SessionNonce = nonce,
                 StartUnixMs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Software = _o.Software,
             };
             await ws.SendAsync(Wire.Encode(new ProducerMessage { Hello = hello }), WebSocketMessageType.Binary, true, ct);
@@ -282,7 +282,10 @@ namespace Anaximander.LiveMap.StandIn
 
             if (!sprites)
                 foreach (var frame in data.Frames)
+                {
+                    frame.Orientation = null;
                     foreach (var state in frame.States) state.ClearSpriteFields();
+                }
 
             byte[] bytes = Wire.Encode(new ProducerMessage { Data = data });
             if (bytes.Length > Limits.ProducerMessageBytes)
