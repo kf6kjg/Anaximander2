@@ -763,8 +763,8 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>
 		/// A parent's texture (ADR 0063): the atlas of its clustered surface at its cell, each owned texel taking the colour of the child face its
 		/// line along the texel's normal meets first within <see cref="TransferCage"/> cells either way (facing the same way), else of the closest
-		/// child face: the child's texture, bilinear at the hit's texture coordinates, or its vertex colours. The children are lit already, so
-		/// nothing is lit again. Texels twice as large are tried when the atlas passes <paramref name="maxTexels"/>.
+		/// child face: the child's texture, bilinear at the hit's texture coordinates, or its vertex colours, and with it the child's sun share
+		/// (ADR 0087) read the same way. The children are lit already, so nothing is lit again. Texels twice as large are tried when the atlas passes <paramref name="maxTexels"/>.
 		/// </summary>
 		private static StructureMesh TextureParent(IReadOnlyList<ParentPart> children, double[] positions, int[] indices, double cell, long maxTexels,
 				CancellationToken cancellationToken, BakeMeasurement measurement) {
@@ -799,12 +799,12 @@ namespace Anaximander.Tiles3D.Structures {
 				foreach (var hit in hits) {
 					if (!(normals[hit.Index].Dot(normal) > 0)) continue;
 					var (c, t, page) = owner[hit.Index];
-					return children[c].Mesh.ColourAt(t, page, hit.W0, hit.W1, hit.W2);
+					return children[c].Mesh.ColourAt(t, page, hit.W0, hit.W1, hit.W2) | children[c].Mesh.SunAt(t, page, hit.W0, hit.W1, hit.W2) << 24;
 				}
 				int closest = bvh.Closest(point, out double w0, out double w1, out double w2);
 				if (closest < 0) return FallbackGrey;
 				var (cc, ct, cp) = owner[closest];
-				return children[cc].Mesh.ColourAt(ct, cp, w0, w1, w2);
+				return children[cc].Mesh.ColourAt(ct, cp, w0, w1, w2) | children[cc].Mesh.SunAt(ct, cp, w0, w1, w2) << 24;
 			}
 			for (int coarsening = 0; ; ++coarsening) {
 				double texel = cell * (1 << coarsening);

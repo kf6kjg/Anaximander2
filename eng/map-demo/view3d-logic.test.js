@@ -3,7 +3,7 @@ import test from 'node:test';
 import {readViewFragment, viewFragment} from './destination.js';
 import {fittedView} from './classic-view.js';
 import {boxExtent, defaultFit, defaultView, fromFragmentView, loadSummary, occupiedRegions, orbit, regionExtent, pan, rangeForZoom, region, reloadSeconds, toFragmentView, zoomForRange,
-  zoomRange, nearFar, viewDepth, depthTolerance, DEPTH_TOLERANCE_GLSL, fragmentKey, poseRecord, restorePose, POSE_SCHEMA, PITCH_MAX, PITCH_MIN, STRAIGHT_DOWN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
+  zoomRange, nearFar, viewDepth, depthTolerance, DEPTH_TOLERANCE_GLSL, fragmentKey, hasPose, toHashView, poseRecord, restorePose, POSE_SCHEMA, PITCH_MAX, PITCH_MIN, STRAIGHT_DOWN, RELOAD_MAX_SECONDS, RELOAD_SECONDS} from './view3d-logic.js';
 
 const camera = {heightPx: 800, fovy: Math.PI / 3};
 const canvas = {width: 1150, height: 800, heightPx: 800, fovy: Math.PI / 3};
@@ -29,6 +29,39 @@ test('a 3D view survives the fragment round trip with the destination, and the f
   assert.equal(back.pitch, -Math.PI / 2, 'a view from a 2D viewer looks straight down');
   assert.equal(back.heading, 0, 'and north up');
   assert.ok(readViewFragment(viewFragment(toFragmentView({...view, range: 2e6}, camera), null)));
+});
+
+test('the 3D page\'s address follows its camera: the pose survives the fragment round trip, and the links to the 2D viewers carry none', () => {
+  const target = {x: 1, y: 0, localX: 128, localY: 128, z: 128};
+  const view = {x: 258625.27123, y: 256058.30519, z: 21.4372, heading: 4.1234567, pitch: -0.6543219, range: 187.25};
+  const fragment = viewFragment(toHashView(view, canvas), target);
+  assert.match(fragment, /^#x=258625\.2712&y=256058\.3052&zoom=-?\d+\.\d{6}&z=21\.44&heading=236\.257&pitch=-37\.490&destination=1%2C0%2C128%2C128%2C128$/);
+  const read = readViewFragment(fragment);
+  assert.ok(hasPose(read.view));
+  assert.deepEqual(read.target, target);
+  const back = fromFragmentView(read.view, canvas);
+  near(back.x, view.x, 1e-4);
+  near(back.y, view.y, 1e-4);
+  near(back.z, view.z, 0.005);
+  near(back.heading, view.heading, 1e-5);
+  near(back.pitch, view.pitch, 1e-5);
+  assert.ok(Math.abs(back.range / view.range - 1) < 1e-5);
+  // The same view written again is the same address (the page replaces its history entry only when the fragment changes).
+  assert.equal(viewFragment(toHashView(back, canvas), target), fragment);
+  // The stored pose's links (ADR 0073 amended) compare the 2D part alone, and the links to the 2D viewers carry no pose.
+  assert.equal(fragmentKey(read.view), fragmentKey(toFragmentView(view, canvas)));
+  assert.ok(!/heading|pitch|&z=/.test(viewFragment(toFragmentView(view, canvas), target)));
+  assert.equal(hasPose(readViewFragment(viewFragment(toFragmentView(view, canvas), target)).view), false, 'a 2D link starts straight down');
+  // A pose is all three keys in range, or none: the 2D part still stands.
+  for (const bad of ['&z=5&heading=10', '&z=5&heading=10&pitch=12', '&z=NaN&heading=10&pitch=-30', '&z=5e7&heading=10&pitch=-30', '&z=5&heading=x&pitch=-30']) {
+    const r = readViewFragment(`#x=1000&y=2000&zoom=0${bad}`);
+    assert.deepEqual([r.view.x, hasPose(r.view)], [1000, false], bad);
+  }
+  // The heading wraps; a pitch past the tilt limit is kept within it.
+  const wrapped = readViewFragment('#x=1000&y=2000&zoom=0&z=5&heading=-90&pitch=-0.5').view;
+  near(wrapped.heading, 1.5 * Math.PI);
+  assert.equal(fromFragmentView(wrapped, canvas).pitch, PITCH_MAX);
+  assert.equal(fromFragmentView(readViewFragment('#x=1000&y=2000&zoom=0&z=5&heading=0&pitch=-90').view, canvas).pitch, STRAIGHT_DOWN);
 });
 
 test('orbit turns the heading with a rightward drag and keeps the pitch within its limits', () => {

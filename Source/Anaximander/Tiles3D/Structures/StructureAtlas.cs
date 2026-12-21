@@ -5,15 +5,34 @@ using System.Threading;
 using Anaximander.Eep;
 
 namespace Anaximander.Tiles3D.Structures {
-	/// <summary>One page of a structure content's texture atlas: <see cref="Width"/> x <see cref="Height"/> RGB texels, row 0 at texture coordinate v = 0.</summary>
+	/// <summary>
+	/// One page of a structure content's texture atlas: <see cref="Width"/> x <see cref="Height"/> RGB texels, row 0 at texture coordinate v = 0. A page
+	/// of a wet region's content may carry <see cref="Sun"/>, the sun share <c>f</c> of each texel (ADR 0087; <see cref="Eep.Underwater.SunShare"/>),
+	/// one byte a texel; a page whose texels are all dry has none.
+	/// </summary>
 	internal sealed class AtlasPage {
-		internal AtlasPage(int width, int height, byte[] rgb) {
+		internal AtlasPage(int width, int height, byte[] rgb, byte[] sun = null) {
 			if (width < 1 || height < 1 || rgb == null || rgb.Length != checked(width * height * 3)) throw new ArgumentException("A page is width x height RGB texels.");
-			Width = width; Height = height; Rgb = rgb;
+			if (sun != null && sun.Length != width * height) throw new ArgumentException("A page's sun share is one byte a texel.");
+			Width = width; Height = height; Rgb = rgb; Sun = sun;
 		}
 		internal int Width { get; }
 		internal int Height { get; }
 		internal byte[] Rgb { get; }
+		/// <summary>The sun share of every texel (0..255, row-major like <see cref="Rgb"/>), or null when no texel is under water.</summary>
+		internal byte[] Sun { get; }
+
+		/// <summary>The page's sun share at texture coordinate (u, v), bilinear as <see cref="Sample"/> reads the colour (0 for a page with none).</summary>
+		internal byte SampleSun(double u, double v) {
+			if (Sun == null) return 0;
+			double x = Math.Clamp(u, 0, 1) * Width - 0.5, y = Math.Clamp(v, 0, 1) * Height - 0.5;
+			int x0 = (int)Math.Floor(x), y0 = (int)Math.Floor(y);
+			double fx = x - x0, fy = y - y0;
+			int Clamp(int value, int size) => Math.Clamp(value, 0, size - 1);
+			int ax = Clamp(x0, Width), bx = Clamp(x0 + 1, Width), ay = Clamp(y0, Height), by = Clamp(y0 + 1, Height);
+			double c = (Sun[ay * Width + ax] * (1 - fx) + Sun[ay * Width + bx] * fx) * (1 - fy) + (Sun[by * Width + ax] * (1 - fx) + Sun[by * Width + bx] * fx) * fy;
+			return (byte)Math.Clamp(Math.Round(c), 0, 255);
+		}
 
 		/// <summary>The page's colour at texture coordinate (u, v), bilinear between texel centres and clamped at the edges, as 0xRRGGBB.</summary>
 		internal int Sample(double u, double v) {
@@ -65,7 +84,11 @@ namespace Anaximander.Tiles3D.Structures {
 		internal const int BytesPerTexel = 32;
 		private static readonly double ChartCone = Math.Cos(ChartConeDegrees * Math.PI / 180);
 
-		/// <summary>An owned texel's colour: the triangle (an index into the input's triangles), its point and its unit normal; returns 0xRRGGBB.</summary>
+		/// <summary>
+		/// An owned texel's colour: the triangle (an index into the input's triangles), its point and its unit normal; returns 0xRRGGBB, and in bits 24 to
+		/// 31 the texel's sun share (ADR 0087; 0 when it is not under water, and for every texel of a dry region), which the pages keep apart
+		/// from the colour (<see cref="AtlasPage.Sun"/>).
+		/// </summary>
 		internal delegate int Colour(int triangle, Vec3 point, Vec3 normal);
 
 		private sealed class Chart {
@@ -418,11 +441,15 @@ namespace Anaximander.Tiles3D.Structures {
 			}
 			int mean = n == 0 ? 0x808080 : (int)((r + n / 2) / n) << 16 | (int)((g + n / 2) / n) << 8 | (int)((b + n / 2) / n);
 			var rgb = new byte[width * height * 3];
+			byte[] sun = null;
 			for (int i = 0; i < width * height; ++i) {
 				int c = done[i] ? colours[i] : mean;
 				rgb[3 * i] = (byte)(c >> 16); rgb[3 * i + 1] = (byte)(c >> 8); rgb[3 * i + 2] = (byte)c;
+				// The sun share rides in the colour's top byte; a texel no chart uses has none.
+				byte share = done[i] ? (byte)((uint)colours[i] >> 24) : (byte)0;
+				if (share != 0) (sun ??= new byte[width * height])[i] = share;
 			}
-			return new AtlasPage(width, height, rgb);
+			return new AtlasPage(width, height, rgb, sun);
 		}
 	}
 }

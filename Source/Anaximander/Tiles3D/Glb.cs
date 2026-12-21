@@ -217,7 +217,8 @@ namespace Anaximander.Tiles3D {
 		/// shows <paramref name="bed"/>, the lit bed before any water fog (the drape itself on land), unlit and single-sided. The water primitive
 		/// (<see cref="TileMesh.Water"/>, its own vertices and drape coordinates) has no picture: its material is the flat colour <paramref name="water"/>,
 		/// the mean of the baked water, unlit, <c>alphaMode: BLEND</c> at alpha 1, double-sided. It carries the marker attribute <see cref="WaterAttribute"/>
-		/// and an <c>EXT_structural_metadata</c> property texture, <c>depth</c> and <c>lit</c> (channels 0 and 1 of <paramref name="property"/>, a PNG);
+		/// and an <c>EXT_structural_metadata</c> property texture, <c>depth</c>, <c>lit</c> and <c>sun</c> (channels 0, 1 and 2 of <paramref name="property"/>, a
+		/// PNG; <c>sun</c> is the bed's sun share, ADR 0087);
 		/// the page's blend reference is the colour it draws behind the water, so no <c>bed</c> property is written. The water's side panes
 		/// (<see cref="TileMesh.Panes"/>), when there are any, are a third primitive with their own vertices (positions only) and the marker
 		/// <see cref="PaneAttribute"/>, unlit, double-sided and opaque in the same flat colour. The property texture has its own linear, unmipmapped,
@@ -304,7 +305,7 @@ namespace Anaximander.Tiles3D {
 				void Property(string name, string type) {
 					w.WriteStartObject(name); w.WriteString("type", type); w.WriteString("componentType", "UINT8"); w.WriteBoolean("normalized", true); w.WriteEndObject();
 				}
-				Property("depth", "SCALAR"); Property("lit", "SCALAR");
+				Property("depth", "SCALAR"); Property("lit", "SCALAR"); Property("sun", "SCALAR");
 				w.WriteEndObject(); w.WriteEndObject(); w.WriteEndObject();
 				w.WriteEndObject();
 				w.WriteStartArray("propertyTextures"); w.WriteStartObject(); w.WriteString("class", WaterClass); w.WriteStartObject("properties");
@@ -313,7 +314,7 @@ namespace Anaximander.Tiles3D {
 					w.WriteStartArray("channels"); foreach (int c in channels) w.WriteNumberValue(c); w.WriteEndArray();
 					w.WriteEndObject();
 				}
-				Channels("depth", 1, 0); Channels("lit", 1, 1);
+				Channels("depth", 1, 0); Channels("lit", 1, 1); Channels("sun", 1, 2);
 				w.WriteEndObject(); w.WriteEndObject(); w.WriteEndArray();
 				w.WriteEndObject(); w.WriteEndObject();
 				w.WriteNumber("scene", 0);
@@ -558,6 +559,36 @@ namespace Anaximander.Tiles3D {
 			return encoded.ToArray();
 		}
 
+		/// <summary>The PNG of an atlas page's sun share (ADR 0087): 8-bit grey, one value a texel, by Skia.</summary>
+		internal static byte[] EncodeSun(Structures.AtlasPage page) {
+			using var bitmap = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(page.Width, page.Height, SkiaSharp.SKColorType.Gray8, SkiaSharp.SKAlphaType.Opaque));
+			System.Runtime.InteropServices.Marshal.Copy(page.Sun, 0, bitmap.GetPixels(), page.Sun.Length);
+			using var image = SkiaSharp.SKImage.FromBitmap(bitmap);
+			using var encoded = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100) ?? throw new InvalidDataException("Skia cannot encode PNG.");
+			return encoded.ToArray();
+		}
+
+		/// <summary>Decodes a sun share PNG written by <see cref="EncodeSun"/> (the red channel of any PNG of the page's size), or throws.</summary>
+		private static byte[] DecodeSun(byte[] png, int width, int height) {
+			using var stream = new SkiaSharp.SKMemoryStream(png);
+			using var codec = SkiaSharp.SKCodec.Create(stream) ?? throw new InvalidDataException("A sun share page is not an image.");
+			if (codec.EncodedFormat != SkiaSharp.SKEncodedImageFormat.Png) throw new InvalidDataException("A sun share page is not a PNG.");
+			if (codec.Info.Width != width || codec.Info.Height != height) throw new InvalidDataException("A sun share page is not its atlas page's size.");
+			var info = new SkiaSharp.SKImageInfo(width, height, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Unpremul);
+			var pixels = new byte[width * height * 4];
+			var handle = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
+			try {
+				if (codec.GetPixels(info, handle.AddrOfPinnedObject()) != SkiaSharp.SKCodecResult.Success) throw new InvalidDataException("A sun share page cannot be decoded.");
+			}
+			finally { handle.Free(); }
+			var sun = new byte[width * height];
+			for (int i = 0; i < sun.Length; ++i) sun[i] = pixels[4 * i];
+			return sun;
+		}
+
+		/// <summary>The class of a structure content's sun share property texture (EXT_structural_metadata).</summary>
+		internal const string StructureClass = "structure";
+
 		/// <summary>The largest atlas page a structure content may hold, texels on a side.</summary>
 		private const int MaxPageSide = Structures.StructureAtlas.MaxPage;
 
@@ -626,12 +657,43 @@ namespace Anaximander.Tiles3D {
 				Pad(bin, 0);
 			}
 			int pages = mesh.Pages.Count;
+			// The sun share of a page that has texels under water (ADR 0087): a grey PNG beside the page's own, named by a property texture.
+			var sunPages = new List<int>();
+			var sunImages = new List<(long Offset, long Length)>();
+			for (int p = 0; p < pages; ++p) {
+				if (mesh.Pages[p].Sun == null) continue;
+				byte[] png = EncodeSun(mesh.Pages[p]);
+				long offset = bin.Length;
+				bin.Write(png);
+				sunImages.Add((offset, png.Length));
+				sunPages.Add(p);
+				Pad(bin, 0);
+			}
+			int sunCount = sunPages.Count;
 
 			using var json = new MemoryStream();
 			using (var w = new Utf8JsonWriter(json)) {
 				w.WriteStartObject();
 				w.WriteStartObject("asset"); w.WriteString("version", "2.0"); w.WriteString("generator", "Anaximander2"); w.WriteEndObject();
-				w.WriteStartArray("extensionsUsed"); w.WriteStringValue("KHR_materials_unlit"); w.WriteEndArray();
+				w.WriteStartArray("extensionsUsed"); w.WriteStringValue("KHR_materials_unlit"); if (sunCount > 0) w.WriteStringValue("EXT_structural_metadata"); w.WriteEndArray();
+				if (sunCount > 0) {
+					// The sun share property textures: one per page that has one, `sun` in the grey PNG's channel 0 (the water's own class's `sun` is
+					// channel 2 of its RGBA property image, ADR 0068).
+					w.WriteStartObject("extensions"); w.WriteStartObject("EXT_structural_metadata");
+					w.WriteStartObject("schema"); w.WriteString("id", "anaximander_structure");
+					w.WriteStartObject("classes"); w.WriteStartObject(StructureClass); w.WriteStartObject("properties");
+					w.WriteStartObject("sun"); w.WriteString("type", "SCALAR"); w.WriteString("componentType", "UINT8"); w.WriteBoolean("normalized", true); w.WriteEndObject();
+					w.WriteEndObject(); w.WriteEndObject(); w.WriteEndObject(); w.WriteEndObject();
+					w.WriteStartArray("propertyTextures");
+					for (int k = 0; k < sunCount; ++k) {
+						w.WriteStartObject(); w.WriteString("class", StructureClass); w.WriteStartObject("properties");
+						w.WriteStartObject("sun"); w.WriteNumber("index", pages + k); w.WriteNumber("texCoord", 0);
+						w.WriteStartArray("channels"); w.WriteNumberValue(0); w.WriteEndArray(); w.WriteEndObject();
+						w.WriteEndObject(); w.WriteEndObject();
+					}
+					w.WriteEndArray();
+					w.WriteEndObject(); w.WriteEndObject();
+				}
 				w.WriteNumber("scene", 0);
 				w.WriteStartArray("scenes"); w.WriteStartObject(); w.WriteStartArray("nodes"); w.WriteNumberValue(0); w.WriteEndArray(); w.WriteEndObject(); w.WriteEndArray();
 				w.WriteStartArray("nodes"); w.WriteStartObject(); w.WriteNumber("mesh", 0); w.WriteEndObject(); w.WriteEndArray();
@@ -640,6 +702,12 @@ namespace Anaximander.Tiles3D {
 					w.WriteStartObject();
 					w.WriteStartObject("attributes"); w.WriteNumber("POSITION", 0); w.WriteNumber("TEXCOORD_0", 1); w.WriteEndObject();
 					w.WriteNumber("indices", 2 + p); w.WriteNumber("material", p); w.WriteNumber("mode", 4);
+					int sunIndex = sunPages.IndexOf(p);
+					if (sunIndex >= 0) {
+						w.WriteStartObject("extensions"); w.WriteStartObject("EXT_structural_metadata");
+						w.WriteStartArray("propertyTextures"); w.WriteNumberValue(sunIndex); w.WriteEndArray();
+						w.WriteEndObject(); w.WriteEndObject();
+					}
 					w.WriteEndObject();
 				}
 				w.WriteEndArray(); w.WriteEndObject(); w.WriteEndArray();
@@ -657,13 +725,18 @@ namespace Anaximander.Tiles3D {
 				w.WriteEndArray();
 				w.WriteStartArray("textures");
 				for (int p = 0; p < pages; ++p) { w.WriteStartObject(); w.WriteNumber("sampler", 0); w.WriteNumber("source", p); w.WriteEndObject(); }
+				// A property texture's sampler is linear and unmipmapped, clamped (EXT_structural_metadata allows nothing else); the page mips it as it loads.
+				for (int k = 0; k < sunCount; ++k) { w.WriteStartObject(); w.WriteNumber("sampler", 1); w.WriteNumber("source", pages + k); w.WriteEndObject(); }
 				w.WriteEndArray();
 				w.WriteStartArray("samplers"); w.WriteStartObject();
 				w.WriteNumber("magFilter", 9729); w.WriteNumber("minFilter", 9987); w.WriteNumber("wrapS", 33071); w.WriteNumber("wrapT", 33071);
-				w.WriteEndObject(); w.WriteEndArray();
+				w.WriteEndObject();
+				if (sunCount > 0) { w.WriteStartObject(); w.WriteNumber("magFilter", 9729); w.WriteNumber("minFilter", 9729); w.WriteNumber("wrapS", 33071); w.WriteNumber("wrapT", 33071); w.WriteEndObject(); }
+				w.WriteEndArray();
 				int firstImageView = 2 + pages;
 				w.WriteStartArray("images");
 				for (int p = 0; p < pages; ++p) { w.WriteStartObject(); w.WriteNumber("bufferView", firstImageView + p); w.WriteString("mimeType", "image/png"); w.WriteEndObject(); }
+				for (int k = 0; k < sunCount; ++k) { w.WriteStartObject(); w.WriteNumber("bufferView", firstImageView + pages + k); w.WriteString("mimeType", "image/png"); w.WriteEndObject(); }
 				w.WriteEndArray();
 				w.WriteStartArray("accessors");
 				w.WriteStartObject();
@@ -688,6 +761,7 @@ namespace Anaximander.Tiles3D {
 				View(positionsLength, uvLength, 34962);
 				foreach (var view in views) View(view.Offset, view.Length, 34963);
 				foreach (var image in images) View(image.Offset, image.Length, null);
+				foreach (var image in sunImages) View(image.Offset, image.Length, null);
 				w.WriteEndArray();
 				w.WriteStartArray("buffers"); w.WriteStartObject(); w.WriteNumber("byteLength", bin.Length); w.WriteEndObject(); w.WriteEndArray();
 				if (mesh.Error > 0) {
@@ -801,7 +875,14 @@ namespace Anaximander.Tiles3D {
 					var texture = root.GetProperty("textures")[material.GetProperty("pbrMetallicRoughness").GetProperty("baseColorTexture").GetProperty("index").GetInt32()];
 					var image = root.GetProperty("images")[texture.GetProperty("source").GetInt32()];
 					var imageView = View(image.GetProperty("bufferView").GetInt32());
-					pages.Add(DecodePage(bin.AsSpan(imageView.Offset, imageView.Length).ToArray()));
+					var decoded = DecodePage(bin.AsSpan(imageView.Offset, imageView.Length).ToArray());
+					// The page's sun share, when its primitive names a property texture for it.
+					var sunImage = SunImageOf(root, each);
+					if (sunImage is JsonElement sun) {
+						var sunView = View(sun.GetProperty("bufferView").GetInt32());
+						decoded = new Structures.AtlasPage(decoded.Width, decoded.Height, decoded.Rgb, DecodeSun(bin.AsSpan(sunView.Offset, sunView.Length).ToArray(), decoded.Width, decoded.Height));
+					}
+					pages.Add(decoded);
 					var indicesOf = ReadIndices(each);
 					all.AddRange(indicesOf);
 					pageTriangles[p] = indicesOf.Length / 3;
@@ -818,6 +899,15 @@ namespace Anaximander.Tiles3D {
 			var colors = new byte[count * 3];
 			for (int v = 0; v < count; ++v) bin.AsSpan(cv.Offset + v * stride, 3).CopyTo(colors.AsSpan(3 * v));
 			return new Structures.StructureMesh(positions, colors, ReadIndices(primitive)) { Error = error };
+		}
+
+		/// <summary>The image of a primitive's sun share property texture, or null when the primitive names none.</summary>
+		private static JsonElement? SunImageOf(JsonElement root, JsonElement primitive) {
+			if (!primitive.TryGetProperty("extensions", out var extensions) || !extensions.TryGetProperty("EXT_structural_metadata", out var own)
+				|| !own.TryGetProperty("propertyTextures", out var named) || named.GetArrayLength() != 1) return null;
+			var table = root.GetProperty("extensions").GetProperty("EXT_structural_metadata").GetProperty("propertyTextures");
+			var texture = root.GetProperty("textures")[table[named[0].GetInt32()].GetProperty("properties").GetProperty("sun").GetProperty("index").GetInt32()];
+			return root.GetProperty("images")[texture.GetProperty("source").GetInt32()];
 		}
 
 		internal static (JsonElement Root, byte[] Bin, JsonDocument Document) Chunks(ReadOnlySpan<byte> bytes) {

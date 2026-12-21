@@ -8,16 +8,147 @@
 // (Snell's law) and marched through A's depth to its first true hit, so what is behind, the path in the water and its fog belong to one ray. Grid positions are relative to the camera's
 // region (`u_camRegion`, an absolute region index) as in the haze pass, so single precision holds; the eye-to-grid rotation is built in doubles every frame.
 // The region window, look table and sky table are the haze pass's own textures. `u_propTex` is a surface's property texture (red the depth code, green the
-// sun's lit share); a pane (`PANE` defined) has none.
+// sun's lit share, blue the bed's sun share); a pane (`PANE` defined) reads its water's for the bed.
+// With CAUSTICS defined (the bed caustics' tier: 1 every layer's photon pattern, 2 the finest layer's, 3 the procedural lines) `u_normal` is
+// a texture array: layer 0 the normal map, then each wave layer's pattern brackets (causticPatterns of view3d-caustics.js), so the shader keeps its
+// sampler count. Without it the shader is the one before the bed caustics.
 import {ATLAS_SIDE, CELLS, MAX_COLUMNS, SKY_COLUMNS, SKY_ROWS, SPLIT_BUDGET, SPLIT_PIECES, WINDOW} from './view3d-aerial.js';
 import {DEPTH_TOLERANCE_GLSL} from './view3d-logic.js';
 import {COAST_METRES, OCEAN_BEND_FAR, OCEAN_BEND_NEAR, OCCUPANCY_SIDE} from './view3d-ocean.js';
 import {MIRROR_REACH, MIRROR_WAVE, PANE_SLOTS} from './view3d-reflect.js';
+import {CAUSTIC_BIAS, CAUSTIC_BIAS_FEET, CAUSTIC_BRACKETS, CAUSTIC_SLICES, CAUSTIC_SPREAD, FINEST, PROCEDURAL, PROCEDURAL_MEAN, PROCEDURAL_RAMP, PROCEDURAL_WAVELENGTHS,
+  causticArrayLayer} from './view3d-caustics.js';
 import {BED_MAX_PATH, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, SIDE_AMBIENT, GLINT_LEVELS, GLINT_SLOPE, IOR, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
   MENISCUS_WIDTH, MIN_FORWARD, MIN_THICKNESS, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, WALK_COLUMNS,
   WARP, SIDE_SEEN_TEXELS, SIDE_SEEN_SLANT} from './view3d-water.js';
 
 const f = value => Number.isInteger(value) ? `${value}.0` : String(value);
+
+// The look, tone and region lookups of a grid position, shared by the water shader and the structure materials' caustic gain (ADR 0087;
+// view3d-structure-caustics.js): the water shader's text, moved here unchanged. Needs NODEPTH and the region, cell, look and water uniforms.
+export const LOOK_GLSL = `// The region texel of the column at offset cell from the camera's region (look, water height, atlas slot or -1, -2 none, -3 the ocean's void; floor).
+vec4 columnAt(vec2 cell) {
+  vec2 reg = u_camRegion + cell - u_window;
+  if (reg.x < 0.0 || reg.y < 0.0 || reg.x > ${WINDOW - 1}.0 || reg.y > ${WINDOW - 1}.0) return vec4(u_void, u_voidCol.y, u_voidCol.x, u_voidCol.z);
+  return texelFetch(u_regionTex, ivec2(reg), 0);
+}
+// The height the water stands at in a column: a region's, the ocean's in the void, or none.
+float waterOf(vec4 r) { return r.z > -1.5 || r.z < -2.5 ? r.y : -NODEPTH; }
+float w_s2l(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+float w_l2s(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
+int w_lookAt(vec3 p) {
+  vec2 off = floor(p.xy / 256.0);
+  vec2 local = p.xy - off * 256.0;
+  vec4 r = columnAt(off);
+  if (r.z < 0.0) return int(r.x + 0.5);
+  int slot = int(r.z + 0.5);
+  ivec2 c = ivec2(clamp(floor(local / 4.0), 0.0, ${CELLS - 1}.0));
+  vec4 v = texelFetch(u_cellTex, ivec2((slot % ${ATLAS_SIDE}) * ${CELLS} + c.x, (slot / ${ATLAS_SIDE}) * ${CELLS} + c.y), 0);
+  return int(v.r * 255.0 + 0.5) + 256 * int(v.g * 255.0 + 0.5);
+}
+float w_toneOf(int look, int k) { return texelFetch(u_lookTex, ivec2(11 + k / 4, look), 0)[k - (k / 4) * 4]; }
+float w_toneForward(int look, float e) {
+  float x = clamp(e, 0.0, 1.0) * 16.0;
+  int k = min(int(floor(x)), 15);
+  float a = w_toneOf(look, k), b = w_toneOf(look, k + 1);
+  return a + (b - a) * (x - float(k));
+}
+// toneInverse of view3d-aerial.js: the first knot interval whose upper end d does not pass, found by bisection (the tone table is non-decreasing, so it is the
+// linear search's interval, with a third of the texture reads).
+float w_toneInverse(int look, float d) {
+  if (d <= w_toneOf(look, 0)) return 0.0;
+  if (d > w_toneOf(look, 16)) return 1.0;
+  int lo = 0, hi = 16;
+  for (int i = 0; i < 4; i++) {
+    int mid = (lo + hi) / 2;
+    if (d <= w_toneOf(look, mid)) hi = mid; else lo = mid;
+  }
+  float a = w_toneOf(look, lo), span = w_toneOf(look, hi) - a;
+  return (float(lo) + (span > 0.0 ? (d - a) / span : 0.0)) / 16.0;
+}
+vec4 w_water(int look, int t) { return texelFetch(u_waterTex, ivec2(t, look), 0); }
+`;
+
+// A colour displayed through look `look` after the light through it is scaled by `through` (and `e` added), in linear light.
+export const DISPLAY_GLSL = `float w_displayed(int look, float through, float behind, float e) {
+  float linear = through * w_s2l(w_toneInverse(look, clamp(behind, 0.0, 1.0))) + e;
+  return w_toneForward(look, w_l2s(clamp(linear, 0.0, 1.0)));
+}
+`;
+
+// The caustic gain of a point under the water (ADR 0087): causticBias, layerGain, proceduralGain and causticGain of view3d-caustics.js. Needs
+// the CAUSTICS define, u_normal as the texture array, the caustic and wave-phase uniforms and IOR.
+export const CAUSTIC_GAIN_GLSL = `#ifdef CAUSTICS
+// CausticBias, layerGain, proceduralGain and causticGain of view3d-caustics.js. The level-of-detail bias at a footprint (m).
+float w_causticBias(float foot) {
+  return mix(${f(CAUSTIC_BIAS[0])}, ${f(CAUSTIC_BIAS[1])}, clamp(log2(max(foot, 1.0e-6) / ${f(CAUSTIC_BIAS_FEET[0])}) / ${f(Math.log2(CAUSTIC_BIAS_FEET[1] / CAUSTIC_BIAS_FEET[0]))}, 0.0, 1.0));
+}
+#if CAUSTICS < 3
+const float W_SLICES[${CAUSTIC_SLICES.length}] = float[${CAUSTIC_SLICES.length}](${CAUSTIC_SLICES.map(f).join(', ')});
+// Wave layer i's gain at its texture coordinate uv, the texture rate (texels a metre), the effective depth de and the footprint, with its uniforms'
+// components: the bracket about de (array layer causticArrayLayer(i, j)) read no finer than the footprint and the finer layers' deflection blur, its
+// two slices blended with their contrast kept, washed by the coarser layers.
+float w_causticLayer(int i, vec2 uv, float rate, float de, float foot, float code, float focal, float spread, float wash) {
+  float s = de * focal;
+  int j = 0;
+  for (int q = 1; q < ${CAUSTIC_BRACKETS}; q++) if (s > W_SLICES[q]) j = q;
+  float lod = max(log2(max(foot * rate, 1.0e-9)) + w_causticBias(foot), log2(max(de * spread * rate, 1.0e-9)));
+  vec4 c = textureLod(u_normal, vec3(uv, float(${causticArrayLayer(0, 0)} + i * ${CAUSTIC_BRACKETS} + j)), lod);
+  float k0 = (c.r * 65280.0 + c.g * 255.0) / code, k1 = (c.b * 65280.0 + c.a * 255.0) / code, k;
+  if (s <= W_SLICES[0]) k = 1.0 + (k0 - 1.0) * s / W_SLICES[0];
+  else if (s >= W_SLICES[${CAUSTIC_SLICES.length - 1}]) k = k1;
+  else {
+    float t = (s - W_SLICES[j]) / (W_SLICES[j + 1] - W_SLICES[j]);
+    vec3 b = u_causticBlend[i * ${CAUSTIC_BRACKETS} + j];
+    float blended = (1.0 - t) * (1.0 - t) * b.x + t * t * b.y + 2.0 * t * (1.0 - t) * b.z, target = (1.0 - t) * b.x + t * b.y;
+    k = k0 + (k1 - k0) * t;
+    if (blended > 0.0) k = 1.0 + (k - 1.0) * sqrt(target / blended);
+  }
+  return max(1.0 + (k - 1.0) * inversesqrt(1.0 + de * de * wash), 0.0);
+}
+#else
+// The procedural tier: a layer's ridge octave (its deviation from 1) at its texture coordinate uv.
+float w_procedural(vec2 uv, float de, float foot, float focal, float spread, float wash, float wavelength) {
+  vec2 p = 6.283185307179586 * fract(uv);
+  float a = dot(vec2(${f(PROCEDURAL.a[0])}, ${f(PROCEDURAL.a[1])}), p), b = dot(vec2(${f(PROCEDURAL.b[0])}, ${f(PROCEDURAL.b[1])}), p);
+  float q = (cos(a) + cos(b) + cos(a + b) + 1.0) / ${f(PROCEDURAL.width)};
+  float blur = max(foot, de * spread / ${f(CAUSTIC_SPREAD)}), r = blur / ${f(PROCEDURAL.fade)} / wavelength;
+  float contrast = ${f(PROCEDURAL.gain)} * min(de * focal / ${f(PROCEDURAL_RAMP)}, 1.0) * inversesqrt(1.0 + de * de * wash) / (1.0 + r * r);
+  return max(1.0 + contrast * (exp(-q * q) - ${f(PROCEDURAL_MEAN)}), 0.0) - 1.0;
+}
+#endif
+// The caustic gain k (unfaded) at the bed point bed (camera-region-local) depth metres under its water's top, the light body at the unit direction
+// sun, the look's lean, a pixel's footprint on the bed foot (m); sunPath the sun's path in the water. 1 where no direct light reaches (no depth, the
+// light body under the horizon, or no patterns). The fade and the sun share are the caller's.
+float w_causticGain(vec2 bed, float depth, vec3 sun, vec2 lean, float foot, out float sunPath) {
+  sunPath = 0.0;
+  if (!(depth > 0.0) || !(sun.z > 0.01) || !(u_causticTrace.x > 0.0)) return 1.0;
+  float eta = 1.0 / IOR, ci = sun.z, si2 = max(1.0 - ci * ci, 0.0), cr = sqrt(1.0 - eta * eta * si2);
+  sunPath = depth / cr;
+  vec2 xs = bed + eta * sun.xy * (depth / cr);
+  float g0 = (cr - eta * ci) / cr, g1 = eta * (eta - eta * eta * ci / cr) / (cr * cr);
+  // The effective depth: the depth scaled to the traced look's refraction and lean.
+  float de = depth * max(abs(g0), abs(g0 + g1 * si2)) * max(abs(lean.x), abs(lean.y)) / u_causticTrace.x;
+  float a = 1.0 - ${f(WARP[0] * WARP[2])} * sin(u_phase.x + ${WARP[0]} * xs.x);
+  float wx = xs.x + (cos(u_phase.x + ${WARP[0]} * xs.x) + sin(u_phase.y + ${WARP[1]} * xs.y)) * ${f(WARP[2])};
+  vec2 uv0 = u_layer0 + vec2(wx * ${f(LAYERS[0][0])}, xs.y * ${f(LAYERS[0][1])}), uv1 = u_layer1 + vec2(wx * ${f(LAYERS[1][0])}, xs.y * ${f(LAYERS[1][1])}),
+    uv2 = u_layer2 + vec2(wx * ${f(LAYERS[2][0])}, xs.y * ${f(LAYERS[2][1])});
+#if CAUSTICS == 3
+  return max(1.0 + w_procedural(uv0, de, foot, u_causticFocal.x, u_causticSpread.x, u_causticWash.x, ${f(PROCEDURAL_WAVELENGTHS[0])})
+    + w_procedural(uv1, de, foot, u_causticFocal.y, u_causticSpread.y, u_causticWash.y, ${f(PROCEDURAL_WAVELENGTHS[1])})
+    + w_procedural(uv2, de, foot, u_causticFocal.z, u_causticSpread.z, u_causticWash.z, ${f(PROCEDURAL_WAVELENGTHS[2])}), 0.0);
+#elif CAUSTICS == 2
+  return w_causticLayer(${FINEST}, uv${FINEST}, max(${f(LAYERS[FINEST][0])} * a, ${f(LAYERS[FINEST][1])}) * u_causticTrace.y, de, foot, u_causticCode.${'xyz'[FINEST]},
+    u_causticFocal.${'xyz'[FINEST]}, u_causticSpread.${'xyz'[FINEST]}, u_causticWash.${'xyz'[FINEST]});
+#else
+  float k = 1.0;
+${LAYERS.map((sc, i) => `  k *= w_causticLayer(${i}, uv${i}, max(${f(sc[0])} * a, ${f(sc[1])}) * u_causticTrace.y, de, foot, u_causticCode.${'xyz'[i]}, u_causticFocal.${'xyz'[i]},
+    u_causticSpread.${'xyz'[i]}, u_causticWash.${'xyz'[i]});`).join('\n')}
+  return k;
+#endif
+}
+#endif
+`;
 
 export const VERTEX_SHADER = `
 precision highp float;
@@ -84,7 +215,24 @@ uniform sampler2D u_waterTex;
 uniform sampler2D u_regionTex;
 uniform sampler2D u_cellTex;
 uniform sampler2D u_skyTex;
+#ifdef CAUSTICS
+precision highp sampler2DArray;
+uniform sampler2DArray u_normal;
+#define W_NORMAL(uv) texture(u_normal, vec3(uv, 0.0))
+#define W_NORMAL_GRAD(uv, dx, dy) textureGrad(u_normal, vec3(uv, 0.0), dx, dy)
+// Caustics (causticUniforms of view3d-caustics.js), per wave layer: the code of a gain of 1, its focal depth's inverse, its deflection blur per metre
+// of effective depth and its wash; each bracket's two slices' variances and covariance; the traced look's gMax leanMax and the patterns' size.
+uniform vec3 u_causticCode;
+uniform vec3 u_causticFocal;
+uniform vec3 u_causticSpread;
+uniform vec3 u_causticWash;
+uniform vec3 u_causticBlend[${3 * CAUSTIC_BRACKETS}];
+uniform vec2 u_causticTrace;
+#else
 uniform sampler2D u_normal;
+#define W_NORMAL(uv) texture(u_normal, uv)
+#define W_NORMAL_GRAD(uv, dx, dy) textureGrad(u_normal, uv, dx, dy)
+#endif
 ${ocean ? `uniform sampler2D u_occ;       // the regions around the view: red 1 in a cell that holds a region (R8, ${OCCUPANCY_SIDE} x ${OCCUPANCY_SIDE})
 uniform vec2 u_occOrigin;      // the absolute region index of the texture's texel (0, 0)
 uniform float u_oceanHeight;   // the ocean's height (grid metres)
@@ -107,7 +255,8 @@ uniform vec2 u_layer1;
 uniform vec2 u_layer2;
 uniform float u_refract;  // REFRACTION_ON, or 0 (the unbent ray)
 uniform float u_mode;     // 1 the water; 2 its terms (red the path / 64, or 1 for none; green the property depth / 64; blue the lit share); 3 the glint
-                          // (red the glitter's brightest channel, linear, to 1; green the lit share; blue the lobe's widening, 1 - alpha / widened alpha)
+                          // (red the glitter's brightest channel, linear, to 1; green the lit share; blue the lobe's widening, 1 - alpha / widened alpha);
+                          // 6 the caustic (red k' / 4, green the bed's sun share f, blue the fade; (0.25, 0, 0) without a bed hit)
 uniform float u_glintVar[${GLINT_LEVELS}]; // the slope variance each mip level of the normal map averages away (lostVariance of view3d-water.js)
 uniform float u_glintLevels;              // the table's length (0: no widening)
 uniform float u_sun;      // 1 with the sun's specular (the glitter and a pane's glint), 0 without: setWater('nosun'), the seam check's switch
@@ -164,48 +313,7 @@ float depthOf(float r) {
   float z = r * 2.0 - 1.0;
   return 2.0 * n * f / ((f + n) - z * (f - n));
 }
-// The region texel of the column at offset cell from the camera's region (look, water height, atlas slot or -1, -2 none, -3 the ocean's void; floor).
-vec4 columnAt(vec2 cell) {
-  vec2 reg = u_camRegion + cell - u_window;
-  if (reg.x < 0.0 || reg.y < 0.0 || reg.x > ${WINDOW - 1}.0 || reg.y > ${WINDOW - 1}.0) return vec4(u_void, u_voidCol.y, u_voidCol.x, u_voidCol.z);
-  return texelFetch(u_regionTex, ivec2(reg), 0);
-}
-// The height the water stands at in a column: a region's, the ocean's in the void, or none.
-float waterOf(vec4 r) { return r.z > -1.5 || r.z < -2.5 ? r.y : -NODEPTH; }
-float w_s2l(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
-float w_l2s(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
-int w_lookAt(vec3 p) {
-  vec2 off = floor(p.xy / 256.0);
-  vec2 local = p.xy - off * 256.0;
-  vec4 r = columnAt(off);
-  if (r.z < 0.0) return int(r.x + 0.5);
-  int slot = int(r.z + 0.5);
-  ivec2 c = ivec2(clamp(floor(local / 4.0), 0.0, ${CELLS - 1}.0));
-  vec4 v = texelFetch(u_cellTex, ivec2((slot % ${ATLAS_SIDE}) * ${CELLS} + c.x, (slot / ${ATLAS_SIDE}) * ${CELLS} + c.y), 0);
-  return int(v.r * 255.0 + 0.5) + 256 * int(v.g * 255.0 + 0.5);
-}
-float w_toneOf(int look, int k) { return texelFetch(u_lookTex, ivec2(11 + k / 4, look), 0)[k - (k / 4) * 4]; }
-float w_toneForward(int look, float e) {
-  float x = clamp(e, 0.0, 1.0) * 16.0;
-  int k = min(int(floor(x)), 15);
-  float a = w_toneOf(look, k), b = w_toneOf(look, k + 1);
-  return a + (b - a) * (x - float(k));
-}
-// toneInverse of view3d-aerial.js: the first knot interval whose upper end d does not pass, found by bisection (the tone table is non-decreasing, so it is the
-// linear search's interval, with a third of the texture reads).
-float w_toneInverse(int look, float d) {
-  if (d <= w_toneOf(look, 0)) return 0.0;
-  if (d > w_toneOf(look, 16)) return 1.0;
-  int lo = 0, hi = 16;
-  for (int i = 0; i < 4; i++) {
-    int mid = (lo + hi) / 2;
-    if (d <= w_toneOf(look, mid)) hi = mid; else lo = mid;
-  }
-  float a = w_toneOf(look, lo), span = w_toneOf(look, hi) - a;
-  return (float(lo) + (span > 0.0 ? (d - a) / span : 0.0)) / 16.0;
-}
-vec4 w_water(int look, int t) { return texelFetch(u_waterTex, ivec2(t, look), 0); }
-float w_reflectAt(int look, float cosine) {
+${LOOK_GLSL}float w_reflectAt(int look, float cosine) {
   float x = (clamp(cosine, -1.0, 1.0) + 1.0) * 4.0;
   int k = min(int(floor(x)), 7);
   float a = w_water(look, 4 + k / 4)[k - (k / 4) * 4];
@@ -271,13 +379,9 @@ vec3 w_radiance(int voidLook, vec3 dir) {
   vec3 shown = w_skyOf(dir);
   return vec3(w_s2l(w_toneInverse(voidLook, shown.r)), w_s2l(w_toneInverse(voidLook, shown.g)), w_s2l(w_toneInverse(voidLook, shown.b)));
 }
-float w_displayed(int look, float through, float behind, float e) {
-  float linear = through * w_s2l(w_toneInverse(look, clamp(behind, 0.0, 1.0))) + e;
-  return w_toneForward(look, w_l2s(clamp(linear, 0.0, 1.0)));
-}
-vec3 w_wave(vec2 local, vec2 phase, vec2 s) {
+${DISPLAY_GLSL}vec3 w_wave(vec2 local, vec2 phase, vec2 s) {
   float wx = local.x + (cos(u_phase.x + ${WARP[0]} * local.x) + sin(u_phase.y + ${WARP[1]} * local.y)) * ${f(WARP[2])};
-  return texture(u_normal, phase + vec2(wx * s.x, local.y * s.y)).xyz * 2.0 - 1.0;
+  return W_NORMAL(phase + vec2(wx * s.x, local.y * s.y)).xyz * 2.0 - 1.0;
 }
 // LayerLod, lostAt and glintVariance of view3d-water.js. The mip level the GPU reads a layer of scales s at (the longer screen step, in texels,
 // with the warp's derivatives), the slope variance that level averages away, and wavef's share of the three layers' (their slope kept by keep).
@@ -447,7 +551,7 @@ int beyondOf(vec3 from, float before, vec3 dir, int exitKind, float path, float 
 // the wave texture is read with the gradients gx, gy of the fragment's own position scaled by grow (the read is in non-uniform control flow).
 vec3 w_waveGrad(vec2 local, vec2 phase, vec2 s, vec2 gx, vec2 gy) {
   float wx = local.x + (cos(u_phase.x + ${WARP[0]} * local.x) + sin(u_phase.y + ${WARP[1]} * local.y)) * ${f(WARP[2])};
-  return textureGrad(u_normal, phase + vec2(wx * s.x, local.y * s.y), gx * s, gy * s).xyz * 2.0 - 1.0;
+  return W_NORMAL_GRAD(phase + vec2(wx * s.x, local.y * s.y), gx * s, gy * s).xyz * 2.0 - 1.0;
 }
 vec3 exitNormalAt(vec3 e, int look, vec2 gx, vec2 gy) {
   vec4 a = w_water(look, 2), b = w_water(look, 3);
@@ -710,7 +814,7 @@ ${ocean ? '' : `// The bed trace: traceBed of view3d-water.js. The tile's drape 
 // bed's height there: the water's top less the property texture's depth.
 vec2 bedUv(vec2 xy) { return clamp(vec2((xy.x - u_tile.x) / u_tile.z, 1.0 - (xy.y - u_tile.y) / u_tile.z), 0.0, 1.0); }
 float bedHeight(vec2 xy, float top) { float c = textureLod(u_propTex, bedUv(xy), 0.0).r; return top - DEPTH_RANGE * c * c; }
-float bedLimit(vec3 start, vec3 dir, float top) {
+${CAUSTIC_GAIN_GLSL}float bedLimit(vec3 start, vec3 dir, float top) {
   return dir.z < 0.0 ? (start.z - (top - DEPTH_RANGE) + 0.01) / -dir.z : dir.z > 0.0 ? max((top - start.z) / dir.z, 0.0) : NODEPTH;
 }
 float leaveAt(float o, float d, float lo, float hi) { return d > 0.0 ? (hi - o) / d : d < 0.0 ? (lo - o) / d : NODEPTH; }
@@ -1285,6 +1389,27 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
     behind = fieldColour(fieldAt, fieldN, fieldQ);
     cover = 1.0;
   }
+#ifdef CAUSTICS
+  // The bed caustics. At a bed hit the gain k from the waves over x_s, faded by the share of the sunlight reaching the bed unscattered
+  // (k' = 1 + (k - 1) 0.98^(kd L_s), the bed's own look), scales the bed's light by 1 + (k' - 1) f (f the bake's sun share, property blue), in linear
+  // light (through), by the bed's share of what is seen.
+  bool causticHit = shows == SHOW_SAMPLE && fromBed;
+  float causticK = 1.0, causticFade = 0.0, sunShare = 0.0;
+  if (causticHit) {
+    vec4 bedProp = textureLod(u_propTex, bedUv(bedXY), 0.0);
+    float bedDepth = DEPTH_RANGE * bedProp.r * bedProp.r, sunPath;
+    sunShare = clamp(bedProp.b, 0.0, 1.0);
+    int bedLook = w_lookAt(vec3(bedXY, top - bedDepth));
+    float causticFoot = max(length(gx), length(gy)) * (dist + path) / max(dist, 1.0e-3);
+    causticK = w_causticGain(bedXY, bedDepth, w_water(bedLook, 1).xyz, vec2(w_water(bedLook, 2).a, w_water(bedLook, 3).a), causticFoot, sunPath);
+    causticFade = pow(0.98, max(w_water(bedLook, 0).a, 0.0) * sunPath);
+  }
+  float causticKp = 1.0 + (causticK - 1.0) * causticFade;
+  float caustic = 1.0 + (causticKp - 1.0) * sunShare * bedShare;
+  if (u_mode > 5.5) { fragColor = vec4(causticKp / 4.0, sunShare, causticFade, 1.0); return; }
+#else
+  if (u_mode > 5.5) { fragColor = vec4(0.25, 0.0, 0.0, 1.0); return; }
+#endif
 `}
 #ifdef PANE
   // An open face of the water held by an invisible wall: a flat interface with the Fresnel reflection of the sky, a faint sun specular and the
@@ -1385,6 +1510,10 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   float fogShare = 1.0 - k;
 #endif
   if (u_mode > 1.5) { fragColor = vec4(seen ? min(lw / 64.0, 1.0) : 1.0, depth / 64.0, lit, 1.0); return; }
+${ocean ? '' : `#ifdef CAUSTICS
+  through *= caustic;
+#endif
+`}
 `}  fragColor = vec4(w_displayed(look, through, behind.r, extra.r), w_displayed(look, through, behind.g, extra.g), w_displayed(look, through, behind.b, extra.b), 1.0);
 ${flat ? '' : `  if (cover < 1.0) {
     // The uncovered share: the same surface with nothing behind it (bottomless: the deep colour's in-scatter, no light through).
@@ -1394,5 +1523,9 @@ ${flat ? '' : `  if (cover < 1.0) {
     vec3 deep = vec3(w_displayed(look, throughDeep, 0.0, extraDeep.r), w_displayed(look, throughDeep, 0.0, extraDeep.g), w_displayed(look, throughDeep, 0.0, extraDeep.b));
     fragColor.rgb = mix(deep, fragColor.rgb, cover);
   }
+`}${ocean ? '' : `#ifdef CAUSTICS
+  // B's alpha (read by nothing else) marks a region's water fragment: 253 with a bed hit, 254 without (anax3d.caustics counts them).
+  fragColor.a = causticHit ? 253.0 / 255.0 : 254.0 / 255.0;
+#endif
 `}${ocean && !flat ? '  if (bare) fragColor.rgb = clamp(sceneSeen.rgb + (1.0 - sceneSeen.a) * (fragColor.rgb - u_background), 0.0, 1.0);\n' : ''}}`;
 }

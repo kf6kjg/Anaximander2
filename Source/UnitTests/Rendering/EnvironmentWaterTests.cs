@@ -32,7 +32,7 @@ namespace UnitTests.Rendering {
 		/// default water's surface over the synthetic normal map these tests serve (glints, the wobble of the bed, 3 % sky reflection). ADR 0065 re-recorded it after inspecting `environment-water-default-lit.png`: the
 		/// land and the bed are the viewer's terrain composition over the default terrain colours.
 		/// </summary>
-		private const string GoldenDefault = "96D126DEE42DB7AD113DAB57A90F82457F76F0E0D47C3C8F1E2C530F129FA5A1";
+		private const string GoldenDefault = "64DC3C722C578CC1187373385AEAD2F375800CF22383A3E279B8865072BA2FA2";
 
 		private DirectoryInfo _folder;
 		[SetUp] public void CreateFolder() => _folder = Directory.CreateTempSubdirectory("anax-environment-");
@@ -211,10 +211,10 @@ namespace UnitTests.Rendering {
 
 		/// <summary>The terrain pass's own grade of a colour at terrain sample (x, y) of a 256-pixel tile: the default's lighting, no shadow.</summary>
 		private static Vec3 LitLinear(EnvironmentFrame frame, SKColor colour, Terrain terrain, int x, int y) =>
-			new LightGrade(frame, null).ShadeLinear(colour, new SurfacePoint(x + 0.5, y + 0.5, terrain.GetBlendedHeight(x, y), OBBRenderer.TerrainNormal(terrain, x, y), false));
+			new LightGrade(frame, null).ShadeLinear(colour, new SurfacePoint(x + 0.5, y + 0.5, terrain.GetBlendedHeight(x, y), OBBRenderer.TerrainNormal(terrain, x, y), false, 0, Underwater.DepthBelow(terrain.WaterHeight, terrain.GetBlendedHeight(x, y))));
 
 		private static SKColor Lit(EnvironmentFrame frame, SKColor colour, Terrain terrain, int x, int y) =>
-			new LightGrade(frame, null).Shade(colour, new SurfacePoint(x + 0.5, y + 0.5, terrain.GetBlendedHeight(x, y), OBBRenderer.TerrainNormal(terrain, x, y), false));
+			new LightGrade(frame, null).Shade(colour, new SurfacePoint(x + 0.5, y + 0.5, terrain.GetBlendedHeight(x, y), OBBRenderer.TerrainNormal(terrain, x, y), false, 0, Underwater.DepthBelow(terrain.WaterHeight, terrain.GetBlendedHeight(x, y))));
 
 		[Test]
 		public async Task SubmergedTerrainIsItsBedColorThroughTheFrameFog() {
@@ -244,10 +244,10 @@ namespace UnitTests.Rendering {
 			var haze = new Haze(frame);
 			// The lit colour reaches the fog in linear light, unclamped (ADR 0049 amendment, L4).
 			SKColor Fog(Vec3 c, double depth) => EnvironmentResolverTests.ExpectedShadeLinear(c, depth, frame.WaterFogColor, frame.WaterFogDensity, frame.LightDirection.X);
-			var opaque = Fog(grade.ShadeLinear(new SKColor(0, 255, 0), SurfacePoint.Flat(64.5, 128.5, 11)), 9);
+			var opaque = Fog(grade.ShadeLinear(new SKColor(0, 255, 0), new SurfacePoint(64.5, 128.5, 11, SurfacePoint.Up, false, 0, 9)), 9);
 			Assert.That(image.Bitmap.GetPixel(64, 127), Is.EqualTo(haze.Apply(opaque)));
 			// Translucent: fogged fragment source-over the fogged bed, then the haze.
-			var bed = Fog(grade.ShadeLinear(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), SurfacePoint.Flat(10.5, 245.5, 0)), 20);
+			var bed = Fog(grade.ShadeLinear(Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia(), new SurfacePoint(10.5, 245.5, 0, SurfacePoint.Up, false, 0, 20)), 20);
 			Assert.That(image.Bitmap.GetPixel(10, 10), Is.EqualTo(haze.Apply(bed)));
 			// The fragment's RGB is fogged like the opaque one; its alpha (half, quantized through the texture entry) is kept.
 			var blended = image.Bitmap.GetPixel(192, 127);

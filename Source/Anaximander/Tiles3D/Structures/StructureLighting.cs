@@ -16,23 +16,37 @@ namespace Anaximander.Tiles3D.Structures {
 	/// the bake's voxel grid and the terrain along its frame's shadow direction (ADR 0043's groups), for frames that cast; projectors' shadows
 	/// are traced the same way. The region's placed plants cast on both too, through their leaves' masks (ADR 0082), when the bake has any. An
 	/// emissive face is its albedo, and a texel whose hit is a PBR face is lit by <see cref="LightGrade.ShadePbrTexel"/> (<see cref="PbrShade"/>,
-/// viewed head-on, the same sun share and lights) instead. Every texel then takes its frame's display step, so a generic
+/// viewed head-on, the same sun share and lights) instead. A texel under the region's water (ADR 0087; given its water height, which only a wet
+/// region has) is lit by the refracted sun (<see cref="Underwater"/>: <c>n . l_r</c> and the beam's factor on every path), its sun's and sky's light
+/// dimmed per channel along their legs through the water, and shadowed along the bent ray. Every texel then takes its frame's display step, so a generic
 	/// client sees 2D's tone; no haze or fog: the 3D page hazes per pixel and undoes the display step first.
 	/// </summary>
 	internal sealed class StructureLighting {
 		private readonly EnvironmentField _field;
 		private readonly SceneLights _lights;
 		private readonly bool _castShadows, _castProjectorShadows;
+		private readonly double _waterHeight;
+		private readonly int _spreadRays;
 
-		internal StructureLighting(EnvironmentField field, SceneLights lights, bool castShadows = true, bool castProjectorShadows = true) {
+		/// <param name="waterHeight">The region's water height when its texels under it are lit by the bent sun (ADR 0087; only a wet region passes it,
+		/// <see cref="Underwater.IsWet"/>); negative infinity: every texel is lit as it was.</param>
+		internal StructureLighting(EnvironmentField field, SceneLights lights, bool castShadows = true, bool castProjectorShadows = true,
+				double waterHeight = double.NegativeInfinity, int spreadRays = SunSpread.Rays) {
+			_waterHeight = waterHeight;
+			_spreadRays = spreadRays;
 			_field = field ?? throw new ArgumentNullException(nameof(field));
 			_lights = lights ?? SceneLights.None;
 			_castShadows = castShadows;
 			_castProjectorShadows = castProjectorShadows;
 		}
 
-		/// <summary>The shading of texels whose shadows <paramref name="tracer"/> traces, and <paramref name="plants"/> (null: none) cast too.</summary>
-		internal TexelShade Bind(ShadowTracer tracer, Plants.PlantOccluder plants = null) {
+		/// <summary>
+		/// The shading of texels whose shadows <paramref name="tracer"/> traces, and <paramref name="plants"/> (null: none) cast too. With
+		/// <paramref name="packSun"/> a submerged texel's sun share <c>f</c> (ADR 0087: the texel graded with and without the sun's direct term,
+		/// <see cref="Underwater.SunShare"/>, as the drape's bed does) rides in bits 24 to 31 of the returned colour, where
+		/// <see cref="StructureAtlas"/> keeps it as the page's <see cref="AtlasPage.Sun"/>; every other texel, and every texel of a dry region, returns what it did.
+		/// </summary>
+		internal TexelShade Bind(ShadowTracer tracer, Plants.PlantOccluder plants = null, bool packSun = false) {
 			var structures = tracer.ForStructures();
 			double lift = structures.Epsilon;
 			IProjectorShadow ShadowOf(Projector projector) {
@@ -44,24 +58,46 @@ namespace Anaximander.Tiles3D.Structures {
 			var grades = new LightGrade[count];
 			var displays = new DisplayStep[count];
 			var toLight = new Vec3?[count];
+			// A wet region's frames spread the sun under water by their waves (ADR 0087); a dry region has no use for it.
+			var spreads = new SunSpread[count];
+			var plantBlocks = new Func<Vec3, Vec3?, bool>[count];
 			for (int i = 0; i < count; ++i) {
 				grades[i] = new LightGrade(_field.Frames[i], lights);
 				displays[i] = new DisplayStep(_field.Frames[i]);
 				// A frame beyond the field's shadow groups (group -1) is lit without cast shadows, as in 2D (PixelEnvironment).
 				if (_castShadows && grades[i].CastsShadows && _field.ShadowGroupOf(i) is int group and >= 0) toLight[i] = _field.ShadowDirections[group];
+				if (toLight[i] is Vec3 direction) {
+					if (double.IsFinite(_waterHeight)) spreads[i] = SunSpread.For(_field.Frames[i], direction, _spreadRays);
+					if (plants != null) plantBlocks[i] = (origin, under) => plants.SunBlocksBent(origin, direction, _waterHeight, 0, under);
+				}
 			}
 			return (rgb, emissive, point, normal, pbr) => {
 				int cx = Math.Clamp((int)Math.Floor(point.X / 4), 0, ParcelBitmap.CellsPerSide - 1), cy = Math.Clamp((int)Math.Floor(point.Y / 4), 0, ParcelBitmap.CellsPerSide - 1);
 				int frame = _field.FrameOfCell(cx, cy);
 				// An emissive texel is unlit, but displayed, as 2D displays every pixel.
 				if (emissive) return displays[frame].Apply(rgb);
-				double shadow = toLight[frame] is Vec3 l ? 1 - structures.SunVisibility(point, normal, l) : 0;
-				// The plants (ADR 0082): a texel the structures and terrain leave lit is shaded by an opaque plant texel on its ray, from one voxel off its face.
-				if (shadow < 1 && plants != null && toLight[frame] is Vec3 sun && normal.Dot(sun) > 0 && plants.SunBlocks(point + normal * lift, sun)) shadow = 1;
-				if (pbr.Face != null) return displays[frame].Apply(grades[frame].ShadePbrTexel(rgb, pbr, point, normal, shadow));
-				var lit = grades[frame].Shade(new SKColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb), new SurfacePoint(point.X, point.Y, point.Z, normal, false, shadow));
+				// A texel under the water lights and casts by the refracted sun, dimmed through its depth of water (ADR 0087).
+				bool submerged = point.Z < _waterHeight;
+				double depth = submerged ? _waterHeight - point.Z : 0;
+				// The shadow is the share of the sun's rays that do not reach the texel: one along the bent ray above the water, a spread of them below it (ADR
+				// 0087). The plants (ADR 0082) also shade a texel the structures and terrain leave lit: an opaque plant texel on a ray, from one voxel
+				// off its face (along that bent ray under the water).
+				double shadow = 0;
+				if (toLight[frame] is Vec3 sun) shadow = 1 - structures.SunVisibility(point, normal, sun, _waterHeight, submerged ? spreads[frame] : null, plantBlocks[frame]);
+				if (pbr.Face != null) {
+					int graded = displays[frame].Apply(grades[frame].ShadePbrTexel(rgb, pbr, point, normal, shadow, depth));
+					if (!packSun || !submerged) return graded;
+					var withSun = grades[frame].ShadePbrTexelLinear(rgb, pbr, point, normal, shadow, depth);
+					var withoutSun = grades[frame].ShadePbrTexelLinear(rgb, pbr, point, normal, 1, depth);
+					return graded | Underwater.SunShare(withSun, withoutSun) << 24;
+				}
+				var albedo = new SKColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+				var surface = new SurfacePoint(point.X, point.Y, point.Z, normal, false, shadow, depth);
+				var lit = grades[frame].Shade(albedo, surface);
 				// Graded and displayed, no haze, as the drape (OBBRenderer.DrawObjectsAsync): the 3D page hazes per pixel.
-				return displays[frame].Apply(lit.Red << 16 | lit.Green << 8 | lit.Blue);
+				int shown = displays[frame].Apply(lit.Red << 16 | lit.Green << 8 | lit.Blue);
+				if (!packSun || !submerged) return shown;
+				return shown | Underwater.SunShare(grades[frame].ShadeLinear(albedo, surface), grades[frame].ShadeLinear(albedo, surface with { Shadow = 1 })) << 24;
 			};
 		}
 

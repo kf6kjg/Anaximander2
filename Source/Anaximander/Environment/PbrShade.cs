@@ -258,10 +258,14 @@ internal sealed class PbrShade {
     /// for a 2D tile or a sprite, the normal for a 3D texel), <paramref name="lit"/> the sun's unshadowed share (0..1, the
     /// viewer's <c>scol</c>), <paramref name="position"/> the point in region metres (for the local lights). <paramref name="skyTable"/> reads the
     /// sky's reflection from the 65 x 65 table (<see cref="SkyStandInDown"/>) when the view is straight up; only PBR terrain asks for it
-    ///, every face takes the exact sky.
+    ///, every face takes the exact sky. A fragment <paramref name="depth"/> metres under its region's water (ADR 0087; 0 or less: not
+    /// under it) takes the substitutions of ADR 0087: the sun term takes the refracted direction for <c>n.l</c> and the half vector (the view as
+    /// before) and the beam's factor <c>T_F cos θi / cos θr</c> on the sun's light (in classic mode on <c>n.l</c> inside <c>min(n.l^1.2, scol)</c>, where
+    /// the viewer's <c>da</c> is); the sunlit colour takes the sun's leg and the sky's terms (the image-based light, in classic mode the
+    /// ambient's colour) the sky's leg, per channel. The emissive and the local lights are not dimmed.
     /// </summary>
     internal Vec3 ShadeLinear(in PbrSample sample, Vec3 view, double lit, Vec3 position = default, PbrLightPass pass = PbrLightPass.Deferred,
-            bool skyTable = false) {
+            bool skyTable = false, double depth = 0) {
         var s = Sanitize(sample);
         var v = Unit(view, SurfacePoint.Up);
         skyTable &= !_yawAveraged && v.X == 0 && v.Y == 0 && v.Z == 1;
@@ -273,11 +277,11 @@ internal sealed class PbrShade {
             for (int i = 0; i < YawSamples; ++i) {
                 double angle = 2 * Math.PI * i / YawSamples, cos = Math.Cos(angle), sin = Math.Sin(angle);
                 var turned = new Vec3(n.X * cos - n.Y * sin, n.X * sin + n.Y * cos, n.Z);
-                sum += Finish(SkyTerms(s, diffuseColor, specularColor, turned, v, scol, false) + s.Emissive, default, pass);
+                sum += Finish(SkyTerms(s, diffuseColor, specularColor, turned, v, scol, false, depth) + s.Emissive, default, pass);
             }
             return sum * (1d / YawSamples);
         }
-        var sky = SkyTerms(s, diffuseColor, specularColor, s.Normal, v, scol, skyTable) + s.Emissive;
+        var sky = SkyTerms(s, diffuseColor, specularColor, s.Normal, v, scol, skyTable, depth) + s.Emissive;
         var lights = LocalLights(s, diffuseColor, specularColor, position, v, pass);
         return Finish(sky, lights, pass);
     }
@@ -297,7 +301,7 @@ internal sealed class PbrShade {
     private static double ClampHdr(double value) => double.IsNaN(value) ? 0 : double.IsInfinity(value) ? 1 : Math.Clamp(value, 0, HdrRangeCeiling);
 
     /// <summary><c>pbrBaseLight</c> without the emissive, for a unit normal.</summary>
-    private Vec3 SkyTerms(in PbrSample s, Vec3 diffuseColor, Vec3 specularColor, Vec3 n, Vec3 v, double scol, bool skyTable) {
+    private Vec3 SkyTerms(in PbrSample s, Vec3 diffuseColor, Vec3 specularColor, Vec3 n, Vec3 v, double scol, bool skyTable, double depth) {
         double nv = Math.Clamp(Math.Abs(n.Dot(v)), MinCosine, 1);
         Vec3 radiance;
         if (skyTable) radiance = SkyStandInDown(n, s.Roughness);
@@ -309,6 +313,7 @@ internal sealed class PbrShade {
         }
         var irradiance = Irradiance(n);
         var (iblDiffuse, iblSpecular) = Ibl(diffuseColor, specularColor, radiance, irradiance, s.Occlusion, nv, s.Roughness);
+        if (depth > 0) return SubmergedTerms(s, diffuseColor, specularColor, n, v, scol, depth, irradiance, iblDiffuse, iblSpecular);
         var p = Terms(diffuseColor, specularColor, s.Roughness, n, v, _sky.Direction);
         if (_sky.Path == LightingPath.Classic) {
             var ambient = irradiance.Map(c => WaterFog.SrgbToLinear(c * SkyLight.ClassicAmbientWeight)) * diffuseColor;
@@ -319,6 +324,29 @@ internal sealed class PbrShade {
             return combined + iblSpecular;
         }
         return iblDiffuse + p.Clamped * _sunlit * (SunScale * scol) + iblSpecular;
+    }
+
+    /// <summary>
+    /// <see cref="SkyTerms"/> for a fragment <paramref name="depth"/> metres under its region's water (ADR 0087): the sun's refracted direction and beam
+    /// factor, the sun's leg on the sunlit colour and the sky's leg on the sky's terms. A body not above the horizon sends no
+    /// direct light under water.
+    /// </summary>
+    private Vec3 SubmergedTerms(in PbrSample s, Vec3 diffuseColor, Vec3 specularColor, Vec3 n, Vec3 v, double scol, double depth, Vec3 irradiance,
+            Vec3 iblDiffuse, Vec3 iblSpecular) {
+        var water = _sky.SunUnderWater;
+        var p = Terms(diffuseColor, specularColor, s.Roughness, n, v, water?.Direction ?? _sky.Direction);
+        double beam = water?.Beam ?? 0;
+        var skyLeg = Underwater.SkyLeg(_sky.WaterExtinction, depth);
+        var sunLeg = water is { } w ? Underwater.SunLeg(_sky.WaterExtinction, depth, w) : default;
+        if (_sky.Path == LightingPath.Classic) {
+            var ambient = (irradiance * skyLeg).Map(c => WaterFog.SrgbToLinear(c * SkyLight.ClassicAmbientWeight)) * diffuseColor;
+            double contribution = WaterFog.LinearToSrgb(Math.Clamp(Math.Min(Math.Pow(Math.Min(p.NdotL * beam, 1), SkyLight.ClassicSunExponent), scol), 0, 1));
+            var sunContribution = (_sunlit * sunLeg).Map(c => WaterFog.SrgbToLinear(contribution * c * SkyLight.ClassicSunWeight) * Math.PI);
+            var sun = (sunContribution * ((p.Diffuse + p.Specular) * scol)).Clamp(0, PunctualClamp);
+            var combined = new Vec3(Combine(ambient.X, sun.X), Combine(ambient.Y, sun.Y), Combine(ambient.Z, sun.Z));
+            return combined + iblSpecular * skyLeg;
+        }
+        return iblDiffuse * skyLeg + p.Clamped * _sunlit * sunLeg * (SunScale * scol * beam) + iblSpecular * skyLeg;
     }
 
     /// <summary>Classic mode's recombination: <c>srgb_to_linear(linear_to_srgb(ambient) + linear_to_srgb(sun) * 1.1)</c>.</summary>

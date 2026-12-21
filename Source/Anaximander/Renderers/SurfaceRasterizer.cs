@@ -150,6 +150,8 @@ namespace Anaximander {
 			Sort();
 			var pixels = new PixelAccess(bitmap.Bitmap, write: true);
 			double waterHeight = terrain?.WaterHeight ?? double.NegativeInfinity;
+			// Only a wet region has a submerged fragment lit by the bent sun (ADR 0087); a dry one is graded as before.
+			_wet = environment != null && terrain != null && Underwater.IsWet((x, y) => terrain.GetBlendedHeight(x, y), waterHeight);
 			// Bands of rows in parallel (ADR 0085). A row depends only on the triangles that cover it, the read-only terrain and environment and
 			// its own pixels: its opaque fragment is the highest by (depth, order) and its translucent layers are sorted by the same order, whatever
 			// order the triangles are visited in. Each band starts its own active list and keeps its own scratch rows.
@@ -175,6 +177,9 @@ namespace Anaximander {
 		}
 
 		// One worker's rows of scratch: the active triangles and the opaque, count and translucent rows of DrawRow.
+		// Whether the drawn region is wet (ADR 0087): set by Draw before its parallel bands start, read by them.
+		private bool _wet;
+
 		private sealed class RowScratch(int width) {
 			internal readonly List<int> Active = new();
 			internal readonly Fragment[] BaseDepth = new Fragment[width];
@@ -372,9 +377,14 @@ namespace Anaximander {
 		private SKColor GradeAndFog(Fragment fragment, LightGrade light, ISunShadow shadow, double waterHeight, EnvironmentFrame frame, int x, int y) {
 			if (light == null || fragment.Index < 0) return WaterFog.Shade(fragment.Color, waterHeight - fragment.Depth, frame);
 			ref readonly var triangle = ref CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
-			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
+			// A fragment under the water of a wet region (ADR 0087) takes the substituted light as a structure texel does: the bent sun, its legs and the
+			// waves' softening, the depth below the water's top; its shadow is asked where its ray enters the water. A dry region has no such fragment.
+			double depth = _wet ? Underwater.DepthBelow(waterHeight, fragment.Depth) : 0;
+			double shaded = shadow == null || triangle.Emissive ? 0
+				: depth > 0 && shadow is IWaterEntryShadow entry ? entry.BedOcclusion(x, y, depth)
+				: shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
-				triangle.Normal, triangle.Emissive, shaded);
+				triangle.Normal, triangle.Emissive, shaded, depth);
 			var lit = triangle.Sampler?.Pbr is { } pbr
 				? (triangle.PbrFrame != null ? light.ShadePbrLinear(fragment.Color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbrLinear(fragment.Color, pbr, point))
 				: light.ShadeLinear(fragment.Color, point);

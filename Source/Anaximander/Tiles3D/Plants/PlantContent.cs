@@ -11,9 +11,11 @@ using LibreMetaverse;
 namespace Anaximander.Tiles3D.Plants {
 	/// <summary>
 	/// One plant of a content: in the node's frame (metres east, north, up), the prim's rotation (z up) and the model's scale, and its baked light
-	/// (ADR 0082, <see cref="PlantLighting"/>): a tree's light grid or a blade's one sample; null when unlit.
+	/// (ADR 0082, <see cref="PlantLighting"/>): a tree's light grid or a blade's one sample; null when unlit. <see cref="Water"/> is a submerged plant's
+	/// tint (ADR 0087): the four bytes R, G, B, 255 its light is multiplied by for the water its middle lies under; null above the
+	/// water, in a dry region or unlit.
 	/// </summary>
-	internal readonly record struct PlantInstance(Vector3 Translation, Quaternion Rotation, Vector3 Scale, byte[] Light = null);
+	internal readonly record struct PlantInstance(Vector3 Translation, Quaternion Rotation, Vector3 Scale, byte[] Light = null, byte[] Water = null);
 
 	/// <summary>The instances of one species model under one look.</summary>
 	internal sealed class PlantGroup {
@@ -38,7 +40,9 @@ namespace Anaximander.Tiles3D.Plants {
 	/// east, up and south), a tree node's instances carry their slot as the float instance attribute <c>_LIGHTGRID</c>, a grass node's instances
 	/// carry their one sample as the normalised byte instance attribute <c>_LIGHT</c> (VEC4), and each node's extension gives its grid's box in the
 	/// model's glTF frame. Each mesh carries the sky-only vertex light as <c>_AMBIENT</c> (normalised bytes as <c>COLOR_0</c>, which stays the full-sun
-	/// light).
+	/// light). A lit node with a submerged plant (ADR 0087) also carries the normalised byte instance attribute <c>_WATER</c>
+	/// (VEC4): the tint the water gives each instance's sun and sky light, <c>(255, 255, 255, 255)</c> for an instance above the water; a node with no
+	/// submerged plant has no <c>_WATER</c>, so its bytes are what they were.
 	/// </para>
 	/// </summary>
 	internal sealed class PlantContent {
@@ -47,6 +51,8 @@ namespace Anaximander.Tiles3D.Plants {
 		internal const string Extension = "EXT_mesh_gpu_instancing";
 		/// <summary>The light grids' extension (ADR 0082); used, never required.</summary>
 		internal const string LightExtension = "ANAX_plant_light";
+		/// <summary>The submerged plants' tint instance attribute (ADR 0087).</summary>
+		internal const string WaterAttribute = "_WATER";
 
 		internal int Lod { get; init; }
 		internal List<PlantGroup> Groups { get; } = new();
@@ -151,7 +157,7 @@ namespace Anaximander.Tiles3D.Plants {
 				return images.Count - 1;
 			}
 			var meshes = new List<(int Position, int Uv, int? Colour, int? Ambient, int? Bark, int? Leaves, int Image)>();
-			var nodes = new List<(PlantGroup Group, int Mesh, int Translation, int Rotation, int Scale, int? Light, bool Grid)>();
+			var nodes = new List<(PlantGroup Group, int Mesh, int Translation, int Rotation, int Scale, int? Light, bool Grid, int? Water)>();
 			// The trees' grids, in slot order (groups, then instances): packed into one 3D texture after the nodes.
 			var grids = new List<byte[]>();
 			int gridBytes = PlantLighting.GridBytes;
@@ -237,7 +243,18 @@ namespace Anaximander.Tiles3D.Plants {
 						light = Accessor(View(offset, null), 5121, count, "VEC4", normalized: true);
 					}
 				}
-				nodes.Add((group, meshes.Count - 1, translation, rotation, scale, light, grid));
+				// The water's tint (ADR 0087): only on a lit node with a submerged plant; white for its instances above the water.
+				int? water = null;
+				if (light != null && group.Instances.Exists(i => i.Water != null)) {
+					offset = bin.Length;
+					foreach (var i in group.Instances) {
+						if (i.Water == null) { bin.WriteByte(255); bin.WriteByte(255); bin.WriteByte(255); bin.WriteByte(255); }
+						else if (i.Water.Length != 4) throw new InvalidDataException("A plant's water tint has the wrong size.");
+						else bin.Write(i.Water);
+					}
+					water = Accessor(View(offset, null), 5121, count, "VEC4", normalized: true);
+				}
+				nodes.Add((group, meshes.Count - 1, translation, rotation, scale, light, grid, water));
 			}
 
 			// The grids packed into one 3D texture: a x b slots of side^3 texels, side texels deep.
@@ -287,6 +304,7 @@ namespace Anaximander.Tiles3D.Plants {
 					w.WriteStartObject("extensions"); w.WriteStartObject(Extension); w.WriteStartObject("attributes");
 					w.WriteNumber("TRANSLATION", node.Translation); w.WriteNumber("ROTATION", node.Rotation); w.WriteNumber("SCALE", node.Scale);
 					if (node.Light is int light) w.WriteNumber(node.Grid ? "_LIGHTGRID" : "_LIGHT", light);
+					if (node.Water is int water) w.WriteNumber(WaterAttribute, water);
 					w.WriteEndObject(); w.WriteEndObject();
 					if (node.Light != null) {
 						var (boxMin, boxMax) = PlantLighting.GltfBox(node.Group.Kind, node.Group.Species);
@@ -460,10 +478,23 @@ namespace Anaximander.Tiles3D.Plants {
 					if ((long)count * 4 > view.Length) throw new InvalidDataException("A plant attribute is out of range.");
 					for (int i = 0; i < count; ++i) lights[i] = bin.AsSpan(view.Offset + 4 * i, 4).ToArray();
 				}
+				var waters = new byte[count][];
+				if (attributes.TryGetProperty(WaterAttribute, out var waterAccessor)) {
+					var a = accessors[waterAccessor.GetInt32()];
+					if (a.GetProperty("componentType").GetInt32() != 5121 || a.GetProperty("type").GetString() != "VEC4" || a.GetProperty("count").GetInt32() != count)
+						throw new InvalidDataException("Unexpected plant water attribute.");
+					var view = View(a.GetProperty("bufferView").GetInt32());
+					if ((long)count * 4 > view.Length) throw new InvalidDataException("A plant attribute is out of range.");
+					// White is an instance above the water: none, so a parent's node keeps the attribute only for a submerged plant it keeps.
+					for (int i = 0; i < count; ++i) {
+						var tint = bin.AsSpan(view.Offset + 4 * i, 4);
+						if (tint[0] != 255 || tint[1] != 255 || tint[2] != 255 || tint[3] != 255) waters[i] = tint.ToArray();
+					}
+				}
 				var group = content.GroupFor(kind, species, look);
 				for (int i = 0; i < count; ++i)
 					group.Instances.Add(new PlantInstance(new Vector3(t[3 * i], -t[3 * i + 2], t[3 * i + 1]), new Quaternion(r[4 * i], -r[4 * i + 2], r[4 * i + 1], r[4 * i + 3]),
-						new Vector3(s[3 * i], s[3 * i + 2], s[3 * i + 1]), lights[i]));
+						new Vector3(s[3 * i], s[3 * i + 2], s[3 * i + 1]), lights[i], waters[i]));
 			}
 			return content ?? throw new InvalidDataException("A plant content has no plants.");
 		}

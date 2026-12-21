@@ -6,7 +6,7 @@ namespace Anaximander.Tiles3D {
 	/// What a region drape drawn with environments adds for the 3D page's view-dependent water (ADR 0068), texel for texel with the drape
 	/// (image row 0 north): the <b>bed</b> picture (the drape itself on land; under water the lit bed before any water fog, D's lighting with the
 	/// sun's share, point lights and projectors, then the display step), and per texel the water's depth (<see cref="Eep.WaterView.DepthCode"/>, 0 on
-	/// land) and the surface's sun lit share (0..255, 0 on land). Owned by the drape's <see cref="DirectBitmap"/> and disposed with it.
+	/// land), the surface's sun lit share (0..255, 0 on land) and the bed's own sun share. Owned by the drape's <see cref="DirectBitmap"/> and disposed with it.
 	/// </summary>
 	internal sealed class DrapeWater : IDisposable {
 		internal int Width { get; }
@@ -16,6 +16,9 @@ namespace Anaximander.Tiles3D {
 		internal bool[] Submerged { get; }
 		internal byte[] Depth { get; }
 		internal byte[] Lit { get; }
+		/// <summary>The bed's sun share per texel (ADR 0087: <see cref="Eep.Underwater.SunShare"/>, 0..255, 0 on land): the property image's
+		/// blue channel, which the page's caustic gain multiplies.</summary>
+		internal byte[] Sun { get; }
 		/// <summary>The displayed bed picture, set when the drape is finished.</summary>
 		internal SKBitmap Bed { get; set; }
 		/// <summary>What lies across each edge (east, west, north, south) at its 257 samples, for the water's side panes (ADR 0068):
@@ -45,7 +48,7 @@ namespace Anaximander.Tiles3D {
 		internal DrapeWater(int width, int height) {
 			Width = width; Height = height;
 			int count = checked(width * height);
-			LitBed = new SKColor[count]; Submerged = new bool[count]; Depth = new byte[count]; Lit = new byte[count];
+			LitBed = new SKColor[count]; Submerged = new bool[count]; Depth = new byte[count]; Lit = new byte[count]; Sun = new byte[count];
 		}
 
 		/// <summary>Whether any texel is under the water.</summary>

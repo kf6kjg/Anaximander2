@@ -18,8 +18,14 @@ namespace Anaximander.Tiles3D.Plants {
 	/// colour on a side face (<see cref="PlantLookLight.LocalShare"/>), encoded <c>round(255 sqrt(share / LocalRange))</c>;</item>
 	/// <item>A: the sun's (or moon's) visibility, <c>round(255 v)</c>: the share of <see cref="Jitter"/> rays toward the light body, from points spread a
 	/// quarter of a cell about the sample, that meet neither the structure solid nor the terrain (<see cref="ShadowTracer.SunBlocked"/>, ADR 0063) nor a
-	/// plant's opaque texel (<see cref="PlantOccluder"/>, so crowns shade trunks and each other). It scales only the sun's share of the vertex light.</item>
+	/// plant's opaque texel (<see cref="PlantOccluder"/>, so crowns shade trunks and each other). It scales only the sun's share of the vertex light.
+	/// A ray from under the region's water is bent at the water's top (<see cref="ShadowTracer.SunBlockedBent"/>, ADR 0087); the grid's meaning is
+	/// unchanged.</item>
 	/// </list>
+	/// A plant whose middle lies under the region's water (ADR 0087) also carries a tint, <see cref="PlantInstance.Water"/>: the
+	/// ratio, per channel, of its look's mean colour on a side face lit at its middle's depth (the refracted sun and both legs through the water,
+	/// <see cref="PlantLookLight.WaterTint"/>) to the same colour above the water, at the instance's mean visibility, displayed as the vertex light is.
+	/// The page multiplies the sun-and-sky light <c>mix(ambient, full, A)</c> by it; the local light is not dimmed.
 	/// A leaf is lit from both sides, so a point light's facing is the mean of <c>|n . l|</c> over directions, a half, and a projector's the mean of its
 	/// light on a face toward it and one away from it (its ambiance), whatever the leaf's turn: the grid is yaw-invariant in the model's frame as the
 	/// vertex light is. Projector patterns finer than a grid cell are averaged by the samples; their colour wash stays.
@@ -55,10 +61,13 @@ namespace Anaximander.Tiles3D.Plants {
 		/// <param name="field">The region's environment field; the plants are unlit (and carry no light) without one.</param>
 		/// <param name="tracer">The bake's tracer (drape-type receivers: no leading skip).</param>
 		/// <param name="lights">The region's scene lights with their projectors' images bound (no shadows bound).</param>
+		/// <param name="waterHeight">The region's water height when its samples under it are shadowed along the bent sun ray (ADR 0087; only a wet
+		/// region passes it); negative infinity: every ray is straight.</param>
 		internal static void Bake(RegionPlants plants, EnvironmentField field, ShadowTracer tracer, PlantOccluder occluder, SceneLights lights,
-				bool castShadows, bool castProjectorShadows, CancellationToken cancellationToken, int side = GridSide) {
+				bool castShadows, bool castProjectorShadows, CancellationToken cancellationToken, int side = GridSide,
+				double waterHeight = double.NegativeInfinity) {
 			if (field == null || plants.Delivered.Count == 0) return;
-			var sampler = new Sampler(field, tracer, occluder, lights, castShadows, castProjectorShadows);
+			var sampler = new Sampler(field, tracer, occluder, lights, castShadows, castProjectorShadows, waterHeight);
 			var results = new byte[plants.Delivered.Count][];
 			var options = new ParallelOptions { CancellationToken = cancellationToken };
 			Parallel.For(0, plants.Delivered.Count, options, i => {
@@ -67,8 +76,23 @@ namespace Anaximander.Tiles3D.Plants {
 			});
 			for (int i = 0; i < results.Length; ++i) {
 				var (group, index, _) = plants.Delivered[i];
-				group.Instances[index] = group.Instances[index] with { Light = results[i] };
+				var instance = group.Instances[index];
+				group.Instances[index] = instance with { Light = results[i], Water = WaterTint(group.Kind, group.Species, group.Look, instance, results[i], waterHeight) };
 			}
+		}
+
+		/// <summary>
+		/// A plant's water tint (ADR 0087): null unless its model box's middle lies under <paramref name="waterHeight"/> (only a wet
+		/// region passes one) and its look is lit; else <see cref="PlantLookLight.WaterTint"/> at the middle's depth and the mean of the light's visibilities.
+		/// </summary>
+		internal static byte[] WaterTint(PlantKind kind, int species, PlantLook look, PlantInstance instance, byte[] light, double waterHeight) {
+			if (!double.IsFinite(waterHeight) || look?.Light == null || light == null || light.Length < 4) return null;
+			var (min, max) = PlantModels.Bounds(PlantModels.Get(kind, species, 0));
+			double depth = waterHeight - PlantContent.Place((min + max) * 0.5f, instance).Z;
+			if (!(depth > 0)) return null;
+			long sum = 0;
+			for (int i = 3; i < light.Length; i += 4) sum += light[i];
+			return look.Light.WaterTint(sum / (255.0 * (light.Length / 4)), depth);
 		}
 
 		/// <summary>One instance's light bytes: a tree's grid (glTF axes, x fastest, then y up, then z south) or a blade's one sample.</summary>
@@ -129,10 +153,14 @@ namespace Anaximander.Tiles3D.Plants {
 			private readonly ShadowTracer _tracer;
 			private readonly PlantOccluder _plants;
 			private readonly Vec3?[] _toLight;
+			private readonly SunSpread[] _spreads;
+			private readonly double _waterHeight;
 			internal SceneLights Lights { get; }
 			private readonly Projector[] _projectors;
 
-			internal Sampler(EnvironmentField field, ShadowTracer tracer, PlantOccluder plants, SceneLights lights, bool castShadows, bool castProjectorShadows) {
+			internal Sampler(EnvironmentField field, ShadowTracer tracer, PlantOccluder plants, SceneLights lights, bool castShadows, bool castProjectorShadows,
+					double waterHeight = double.NegativeInfinity, int spreadRays = SunSpread.Rays) {
+				_waterHeight = waterHeight;
 				_field = field;
 				_tracer = tracer;
 				_plants = plants;
@@ -140,6 +168,11 @@ namespace Anaximander.Tiles3D.Plants {
 				_toLight = new Vec3?[field.Frames.Count];
 				for (int i = 0; i < _toLight.Length; ++i)
 					if (castShadows && new SkyLight(field.Frames[i]).CanCastShadows && field.ShadowGroupOf(i) is int group and >= 0) _toLight[i] = field.ShadowDirections[group];
+				// A wet region's frames spread the sun under water by their waves (ADR 0087): the sample's 8 rays take the spread's.
+				_spreads = new SunSpread[_toLight.Length];
+				if (double.IsFinite(waterHeight))
+					for (int i = 0; i < _spreads.Length; ++i)
+						if (_toLight[i] is Vec3 direction) _spreads[i] = SunSpread.For(field.Frames[i], direction, spreadRays);
 				_projectors = new Projector[Lights.Count];
 				for (int i = 0; i < Lights.Count; ++i)
 					if (Lights.Lights[i].Projector is Projector projector)
@@ -148,14 +181,18 @@ namespace Anaximander.Tiles3D.Plants {
 
 			/// <summary>A sample at model point <paramref name="point"/> of <paramref name="instance"/>: its local light and the sun's visibility, as bytes.</summary>
 			internal byte[] Sample(PlantLook look, PlantInstance instance, int frame, Vector3 point, Vector3 jitter, int[] near) {
-				var toLight = _toLight[Math.Clamp(frame, 0, _toLight.Length - 1)];
+				int frameIndex = Math.Clamp(frame, 0, _toLight.Length - 1);
+				var toLight = _toLight[frameIndex];
+				var spread = _spreads[frameIndex];
 				int open = 0;
 				var local = new Vec3(0, 0, 0);
 				for (int j = 0; j < Jitter; ++j) {
 					var offset = new Vector3((j & 1) == 0 ? -jitter.X : jitter.X, (j & 2) == 0 ? -jitter.Y : jitter.Y, (j & 4) == 0 ? -jitter.Z : jitter.Z);
 					var placed = PlantContent.Place(point + offset, instance);
 					var at = new Vec3(placed.X, placed.Y, placed.Z);
-					if (toLight is not Vec3 l || !(l.Z > 0) || !(_tracer.SunBlocked(at, l) || _plants != null && _plants.SunBlocks(at, l, PlantNear))) ++open;
+					// Under the water, ray j goes along the spread's ray j (ADR 0087); above it, or without a spread, the one bent ray.
+					Vec3? under = spread != null && at.Z < _waterHeight ? spread[j] : null;
+					if (toLight is not Vec3 l || !(l.Z > 0) || !(_tracer.SunBlockedBent(at, l, _waterHeight, under) || _plants != null && _plants.SunBlocksBent(at, l, _waterHeight, PlantNear, under))) ++open;
 					local += Local(at, near);
 				}
 				double visibility = (double)open / Jitter;

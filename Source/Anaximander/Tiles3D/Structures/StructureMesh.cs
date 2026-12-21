@@ -71,6 +71,14 @@ namespace Anaximander.Tiles3D.Structures {
 			return pages;
 		}
 
+		/// <summary>The sun share (0..255, ADR 0087) at barycentric weights of triangle <paramref name="t"/> on page <paramref name="page"/>: 0 for a
+		/// vertex-coloured mesh and a page without one.</summary>
+		internal byte SunAt(int t, int page, double w0, double w1, double w2) {
+			if (Pages == null || Pages[page].Sun == null) return 0;
+			int a = Indices[3 * t], b = Indices[3 * t + 1], c = Indices[3 * t + 2];
+			return Pages[page].SampleSun(w0 * Uvs[2 * a] + w1 * Uvs[2 * b] + w2 * Uvs[2 * c], w0 * Uvs[2 * a + 1] + w1 * Uvs[2 * b + 1] + w2 * Uvs[2 * c + 1]);
+		}
+
 		/// <summary>The colour (0xRRGGBB) at barycentric weights of triangle <paramref name="t"/> (on page <paramref name="page"/> when textured).</summary>
 		internal int ColourAt(int t, int page, double w0, double w1, double w2) {
 			int a = Indices[3 * t], b = Indices[3 * t + 1], c = Indices[3 * t + 2];
@@ -87,7 +95,7 @@ namespace Anaximander.Tiles3D.Structures {
 			long bytes = (long)Positions.Length * 8 + (long)Indices.Length * 4 + (long)VertexCount * 4;
 			if (Pages == null) return bytes + Positions.Length;
 			bytes += (long)Uvs.Length * 8;
-			foreach (var page in Pages) bytes += page.Rgb.Length;
+			foreach (var page in Pages) bytes += page.Rgb.Length + (page.Sun?.Length ?? 0);
 			return bytes;
 		}
 

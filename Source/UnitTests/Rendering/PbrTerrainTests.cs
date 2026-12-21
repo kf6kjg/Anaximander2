@@ -29,13 +29,13 @@ public class PbrTerrainTests {
 	// an amendment of ADR 0086 (the sky's reflection read from the reflected-sky table, PbrTerrain.Version 2): 0.3% of their pixels differ, by 1/255 at most;
 	// the flat set (roughness 1: the sky term is the hemisphere mean either way) and the disabled path are unchanged.
 	private static readonly Dictionary<string, string> Goldens = new() {
-		["flat-default"] = "4CEE8814D54DA0156EFD5A6DAF421E92AB29A41A9208C9DFCEAD669742F17577",
-		["flat-classic"] = "A735A547C322D849B026741228A5A653B014115CB79AE6D79A2211A42973F12E",
+		["flat-default"] = "8EBB24D7B8C2647C9385F0AB0D117395B8841266FF9EECDA37D53B0C4EEFDFF0",
+		["flat-classic"] = "A291432401A8E121E13AA6E51FD211F00B1191AD464E5D6B95C2C641C0DA5F5D",
 		["flat-disabled"] = "1A3B9E93F74351A340995808F965FED80DA534772784D6EADEC391EC92012F70",
-		["textured-default"] = "A3D7AF8AFFC42F48AB62C908B3DFAB6A3063E8C43C1BA8437D8591FDBB17C4C3",
-		["textured-classic"] = "A1056C24B12335A2D058B446F61EFCB101D2342B2572A8C2A715079942AE00C2",
+		["textured-default"] = "3AD7C58C5E502CFF92A215B355D84E56399B541A2639F154074D69E864B7B0DE",
+		["textured-classic"] = "210DA00F465CAF66810B269F41BAD4B8B3537196AFDF5A13F4D403D0926141FE",
 		["textured-disabled"] = "ED57ADDD0CB82C6C186A7EC35873341B9100871C17A69C0424112A103BCA7612",
-		["textured-drape"] = "10072F5F77AF4DC9EA50E317FD82FE7FEC538D733A31BAF224AF0842483DF591",
+		["textured-drape"] = "7ECBB793BAA31FC6B96FC396051DDB695D0460DF407E2D5C04521BA7CF3C1D70",
 	};
 
 	// ---- Weights ------------------------------------------------------------------------------------------------------------------------

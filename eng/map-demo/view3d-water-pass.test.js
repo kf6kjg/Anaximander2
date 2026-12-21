@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {MultipleContentsPlugin} from './view3d-multicontent.js';
 import {lostVariance} from './view3d-water.js';
-import {createWaterPass, normalVariance, surfacePlanes, tileFrame} from './view3d-water-pass.js';
+import {causticDrawnTier, causticTier, createWaterPass, normalVariance, surfacePlanes, tileFrame} from './view3d-water-pass.js';
+import {causticPatterns, causticUniforms, ladderCaustics} from './view3d-caustics.js';
 
 // Stand-ins for the parts of three the pass's bookkeeping touches (it is given THREE, so Node can run it), and for the haze controller.
 class Vec { constructor(...v) { this.v = v; } set(...v) { this.v = v; return this; } copy(o) { this.v = [...(o.v ?? [])]; return this; } }
@@ -113,4 +114,59 @@ test('a water mesh\'s planes are its surfaces\' heights, the largest first, neve
   assert.deepEqual(planes.map(p => p.height), [20, 40]);
   assert.deepEqual([planes[0].x0, planes[0].x1, planes[1].x0], [1000, 1200, 1300]);
   assert.deepEqual(surfacePlanes([], p => p), []);
+});
+
+test('the caustic switch: it follows the reflection ladder or a pinned tier, swaps the normal map for the pattern array and defines the tier\'s CAUSTICS in every shader of the pass, the flat ocean\'s too', async () => {
+  assert.deepEqual([true, 'on', 'auto', false, 'off', 'layers', 'fine', 'procedural', 'gain', null, undefined, 1].map(causticTier),
+    ['auto', 'auto', 'auto', 'off', 'off', 'layers', 'fine', 'procedural', null, null, null, null]);
+  // `best` and `full` draw every layer, `reduced` the finest, `off` the procedural lines.
+  assert.deepEqual(['best', 'full', 'reduced', 'off'].map(ladderCaustics), ['layers', 'layers', 'fine', 'procedural']);
+  assert.deepEqual(['best', 'reduced'].map(t => causticDrawnTier('fine', t, true)), ['fine', 'fine'], 'a pinned tier holds whatever the ladder does');
+  assert.equal(causticDrawnTier('auto', 'best', false), 'off', 'nothing drawn without patterns');
+  assert.equal(causticDrawnTier('off', 'best', true), 'off');
+  const size = 16, rgb = new Uint8Array(size * size * 3);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) rgb.set([128 + 30 * Math.round(Math.sin(x * Math.PI / 4)), 128 + 30 * Math.round(Math.cos(y * Math.PI / 4)), 240], 3 * (y * size + x));
+  const patterns = await causticPatterns(rgb, size, {sun: [0.2, 0.25, Math.sqrt(1 - 0.1025)], lean: [1, 1]});
+  const pass = createWaterPass({haze, THREE});
+  const surface = new Mesh('water');
+  pass.adopt(new Group(surface));
+  const flat = pass.oceanMaterial('flat', pass.uniforms), shaded = pass.oceanMaterial('ocean', pass.uniforms);
+  const map = {name: 'normal'}, array = {texture: {name: 'array'}, patterns};
+  const defined = () => [surface.userData.anaxWaterShader, flat, shaded].map(m => m.defines.CAUSTICS ?? 0);
+  assert.deepEqual(pass.caustics, {tier: 'off', requested: 'auto', ladder: 'off', layer: false}, 'nothing drawn before the map');
+  pass.setNormal(map, []);
+  assert.deepEqual([pass.caustics.tier, pass.uniforms.u_normal.value], ['off', map], 'the map alone until the patterns are traced');
+  pass.setCausticArray(array);
+  assert.deepEqual(pass.caustics, {tier: 'procedural', requested: 'auto', ladder: 'off', layer: true}, 'the ladder starts at off: procedural');
+  assert.equal(pass.uniforms.u_normal.value, array.texture);
+  assert.deepEqual(defined(), [3, 3, 3]);
+  const full = causticUniforms(patterns, 'layers');
+  assert.deepEqual(pass.uniforms.u_causticFocal.value.v, full.focal, 'the procedural tier reads the layers\' uniforms');
+  assert.deepEqual(pass.uniforms.u_causticTrace.value.v, [patterns.trace, size]);
+  for (const [tier, code] of [['reduced', 2], ['full', 1], ['best', 1]]) {
+    pass.setCausticLadder(tier);
+    assert.equal(pass.caustics.tier, ladderCaustics(tier));
+    assert.deepEqual(defined(), [code, code, code], tier);
+  }
+  assert.deepEqual(pass.uniforms.u_causticSpread.value.v, full.spread);
+  assert.deepEqual(pass.uniforms.u_causticBlend.value.map(v => v.v), full.blend);
+  pass.setCausticLadder('reduced');
+  assert.deepEqual(pass.uniforms.u_causticWash.value.v, causticUniforms(patterns, 'fine').wash, 'the finest layer alone: no coarser layer washes it');
+  assert.equal(pass.setCaustics('gain'), false, 'an unknown tier changes nothing');
+  assert.equal(pass.setCaustics('layers'), true);
+  assert.deepEqual([pass.caustics.tier, defined()], ['layers', [1, 1, 1]], 'pinned over the ladder');
+  pass.setCausticLadder('off');
+  assert.equal(pass.caustics.tier, 'layers');
+  assert.equal(pass.setCaustics(false), true);
+  assert.equal(pass.uniforms.u_normal.value, map, 'off: the 2D map, as before the bed caustics');
+  assert.deepEqual(defined(), [0, 0, 0]);
+  assert.equal(pass.caustics.tier, 'off');
+  pass.setCaustics('auto');
+  assert.deepEqual([pass.caustics.tier, defined()], ['procedural', [3, 3, 3]]);
+  pass.setCausticArray(null);
+  assert.deepEqual([pass.caustics.tier, pass.uniforms.u_normal.value], ['off', map], 'no patterns: the map alone');
+  assert.deepEqual(defined(), [0, 0, 0]);
+  pass.setNormal(null);
+  pass.setCausticArray(array);
+  assert.equal(pass.caustics.layer, false, 'no map, no array');
 });

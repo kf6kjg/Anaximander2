@@ -53,16 +53,31 @@ export function toFragmentView(view, camera) { return {x: view.x, y: view.y, zoo
 
 // A 2D location as a 3D view: straight down, north up, at the height where the ground under the pivot is `zoom` scale (the same
 // metres per screen pixel as the 2D viewer). The ground height of a 2D position is unknown, so the pivot starts at the nominal one.
+// A fragment with the 3D page's pose (z, heading and pitch: toHashView) gives that pose instead, the pitch kept within its limits.
 export function fromFragmentView(supplied, camera, heading = 0, pitch = STRAIGHT_DOWN) {
+  if (hasPose(supplied)) {
+    return {x: supplied.x, y: supplied.y, z: supplied.z, heading: supplied.heading, pitch: clamp(supplied.pitch, STRAIGHT_DOWN, PITCH_MAX),
+      range: rangeForZoom(supplied.zoom, camera)};
+  }
   return {x: supplied.x, y: supplied.y, z: NOMINAL_PIVOT_HEIGHT, heading, pitch,
     range: rangeForZoom(supplied.zoom, camera)};
 }
+
+/** Whether a fragment's view carries the 3D page's pose (readViewFragment of destination.js gives z, heading and pitch only together). */
+export const hasPose = supplied => Boolean(supplied) && [supplied.z, supplied.heading, supplied.pitch].every(Number.isFinite);
+
+/**
+ * The 3D page's own URL fragment view (ADR 0076 amended): the 2D viewers' {x, y, zoom} and the camera's pose (the pivot's height, the
+ * heading and the pitch), which the page writes into its address as the camera moves, so a reload or a shared link comes back to the view.
+ */
+export function toHashView(view, camera) { return {...toFragmentView(view, camera), z: view.z, heading: view.heading, pitch: view.pitch}; }
 
 // The tab's camera pose (owner, 2026-12-16, ADR 0073's amendment): a reload of /3d, or coming back to it by back and forward, restores the full pose,
 // where a fresh visit (a new tab, a pasted or shared link, a 2D viewer's link after the view moved there) still starts straight down (ADR 0059).
 // The page keeps the pose in `sessionStorage` (per tab, never shared). It is restored only (a) on a reload or a history step (the navigation type), when
 // the fragment the page was entered with is the fragment it was saved under, or (b) when the fragment is the one this pose's own links carry, which is
-// a round trip through a 2D viewer that did not move; nothing stored is trusted. A pasted link is a plain navigation, so it starts fresh.
+// a round trip through a 2D viewer that did not move; nothing stored is trusted. A pasted link is a plain navigation, so it starts fresh, unless it
+// carries the 3D page's pose (the page's address follows its camera, toHashView), which the page takes as it is.
 export const POSE_SCHEMA = 1;
 export const POSE_KEY = 'anaximander.demo.3d.pose';
 const GRID_LIMIT = 16777216 * 256; // the unsigned grid's edge in metres; a view may sit over the ocean up to one grid width outside it

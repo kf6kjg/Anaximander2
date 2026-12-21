@@ -428,7 +428,7 @@ namespace UnitTests.Rendering {
 			var look = new EnvironmentLook(frame, SceneLights.None);
 			var ground = Texture.TERRAIN_TEXTURE_1_COLOR.ToSkia();
 			foreach (var (x, y) in new[] { (10, 10), (60, 200), (100, 128) }) {
-				var expected = look.Compose(ground, 15, new SurfacePoint(x + 0.5, y + 0.5, 5, new Vec3(0, 0, 1), false));
+				var expected = look.Compose(ground, 15, new SurfacePoint(x + 0.5, y + 0.5, 5, new Vec3(0, 0, 1), false, 0, 15));
 				Assert.That(At(image, x, y), Is.EqualTo(expected), $"sea bed {x},{y}");
 			}
 			foreach (var (x, y) in new[] { (200, 10), (240, 200), (160, 128) }) {
@@ -447,10 +447,10 @@ namespace UnitTests.Rendering {
 		/// inspection, with the default sky's hillshade and shadows on land and the custom water as before. Land pixels must equal the
 		/// default frame's render, which is asserted beside the hash.
 		/// </summary>
-		[TestCase("overrides-murky-water.llsd", false, "13C185DDF3A7DC8E25AD76215487A77B09C9ECBAE40FEA479326635E9E5E88D4")]
-		[TestCase("overrides-murky-water.llsd", true, "13C185DDF3A7DC8E25AD76215487A77B09C9ECBAE40FEA479326635E9E5E88D4")]
-		[TestCase("overrides-red-water.llsd", false, "EB0E6FD99062086AFC62E8EE7721E9F408B78F490389324CC53C40F71FDFB7F4")]
-		[TestCase("overrides-clear-water.llsd", true, "89CF5DE3F41065916F87CCD4C03862C3525BDF094323320060BA4B7CAF041AB1")]
+		[TestCase("overrides-murky-water.llsd", false, "5D25EEA61200A745A3E66BEA6668B055699AD0843792D7A06BDD86F033E5D614")]
+		[TestCase("overrides-murky-water.llsd", true, "5D25EEA61200A745A3E66BEA6668B055699AD0843792D7A06BDD86F033E5D614")]
+		[TestCase("overrides-red-water.llsd", false, "322290BDE3228969D44C2D82504A3C3C901EFFB32F0C9E990D74D5FB2CEC3F48")]
+		[TestCase("overrides-clear-water.llsd", true, "1F83174216DB9B21E99CF7A3FEA4FBAFAE0EA2667F6F747B260960A34A02F3B8")]
 		public async Task WaterOnlyFramesAreTheDefaultLitPictureOnLandAndGoldenOnWater(string overrides, bool withOverlay, string golden) {
 			var frame = EnvironmentResolver.Resolve(new EnvironmentInputs(null, LlsdNotationTests.Fixture(overrides)), message => Assert.Fail(message));
 			Assert.That(frame.IsDefault, Is.False);
@@ -489,24 +489,24 @@ namespace UnitTests.Rendering {
 		/// land is the viewer's terrain composition over the default terrain colours (noise-blended bands instead of HSV bands).
 		/// </summary>
 		private static readonly Dictionary<string, string> ReviewGoldens = new() {
-			["noon"] = "FE5FA089912EA34A6B04FFC8F7A634A437CB6B151E200C0F5CB2ACBD619EC916",
-			["dusk"] = "ED7F6F26A61342A6E1E599BA9DDA63E26C1A55E3B924181D32862EF218B3802C",
+			["noon"] = "B8D99D250144AD4717BFCA82CFAFAC1D2F17D1A1BA2ADF14129FF62D225C6093",
+			["dusk"] = "BDDAFBE6A31352E9B4AFBA04F447E3EE91652BA03B1761109C81AB61653E6A7F",
 			["night"] = "F906F64BD0DD7257830537C79319BC86F961DB9243FAA8B52AD447CBA6B4AB5B",
-			["moonlit"] = "A027B7AAAB8F4921DB3518CAFC786BE8BDBE0B4AF988DA68050EF2D3FE8F022A",
-			["fog"] = "46A5EB24F9BBD9A3B6535F1707ABA42F858B76C1F5A11D8FDFF742B5B9C76389",
-			["strip-a"] = "7CEBADA3DEEFE493D1CDB07C48EE424AFBC3E871A326FB27D6E92F195C17145A",
-			["strip-b"] = "6516ECDC0E3744273C92BB4EEF593BB15F5B279EC0427E36A3669A5C79E8E9BF",
-			["strip-c"] = "7E858111C02FA20692FD8A4261B553CB242CF6B96E1DB597419163D7546CC6BF",
+			["moonlit"] = "94DF0F23649F18F165C3566347EB6D02DE71C5CAD2F87F9DB687D5B3BFE5F7B9",
+			["fog"] = "1B664AB5676E8063903182B1D08055F8D6F603E1E78E3A27BC4BC4ADA901FDE3",
+			["strip-a"] = "22887AA4D58A563334C70BB2752CA47EA51552F0642BA33AD81CBEC385C3EDE6",
+			["strip-b"] = "9794CCBB7B2B7B32E04AE151DC518D4E75DA400846B5B445BC66F662CC6E8A36",
+			["strip-c"] = "A2FA00AAB27E4A9F4176B156C18554DD1A53E921F365E6B26D2FFE1ED232435C",
 		};
 
 		/// <summary>What the review scenes render with E4's shadows switched off (first recorded by ADR 0034, before E4; re-recorded by ADR 0049 with
 		/// the absolute light), and still what they render with them on whenever the frame has no up and bright light body.</summary>
 		private static readonly Dictionary<string, string> ShadowlessReviewGoldens = new() {
-			["noon"] = "9E7D61AD5C5AF2FD5AC826779B1B4518DBDF85805356E175CC783580A69BFF69",
-			["dusk"] = "7CFDF02D84E52C1FCCBCEE67F3B0305E44C9ED3E98690F3DBAC4AE5013498A17",
+			["noon"] = "46B56E9589262B7E1D129C78FDDC6DB1DD29278AD9F4A4649C85A21BC3FB858B",
+			["dusk"] = "231862AD85FB85FD0BB2BF2C55071C5339A84A796FDAABB3FD2EF98E3F1EBFBD",
 			["night"] = "F906F64BD0DD7257830537C79319BC86F961DB9243FAA8B52AD447CBA6B4AB5B",
-			["moonlit"] = "7998291863B705056E16CB4947BE0289B2CB22480E8DD50C0BB320C510B69FA9",
-			["fog"] = "46A5EB24F9BBD9A3B6535F1707ABA42F858B76C1F5A11D8FDFF742B5B9C76389",
+			["moonlit"] = "516E84BD4C6BDFBE15D90903ABA17E19F03535518D4902C1507CB9C348690093",
+			["fog"] = "1B664AB5676E8063903182B1D08055F8D6F603E1E78E3A27BC4BC4ADA901FDE3",
 		};
 
 		internal static string EarlierReviewHash(string name) => ShadowlessReviewGoldens[name];

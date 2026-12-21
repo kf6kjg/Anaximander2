@@ -79,6 +79,17 @@
   Amended by the submerged-sides amendment of 2026-12-18 (below): `view3d-water.js` (`sideSeen`,
   `sideTolerance`, `SIDE_SEEN_TEXELS`, `SIDE_SEEN_SLANT`), `view3d-water-glsl.js` (`fieldColour` reads a side from the opaque pass). Tests:
   `view3d-field.test.js`, `eng/test-demo-browser.mjs` (a faced cube orbited: its sides on against off)
+  Amended by [0087](0087-underwater-sunlight.md), bed caustics (below): `view3d-water.js` (the caustic functions), `view3d-water-glsl.js`,
+  `view3d-water-pass.js`, `view3d-engine.js`, `view3d-page.js`. Tests: `view3d-water.test.js`, `view3d-water-pass.test.js`,
+  `eng/test-demo-browser.mjs` (the caustic diagnostic against the JS reference)
+  Amended by [0087](0087-underwater-sunlight.md), caustic tiers (below): new `view3d-caustics.js`; `view3d-water.js` (the linear model removed),
+  `view3d-water-glsl.js`, `view3d-water-pass.js` (the 13-layer array, `setCausticArray`, `setCausticLadder`), `view3d-page.js` (the ladder's
+  caustic tier, the address that follows the camera), `destination.js` and `view3d-logic.js` (the pose in the address). Tests:
+  `view3d-water.test.js`, `view3d-water-pass.test.js`, `view3d-logic.test.js`, `eng/test-demo-browser.mjs` (each pinned tier, the shared link)
+  Amended by [0087](0087-underwater-sunlight.md), caustics on structures (below): new `view3d-structure-caustics.js`; `view3d-water-glsl.js` (the look, caustic-gain and
+  display GLSL exported and shared, the water's shader text unchanged), `view3d-water-pass.js` (`u_structureOffset`, `onCaustics`), `view3d-field.js`
+  (the top pass applies the gain), `view3d-plants.js` (the sun share of a plant's light split), `view3d-page.js`. Tests: `view3d-structure-caustics.test.js`,
+  `view3d-field.test.js`, `eng/test-demo-browser.mjs` (a sun-lit and a shaded plate and wall)
 - Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
   page's skirts)
@@ -523,6 +534,57 @@ walls leaning 3 cm (the fixture's field shows the sliver: edge texels at 11.63 m
 side it shows is within 12 (of 255, per channel) of its mean colour with refraction off, and no more than 12 of its pixels are darker than off's
 darkest by 24; against 64ff637's page every side failed (26 to 35 apart), and with the fix they are 6 to 9 apart (the remaining difference is the
 water's fog over the bent path, which is shorter).
+
+## Amendment 2026-12-20 (ADR 0087): bed caustics in the pass
+
+The design and its evidence are [0087](0087-underwater-sunlight.md)'s ("Bed caustics"); what changes in this page's pass:
+
+- **The normal map becomes a texture array while caustics are drawn.** Layer 0 is the normal map (its mips the GPU's, as the 2D texture's), layer 1
+  the caustic layer the page derives from it at load (`causticTexture`; its levels uploaded as computed). With `CAUSTICS` defined (its value the
+  tier; 1, `gain`, the only one) `u_normal` is a `sampler2DArray` in every shader of the pass, the oceans' too (they share the uniform), and the waves
+  read layer 0 through `W_NORMAL` and `W_NORMAL_GRAD`: the sampler count is unchanged. Without it (`?caustics=off`, `anax3d.setCaustics(false)`, or
+  no caustic layer) the shaders and the 2D map are those before this amendment.
+- **At a bed hit** of a surface's or a pane's bent ray (also the totally reflected ray's and the edge fade's, by its share) the light through the
+  water is multiplied by `1 + (k' - 1) f`: one more fetch of the property texture (its blue channel, the bed's sun share) and three reads of the
+  caustic layer at their levels of detail.
+- **B's alpha**, which nothing read, marks a region water fragment while caustics are drawn: 253 with a bed hit, 254 without (`readWaterMarks`;
+  `anax3d.caustics.bedShare`).
+- **Mode 6** (`setWater('caustic')`): red `k' / 4`, green `f`, blue the fade.
+
+## Amendment 2026-12-20 (ADR 0087): caustic tiers on the ladder, and the address follows the camera
+
+The design and its evidence are [0087](0087-underwater-sunlight.md)'s ("Bed caustics as photon-traced line networks"); what changes here:
+
+- **The array has 13 layers.** Layer 0 is still the normal map; layers 1 to 12 are the per-layer photon patterns, three wave layers by four depth
+  brackets (`causticArrayLayer`), each texel two neighbouring depth slices in 16 bits apiece, their box-filtered mips uploaded by the page
+  (`causticTexture(THREE, renderer, rgb, size, patterns)`). The page traces them in the background after the normal map loads and hands them over
+  with `setCausticArray`; until then, and with `setCausticArray(null)`, no caustics are drawn and the shaders are those without `CAUSTICS`. The
+  the earlier caustic layer is gone; the sampler count is unchanged.
+- **The tier follows the reflection ladder** (`setCausticLadder`, called whenever the ladder moves or is pinned): `best` and `full` draw `layers`
+  (`CAUSTICS` 1, three array reads at a bed hit), `reduced` draws `fine` (2, the finest layer's one read), `off` draws `procedural` (3, no read).
+  `?caustics=` and `anax3d.setCaustics` take `auto` (or `true`, `on`: follow the ladder), a tier's name to pin it, or `off` (none); the earlier tier
+  `gain` is refused. A change of tier recompiles the pass's shaders, as a change of the reflection tier already does. `anax3d.caustics` reports
+  the tier drawn, the switch (`requested`), the ladder's tier, whether the patterns are in place (`layer`), their build time and the traced look.
+- **The address follows the camera.** The 3D page's address carries the view's pose (`z`, `heading`, `pitch` beside `x`, `y`, `zoom`;
+  `destination.js` `viewFragment`, `readViewFragment`), written with `history.replaceState` 400 ms after a camera movement settles or
+  `anax3d.setView`, and after a reload restores the pose the tab kept (never at the arrival view, never at the ground's adjustment), so a reload or a shared link opens the same view. An address with
+  a pose and no preset restores that pose exactly (`hasPose`, `fromFragmentView`); one without keeps the old framing from `x`, `y` and `zoom`.
+
+## Amendment 2026-12-20 (ADR 0087): caustics on the structures the water shows
+
+The design, the route decision and the evidence are [0087](0087-underwater-sunlight.md)'s ("Caustics on structures and plants"); what changes here:
+
+- **The structure field's top pass applies the gain.** The tops the bent ray hits are drawn by the field with its own override material; its fragment
+  shader now includes the shared caustic chunk (`STRUCTURE_CAUSTIC_GLSL` of `view3d-structure-caustics.js`, itself assembled from the water shader's own
+  `LOOK_GLSL`, `CAUSTIC_GAIN_GLSL` and `DISPLAY_GLSL`) and multiplies a submerged texel's colour by `1 + (k' - 1) f`, `f` the content's sun page (or a
+  plant's light split), at the texel's footprint. **No channel is added to the field and the water shader is not changed**: its text is byte-identical,
+  and no sampler is added to it. A side keeps taking the colour the opaque pass drew, which carries the gain from the structure materials'
+  patch. The field's `bind` hands its top material the content's sun page; the pass shares the water pass's uniform objects (`caustics.uniforms`), so
+  one write per frame serves both.
+- **Defines follow the tier.** `CAUSTICS` is defined on the patched structure materials and the field's top material only while the water pass draws a
+  tier (`water.onCaustics`); with `?caustics=off` or before the patterns are traced every program is the one it was. A content with no sun page and a
+  dry content are never patched.
+
 
 ## Consequences
 

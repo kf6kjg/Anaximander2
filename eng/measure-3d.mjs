@@ -246,6 +246,11 @@ async function measureView(options, base, view, tier, pass) {
     const started = performance.now();
     await browser.call('Page.navigate', {url});
     const settled = await waitSettled(browser, started);
+    // The caustic patterns are traced in the background after the normal map loads; a tier is measured once they are in place.
+    for (let i = 0; i < 600; i++) {
+      if (await browser.evaluate("!anax3d.water.on || anax3d.caustics.requested === 'off' || anax3d.caustics.layer")) break;
+      await sleep(100);
+    }
     await sleep(700);
     const rss = await treeRss(browser.pid);
     const memory = JSON.parse(await browser.evaluate(memoryProbe));
@@ -253,7 +258,7 @@ async function measureView(options, base, view, tier, pass) {
       return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'unknown'; })()`);
     // Frame cost: 12 frames each (after two that are not counted), with the haze and sky pass and without; each frame ends in a pixel read.
     const state = JSON.parse(await browser.evaluate(`JSON.stringify({haze: anax3d.aerial.on, water: anax3d.water.on, tier: anax3d.reflections.tier, ocean: anax3d.ocean.drawn,
-      mirrors: anax3d.stats.mirrorPlanes ?? 0, refraction: anax3d.refraction.on})`));
+      mirrors: anax3d.stats.mirrorPlanes ?? 0, refraction: anax3d.refraction.on, caustics: anax3d.caustics.tier, causticBuildMs: anax3d.caustics.buildMs})`));
     const withHaze = JSON.parse(await browser.evaluate('JSON.stringify(anax3d.bench(12))'));
     await browser.evaluate('anax3d.setAerial(false)');
     const noHaze = JSON.parse(await browser.evaluate('JSON.stringify(anax3d.bench(12))'));

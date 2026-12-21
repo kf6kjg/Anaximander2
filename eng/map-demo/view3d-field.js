@@ -10,7 +10,8 @@
 // does not shimmer as the camera moves. The logic (`footprint`, `fieldFrame`, `structureBox`) is engine-free for Node tests; `createFieldPasses` draws.
 import {planeKey} from './view3d-planes.js';
 import {FIELD_COARSE} from './view3d-water.js';
-import {AMBIENT_ATTRIBUTE, GRID_ATTRIBUTE, MODE_GRID, MODE_INSTANCE, MODE_NONE, PLANT_LIGHT_GLSL, SAMPLE_ATTRIBUTE, plantLightUniforms} from './view3d-plants.js';
+import {AMBIENT_ATTRIBUTE, GRID_ATTRIBUTE, MODE_GRID, MODE_INSTANCE, MODE_NONE, PLANT_LIGHT_GLSL, SAMPLE_ATTRIBUTE, WATER_ATTRIBUTE, plantLightUniforms} from './view3d-plants.js';
+import {STRUCTURE_CAUSTIC_GLSL} from './view3d-structure-caustics.js';
 
 /** Texels along a side of a field. */
 export const FIELD_SIZE = 1024;
@@ -120,6 +121,7 @@ uniform mat4 modelMatrix;
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
 uniform float u_instanced;
+uniform float u_plantWater;
 in vec3 position;
 in vec2 uv;
 in vec4 color;
@@ -127,29 +129,38 @@ in mat4 instanceMatrix;
 in vec4 ${AMBIENT_ATTRIBUTE};
 in float ${GRID_ATTRIBUTE};
 in vec4 ${SAMPLE_ATTRIBUTE};
+in vec4 ${WATER_ATTRIBUTE};
 out float vZ;
+out vec3 vWorld;
 out vec2 vUv;
 out vec4 vColor;
 out vec3 vAnaxAmbient;
 out vec3 vAnaxLocal;
 out float vAnaxSlot;
 out vec4 vAnaxLight;
+out vec3 vAnaxWater;
 void main() {
   vec4 local = u_instanced > 0.5 ? instanceMatrix * vec4(position, 1.0) : vec4(position, 1.0);
-  vZ = (modelMatrix * local).z;
+  vWorld = (modelMatrix * local).xyz;
+  vZ = vWorld.z;
   vUv = uv;
   vColor = color;
   vAnaxAmbient = ${AMBIENT_ATTRIBUTE}.rgb;
   vAnaxLocal = position;
   vAnaxSlot = ${GRID_ATTRIBUTE};
   vAnaxLight = ${SAMPLE_ATTRIBUTE};
+  // A submerged plant's tint (ADR 0087); a mesh without the attribute reads white.
+  vAnaxWater = u_plantWater > 0.5 ? ${WATER_ATTRIBUTE}.rgb : vec3(1.0);
   gl_Position = projectionMatrix * modelViewMatrix * local;
 }`;
 
 // From above: the colour the opaque pass draws (the material's colour, its picture and its vertex colours, display values as they are, with a
 // plant's baked light as its own material applies it) and the top's height under the plane; a back face seen first means the camera, at the plane,
 // is inside the solid: the column reaches the plane. A masked material (a plant's leaves) is a sheet, not a solid's skin: either face is its surface.
-const TOP_FRAGMENT = `
+// ADR 0087: while a caustic tier is drawn (CAUSTICS) a top under its region's water takes the caustic gain by the same chunk the structure and
+// plant materials do (view3d-structure-caustics.js), at the texel's own footprint: the sun share from the content's sun page (`u_sunMap`) or a submerged
+// plant's light split; the water shader is not touched, and a sampler-less field is as it was.
+export const TOP_FRAGMENT = `
 precision highp float;
 uniform sampler2D map;
 uniform vec3 diffuse;
@@ -158,17 +169,23 @@ uniform float u_hasColors;
 uniform float u_plane;
 uniform float u_alphaTest;
 uniform float u_plantLight;
+uniform sampler2D u_sunMap;
+uniform float u_hasSun;
 ${PLANT_LIGHT_GLSL}
+${STRUCTURE_CAUSTIC_GLSL}
 in float vZ;
+in vec3 vWorld;
 in vec2 vUv;
 in vec4 vColor;
 in vec3 vAnaxAmbient;
 in vec3 vAnaxLocal;
 in float vAnaxSlot;
 in vec4 vAnaxLight;
+in vec3 vAnaxWater;
 out vec4 fragColor;
 void main() {
   vec3 c = diffuse;
+  float share = 0.0;
   if (u_hasMap > 0.5) {
     vec4 texel = texture(map, vUv);
     // A masked material (a plant's leaves, ADR 0080) has no surface where its picture is clear.
@@ -176,10 +193,25 @@ void main() {
     c *= texel.rgb;
   }
   if (u_hasColors > 0.5) {
-    if (u_plantLight > ${MODE_INSTANCE - 0.5}) c *= anaxPlantLight(vColor.rgb, vAnaxAmbient, vAnaxLight);
-    else if (u_plantLight > ${MODE_GRID - 0.5}) c *= anaxPlantLight(vColor.rgb, vAnaxAmbient, anaxGridSample(vAnaxLocal, vAnaxSlot));
+    if (u_plantLight > ${MODE_INSTANCE - 0.5}) {
+      c *= anaxPlantLight(vColor.rgb, vAnaxAmbient, vAnaxLight, vAnaxWater);
+#ifdef CAUSTICS
+      share = anaxSunShareOf(vColor.rgb, vAnaxAmbient, vAnaxLight, vAnaxWater);
+#endif
+    }
+    else if (u_plantLight > ${MODE_GRID - 0.5}) {
+      vec4 sample_ = anaxGridSample(vAnaxLocal, vAnaxSlot);
+      c *= anaxPlantLight(vColor.rgb, vAnaxAmbient, sample_, vAnaxWater);
+#ifdef CAUSTICS
+      share = anaxSunShareOf(vColor.rgb, vAnaxAmbient, sample_, vAnaxWater);
+#endif
+    }
     else c *= vColor.rgb;
   }
+#ifdef CAUSTICS
+  if (u_hasSun > 0.5) share = texture(u_sunMap, vUv).r;
+  c = anaxCaustic(c, vWorld, share, max(length(dFdx(vWorld)), length(dFdy(vWorld))));
+#endif
   fragColor = vec4(c, gl_FrontFacing || u_alphaTest > 0.0 ? min(vZ - u_plane, 0.0) : 0.0);
 }`;
 
@@ -240,7 +272,7 @@ void main() {
  * the box of their water in view, grid metres), `eye` the camera (grid metres), `corners` its frustum's corner rays (grid axes). `sourceFor(height)`
  * gives {top, bottom, frame, box, height} for a plane drawn this frame, else null. `release()` frees the targets.
  */
-export function createFieldPasses({THREE, engine}) {
+export function createFieldPasses({THREE, engine, caustics = null}) {
   const {renderer, scene} = engine;
   const structures = new Set();
   const U = value => ({value});
@@ -248,11 +280,13 @@ export function createFieldPasses({THREE, engine}) {
   const shared = {u_plane: U(0)};
   const topMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: TOP_FRAGMENT, side: THREE.DoubleSide,
     uniforms: {...shared, map: U(null), diffuse: U(new THREE.Color()), u_hasMap: U(0), u_hasColors: U(0), u_alphaTest: U(0), u_instanced: U(0),
-      u_plantLight: U(MODE_NONE), anaxLightGrid: U(null), anaxBoxMin: U(new THREE.Vector3()), anaxBoxSize: U(new THREE.Vector3(1, 1, 1)),
-      anaxGridLayout: U(new THREE.Vector3(1, 1, 1)), anaxLocalRange: U(0), anaxPlantLightOn: plantLightUniforms.anaxPlantLightOn}});
+      u_plantLight: U(MODE_NONE), u_plantWater: U(0), anaxLightGrid: U(null), anaxBoxMin: U(new THREE.Vector3()), anaxBoxSize: U(new THREE.Vector3(1, 1, 1)),
+      anaxGridLayout: U(new THREE.Vector3(1, 1, 1)), anaxLocalRange: U(0), anaxPlantLightOn: plantLightUniforms.anaxPlantLightOn,
+      u_sunMap: U(null), u_hasSun: U(0), ...(caustics?.uniforms ?? {})}});
   topMaterial.name = 'anax-field-top';
+  caustics?.register(topMaterial);
   const bottomMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: BOTTOM_FRAGMENT, side: THREE.DoubleSide,
-    uniforms: {...shared, map: U(null), u_hasMap: U(0), u_alphaTest: U(0), u_instanced: U(0)}});
+    uniforms: {...shared, map: U(null), u_hasMap: U(0), u_alphaTest: U(0), u_instanced: U(0), u_plantWater: U(0)}});
   bottomMaterial.name = 'anax-field-bottom';
   // Each structure's own colour, picture, vertex colours, mask and instancing (the plants, ADR 0080), set as it is drawn with the override material.
   const bind = override => (r, s, c, geometry, object, group) => {
@@ -265,9 +299,16 @@ export function createFieldPasses({THREE, engine}) {
     if (u.diffuse) u.diffuse.value.copy(own?.color ?? white);
     if (u.u_hasColors) u.u_hasColors.value = own?.vertexColors && geometry.getAttribute('color') ? 1 : 0;
     // A plant's baked light (ADR 0082): its own material's uniforms, read as its own shader reads them.
+    // A structure's sun page, for the caustic gain on a top under the water.
+    if (u.u_hasSun) {
+      const sun = caustics?.sunOf(own) ?? null;
+      u.u_sunMap.value = sun;
+      u.u_hasSun.value = sun ? 1 : 0;
+    }
     if (u.u_plantLight) {
       const light = own?.userData?.anaxPlantLight;
       u.u_plantLight.value = light?.mode ?? MODE_NONE;
+      u.u_plantWater.value = light?.water ? 1 : 0;
       if (light) for (const name of ['anaxLightGrid', 'anaxBoxMin', 'anaxBoxSize', 'anaxGridLayout', 'anaxLocalRange']) u[name].value = light.uniforms[name].value;
       else u.anaxLightGrid.value = null;
     }
@@ -435,6 +476,6 @@ export function createFieldPasses({THREE, engine}) {
       targets.length = 0;
       drawn = new Map();
     },
-    dispose() { this.release(); topMaterial.dispose(); bottomMaterial.dispose(); coarsePass?.material.dispose(); coarsePass?.geometry.dispose(); },
+    dispose() { this.release(); caustics?.unregister(topMaterial); topMaterial.dispose(); bottomMaterial.dispose(); coarsePass?.material.dispose(); coarsePass?.geometry.dispose(); },
   };
 }

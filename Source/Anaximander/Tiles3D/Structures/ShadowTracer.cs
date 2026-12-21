@@ -19,6 +19,11 @@ namespace Anaximander.Tiles3D.Structures {
 	/// (a neighbour's terrain casts); the void has no ground and no sea floor (owner, 2026-12-14), so a ray over it passes. A sun ray is
 	/// tested for <see cref="MaxTerrainReach"/> metres horizontally, as far as the 2D height field reaches; 4 m cells whose highest sample is below the ray
 	/// are skipped. Water never blocks light.</item>
+	/// <item><b>Under water</b> (ADR 0087). A receiver below its region's water height is lit by the sun bent at the flat surface
+	/// (<see cref="Underwater.Refract"/>), so its shadow ray is bent too (<see cref="SunBlockedBent"/>): along the refracted direction up to the plane
+	/// of the water's top, then on along the air direction. Both legs meet the structure solid and the terrain as a straight ray does; water never blocks
+	/// light, it bends it. A receiver at or above the water height, and every receiver of a region asked with no water height, is traced straight, as
+	/// before.</item>
 	/// </list>
 	/// A structure texel is offset one voxel along its face normal first (the epsilon). A drape receiver is tested against the terrain from
 	/// itself, as the 2D height shadow and <see cref="TerrainCaster"/> ask it, and against the structures from at most
@@ -110,11 +115,56 @@ namespace Anaximander.Tiles3D.Structures {
 		private static double Snap(double component) => Math.Abs(component) < TinyComponent ? 0 : component;
 
 		/// <summary>The sun's (or moon's) share at a receiver with unit normal <paramref name="normal"/>: 1 lit, 0 shadowed. A face turned away
-		/// from the light gets no direct light whatever this says, so it is not traced.</summary>
-		internal double SunVisibility(Vec3 point, Vec3 normal, Vec3 toLight) {
-			if (!(normal.Dot(toLight) > 0) || !(toLight.Z > 0)) return 1;
+		/// from the light gets no direct light whatever this says, so it is not traced. A receiver under the water that is given a
+		/// <paramref name="spread"/> (ADR 0087) takes the share of the spread's rays that reach the sun, so its shadow's edge is soft: 0 to 1;
+		/// a ray along which the face turns from the light counts as blocked. <paramref name="alsoBlocked"/> adds another caster to every ray (the
+		/// plants): it is asked the ray's origin and its under-water direction (null for a straight ray), and not for a ray the structures block.</summary>
+		internal double SunVisibility(Vec3 point, Vec3 normal, Vec3 toLight, double waterHeight = double.NegativeInfinity, SunSpread spread = null,
+				Func<Vec3, Vec3?, bool> alsoBlocked = null) {
+			// A submerged texel (below its region's water height) is lit and shadowed by the refracted sun (ADR 0087): a face counts as turned toward it
+			// by n . l_r, and the ray is bent at the water's top.
+			var toward = toLight;
+			bool submerged = false;
+			if (point.Z < waterHeight && Underwater.Refract(toLight) is { } water) { toward = water.Direction; submerged = true; }
+			if (!(normal.Dot(toward) > 0) || !(toLight.Z > 0)) return 1;
 			var origin = point + normal * Epsilon;
-			return SunBlocked(origin, toLight) ? 0 : 1;
+			if (submerged && spread != null) {
+				int open = 0;
+				for (int i = 0; i < spread.Count; ++i) {
+					var under = spread[i];
+					if (normal.Dot(under) > 0 && !SunBlockedBent(origin, toLight, waterHeight, under) && !(alsoBlocked?.Invoke(origin, under) ?? false)) ++open;
+				}
+				return (double)open / spread.Count;
+			}
+			return SunBlockedBent(origin, toLight, waterHeight) || (alsoBlocked?.Invoke(origin, null) ?? false) ? 0 : 1;
+		}
+
+		/// <summary>
+		/// Whether the sun ray from a receiver at <paramref name="origin"/> is blocked when the water's top lies at <paramref name="waterHeight"/>
+		/// (ADR 0087): from an origin below it, the leg under water along the refracted direction (<see cref="Underwater.Refract"/> of the air direction
+		/// <paramref name="toLight"/>, or <paramref name="under"/> when given: a ray of a <see cref="SunSpread"/>) up to the plane of the top, then the
+		/// leg through the air along <paramref name="toLight"/> from the point where the first leg reaches it. An origin at or above the water, or a sun
+		/// that is not up, gives the straight ray (<see cref="SunBlocked"/>). The air leg is nobody's own body: no leading run of solid is skipped on it.
+		/// </summary>
+		internal bool SunBlockedBent(Vec3 origin, Vec3 toLight, double waterHeight, Vec3? under = null) =>
+			VoxelsBlockBent(origin, toLight, waterHeight, under) || TerrainBlocksBent(origin, toLight, waterHeight, under);
+
+		/// <summary>The structure solid along the bent sun ray from <paramref name="origin"/> (see <see cref="SunBlockedBent"/>); straight when the origin is not under the water.</summary>
+		private bool VoxelsBlockBent(Vec3 origin, Vec3 toLight, double waterHeight, Vec3? under = null) {
+			if (!(origin.Z < waterHeight) || Underwater.Refract(toLight) is not { } water) return VoxelsBlock(origin, toLight, double.PositiveInfinity);
+			var direction = under ?? water.Direction;
+			double legLength = (waterHeight - origin.Z) / direction.Z;
+			return VoxelsBlock(origin, direction, legLength)
+				|| VoxelsBlock(origin + direction * legLength, toLight, double.PositiveInfinity, ownBody: false);
+		}
+
+		/// <summary>The terrain along the bent sun ray from <paramref name="origin"/> (see <see cref="SunBlockedBent"/>); straight when the origin is not under the water.</summary>
+		private bool TerrainBlocksBent(Vec3 origin, Vec3 toLight, double waterHeight, Vec3? under = null) {
+			if (!(origin.Z < waterHeight) || Underwater.Refract(toLight) is not { } water) return TerrainBlocks(origin, toLight, SunReach(toLight));
+			var direction = under ?? water.Direction;
+			double legLength = (waterHeight - origin.Z) / direction.Z;
+			return TerrainBlocks(origin, direction, Math.Min(legLength, SunReach(direction)))
+				|| TerrainBlocks(origin + direction * legLength, toLight, SunReach(toLight));
 		}
 
 		/// <summary>Whether the sun ray from <paramref name="origin"/> along unit <paramref name="toLight"/> meets the structure solid or the terrain.</summary>
@@ -154,8 +204,8 @@ namespace Anaximander.Tiles3D.Structures {
 		/// walk from <see cref="DrapeLift"/> straight up, the terrain from the receiver itself, as the 2D height shadow asks it (the walk starts one
 		/// <see cref="TerrainStep"/> out, and a slope turned from the light is dark from its normal anyway).
 		/// </summary>
-		internal bool DrapeSunBlocked(Vec3 ground, Vec3 toLight) =>
-			VoxelsBlock(new Vec3(ground.X, ground.Y, ground.Z + DrapeLift), toLight, double.PositiveInfinity) || TerrainBlocks(ground, toLight, SunReach(toLight));
+		internal bool DrapeSunBlocked(Vec3 ground, Vec3 toLight, double waterHeight = double.NegativeInfinity, Vec3? under = null) =>
+			VoxelsBlockBent(new Vec3(ground.X, ground.Y, ground.Z + DrapeLift), toLight, waterHeight, under) || TerrainBlocksBent(ground, toLight, waterHeight, under);
 
 		/// <summary>
 		/// A projector's diffuse share at a drape receiver: the source triangles from the receiver lifted <see cref="DrapeLift"/>
@@ -174,7 +224,7 @@ namespace Anaximander.Tiles3D.Structures {
 			return TerrainBlocks(point, segment * (1 / length), length) ? 0 : 1;
 		}
 
-		private bool VoxelsBlock(Vec3 origin, Vec3 direction, double length) {
+		private bool VoxelsBlock(Vec3 origin, Vec3 direction, double length, bool ownBody = true) {
 			if (_grid == null) return false;
 			double v = _grid.Voxel;
 			int nx = _grid.SizeX, ny = _grid.SizeY, nz = _grid.SizeZ;
@@ -198,7 +248,7 @@ namespace Anaximander.Tiles3D.Structures {
 			double nextX = Crossing(x, stepX, ox, dx), nextY = Crossing(y, stepY, oy, dy), nextZ = Crossing(z, stepZ, oz, dz);
 			int side = VoxelGrid.BrickSide;
 			double skip = _structures ? LeadingSkipVoxels : 0;
-			bool leaving = _structures; // Still in the receiver's own leading solid.
+			bool leaving = _structures && ownBody; // Still in the receiver's own leading solid (not on a bent ray's second leg).
 			double t = t0;
 			// Every pass moves at least one index one voxel on, toward the grid's far side: this bounds the walk whatever the rounding.
 			long bound = (long)nx + ny + nz + 2;
@@ -294,7 +344,8 @@ namespace Anaximander.Tiles3D.Structures {
 		}
 
 		/// <summary>The drape's sun shadow toward <paramref name="toLight"/> (<see cref="IDrapeShadows"/>).</summary>
-		public ISunShadow Sun(Vec3 toLight, int width, int height) => new DrapeSun(this, toLight, width, height);
+		public ISunShadow Sun(Vec3 toLight, int width, int height, double waterHeight = double.NegativeInfinity, Func<int, int, SunSpread> spreadAt = null) =>
+			new DrapeSun(this, toLight, width, height, waterHeight, spreadAt);
 
 		/// <summary>A projector's shadow on the drape's receivers (<see cref="IDrapeShadows"/>).</summary>
 		public IProjectorShadow Projector(Projector projector) => new DrapeProjectorShadow(this, projector);
@@ -314,16 +365,35 @@ namespace Anaximander.Tiles3D.Structures {
 		/// The drape's sun shadow: drape pixel column c lies at the terrain sample <c>255 c / (W - 1)</c> (the mesh's texture coordinate rule,
 		/// ADR 0058), so a receiver at a height on a pixel is traced from that point of the 3D ground (<see cref="DrapeSunBlocked"/>: the terrain
 		/// from the receiver itself, the structures from <see cref="DrapeLift"/> above it). The bed of a submerged pixel and the water
-		/// surface above it are asked separately (<see cref="ISunShadow.TracesFromBed"/>).
+		/// surface above it are asked separately (<see cref="ISunShadow.TracesFromBed"/>). Given the region's water height, a bed under it is traced along
+		/// the bent ray (ADR 0087).
 		/// </summary>
-		private sealed class DrapeSun(ShadowTracer tracer, Vec3 toLight, int width, int height) : ISunShadow {
+		private sealed class DrapeSun(ShadowTracer tracer, Vec3 toLight, int width, int height, double waterHeight, Func<int, int, SunSpread> spreadAt) : IBentSunShadow {
 			public bool TracesFromBed => true;
 
-			public double Occlusion(int x, int y, double receiver) {
+			public double Occlusion(int x, int y, double receiver) => Occlusion(x, y, receiver, null);
+
+			/// <summary>The share of the sun blocked at a pixel, 0 to 1. A bed under the water that has a spread (ADR 0087) takes the share of
+			/// the spread's bent rays that are blocked, <paramref name="alsoBlocked"/> (the plants) added to each; every other receiver is 0 or 1 along
+			/// the one ray.</summary>
+			public double Occlusion(int x, int y, double receiver, Func<Vec3, Vec3?, bool> alsoBlocked) {
 				if (!double.IsFinite(receiver) || !(toLight.Z > 0)) return 0;
 				int south = height - 1 - y;
 				var (east, north) = DrapeSample(x, south, width, height);
-				return tracer.DrapeSunBlocked(new Vec3(east, north, receiver), toLight) ? 1 : 0;
+				var ground = new Vec3(east, north, receiver);
+				// A receiver under the water (the bed of a submerged texel, asked from the bed itself) is lit by the bent sun (ADR 0087), its edges softened
+				// by the waves; the water's own surface, asked at the water height, and every receiver above it are traced straight.
+				// Under it by more than the shared threshold: flat land at the water's height is not under water.
+				double water = Underwater.IsSubmerged(waterHeight, receiver) ? waterHeight : double.NegativeInfinity;
+				if (receiver < water && spreadAt?.Invoke(x, y) is { } spread) {
+					int blocked = 0;
+					for (int i = 0; i < spread.Count; ++i) {
+						var under = spread[i];
+						if (tracer.DrapeSunBlocked(ground, toLight, water, under) || (alsoBlocked?.Invoke(ground, under) ?? false)) ++blocked;
+					}
+					return (double)blocked / spread.Count;
+				}
+				return tracer.DrapeSunBlocked(ground, toLight, water) || (alsoBlocked?.Invoke(ground, null) ?? false) ? 1 : 0;
 			}
 		}
 

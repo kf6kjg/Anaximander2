@@ -61,6 +61,11 @@ internal sealed class SkyLight {
     /// <summary>Unit vector towards the lighting body.</summary>
     internal Vec3 Direction { get; }
     internal EnvironmentFrame Frame { get; }
+    /// <summary>The light body's direction under a flat water top (ADR 0087, <see cref="Underwater.Refract"/>), or null when no body is above the
+    /// horizon: what a submerged receiver's sun term uses.</summary>
+    internal Underwater.SunInWater? SunUnderWater { get; }
+    /// <summary>The frame's water's extinction per metre and channel (ADR 0087, rule B: <see cref="Underwater.Extinction(EnvironmentFrame)"/>).</summary>
+    internal Vec3 WaterExtinction { get; }
     /// <summary>The viewer path of the frame's sky.</summary>
     internal LightingPath Path { get; }
     /// <summary>The viewer's <c>sky_hdr_scale</c>: <c>sqrt(gamma) * 2</c> on the HDR path (<c>llsettingsvo.cpp</c> 831-834), else 1 (856).</summary>
@@ -79,6 +84,8 @@ internal sealed class SkyLight {
         Path = frame.Path;
         HdrScale = Path == LightingPath.Hdr ? Math.Sqrt(Math.Max(frame.Gamma, 0)) * 2 : 1;
         Direction = frame.LightDirection;
+        SunUnderWater = Underwater.Refract(Direction);
+        WaterExtinction = Underwater.Extinction(frame);
         var ambient = frame.Ambient;
         Ambient = ambient + (new Vec3(1, 1, 1) - ambient) * (frame.CloudShadow * 0.5);
         _ambientBase = Ambient.Map(a => Math.Pow(Math.Max(a, 0), AmbientExponent) * AmbientScale);
@@ -120,10 +127,24 @@ internal sealed class SkyLight {
     /// <summary>
     /// Irradiance on a surface that the light body reaches only by the fraction <c>1 - shadow</c> (E4, ADR 0035). As in the viewer, the direct
     /// term is <c>min(n . L, 1 - shadow)</c> times the sunlit colour (<c>softenLightF.glsl</c> 236: <c>min(da, scol)</c>); the ambient is the sky's
-    /// and is not shadowed. <c>shadow</c> is 0 (lit) to 1.
+    /// and is not shadowed. <c>shadow</c> is 0 (lit) to 1. A receiver <paramref name="depth"/> metres under its region's water (ADR 0087; 0 or less:
+    /// not submerged) takes the substitutions of ADR 0087 on every path: the direct term's <c>da</c> is the refracted light's,
+    /// <c>max(n . l_r, 0) T_F cos θi / cos θr</c>, in the same place; the sunlit colour is dimmed per channel by the sun's leg and the
+    /// ambient by the sky's (<see cref="Underwater.SunLeg"/>, <see cref="Underwater.SkyLeg"/>), on the colours, never inside <c>min()</c>.
+    /// A body not above the horizon sends no direct light under water.
     /// </summary>
-    internal Vec3 Irradiance(Vec3 normal, double shadow) {
+    internal Vec3 Irradiance(Vec3 normal, double shadow, double depth = 0) {
         double lit = 1 - Math.Clamp(double.IsNaN(shadow) ? 0 : shadow, 0, 1);
+        if (depth > 0) {
+            var sky = Underwater.SkyLeg(WaterExtinction, depth);
+            Vec3 sun = default;
+            double bent = 0;
+            if (SunUnderWater is { } water) { bent = water.Facing(normal); sun = Underwater.SunLeg(WaterExtinction, depth, water); }
+            if (double.IsNaN(bent)) bent = 0;
+            if (Path == LightingPath.Classic) return ClassicIrradiance(normal, bent, lit, sun, sky);
+            double amblit = AmbientIrradiance(normal);
+            return new Vec3(amblit, amblit, amblit) * sky + Direct * sun * Math.Min(bent, lit);
+        }
         double facing = Math.Clamp(normal.Dot(Direction), 0, 1);
         if (double.IsNaN(facing)) facing = 0;
         if (Path == LightingPath.Classic) return ClassicIrradiance(normal, facing, lit);
@@ -134,7 +155,8 @@ internal sealed class SkyLight {
     /// <summary>
     /// Classic mode's per-channel factor of the linear albedo: <c>1.1 * srgb_to_linear(amblit * 0.9 + linear_to_srgb(min(da^1.2, lit)) * sunlit
     /// * 1.35 * 0.7)</c>, with <c>amblit</c> the coloured <c>pow(tmpAmbient, 0.9) * 0.57 * ambientLighting</c> and <c>sunlit</c> the attenuated
-    /// light colour, neither linearized.
+    /// light colour, neither linearized. Under water (ADR 0087) <c>amblit</c> takes the sky's leg <paramref name="skyLeg"/> and
+    /// <c>sunlit</c> the sun's <paramref name="sunLeg"/>, per channel on those colours, inside the sRGB mixing as the viewer's terms are.
     /// </summary>
     private Vec3 ClassicIrradiance(Vec3 normal, double facing, double lit) {
         double ambientFacing = AmbientFacing(normal);
@@ -145,6 +167,17 @@ internal sealed class SkyLight {
         return new Vec3(Channel(_ambientBase.X, BodyColor.X), Channel(_ambientBase.Y, BodyColor.Y), Channel(_ambientBase.Z, BodyColor.Z));
     }
 
+    private Vec3 ClassicIrradiance(Vec3 normal, double facing, double lit, Vec3 sunLeg, Vec3 skyLeg) {
+        var amblit = _ambientBase * skyLeg;
+        var sunlit = BodyColor * sunLeg;
+        double ambientFacing = AmbientFacing(normal);
+        double sun = WaterFog.LinearToSrgb(Math.Clamp(Math.Min(Math.Pow(facing, ClassicSunExponent), lit), 0, 1));
+        double Channel(double ambientBase, double body) =>
+            ClassicFinalScale * WaterFog.SrgbToLinear(ambientBase * ambientFacing * AmbientSetting * ClassicAmbientWeight
+                + sun * body * SunlightSetting * ClassicSunlit * ClassicSunWeight);
+        return new Vec3(Channel(amblit.X, sunlit.X), Channel(amblit.Y, sunlit.Y), Channel(amblit.Z, sunlit.Z));
+    }
+
     /// <summary>The light body is above the horizon and has colour, so a structure or a hill can shade a surface from it.</summary>
     internal bool CanCastShadows => Direction.Z > 0 && (Frame.SunUp || Frame.MoonUp) && (Direct.X > 0 || Direct.Y > 0 || Direct.Z > 0);
 }
@@ -153,9 +186,13 @@ internal sealed class SkyLight {
 /// A point of a visible surface as the shading functions see it. Region axes, metres; <see cref="Normal"/> is a unit vector.
 /// <see cref="Shadow"/> is the fraction (0 lit, 1 shadowed) of the direct light that structures or terrain between the point and the light
 /// body take away (<see cref="HeightShadow"/>); it is part of the point because it is a property of the surface's surroundings, not of the frame.
+/// <see cref="Depth"/> is how far the point lies under its own region's water (ADR 0087; 0 or less: not under it, the default): a submerged point's
+/// direct light is the sun's refracted one, and the sun's and the sky's light are dimmed along their legs through the water (<see cref="Underwater"/>).
 /// </summary>
-internal readonly record struct SurfacePoint(double X, double Y, double Z, Vec3 Normal, bool Emissive, double Shadow = 0) {
+internal readonly record struct SurfacePoint(double X, double Y, double Z, Vec3 Normal, bool Emissive, double Shadow = 0, double Depth = 0) {
     internal static readonly Vec3 Up = new(0, 0, 1);
+    /// <summary>The point lies under its region's water (<see cref="Depth"/> above 0).</summary>
+    internal bool Submerged => Depth > 0;
     internal static SurfacePoint Flat(double x, double y, double z, bool emissive = false) => new(x, y, z, Up, emissive);
 }
 
@@ -198,7 +235,7 @@ internal sealed class LightGrade {
     internal Vec3 ShadePbrLinear(SKColor surface, PbrFaceShading face, in SurfacePoint point) {
         var sample = face.Sample(new Vec3(ToLinear[surface.Red], ToLinear[surface.Green], ToLinear[surface.Blue]), point.Normal);
         double lit = 1 - Math.Clamp(double.IsNaN(point.Shadow) ? 0 : point.Shadow, 0, 1);
-        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), face.Pass);
+        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), face.Pass, depth: point.Depth);
     }
 
     /// <summary>As <see cref="ShadePbrLinear(SKColor, PbrFaceShading, in SurfacePoint)"/> for a fragment of a face with data textures:
@@ -206,7 +243,7 @@ internal sealed class LightGrade {
     internal Vec3 ShadePbrLinear(SKColor surface, PbrFaceShading face, in PbrFragmentData data, in SurfacePoint point) {
         var sample = face.Sample(new Vec3(ToLinear[surface.Red], ToLinear[surface.Green], ToLinear[surface.Blue]), data);
         double lit = 1 - Math.Clamp(double.IsNaN(point.Shadow) ? 0 : point.Shadow, 0, 1);
-        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), face.Pass);
+        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), face.Pass, depth: point.Depth);
     }
 
     /// <summary>As <see cref="ShadePbrLinear(SKColor, PbrFaceShading, in PbrFragmentData, in SurfacePoint)"/>, clamped and encoded; alpha is kept.</summary>
@@ -228,7 +265,7 @@ internal sealed class LightGrade {
     /// </summary>
     internal Vec3 ShadePbrTerrainLinear(in PbrSample sample, in SurfacePoint point) {
         double lit = 1 - Math.Clamp(double.IsNaN(point.Shadow) ? 0 : point.Shadow, 0, 1);
-        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), PbrLightPass.Deferred, skyTable: true);
+        return Pbr.ShadeLinear(sample, SurfacePoint.Up, lit, new Vec3(point.X, point.Y, point.Z), PbrLightPass.Deferred, skyTable: true, depth: point.Depth);
     }
 
     /// <summary>As <see cref="ShadePbrTerrainLinear"/>, clamped and encoded as <see cref="Shade"/> encodes, with <paramref name="alpha"/>.</summary>
@@ -243,8 +280,16 @@ internal sealed class LightGrade {
     /// grades one: <paramref name="rgb"/> (0xRRGGBB) is the transfer's base colour, <paramref name="shadow"/> the sun's blocked share (0 lit, 1 shadowed).
     /// For a face with data textures the fragment's normal-map tilt (its normal against the source triangle's) turns the texel's own normal, so a
     /// curved or smoothed texel keeps its own geometry. Returns 0xRRGGBB, not displayed (the caller applies its frame's display step).
+    /// A texel <paramref name="depth"/> metres under its region's water (ADR 0087; 0: not under it) is lit by the refracted sun through the water.
     /// </summary>
-    internal int ShadePbrTexel(int rgb, in PbrTexel texel, Vec3 point, Vec3 normal, double shadow) {
+    internal int ShadePbrTexel(int rgb, in PbrTexel texel, Vec3 point, Vec3 normal, double shadow, double depth = 0) {
+        var linear = ShadePbrTexelLinear(rgb, texel, point, normal, shadow, depth);
+        return Encode(linear.X) << 16 | Encode(linear.Y) << 8 | Encode(linear.Z);
+    }
+
+    /// <summary>As <see cref="ShadePbrTexel"/>, in linear light and not clamped: the texel graded with its sun share <paramref name="shadow"/> and, with 1, without the
+    /// sun's direct term (the sun share of a submerged texel, ADR 0087, <see cref="Underwater.SunShare"/>).</summary>
+    internal Vec3 ShadePbrTexelLinear(int rgb, in PbrTexel texel, Vec3 point, Vec3 normal, double shadow, double depth = 0) {
         var face = texel.Face;
         var baseLinear = new Vec3(ToLinear[(rgb >> 16) & 255], ToLinear[(rgb >> 8) & 255], ToLinear[rgb & 255]);
         PbrSample sample;
@@ -255,8 +300,7 @@ internal sealed class LightGrade {
         }
         else sample = face.Sample(baseLinear, normal);
         double lit = 1 - Math.Clamp(double.IsNaN(shadow) ? 0 : shadow, 0, 1);
-        var linear = Pbr.ShadeLinear(sample, normal, lit, point, face.Pass);
-        return Encode(linear.X) << 16 | Encode(linear.Y) << 8 | Encode(linear.Z);
+        return Pbr.ShadeLinear(sample, normal, lit, point, face.Pass, depth: depth);
     }
 
     private static byte Encode(double linear) => DisplayTransform.ToByte(WaterFog.LinearToSrgb(Math.Clamp(double.IsNaN(linear) ? 0 : linear, 0, 1)));
@@ -280,10 +324,10 @@ internal sealed class LightGrade {
     private static readonly (double Cos, double Sin)[] Yaws = Enumerable.Range(0, YawSamples)
         .Select(i => (Math.Cos(2 * Math.PI * i / YawSamples), Math.Sin(2 * Math.PI * i / YawSamples))).ToArray();
 
-    private Vec3 YawAveragedIrradiance(Vec3 normal, double shadow) {
+    private Vec3 YawAveragedIrradiance(Vec3 normal, double shadow, double depth) {
         var sum = new Vec3(0, 0, 0);
         foreach (var (cos, sin) in Yaws)
-            sum += _sky.Irradiance(new Vec3(normal.X * cos - normal.Y * sin, normal.X * sin + normal.Y * cos, normal.Z), shadow);
+            sum += _sky.Irradiance(new Vec3(normal.X * cos - normal.Y * sin, normal.X * sin + normal.Y * cos, normal.Z), shadow, depth);
         return sum * (1d / YawSamples);
     }
 
@@ -294,8 +338,8 @@ internal sealed class LightGrade {
     }
 
     /// <summary>The per-channel linear irradiance at a surface point (see the class remarks); not clamped.</summary>
-    internal Vec3 Irradiance(in SurfacePoint point) => _yawAveraged ? YawAveragedIrradiance(point.Normal, point.Shadow) :
-        _sky.Irradiance(point.Normal, point.Shadow) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal) * _sky.LightScale;
+    internal Vec3 Irradiance(in SurfacePoint point) => _yawAveraged ? YawAveragedIrradiance(point.Normal, point.Shadow, point.Depth) :
+        _sky.Irradiance(point.Normal, point.Shadow, point.Depth) + _lights.Irradiance(point.X, point.Y, point.Z, point.Normal) * _sky.LightScale;
 
     /// <summary>E4 can change a pixel for this grade: a light body above the horizon shines. Every frame casts when it does, the default's
     /// included (ADR 0043, which replaces the neutral-frame skip of ADR 0035).</summary>

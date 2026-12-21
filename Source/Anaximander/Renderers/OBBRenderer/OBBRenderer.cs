@@ -704,34 +704,61 @@ namespace Anaximander {
 			// tile. Directions are swept one at a time, so the memory is the field plus one plane, however many; a single direction sweeps in
 			// place and needs the field alone (ADR 0035, memory per render).
 			long shadowMilliseconds = 0;
+			// A wet region (ADR 0087): the lowest of its terrain samples lies under its water. Only such a region has a submerged receiver, in the 3D drape
+			// or in the 2D tile; a dry region (flat land at exactly the water's height included) is lit and shadowed as before.
+			bool wet = environment != null && Underwater.IsWet((x, y) => terrain.GetBlendedHeight(x, y), terrain.WaterHeight);
+			double waterTop = wet ? terrain.WaterHeight : double.NegativeInfinity;
 			if (environment != null && CastShadows) {
 				var groups = Enumerable.Range(0, environment.Field.ShadowDirections.Count).Where(environment.GroupCasts).ToArray();
 				if (groups.Length > 0 && traced != null) {
 					// The 3D drape (ADR 0063): each direction's sun share is traced from the receiver through the structure bake's voxel grid and the
 					// terrain, not read from the 2D height field.
-					foreach (int group in groups) environment.SetShadow(group, traced.Sun(environment.Field.ShadowDirections[group], mapbmp.Width, mapbmp.Height));
+					// A bed under the water takes the share of the waves' spread of bent rays that reach the sun (ADR 0087), the spread of its own
+					// cell's frame. The tracer asks for it only of a receiver below the water, so a dry region never reads it.
+					foreach (int group in groups) {
+						var direction = environment.Field.ShadowDirections[group];
+						var spreads = SpreadsOf(environment, group, direction, SunSpread.Rays);
+						environment.SetShadow(group, traced.Sun(direction, mapbmp.Width, mapbmp.Height, waterTop, (x, y) => spreads[environment.IndexAt(x, y)]));
+					}
 				}
 				else if (groups.Length > 0) {
 					var clock = System.Diagnostics.Stopwatch.StartNew();
 					var field = new float[checked(mapbmp.Width * mapbmp.Height)];
 					rasterizer.BuildHeightField(terrain, field, terrain.WaterHeight, cancellationToken);
+					// A wet region's 2D tile lights what is under the water by the bent sun (ADR 0087): its shadow asks the height field where the ray
+					// enters the water (WaterEntryShadow). The field is clamped up to the water, so the pixels where something stands above it are kept first.
+					bool[] covered = null;
+					if (wet) {
+						covered = new bool[field.Length];
+						float top = (float)terrain.WaterHeight;
+						for (int i = 0; i < field.Length; ++i) covered[i] = field[i] > top;
+					}
+					ISunShadow Entry(ISunShadow cast, int group) {
+						if (!wet) return cast;
+						var direction = environment.Field.ShadowDirections[group];
+						var spreads = SpreadsOf(environment, group, direction, TileSpreadRays);
+						return new WaterEntryShadow(cast, direction, mapbmp.Width, mapbmp.Height, terrain.WaterHeight, (x, y) => spreads[environment.IndexAt(x, y)], covered);
+					}
 					if (groups.Length == 1) {
 						// One direction: the sweep consumes the field in place, so the memory is that one array.
 						var shadow = HeightShadow.Cast(field, mapbmp.Width, mapbmp.Height, environment.Field.ShadowDirections[groups[0]], consume: true,
 							cancellationToken: cancellationToken);
-						environment.SetShadow(groups[0], shadow.IsNone ? null : shadow);
+						environment.SetShadow(groups[0], shadow.IsNone ? null : Entry(shadow, groups[0]));
 					}
 					else {
 						// Several directions, one at a time: the field is only read, and each direction writes the planes of the pixels it owns into the
 						// one planes array, so the memory is the field plus ONE plane however many directions there are. A pixel is only ever asked
 						// for the plane of its own frame's direction, so the result is what separate sweeps would give.
-						var planes = HeightShadow.NewPlanes(mapbmp.Width, mapbmp.Height);
-						var composite = HeightShadow.Wrap(planes, mapbmp.Width, mapbmp.Height);
+						// A wet region's bed is asked where its ray enters the water, which may be a pixel of another parcel's frame (ADR 0087): there each
+						// direction keeps a plane of its own over the whole tile (at most MaxShadowDirections of them), so a pixel's answer is its frame's alone.
+						var planes = wet ? null : HeightShadow.NewPlanes(mapbmp.Width, mapbmp.Height);
+						var composite = wet ? null : HeightShadow.Wrap(planes, mapbmp.Width, mapbmp.Height);
 						foreach (int group in groups) {
 							cancellationToken.ThrowIfCancellationRequested();
-							bool cast = HeightShadow.CastInto(field, planes, mapbmp.Width, mapbmp.Height, environment.Field.ShadowDirections[group],
-								(x, y) => environment.OwnsShadow(x, y, group), cancellationToken: cancellationToken);
-							environment.SetShadow(group, cast ? composite : null);
+							var own = wet ? HeightShadow.NewPlanes(mapbmp.Width, mapbmp.Height) : planes;
+							bool cast = HeightShadow.CastInto(field, own, mapbmp.Width, mapbmp.Height, environment.Field.ShadowDirections[group],
+								wet ? (_, _) => true : (x, y) => environment.OwnsShadow(x, y, group), cancellationToken: cancellationToken);
+							environment.SetShadow(group, cast ? Entry(wet ? HeightShadow.Wrap(own, mapbmp.Width, mapbmp.Height) : composite, group) : null);
 						}
 					}
 					field = null; // Released before the picture is graded and drawn.
@@ -747,7 +774,7 @@ namespace Anaximander {
 				mapbmp.Water?.Dispose();
 				mapbmp.Water = water = new Tiles3D.DrapeWater(mapbmp.Width, mapbmp.Height);
 			}
-			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken, drape: traced != null, water, pbrTerrain);
+			if (environment != null) GradeTerrain(terrain, mapbmp, environment, terrainColors, surface, cancellationToken, drape: traced != null, water, pbrTerrain, wet);
 			// The overlay is indexed as the terrain pass has always indexed it: by the south-up row, the loop's `y`, while the rasterizer speaks
 			// image rows (row 0 north). Both must read the same overlay texel at the same image pixel. With environments there is no overlay
 			// (ADR 0049): the water is the frame's.
@@ -1025,7 +1052,7 @@ namespace Anaximander {
 		// PBR terrain (ADR 0086): each pixel's material is sampled from the field at the pixel's terrain position and lit by PbrShade at the hillshade
 		// normal perturbed by the mixed normal map, seen straight down (the drape is the same top-down picture).
 		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, WaterSurfaceMask surface,
-				CancellationToken cancellationToken, bool drape = false, Tiles3D.DrapeWater water = null, ViewerTerrain.PbrTerrainField pbr = null) {
+				CancellationToken cancellationToken, bool drape = false, Tiles3D.DrapeWater water = null, ViewerTerrain.PbrTerrainField pbr = null, bool wet = false) {
 			int width = mapbmp.Width, height = mapbmp.Height;
 			// Rows in parallel (ADR 0085): the looks, shadows and lights are built before this pass and only read (LightGrade's PBR shading is
 			// built once, thread-safely, on first use); each pixel writes only its own bitmap pixel and its own index of the masks.
@@ -1051,13 +1078,21 @@ namespace Anaximander {
 					double sampleX = width == 256 ? x : 255 * columnRatio, sampleY = width == 256 ? y : 255 * rowRatio;
 					double ground = terrain.GetBlendedHeight(sampleX, sampleY);
 					if (!double.IsFinite(ground)) ground = 0;
-					// The 2D height field asks a submerged bed at the water surface (its casters are clamped up to it); the 3D drape's traced shadow
-					// asks the bed at its own height, water never blocking light (ADR 0063).
-					double receiver = shadow != null && shadow.TracesFromBed ? ground
-						: Math.Max(SurfaceRasterizer.TerrainDepthAt(terrain, x, yr, width, height), terrain.WaterHeight);
-					double shaded = shadow == null ? 0 : shadow.Occlusion(x, yr, receiver);
-					var point = drape ? new SurfacePoint(sampleX, sampleY, ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded)
-						: new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded);
+					// A bed under the water of a wet region (ADR 0087) is lit by the refracted sun through its depth of water, in the 2D tile as in the 3D drape:
+					// the depth is the one shared threshold below the water's top, and only a wet region has one.
+					double underWater = wet ? Underwater.DepthBelow(terrain.WaterHeight, ground) : 0;
+					// The 3D drape's traced shadow asks the bed at its own height, water never blocking light but bending it (ADR 0063). The 2D height field's casters
+					// are clamped up to the water: a submerged bed's shadow is asked where its bent ray enters it (WaterEntryShadow), else at the surface above it.
+					double shaded;
+					if (shadow == null) shaded = 0;
+					else if (underWater > 0 && shadow is IWaterEntryShadow entry) shaded = entry.BedOcclusion(x, yr, underWater);
+					else {
+						double receiver = shadow.TracesFromBed ? ground
+							: Math.Max(SurfaceRasterizer.TerrainDepthAt(terrain, x, yr, width, height), terrain.WaterHeight);
+						shaded = shadow.Occlusion(x, yr, receiver);
+					}
+					var point = drape ? new SurfacePoint(sampleX, sampleY, ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded, underWater)
+						: new SurfacePoint((x + 0.5) * (256d / width), (y + 0.5) * (256d / height), ground, TerrainNormal(terrain, sampleX, sampleY), false, shaded, underWater);
 					var bed = terrainColors[yr * width + x];
 					byte alpha = pbr == null ? bed.Alpha : (byte)255; // every terrain pixel is opaque; the PBR pass leaves terrainColors unwritten
 					var material = pbr == null ? default : pbr.SampleAt(sampleX, sampleY, point.Normal);
@@ -1077,11 +1112,28 @@ namespace Anaximander {
 						water.Depth[index] = WaterView.DepthCode(terrain.WaterHeight - ground);
 						double lit = shadow == null ? 1 : 1 - shadow.Occlusion(x, yr, terrain.WaterHeight);
 						water.Lit[index] = (byte)Math.Clamp((int)Math.Round(lit * 255, MidpointRounding.AwayFromZero), 0, 255);
+						// ADR 0087: the bed's sun share, the same texel graded again with the sun fully blocked (every light path's direct
+						// term takes min(da, 1 - shadow)), for the page's caustic gain.
+						var dark = point with { Shadow = 1 };
+						var unlit = pbr == null ? look.Light.ShadeLinear(bed, dark) : look.Light.ShadePbrTerrainLinear(material, dark);
+						water.Sun[index] = Underwater.SunShare(litBed, unlit);
 					}
 				}
 			});
 			pixels.Changed();
 		}
+
+		/// <summary>The waves' spreads of the sun under water (ADR 0087) of the frames of one shadow direction, by frame index (null for another direction's).</summary>
+		private static SunSpread[] SpreadsOf(PixelEnvironment environment, int group, Vec3 direction, int rays) {
+			var spreads = new SunSpread[environment.Field.Frames.Count];
+			for (int i = 0; i < spreads.Length; ++i)
+				if (environment.Field.ShadowGroupOf(i) == group) spreads[i] = SunSpread.For(environment.Field.Frames[i], direction, rays);
+			return spreads;
+		}
+
+		/// <summary>The rays of the waves' spread of a wet region's 2D tile (the fallback, hard refracted edges in 2D, is 0). The 3D bake's is
+		/// <see cref="SunSpread.Rays"/>.</summary>
+		internal const int TileSpreadRays = SunSpread.Rays;
 
 		/// <summary>The unit normal of the blended terrain at a sample point, from a central difference over about 2 m.</summary>
 		internal static Vec3 TerrainNormal(Terrain terrain, double x, double y) {

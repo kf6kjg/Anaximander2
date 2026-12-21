@@ -32,11 +32,11 @@ namespace UnitTests.Rendering {
 
 		private static System.Collections.Generic.HashSet<(int X, int Y)> Set(params (int, int)[] p) => p.ToHashSet();
 
-		private static async Task<DirectBitmap> RenderDrape(Terrain terrain, int size = 64) {
+		private static async Task<DirectBitmap> RenderDrape(Terrain terrain, int size = 64, EnvironmentFrame frame = null) {
 			await using var cache = new TextureCache((_, _) => throw new InvalidOperationException("Verified blank needs no asset read."));
 			var renderer = new OBBRenderer(Fixtures.Config("."), cache) { DrawWaterSurface = false };
 			var drape = new DirectBitmap(size, size);
-			await renderer.RenderDrapeAsync(terrain, new Vector2(1000, 1000), drape, CancellationToken.None, EnvironmentField.Uniform(EnvironmentFrame.Default));
+			await renderer.RenderDrapeAsync(terrain, new Vector2(1000, 1000), drape, CancellationToken.None, EnvironmentField.Uniform(frame ?? EnvironmentFrame.Default));
 			return drape;
 		}
 
@@ -66,6 +66,49 @@ namespace UnitTests.Rendering {
 			Assert.That(WaterView.DepthOf(water.Depth[63 * 64] / 255d), Is.EqualTo(11).Within(0.3));
 			var bed = water.Bed.GetPixel(0, 63); var fogged = drape.Bitmap.GetPixel(0, 63);
 			Assert.That(bed.Red + bed.Green + bed.Blue, Is.Not.EqualTo(fogged.Red + fogged.Green + fogged.Blue), "the bed has no water fog");
+		}
+
+		[Test]
+		public void TheSunShareIsTheShareOfTheLuminanceTheSunAdds() {
+			// ADR 0087: f = 1 - Y(without) / Y(with), Rec. 709 luminance in linear light, as a byte.
+			var grey = new Vec3(0.4, 0.4, 0.4);
+			Assert.That(Underwater.SunShare(grey, grey * 0.25), Is.EqualTo(191), "three quarters: 0.75 x 255 = 191.25");
+			Assert.That(Underwater.SunShare(grey, new Vec3(0, 0, 0)), Is.EqualTo(255), "lit by the sun alone");
+			Assert.That(Underwater.SunShare(grey, grey), Is.Zero, "no sun term: the point is shadowed");
+			Assert.That(Underwater.SunShare(new Vec3(0, 0, 0), new Vec3(0, 0, 0)), Is.Zero, "a black point");
+			Assert.That(Underwater.SunShare(grey * 0.5, grey), Is.Zero, "never negative");
+			Assert.That(Underwater.SunShare(new Vec3(double.NaN, 0, 0), grey), Is.Zero);
+			// The weights are luminance's: green counts most. Y(with) = 0.7152, Y(without) = 0.2126: f = 0.70274, 179.2.
+			Assert.That(Underwater.SunShare(new Vec3(0, 1, 0), new Vec3(1, 0, 0)), Is.EqualTo(179));
+		}
+
+		[Test]
+		public async Task TheDrapeKeepsTheBedsSunShareUnderTheWaterAndThePropertyImageCarriesItInBlue() {
+			var terrain = Fixtures.Terrain(Shore, water: 21);
+			using var day = await RenderDrape(terrain, 64, EnvironmentShadowTests.SunAt(40, 30));
+			using var night = await RenderDrape(terrain, 64, EnvironmentShadowTests.SunAt(-20, 30));
+			int under = 0;
+			for (int i = 0; i < 64 * 64; ++i) {
+				if (!day.Water.Submerged[i]) {
+					Assert.That(day.Water.Sun[i], Is.Zero, "land carries no share");
+					continue;
+				}
+				under++;
+				Assert.That(day.Water.Sun[i], Is.InRange(1, 254), "a sunlit bed: both the sun and the sky light it");
+				Assert.That(night.Water.Sun[i], Is.Zero, "no light body above the horizon: no sun term under water");
+			}
+			Assert.That(under, Is.GreaterThan(0));
+			// The property image: red the depth, green the surface's lit share, blue the bed's sun share, alpha opaque.
+			var bytes = RegionTilesetOutput.EncodeProperty(64, 64, day.Water.Depth, day.Water.Lit, day.Water.Sun);
+			using var property = SKBitmap.Decode(bytes);
+			for (int y = 0; y < 64; ++y)
+				for (int x = 0; x < 64; ++x) {
+					var c = property.GetPixel(x, y);
+					int i = y * 64 + x;
+					Assert.That((c.Red, c.Green, c.Blue, c.Alpha), Is.EqualTo((day.Water.Depth[i], day.Water.Lit[i], day.Water.Sun[i], (byte)255)), $"({x}, {y})");
+				}
+			using var older = SKBitmap.Decode(RegionTilesetOutput.EncodeProperty(64, 64, day.Water.Depth, day.Water.Lit));
+			Assert.That(older.GetPixel(0, 63).Blue, Is.Zero, "no share given: blue 0, as before ADR 0087");
 		}
 
 		[Test]
@@ -114,11 +157,12 @@ namespace UnitTests.Rendering {
 				var water = root.GetProperty("meshes")[0].GetProperty("primitives")[1];
 				Assert.That(water.GetProperty("attributes").TryGetProperty(Glb.WaterAttribute, out _), Is.True);
 				var properties = root.GetProperty("extensions").GetProperty("EXT_structural_metadata").GetProperty("propertyTextures")[0].GetProperty("properties");
-				// The property schema carries depth and lit only: the bed property is gone (ADR 0078).
+				// The property schema carries depth, lit and (ADR 0087) the bed's sun share in blue; the bed property is gone (ADR 0078).
 				Assert.That(properties.TryGetProperty("bed", out _), Is.False);
+				Assert.That(properties.EnumerateObject().Select(p => (p.Name, p.Value.GetProperty("channels")[0].GetInt32())), Is.EqualTo(new[] { ("depth", 0), ("lit", 1), ("sun", 2) }));
 				var textures = root.GetProperty("textures");
 				var samplers = root.GetProperty("samplers");
-				foreach (string property in new[] { "depth", "lit" }) {
+				foreach (string property in new[] { "depth", "lit", "sun" }) {
 					var sampler = samplers[textures[properties.GetProperty(property).GetProperty("index").GetInt32()].GetProperty("sampler").GetInt32()];
 					Assert.That(sampler.GetProperty("minFilter").GetInt32(), Is.AnyOf(9728, 9729), property + ": nearest or linear, no mipmaps");
 					Assert.That(sampler.GetProperty("magFilter").GetInt32(), Is.AnyOf(9728, 9729), property);

@@ -1013,3 +1013,18 @@ export function wavePhases(rx, ry) {
     layers: LAYERS.map(([sx, sy]) => [mod(x0 * sx, 1), mod(y0 * sy, 1)]),
   };
 }
+
+// Bed caustics (ADR 0087). The waves focus the sun's light on the bed: a gain on the bed's baked sun share (the property texture's blue
+// channel, `f`), C' = C (1 + (k' - 1) f) in linear light, so the bed's mean light is the bake's. The sun's ray to a bed point p, `depth` metres under
+// the water's top, crossed the flat surface at x_s = p + l_r depth / l_r.z (l_r the refracted direction to the sun). A wave slope s there moves where
+// the ray lands on the bed by depth G s, G the derivative of the refracted ray's horizontal run per metre of depth with the slope (worked out from
+// Snell's law about the flat normal, ADR 0087: G = g0 I + g1 l_xy l_xy^T, g0 = (cos θr - η cos θi) / cos θr, g1 = η (η - η² cos θi / cos θr) / cos² θr,
+// η = 1 / IOR, l the air direction to the sun; for a vertical sun G = (1 - 1 / IOR) I). The page's waves focus within about a metre, past which a ray
+// bundle folds over and no local reading of the slope predicts the network; the gain k is read from per-layer photon patterns (view3d-caustics.js,
+// which retired the earlier linear divergence model) and fades with the share of the sunlight that reaches the bed unscattered,
+// k' = 1 + (k - 1) 0.98^(kd L_s).
+/** The share of the sunlight that reaches the bed unscattered along the sun's path `path` in water of extinction `kd` (the viewer's 0.98^(kd L)). */
+export const causticFade = (kd, path) => Math.pow(FALLOFF, Math.max(kd, 0) * Math.max(path, 0));
+
+/** The factor on the bed's linear colour: 1 + (k' - 1) f with k' = 1 + (k - 1) fade, f the bed's sun share (0..1). */
+export const causticFactor = (k, fade, share) => 1 + (k - 1) * fade * clamp(share, 0, 1);

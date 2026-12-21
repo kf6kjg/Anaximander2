@@ -183,7 +183,7 @@ The page is a module shell (`view3d-app.js`) that loads `view3d-page.js`; the en
 `view3d-aerial.js`, `view3d-water.js`) have Node tests, and `view3d-engine.js` (renderer, depth, picking), `view3d-tiles.js` (tileset and model
 preparation), `view3d-input.js` (gestures), `view3d-haze.js` (the haze and sky pass; its GLSL is the engine-free `view3d-aerial-glsl.js`) and
 `view3d-multicontent.js` (the plugin below) are the three.js side, with `view3d-water-pass.js` (the water pass; its GLSL is the engine-free
-`view3d-water-glsl.js`). The ocean's arithmetic, node rule and controller are `view3d-ocean.js` (Node tests with golden vectors). The skirt material's arithmetic is the engine-free `view3d-skirt.js` (Node tests with golden vectors) and its GLSL `view3d-skirt-glsl.js`; the geometry of the walls
+`view3d-water-glsl.js`; the bed caustics' photon patterns and tiers are the engine-free `view3d-caustics.js`, Node tests against a photon count; the caustics on structures and plants are `view3d-structure-caustics.js`, which patches their materials with the same GLSL). The ocean's arithmetic, node rule and controller are `view3d-ocean.js` (Node tests with golden vectors). The skirt material's arithmetic is the engine-free `view3d-skirt.js` (Node tests with golden vectors) and its GLSL `view3d-skirt-glsl.js`; the geometry of the walls
 the page builds under every terrain tile (border detection, wall building, the fade-depth rule) is the engine-free `view3d-wall.js` (Node tests with golden vectors).
 
 - **Aerial perspective and sky** ([ADR 0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), on three.js by
@@ -263,6 +263,38 @@ the page builds under every terrain tile (border detection, wall building, the f
   uses it (the 2D tile still bakes its own straight-down glitter; threejs-port-W3.md). `anax3d.water` reports `normalMap`, `on` (the
   pass is drawing: it needs the look file's water values and the normal map), `requested`, `mode`, `values`, `meshes` and `glintVariance` (the slope
   variance each mip level of the loaded normal map averages away).
+- **Bed caustics** ([ADR 0087](adr/0087-underwater-sunlight.md)). Where the bent view ray hits a tile's bed (a surface's or a
+  pane's), the bed's light is scaled in linear light by `1 + (k' - 1) f`: `f` is the bed's sun share the bake wrote in the property texture's blue
+  channel (the share of the bed's luminance the sun adds; 0 in shadow, so a shadow carries no caustic), `k` the waves' focusing of the sun at the bed
+  (mean 1), and `k' = 1 + (k - 1) 0.98^(kd L_s)` faded by the share of the sunlight that reaches the bed unscattered. `k` is read from per-layer
+  photon patterns (`view3d-caustics.js`): when the normal map loads, the page traces the sun of the camera's region's look through each of the three
+  wave layers alone (exact Snell, the look's lean) down to five depth slices about that layer's focal depth, splats the photons into a tileable image
+  per layer and slice, blurred by the refracted sun disc and mip-mapped, and puts them (two slices a texel, 16 bits each) as extra layers of one
+  texture array with the normal map, so the shaders keep their sampler count; nothing is shipped. The trace runs in the background after the map
+  loads, and no caustics are drawn until it is done. At a bed hit the shader reads each layer where the
+  sun's ray crossed the surface (through the surface's own warp), blends the two slices about the depth (scaled to the bed's own look's refraction and
+  lean), reads coarser layers no finer than the finer layers' deflection spreads them, washes finer layers past a coarser layer's focus, and
+  multiplies the layers; the mip level follows the footprint, so lines stay while they span a pixel or two and then average to 1. The tier follows
+  the reflection ladder: `best` and `full` draw every layer (`layers`), `reduced` the finest layer alone (`fine`), `off` procedural ridge lines (one
+  octave per layer in its own coordinates, no read: `procedural`). `/3d?caustics=layers|fine|procedural` or `anax3d.setCaustics(<tier>)` pins a
+  tier (`auto`, `true` or `on` follows the ladder again); `/3d?caustics=off` or `anax3d.setCaustics(false)` draws the water exactly as before the bed caustics
+  (the 2D normal map and the shader without `CAUSTICS`). `anax3d.setWater('caustic')` draws the diagnostic (red `k' / 4`, green `f`, blue the
+  fade; (0.25, 0, 0) where no bed is hit). `anax3d.caustics` reports `on`, `tier`, `requested`, `ladder` (the reflection tier followed), `layer`
+  (the patterns are traced), `buildMs`, `trace` (the look's sun and lean they were traced for) and, read back from the water target's alpha (253 a
+  bed hit, 254 other region water: nothing else reads it), `water`, `bed` and `bedShare`, the share of the drawn region water with a bed hit (slow;
+  for checks).
+- **Caustics on structures and plants** ([ADR 0087](adr/0087-underwater-sunlight.md)). A structure texel or plant sample under its
+  region's water takes the bed's gain on its own sun share: `1 + (k' - 1) f`, on its tops and its sun-facing sides alike (a side turned from the sun has
+  `f` 0 and takes none; there is no extra facing weight). `f` is the structure's baked sun page, a grey PNG beside each submerged page of its glb
+  named by an `EXT_structural_metadata` property texture (class `structure`, property `sun`, channel 0; a content with no submerged texel has no
+  such page and no extension), or, for a submerged plant (the `_WATER` tint), the share `1 - Y(sky) / Y(sun and sky)` of its light split. `k` is read where
+  the fragment's refracted sun ray meets the surface, `x_s = p + l_r (h - p_z) / l_{r,z}` at depth `h - p_z`, by the water shader's own function (shared
+  GLSL, `CAUSTIC_GAIN_GLSL`), faded by `0.98^(kd L_s)` and applied in linear light through the look's display step, at the water pass's tier
+  (`layers`, `fine`, `procedural`, off: `?caustics=`, `anax3d.setCaustics`). `view3d-structure-caustics.js` patches only the structure materials that
+  carry a sun page and the plant materials with the tint, and only while a tier is drawn; with `?caustics=off` every program is what it was. A
+  submerged top seen through the water is drawn by the structure field's top pass, which applies the gain with the same GLSL at the field's texel (no
+  channel is added to the field and the water shader is untouched); a side takes the colour the opaque pass drew, which has the gain from the
+  patch. `anax3d.caustics.structures` reports `structures` and `plants` (materials patched so far) and `live`.
 - **Reflections** ([ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md), amended). What stands above the water (terrain, structures)
   appears in it and hides the sky behind it: the page draws the opaque scene again from the eye mirrored about each water plane in view, keeping only
   what lies above the plane (`view3d-planes.js` with `keep: 'above'`), and the water shader reads that mirror along the reflected ray about the wave
@@ -333,14 +365,20 @@ the page builds under every terrain tile (border detection, wall building, the f
   height) and moves to the tileset's ground there once its tiles are drawn. Going back to 2D uses the 3D centre and the zoom for the eye height (the
   distance to the ground at the screen's middle if tilted), so 2D, 3D, 2D with no movement returns the same view. `Home` returns to the first view, and
   `?preset=` and `?camera=` still win over the default view.
-- **A reload keeps the camera** ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md), amended). A fragment carries only a position, so
-  the page also keeps the camera's full pose (pivot with its height, range, heading and pitch) in this tab's `sessionStorage` (never shared, never sent),
+- **The address follows the camera** ([ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md), amended). 400 ms after a move settles
+  (a gesture, a flight to a region or `anax3d.setView`), and after a reload restores the pose the tab kept, the page replaces its own history entry with the view's fragment: the 2D viewers' `x`, `y`
+  and `zoom`, the camera's pose (`z` the pivot's height in metres to 2 decimals, `heading` and `pitch` in degrees to 3) and the `destination`, so a
+  reload or the address shared as a link opens the same view. A fragment with all three pose keys in range is taken as it is (the pitch kept within
+  its limits, the camera lifted over the ground once the tiles are drawn); one with none (every 2D viewer's, and the 3D page's links to them, which
+  carry no pose) starts as before. The arrival view and the ground adjustment as tiles arrive leave the address as it was entered.
+- **A reload keeps the camera** ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md), amended). A 2D fragment carries only a position,
+  so the page also keeps the camera's full pose (pivot with its height, range, heading and pitch) in this tab's `sessionStorage` (never shared, never sent),
   saved when the view settles and when the page is hidden. A **reload**, or a **back or forward step** that loads the page again, restores it when the
   fragment the page was entered with is the one it was saved under; so does a link from a 2D viewer whose fragment is exactly the one the 3D page's own
-  links carry for that pose (3D, 2D without moving, 3D). Everything else starts fresh, straight down as above: a new tab, a link pasted into the tab (a
-  plain navigation), a 2D viewer moved to another place, a preset or `?camera=`. A stored pose is never trusted: a malformed or old entry is ignored, and the
-  pitch, range and ground clearance are limited as for any view. A page restored whole from the browser's back-forward cache is already live and keeps
-  what it had.
+  links carry for that pose (3D, 2D without moving, 3D). Everything else without the pose in its fragment starts fresh, straight down as above: a new tab,
+  a 2D link pasted into the tab (a plain navigation), a 2D viewer moved to another place, a preset or `?camera=`. A stored pose is never trusted: a
+  malformed or old entry is ignored, and the pitch, range and ground clearance are limited as for any view. A page restored whole from the browser's
+  back-forward cache is already live and keeps what it had.
 - **Directory, bounds and labels** ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md), amended).
   The page has Leaflet's sidebar (320 px, the same markup and style) and the viewer's three layer-style features, from the shared modules `region-directory.js`
   (the `/api/map` catalog, the search index and the Enter rule, the 15 s `/api/regions` poll), `region-list.js` (the virtual list) and `layer-settings.js` (the
@@ -469,7 +507,7 @@ viewers. The page relies on these conventions; a change to any of them changes t
 | `_ANAXPANE` | glTF vertex attribute | A water side pane (water standing above a lower neighbour or the void), a vertical quad on a region edge: drawn by the water pass as an open face of the water with a flat surface (the bent view path's fog over what is behind, the Fresnel reflection of the sky, the meniscus); its material is the water's flat colour and shows only with `?water=off` (no texture, no texture coordinates since ADR 0078) |
 | `_ANAXSKIRT` | glTF vertex attribute (lower-cased by the loader) | Marks the **server's skirt primitive** ([ADR 0075](adr/0075-skirts-drawn-by-the-page.md)): one float per vertex, its depth in metres below its column's edge top. **Not written any more** ([ADR 0078](adr/0078-3d-output-trimmed-for-the-reference-page.md)); the page ignores it ([ADR 0077](adr/0077-skirts-built-by-the-page.md)): a mesh that has the attribute (output made before ADR 0078) is removed from the tile's scene as it is parsed and never drawn. The page gives the walls it builds the same attribute name for their own per-vertex depth |
 | Terrain mesh and its border | the first primitive of a tile's first content | The page builds its skirt walls from the border of this mesh (every edge one triangle uses) and its terrain UVs, to one bottom height: the index's ocean `height` less the fade depth of the grid default look's water `thick`, or 0 m without a water look or an ocean height ([ADR 0077](adr/0077-skirts-built-by-the-page.md)). The ocean gets none: a node whose `extras.anaximander.ocean.kind` is set, or whose content name is an ocean name (`ocean-<hash16>.glb`, or `ocean-ring-…` and `ocean-far-…` in older output), is recognised by its node (`isOceanNode`), since the plain ocean tile carries neither marker; a tile whose first primitive carries `_ANAXWATER` or `_ANAXPANE` also gets none (the old ocean tiles'). A viewer that loads the plain ocean must build no walls under it. Triangles must wind counter-clockwise seen from above, as the server writes them |
-| `EXT_structural_metadata` | glTF extension | Property texture of a water surface: the water pass reads the texture its `depth` property names (depth `64 × r²` m in red, the sun's lit share in green); there is no `bed` property since [ADR 0078](adr/0078-3d-output-trimmed-for-the-reference-page.md); the page reads the bed from the terrain's drape; the water's unlit colour is the material's linear `baseColorFactor` (no water texture since ADR 0078; a tile from before it has a baked picture instead) |
+| `EXT_structural_metadata` | glTF extension | Property texture of a water surface: the water pass reads the texture its `depth` property names (depth `64 × r²` m in red, the sun's lit share in green, the bed's sun share `sun` in blue since [ADR 0087](adr/0087-underwater-sunlight.md), the caustics' `f`); a structure content's page has its own `sun` property texture (class `structure`, a grey PNG per submerged page); there is no `bed` property since [ADR 0078](adr/0078-3d-output-trimmed-for-the-reference-page.md); the page reads the bed from the terrain's drape; the water's unlit colour is the material's linear `baseColorFactor` (no water texture since ADR 0078; a tile from before it has a baked picture instead) |
 | `contents` | tile property in `tileset.json` | A tile may list several contents; the first is the tile's own `content`, the rest (terrain with structures, say) are drawn with it. See the plugin below |
 | `<z>-<x>-<y>-plants-<hash>.glb` | the last of a node's `contents` | The node's Linden plants ([ADR 0080](adr/0080-linden-plants-as-instanced-species-models.md)): one node per species with `EXT_mesh_gpu_instancing` (required; the loader makes `InstancedMesh`es) and `extras.anaximander.plant` (`kind`, `species`, `lod`, `light`). `prepareModel` marks every such mesh `anaxPlant` (an instanced mesh, or under a node with that extra) besides `anaxStructure`, and cuts its masked (`alphaTest`) materials boolean at the cutoff, as the viewers do (alpha to coverage off, so a kept leaf writes alpha 1 in every pass; each picture gets a coverage-keeping mip chain, `preserveCoverage` in `view3d-plants.js`, so crowns do not thin with distance, [ADR 0082](adr/0082-linden-plants-lit-by-per-instance-light-grids.md) amended); they are drawn, hazed, fogged and reflected as structures are, the structure fields draw them by their instance matrices and cut them by their masks (`view3d-field.js`), and the labels' line of sight ignores them. Unlit, display values, with vertex colours (normalised bytes) that multiply the lit texture. A client without the instancing extension cannot draw them |
 | `ANAX_MULTIPLE_CONTENTS` | `view3d-multicontent.js` | The page's own plugin (priority 100) that makes the renderer fetch and draw every entry of `contents` as one tile |

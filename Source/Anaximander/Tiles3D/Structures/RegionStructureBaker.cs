@@ -192,6 +192,21 @@ namespace Anaximander.Tiles3D.Structures {
 			// PBR terrain (ADR 0086): only a region with a set writes its ids, override bytes and the PBR terrain pass's version,
 			// so no other region's key changes and TerrainComposition.Version is untouched. It changes the classic drape too.
 			drape.TerrainMaterials?.WriteKey(w);
+			// Underwater sunlight (ADR 0087): only a wet region's key carries the submerged light's version, so a dry region's keys,
+			// files and bytes stay as they were and a stage that changes submerged light re-bakes the wet regions alone.
+			if (drape.Environment != null && Eep.Underwater.IsWet((x, y) => terrain.GetBlendedHeight(x, y), terrain.WaterHeight)) {
+				WriteUnderwaterKey(w, Eep.WaveSlopes.CodeMadeFingerprint);
+			}
+		}
+
+		/// <summary>
+		/// A wet region's term of the key (ADR 0087): the submerged light's version, and the content of the code-made normal map that drives the softening,
+		/// so a change to either re-bakes the wet regions. The map's fingerprint is a parameter so a test can show it enters the key.
+		/// </summary>
+		internal static void WriteUnderwaterKey(StructureInputKey.Writer w, string normalMapFingerprint) {
+			w.Text("underwater");
+			w.Int(Eep.Underwater.Version);
+			w.Text(normalMapFingerprint);
 		}
 
 		/// <summary>The reuse key of a structures-only bake (no drape, no lighting) of <paramref name="prims"/>: tests compute a record's key with it.</summary>
@@ -282,12 +297,18 @@ namespace Anaximander.Tiles3D.Structures {
 				AssetMisses.Current = misses;
 				try {
 					Interlocked.Increment(ref _baked);
+					// Per-region timing of the lit phases (ADR 0087 measures its cost on the wet regions).
+					var bakeTimer = System.Diagnostics.Stopwatch.StartNew();
+					long textureMs = 0, plantLightMs = 0, drapeMs = 0;
 					Func<double, double, double> terrainAt = (hx, hy) => terrain.GetBlendedHeight(hx, hy);
 					StructureLighting lighting = null;
 					Eep.SceneLights scene = null;
+					double underWater = double.NegativeInfinity;
 					if (drape?.Environment != null) {
 						scene = await _renderer.SceneLightsForAsync(terrain, drape.Lights ?? Array.Empty<PrimLight>(), ct).ConfigureAwait(false);
-						lighting = new StructureLighting(drape.Environment, scene, _renderer.CastShadows, _renderer.CastProjectorShadows);
+						// A wet region's texels and plant samples under its water take the bent sun (ADR 0087); a dry region's are traced as before.
+						if (Eep.Underwater.IsWet(terrainAt, terrain.WaterHeight)) underWater = terrain.WaterHeight;
+						lighting = new StructureLighting(drape.Environment, scene, _renderer.CastShadows, _renderer.CastProjectorShadows, underWater);
 					}
 					// The plants (ADR 0080) first: the 2D tile's set as instanced species models, lit by the region's frames; every kept plant casts on the
 					// structures' texels (ADR 0082), the drape and the plants' own light grids.
@@ -324,7 +345,9 @@ namespace Anaximander.Tiles3D.Structures {
 								var index = new SourceIndex(again.Triangles, again.Prims, voxel, ct);
 								tracer = new ShadowTracer(geometry.Grid, terrainAt, voxel, index, hood);
 								Done("source index");
-								mesh = StructureBake.Texture(geometry, index, lighting?.Bind(tracer, occluder), _limits, ct, measurement);
+								long textureStart = bakeTimer.ElapsedMilliseconds;
+								mesh = StructureBake.Texture(geometry, index, lighting?.Bind(tracer, occluder, packSun: true), _limits, ct, measurement);
+								textureMs += bakeTimer.ElapsedMilliseconds - textureStart;
 							}
 							clock?.Restart();
 							if (passed != null)
@@ -349,7 +372,10 @@ namespace Anaximander.Tiles3D.Structures {
 					Eep.IDrapeShadows shadows = tracer;
 					if (plants != null) {
 						// Each delivered plant's light grid (ADR 0082): the sun through the structures, terrain and plants, the local lights and projectors.
-						Plants.PlantLighting.Bake(plants, drape.Environment, tracer, occluder, scene, _renderer.CastShadows, _renderer.CastProjectorShadows, ct);
+						long plantStart = bakeTimer.ElapsedMilliseconds;
+						Plants.PlantLighting.Bake(plants, drape.Environment, tracer, occluder, scene, _renderer.CastShadows, _renderer.CastProjectorShadows, ct,
+								waterHeight: underWater);
+						plantLightMs = bakeTimer.ElapsedMilliseconds - plantStart;
 						if (plants.Content.InstanceCount > 0) { plantBytes = plants.Content.Write(); plantBounds = plants.Content.Bounds(); }
 						if (occluder != null && tracer != null) shadows = new Plants.PlantShadows(tracer, occluder);
 						Done("plant light");
@@ -357,11 +383,15 @@ namespace Anaximander.Tiles3D.Structures {
 					if (drape != null) {
 						// The drape with the structures' traced shadows (ADR 0063) and the plants' (ADR 0080), at the drape's own size; the grid is released after it.
 						bitmap = new DirectBitmap(_drapeSize, _drapeSize);
+						long drapeStart = bakeTimer.ElapsedMilliseconds;
 						await _renderer.RenderDrapeAsync(terrain, drape.Location, bitmap, ct, drape.Environment, drape.Lights, shadows, drape.TerrainMaterials)
 							.ConfigureAwait(false);
 						// The water's side panes follow what lies across each edge; the neighbourhood is in the reuse key.
 						if (bitmap.Water != null) bitmap.Water.Across = DrapeWater.AcrossOf(hood);
+						drapeMs = bakeTimer.ElapsedMilliseconds - drapeStart;
 						Done("drape");
+						LOG.Info($"3D bake of region {regionId} at {x},{y} ({(double.IsFinite(underWater) ? "wet" : "dry")}): structure texels {textureMs} ms, plant light {plantLightMs} ms, "
+							+ $"drape {drapeMs} ms, total {bakeTimer.ElapsedMilliseconds} ms.");
 					}
 				}
 				catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {

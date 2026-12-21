@@ -23,11 +23,11 @@ namespace UnitTests.Rendering {
 		/// <summary>The default environment over <see cref="EnvironmentScene"/> with the synthetic map, recorded after inspecting
 		/// `water-surface-default.png` beside `water-surface-default-e1.png` (the same render without the surface, E1 alone);
 		/// re-recorded by ADR 0065 (the viewer's terrain composition on land and bed) after inspecting both again.</summary>
-		private const string GoldenDefault = "96D126DEE42DB7AD113DAB57A90F82457F76F0E0D47C3C8F1E2C530F129FA5A1";
+		private const string GoldenDefault = "64DC3C722C578CC1187373385AEAD2F375800CF22383A3E279B8865072BA2FA2";
 		/// <summary>The murky custom water (fixture <c>murky-water.llsd</c>, surface keys from Halcyon's default water) with a stronger refraction
 		/// and broader glitter by override, recorded after inspecting `water-surface-custom.png`;
 		/// re-recorded by ADR 0065 (the viewer's terrain composition) after inspecting it again.</summary>
-		private const string GoldenCustom = "6E6516D5052B3D038F4AF3E4ABA1C6B87138B1654FBDD2DD17A3478D028E0102";
+		private const string GoldenCustom = "6E86B6500E253C3A2AB6C62B9C0FE3E669CE0D04C8477C29D18E8BBC1C57785C";
 
 		private static TextureCache Missing(List<Guid> requested = null) => new((id, _) => {
 			if (requested != null) lock (requested) requested.Add(id);
@@ -68,8 +68,9 @@ namespace UnitTests.Rendering {
 			Assert.That(EnvironmentScene.Hash(image), Is.EqualTo(GoldenDefault));
 			// Without the surface the picture is E6's: ADR 0049's E1 to E5 picture (F363A91D... at E6; re-recorded after its amendment, which
 			// gave the default sky its own glow and carried the lit bed into the water fog in linear light, after the images were compared; re-recorded
-			// by ADR 0065 for the viewer's terrain composition after inspecting `water-surface-default-e1.png`).
-			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo("3C605090D0969F80EA9C98673E0ACB83B9EAE838A7CE42C0515399238E74BFE8"));
+			// by ADR 0065 for the viewer's terrain composition after inspecting `water-surface-default-e1.png`, and by ADR 0087, which lights the bed under
+			// the water by the bent sun: every golden of a wet 2D scene was re-recorded there, the dry ones are unchanged).
+			Assert.That(EnvironmentScene.Hash(plain), Is.EqualTo("D48EE6C79439DCB690D1AF6C4B75EDD64DC2712612916342E7F8C35B077CA54B"));
 			// Only water pixels change: dry land and the dry box are the E1 picture.
 			var terrain = EnvironmentScene.Islands();
 			int changed = 0, water = 0;

@@ -145,4 +145,5 @@ finalized, `SafeUnRef` 4.2 %), ocean ring tiles 14 %, plant shadows 5.2 %, drape
 
 **Follow-ups:** `Gen2GcCallback.Finalize` above 5 %; `SKShader` objects reaching the finalizer instead of being disposed (ADR 0017; the `Copy()` source is fixed, see the amendment); the
 `PbrCone` and `PbrBrdfTable` tables built at every process start; the structure bakes, now the largest cost; tier-0 time in short runs
-(ReadyToRun or a runtime setting, an owner decision); the base's own run-to-run difference in region 1001,1000.
+(ReadyToRun or a runtime setting, an owner decision). The run-to-run difference in region 1001,1000 is not a follow-up: a few of its
+prims move under script control on the live grid, so each render reads them where they are at that moment (owner, 2026-12-20).

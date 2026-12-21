@@ -254,18 +254,26 @@ test('the fields colour a plant with its baked light as its own material does, a
   const [top] = made;
   assert.match(top.vertexShader, /in float _LIGHTGRID;/);
   assert.match(top.vertexShader, /vAnaxLocal = position;/);
-  assert.match(top.fragmentShader, /anaxPlantLight\(vColor\.rgb, vAnaxAmbient, anaxGridSample\(vAnaxLocal, vAnaxSlot\)\)/);
-  assert.match(top.fragmentShader, /anaxPlantLight\(vColor\.rgb, vAnaxAmbient, vAnaxLight\)/);
+  assert.match(top.fragmentShader, /sample_ = anaxGridSample\(vAnaxLocal, vAnaxSlot\);\s+c \*= anaxPlantLight\(vColor\.rgb, vAnaxAmbient, sample_, vAnaxWater\)/);
+  assert.match(top.fragmentShader, /anaxPlantLight\(vColor\.rgb, vAnaxAmbient, vAnaxLight, vAnaxWater\)/);
+  // A submerged plant's tint (ADR 0087) only where its mesh has one: other meshes read white.
+  assert.match(top.vertexShader, /in vec4 _WATER;/);
+  assert.match(top.vertexShader, /vAnaxWater = u_plantWater > 0\.5 \? _WATER\.rgb : vec3\(1\.0\);/);
   const grid = {isTexture: true}, min = {}, size = {}, layout = {};
   const uniforms = {anaxLightGrid: {value: grid}, anaxBoxMin: {value: min}, anaxBoxSize: {value: size}, anaxGridLayout: {value: layout}, anaxLocalRange: {value: 16}};
   const plant = {map: null, alphaTest: 0.5, vertexColors: true, userData: {anaxPlantLight: {mode: 1, uniforms}}};
   top.onBeforeRender(null, null, null, {getAttribute: () => ({})}, {isInstancedMesh: true, material: plant}, null);
   assert.equal(top.uniforms.u_plantLight.value, 1);
+  assert.equal(top.uniforms.u_plantWater.value, 0, 'a dry plant reads no tint');
   assert.equal(top.uniforms.anaxLightGrid.value, grid);
   assert.equal(top.uniforms.anaxBoxMin.value, min);
   assert.equal(top.uniforms.anaxLocalRange.value, 16);
+  const wet = {...plant, userData: {anaxPlantLight: {mode: 2, water: true, uniforms}}};
+  top.onBeforeRender(null, null, null, {getAttribute: () => ({})}, {isInstancedMesh: true, material: wet}, null);
+  assert.equal(top.uniforms.u_plantWater.value, 1, 'a submerged plant reads its tint');
   top.onBeforeRender(null, null, null, {getAttribute: () => ({})}, {material: {map: null, userData: {}}}, null);
   assert.equal(top.uniforms.u_plantLight.value, 0);
+  assert.equal(top.uniforms.u_plantWater.value, 0);
   assert.equal(top.uniforms.anaxLightGrid.value, null);
 });
 

@@ -225,9 +225,25 @@ void main() {
     return counts;
   }
 
+  /**
+   * The last frame's region water fragments as B's alpha marks them while a caustic tier is drawn (253 with a bed hit, 254 without), read
+   * back over the whole drawing buffer (slow; for checks): {water, bed}. Both 0 where the water pass did not draw.
+   */
+  function readWaterMarks() {
+    const counts = {water: 0, bed: 0};
+    if (!waterDrawn || !waterTarget) return counts;
+    renderer.getDrawingBufferSize(size);
+    const data = new Uint8Array(size.x * size.y * 4);
+    renderer.readRenderTargetPixels(waterTarget, 0, 0, size.x, size.y, data);
+    for (let k = 3; k < data.length; k += 4) {
+      if (data[k] === 253) { counts.water++; counts.bed++; } else if (data[k] === 254) counts.water++;
+    }
+    return counts;
+  }
+
   resize();
   return {
-    THREE, renderer, scene, camera, resize, setView, render, pickGround, linearDepth, depthIsCurrent, reversed, readCoverage,
+    THREE, renderer, scene, camera, resize, setView, render, pickGround, linearDepth, depthIsCurrent, reversed, readCoverage, readWaterMarks,
     get target() { return target; },
     get waterTarget() { return waterTarget; },
     get planes() { return planes; },

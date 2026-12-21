@@ -260,6 +260,64 @@ function png(width, height, rgba) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
 }
 
+// An 8-bit grey PNG (colour type 0), the shape of a structure content's sun page (ADR 0087), one value `value(x, y)` per texel.
+function grayPng(width, height, value) {
+  const crc = data => { let c = 0xFFFFFFFF; for (const b of data) c = CRC_TABLE[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8); head.writeUInt32BE(data.length, 0); head.write(type, 4, 'latin1');
+    const tail = Buffer.alloc(4); tail.writeUInt32BE(crc(Buffer.concat([head.subarray(4), data])), 0);
+    return Buffer.concat([head, data, tail]);
+  };
+  const header = Buffer.alloc(13); header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header.set([8, 0, 0, 0, 0], 8);
+  const rows = Buffer.alloc(height * (width + 1));
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) rows[y * (width + 1) + 1 + x] = value(x, y);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+// ADR 0087: a textured structure content of one open box in the shape the renderer bakes (ADR 0063): float POSITION and TEXCOORD_0, one
+// unlit material with a 4 x 4 page of one grey, and, with `sun` (0 to 255), the page's sun share as an EXT_structural_metadata property texture
+// (class `structure`, property `sun`, channel 0 of a 4 x 4 grey PNG) named by the primitive, as Glb.WriteTexturedStructure writes it. The box's every texel
+// has the same colour and share, so the share is the box's own: what changes with the caustic tier is the gain alone.
+function sunBox({east, north, z, grey = 150, sun = null}) {
+  const corners = [];
+  for (const up of z) for (const [e, n] of [[east[0], north[0]], [east[1], north[0]], [east[1], north[1]], [east[0], north[1]]]) corners.push([e, up, -n]);
+  const faces = [[4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+  const positions = Buffer.alloc(96), uvs = Buffer.alloc(64), indices = Buffer.alloc(faces.length * 6);
+  corners.forEach((p, i) => { p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)); uvs.writeFloatLE(0.5, i * 8); uvs.writeFloatLE(0.5, i * 8 + 4); });
+  faces.flat().forEach((v, i) => indices.writeUInt16LE(v, i * 2));
+  const pad = data => Buffer.concat([data, Buffer.alloc((4 - data.length % 4) % 4)]);
+  const raw = [positions, uvs, indices, png(4, 4, () => [grey, grey, grey, 255]), ...(sun !== null ? [grayPng(4, 4, () => sun)] : [])];
+  const parts = raw.map(pad), lengths = raw.map(r => r.length), offsets = []; let at = 0;
+  for (const p of parts) { offsets.push(at); at += p.length; }
+  const primitive = {attributes: {POSITION: 0, TEXCOORD_0: 1}, indices: 2, material: 0, mode: 4};
+  const document = {
+    asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit', ...(sun !== null ? ['EXT_structural_metadata'] : [])],
+    ...(sun !== null ? {extensions: {EXT_structural_metadata: {
+      schema: {id: 'anaximander_structure', classes: {structure: {properties: {sun: {type: 'SCALAR', componentType: 'UINT8', normalized: true}}}}},
+      propertyTextures: [{class: 'structure', properties: {sun: {index: 1, texCoord: 0, channels: [0]}}}]}}} : {}),
+    scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
+    meshes: [{primitives: [sun !== null ? {...primitive, extensions: {EXT_structural_metadata: {propertyTextures: [0]}}} : primitive]}],
+    materials: [{pbrMetallicRoughness: {baseColorTexture: {index: 0}, metallicFactor: 0, roughnessFactor: 1}, doubleSided: true, extensions: {KHR_materials_unlit: {}}}],
+    textures: [{sampler: 0, source: 0}, ...(sun !== null ? [{sampler: 1, source: 1}] : [])],
+    samplers: [{magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071}, ...(sun !== null ? [{magFilter: 9729, minFilter: 9729, wrapS: 33071, wrapT: 33071}] : [])],
+    images: [{bufferView: 3, mimeType: 'image/png'}, ...(sun !== null ? [{bufferView: 4, mimeType: 'image/png'}] : [])],
+    accessors: [{bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [east[0], z[0], -north[1]], max: [east[1], z[1], -north[0]]},
+      {bufferView: 1, componentType: 5126, count: 8, type: 'VEC2'}, {bufferView: 2, componentType: 5123, count: faces.length * 3, type: 'SCALAR'}],
+    bufferViews: [{buffer: 0, byteOffset: offsets[0], byteLength: lengths[0], target: 34962}, {buffer: 0, byteOffset: offsets[1], byteLength: lengths[1], target: 34962},
+      {buffer: 0, byteOffset: offsets[2], byteLength: lengths[2], target: 34963}, ...lengths.slice(3).map((byteLength, k) => ({buffer: 0, byteOffset: offsets[3 + k], byteLength}))],
+    buffers: [{byteLength: at}],
+  };
+  const json = Buffer.from(JSON.stringify(document));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const bin = Buffer.concat(parts);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
+  const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
+  return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
+}
+
 // A region tile with a skirt in the renderer's shape (ADR 0075): a flat top at `height` showing a solid-colour picture and, under its south edge,
 // the skirt primitive: its own vertices with POSITION, TEXCOORD_0 (the edge's drape coordinate at the top and the bottom) and `_ANAXSKIRT` (the depth
 // below the top, metres: 0 at the top, `height` at the bottom, which hangs to 0), unlit and single-sided, textured with the same picture.
@@ -305,8 +363,10 @@ function skirtTile({color, height, checker = [0, 0, 0]}) {
 // holds it linear, blended, alpha 1) and the EXT_structural_metadata property texture (depth and sun share in a PNG). With `pane` the west edge
 // has a side pane from the bed to the water: its own primitive with the `_ANAXPANE` marker, no texture coordinates and a flat opaque colour.
 // `bed` is a colour, or a function of the 64 x 64 bed picture's texel (a pattern, so where the water's ray reads the bed shows).
-function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, pane = null}) {
-  const images = [typeof bed === 'function' ? png(64, 64, bed) : png(4, 4, () => [...bed, 255]), png(4, 4, () => [depthCode, lit, 0, 255])];
+// `sun` is the bed's sun share (property blue), a byte or a function of the 4 x 4 property texel's column (x 0 at the west edge).
+function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0, pane = null}) {
+  const images = [typeof bed === 'function' ? png(64, 64, bed) : png(4, 4, () => [...bed, 255]),
+    png(4, 4, x => [depthCode, lit, typeof sun === 'function' ? sun(x) : sun, 255])];
   const linear = bytes => [...bytes.map(c => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }), 1];
   const parts = [];
   let offset = 0;
@@ -335,8 +395,8 @@ function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, pane = n
   const property = type => ({type, componentType: 'UINT8', normalized: true});
   const json = Buffer.from(JSON.stringify({
     asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit', 'EXT_structural_metadata'],
-    extensions: {EXT_structural_metadata: {schema: {id: 'anaximander_water', classes: {water: {properties: {depth: property('SCALAR'), lit: property('SCALAR')}}}},
-      propertyTextures: [{class: 'water', properties: {depth: {index: 1, texCoord: 0, channels: [0]}, lit: {index: 1, texCoord: 0, channels: [1]}}}]}},
+    extensions: {EXT_structural_metadata: {schema: {id: 'anaximander_water', classes: {water: {properties: {depth: property('SCALAR'), lit: property('SCALAR'), sun: property('SCALAR')}}}},
+      propertyTextures: [{class: 'water', properties: {depth: {index: 1, texCoord: 0, channels: [0]}, lit: {index: 1, texCoord: 0, channels: [1]}, sun: {index: 1, texCoord: 0, channels: [2]}}}]}},
     scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
     meshes: [{primitives: [{attributes: {POSITION: tp, TEXCOORD_0: tt}, indices: ti, material: 0},
       {attributes: {POSITION: wp, TEXCOORD_0: wt, _ANAXWATER: wm}, indices: wi, material: 1, extensions: {EXT_structural_metadata: {propertyTextures: [0]}}},
@@ -1141,7 +1201,9 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     const bedPattern = (x, y) => [110 + Math.round(120 * wave(x, 8)), 50 + Math.round(80 * wave(y, 12)), 40, 255];
     // The depth code is the bed's depth, 10 m (64 m x (101 / 255)^2 = 10.04 m): the bed trace reads the bed's height from it.
     const DEPTH_CODE = 101;
-    const waterGlb = waterTile({bed: bedPattern, baked: [0, 0, 255], bedHeight: 10, waterHeight: 20, depthCode: DEPTH_CODE, lit: 255, pane: [5, 30, 50]});
+    // The bed's sun share is 1 over the west half of the tile (property columns 0 and 1) and 0 over the east half (in the bed's shadow).
+    const waterGlb = waterTile({bed: bedPattern, baked: [0, 0, 255], bedHeight: 10, waterHeight: 20, depthCode: DEPTH_CODE, lit: 255, sun: x => (x < 2 ? 255 : 0),
+      pane: [5, 30, 50]});
     const tileName = `1-1000-1000-${createHash('sha256').update(waterGlb).digest('hex').slice(0, 16)}.glb`;
     await writeFile(join(folder, tileName), waterGlb);
     const waterIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
@@ -1394,6 +1456,309 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     assert.ok(down.surface.n > 120 && down.surface.seen === down.surface.n, 'straight down, the bed is behind all the water: ' + JSON.stringify(down.surface));
     const downTerms = await compareWater(true, 'straight down', ['surface']);
     assert.ok(downTerms.surface.n > 120, JSON.stringify(downTerms.surface));
+    // ADR 0087: the bed caustics. They are on by default, following the reflection ladder (pinned off here: the procedural lines),
+    // a bed hit is marked in B's alpha, and over the one-normal map (no wave varies, so every tier's gain is 1 everywhere) the frame drawn with each
+    // pinned tier is the frame drawn without them, byte for byte. The patterns are traced in the background after the map loads.
+    await until(async () => (await evaluate('anax3d.caustics')).layer, 'the caustic patterns of the one-normal map traced');
+    const CAUSTIC_FRAMES = `(async () => {
+      const {renderer} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      anax3d.setAerial(false);
+      anax3d.setWater(true);
+      grab();
+      const byDefault = anax3d.caustics;
+      anax3d.setCaustics(false);
+      const off = grab(), stateOff = anax3d.caustics, tiers = {};
+      for (const tier of ['layers', 'fine', 'procedural']) {
+        anax3d.setCaustics(tier);
+        const on = grab(), state = anax3d.caustics;
+        let differ = 0;
+        for (let k = 0; k < on.length; k++) if ((k & 3) !== 3 && on[k] !== off[k]) differ++;
+        tiers[tier] = {on: state.on, tier: state.tier, requested: state.requested, layer: state.layer, water: state.water, bedShare: state.bedShare, differ};
+      }
+      anax3d.setCaustics('auto');
+      grab();
+      const auto = anax3d.caustics;
+      anax3d.setAerial(true);
+      const brief = s => ({on: s.on, tier: s.tier, requested: s.requested, ladder: s.ladder, layer: s.layer, water: s.water, bedShare: s.bedShare, buildMs: s.buildMs});
+      return JSON.stringify({byDefault: brief(byDefault), stateOff: brief(stateOff), tiers, auto: brief(auto), unknown: anax3d.setCaustics('sparkle'), retired: anax3d.setCaustics('gain')});
+    })()`;
+    const flatCaustics = JSON.parse(await evaluate(CAUSTIC_FRAMES));
+    console.log(`[3d] caustic tiers over the one-normal map: ${JSON.stringify(flatCaustics)}`);
+    const {byDefault: causticDefault, stateOff: causticOff, auto: causticAuto} = flatCaustics;
+    assert.ok(causticDefault.on && causticDefault.requested === 'auto' && causticDefault.ladder === 'off' && causticDefault.tier === 'procedural'
+      && causticAuto.tier === 'procedural' && causticAuto.requested === 'auto', `the caustics follow the ladder by default (off: procedural): ${JSON.stringify(flatCaustics)}`);
+    assert.ok(!causticOff.on && causticOff.tier === 'off' && causticOff.bedShare === 0 && flatCaustics.unknown === false && flatCaustics.retired === false,
+      `the caustic switch and its report: ${JSON.stringify(flatCaustics)}`);
+    for (const [tier, state] of Object.entries(flatCaustics.tiers)) {
+      assert.ok(state.on && state.tier === tier && state.requested === tier && state.layer && state.water > 1000 && state.bedShare > 0.5, `${tier} pinned: ${JSON.stringify(state)}`);
+      assert.equal(state.differ, 0, `${tier}: over a map with no varying wave, the caustics change no byte`);
+    }
+    // `?caustics=off` draws no caustics (the water as before the bed caustics: the shader without CAUSTICS, the 2D map) whatever the ladder.
+    await goto(base + '/3d?reload=600&caustics=off&reflections=best&camera=1000,1000,256,128,700,0,90', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the water view with caustics off loaded');
+    const pinnedOff = await until(async () => { const c = await evaluate('anax3d.caustics'); return c.layer && c; }, 'the patterns traced with caustics off');
+    assert.ok(!pinnedOff.on && pinnedOff.tier === 'off' && pinnedOff.requested === 'off' && pinnedOff.ladder === 'best', `?caustics=off: ${JSON.stringify(pinnedOff)}`);
+    // Then a map whose waves vary only at its finest two levels: a period of 4 texels whose mean (every level from 1 down) is the one tilted normal, so
+    // straight down at 700 m (every layer read at level 1 or coarser) the view ray bends exactly as before while the caustic patterns traced from it
+    // carry a gain. At each pinned tier the caustic diagnostic (red k' / 4, green the sun share, blue the fade) is checked against the JS reference
+    // (causticGain of view3d-caustics.js on patterns traced from the same bytes for the same look) at every bed hit of the lit west and shadowed east
+    // quarters; the shadowed quarter carries no caustic (the frame with caustics on is the frame with them off there), and the lit one does.
+    const ripple = [1, -1, -1, 1], RIPPLE = 40;
+    const rippleRgb = (x, y) => [tilted[0] + RIPPLE * ripple[x % 4], tilted[1] + RIPPLE * ripple[y % 4], tilted[2], 255];
+    const rippled = png(64, 64, rippleRgb);
+    const rippledName = `water-normal-${createHash('sha256').update(rippled).digest('hex').slice(0, 16)}.png`;
+    await writeFile(join(folder, rippledName), rippled);
+    await writeIndex({...waterIndex, root: {...waterIndex.root, extras: {anaximander: {environment: waterLookName, waterNormal: rippledName}}}});
+    const waterView = base + '/3d?reload=600&camera=1000,1000,256,128,700,0,90';
+    await goto(waterView, "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the rippled water view loaded');
+    await until(async () => { const state = await evaluate('anax3d.water'); return state.normalMap === rippledName && state.on && state.meshes === 2 && state; }, 'the rippled normal map loaded');
+    await until(async () => (await evaluate('anax3d.caustics')).layer, 'the rippled map\'s caustic patterns traced');
+    const CAUSTIC_COMPARE = `(async () => {
+      const [water, aerial, caustics] = await Promise.all([import('/view3d-water.js'), import('/view3d-aerial.js'), import('/view3d-caustics.js')]);
+      const parsed = aerial.parseLookFile(await (await fetch('/3d/${waterLookName}')).json());
+      const lw = parsed.looks[0].water;
+      const {renderer, camera} = anax3d;
+      const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      anax3d.setAerial(false);
+      anax3d.setCaustics(false);
+      const off = grab(), frames = {};
+      for (const tier of ['layers', 'fine', 'procedural']) {
+        anax3d.setCaustics(tier);
+        anax3d.setWater('caustic');
+        const diag = grab();
+        anax3d.setWater(true);
+        frames[tier] = {diag, on: grab()};
+      }
+      anax3d.setCaustics('auto');
+      anax3d.setAerial(true);
+      // The patterns from the map's bytes (rows from the image's top), as the page traces them, for the look it traced them for.
+      const rgb = new Uint8Array(64 * 64 * 3), ripple = [${ripple.join(', ')}];
+      for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) rgb.set([${tilted[0]} + ${RIPPLE} * ripple[x % 4], ${tilted[1]} + ${RIPPLE} * ripple[y % 4], ${tilted[2]}], 3 * (y * 64 + x));
+      const patterns = await caustics.causticPatterns(rgb, 64, anax3d.caustics.trace);
+      camera.updateMatrixWorld();
+      const shift = anax3d.gridToWorld(0, 0, 0), m = camera.matrixWorld.elements;
+      const eye = [m[12] - shift.x, m[13] - shift.y, m[14] - shift.z];
+      const unit = a => { const l = Math.hypot(...a); return a.map(c => c / l); };
+      const right = unit([m[0], m[1], m[2]]), up = unit([m[4], m[5], m[6]]), forward = unit([-m[8], -m[9], -m[10]]);
+      const tanY = Math.tan(camera.fov * Math.PI / 360), tanX = tanY * camera.aspect;
+      const rayOf = (i, j) => { const x = (2 * (i + 0.5) / w - 1) * tanX, y = (2 * (j + 0.5) / h - 1) * tanY; return unit([0, 1, 2].map(k => right[k] * x + up[k] * y + forward[k])); };
+      const onWater = (i, j) => { const v = rayOf(i, j), t = (20 - eye[2]) / v[2]; return [0, 1, 2].map(k => eye[k] + v[k] * t); };
+      const rx = Math.floor(eye[0] / 256), ry = Math.floor(eye[1] / 256), phases = water.wavePhases(rx, ry);
+      const mean = [${tilted.join(', ')}].map(c => c / 255 * 2 - 1), bent = water.refractionNormal(mean, mean, mean, lw);
+      const depth = water.depthOf(${DEPTH_CODE} / 255);
+      const result = {trace: anax3d.caustics.trace};
+      for (const tier of Object.keys(frames)) {
+        const {diag, on} = frames[tier], out = {lit: {n: 0, worst: 0, within: 0, strong: 0, moved: 0, kMin: 9, kMax: 0}, shadow: {n: 0, worst: 0, within: 0, changed: 0}, skipped: 0};
+        for (let j = 1; j < h - 1; j++) for (let i = 1; i < w - 1; i++) {
+          const p = onWater(i, j), v = rayOf(i, j);
+          if (!(v[2] < 0)) continue;
+          const t = water.refract(v, bent), s = depth / -t[2], bed = [p[0] + t[0] * s, p[1] + t[1] * s];
+          const lx = bed[0] - 256000, ly = bed[1] - 256000, zone = lx > 8 && lx < 88 ? 'lit' : lx > 168 && lx < 248 ? 'shadow' : null;
+          if (!zone || !(ly > 8 && ly < 248) || p[0] < 256004 || p[0] > 256252 || p[1] < 256004 || p[1] > 256252) continue;
+          const o = (j * w + i) * 4;
+          // The shader's footprint: the position's screen derivatives, grown along the path; every view layer read at level 1 or coarser.
+          const gx = [0, 1].map(k => onWater(i + 1, j)[k] - p[k]), gy = [0, 1].map(k => onWater(i, j + 1)[k] - p[k]);
+          const local = [p[0] - rx * 256, p[1] - ry * 256];
+          if (water.LAYERS.some(sc => water.layerLod(local, phases.warp, sc, gx, gy, 64) < 1.25)) { out.skipped++; continue; }
+          const dist = Math.hypot(...p.map((c, k) => c - eye[k]));
+          const foot = Math.max(Math.hypot(...gx), Math.hypot(...gy)) * (dist + s) / dist;
+          const g = caustics.causticGain(patterns, {x: bed[0] - rx * 256, y: bed[1] - ry * 256, depth, sun: lw.light, lean: lw.lean, phases, foot, tier});
+          const fade = water.causticFade(lw.thick, g.path), kp = 1 + (g.k - 1) * fade;
+          const expected = [kp / 4, zone === 'lit' ? 1 : 0, fade].map(c => Math.min(Math.max(c, 0), 1) * 255);
+          const d = Math.max(...expected.map((c, k) => Math.abs(c - diag[o + k])));
+          const r = out[zone];
+          r.n++;
+          if (d <= 3) r.within++;
+          if (d > r.worst) { r.worst = d; r.worstAt = {i, j, bed: [+lx.toFixed(2), +ly.toFixed(2)], expected: expected.map(Math.round), drawn: [...diag.slice(o, o + 3)], lods: g.lods.map(l => +l.toFixed(2))}; }
+          if (zone === 'lit') { r.kMin = Math.min(r.kMin, kp); r.kMax = Math.max(r.kMax, kp); if (Math.abs(kp - 1) > 0.1) r.strong++; }
+          const moved = Math.max(...[0, 1, 2].map(k => Math.abs(on[o + k] - off[o + k])));
+          if (zone === 'shadow') out.shadow.changed = Math.max(out.shadow.changed, moved);
+          else if (moved > 2) out.lit.moved++;
+        }
+        result[tier] = out;
+      }
+      return JSON.stringify(result);
+    })()`;
+    const caustics = JSON.parse(await evaluate(CAUSTIC_COMPARE));
+    console.log(`[3d] caustics against the JS reference: ${JSON.stringify(caustics)}`);
+    // The traced tiers match the reference at every pixel. The procedural lines are point-sampled, unfiltered ridges: a ridge a fraction of a pixel
+    // wide lands on one side of a pixel centre or the other with float rounding, so they are held to the reference at nine pixels in ten. At 700 m
+    // the finest layer is read at its coarsest levels, whose mean is 1: the `fine` tier draws its pattern only nearer (checked below).
+    for (const tier of ['layers', 'fine', 'procedural']) {
+      const c = caustics[tier];
+      assert.ok(c.lit.n > 500 && c.shadow.n > 500, `${tier}: the caustic view has lit and shadowed bed to compare: ${JSON.stringify(c)}`);
+      if (tier === 'procedural') {
+        assert.ok(c.lit.within >= 0.9 * c.lit.n && c.shadow.within >= 0.9 * c.shadow.n, `${tier}: the caustic diagnostic is the JS reference's within 3 levels at nine pixels in ten: ${JSON.stringify(c)}`);
+      } else {
+        assert.ok(c.lit.worst <= 3 && c.shadow.worst <= 3, `${tier}: the caustic diagnostic is the JS reference's within 3 levels: ${JSON.stringify(c)}`);
+      }
+      if (tier !== 'fine') assert.ok(c.lit.strong > c.lit.n / 10 && c.lit.moved > c.lit.n / 10, `${tier}: the lit bed carries a caustic: ${JSON.stringify(c)}`);
+      assert.equal(c.shadow.changed, 0, `${tier}: the shadowed bed carries no caustic: the frame with caustics on is the frame with them off there`);
+    }
+    // Close and straight down over the lit quarter (4 m above the water, 10 m over the bed: a footprint under 2 cm, where the finest layer's
+    // ripple-made network still stands at its finest levels) each tier patterns the bed: the diagnostic's red (k' / 4) leaves 1 / 4 at a tenth of
+    // the lit pixels or more.
+    await goto(base + '/3d?reload=600&camera=1000,1000,48,128,24,0,90', "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the close rippled water view loaded');
+    await until(async () => (await evaluate('anax3d.caustics')).layer, 'the close view\'s caustic patterns traced');
+    const closeCaustics = JSON.parse(await evaluate(`(() => {
+      const gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, out = {};
+      anax3d.setAerial(false);
+      anax3d.setWater('caustic');
+      for (const tier of ['layers', 'fine', 'procedural']) {
+        anax3d.setCaustics(tier);
+        anax3d.bench(1);
+        const b = new Uint8Array(w * h * 4);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        let lit = 0, patterned = 0;
+        for (let o = 0; o < b.length; o += 4) if (b[o + 1] === 255) { lit++; if (Math.abs(b[o] - 64) > 6) patterned++; }
+        out[tier] = {lit, patterned};
+      }
+      anax3d.setCaustics('auto');
+      anax3d.setWater(true);
+      anax3d.setAerial(true);
+      return JSON.stringify(out);
+    })()`));
+    console.log(`[3d] caustics close over the lit bed: ${JSON.stringify(closeCaustics)}`);
+    for (const [tier, c] of Object.entries(closeCaustics)) {
+      assert.ok(c.lit > 10000 && c.patterned > c.lit / 10, `${tier}: close over the lit bed the caustics pattern it: ${JSON.stringify(closeCaustics)}`);
+    }
+    // ADR 0087: caustics on structures. In the rippled water tile (bed 10 m, water 20 m) stand four submerged textured contents
+    // each with a sun page (the property texture the bake writes): a plate 4 m by 3 m with a sun share of 1 (its top 7.8 m under the surface) and one of 0
+    // beside it, a wall 8 m wide and 9 m tall with a share of 1 (its top 1 m under the surface) and one of 0 beside it. From above the plates show their
+    // tops and from the east at low angle the walls show their sides, each with refraction on (the tops through the structure field, the sides through
+    // the opaque pass) and off (both through the opaque pass) and at each pinned tier: what a content shows (shown against hidden) changes with the tier
+    // on the sun-lit plate and wall, on a good part of its pixels, and on the shaded ones in none. `?caustics=off` draws a content with a sun page as the
+    // same content without one (no program change, no byte differs) and the contents without a page are not patched.
+    {
+      const rippledIndex = {...waterIndex, root: {...waterIndex.root, extras: {anaximander: {environment: waterLookName, waterNormal: rippledName}}}};
+      const shapes = {
+        plateSun: {east: [44, 47], north: [126, 130], z: [12, 12.2], sun: 255},
+        plateShade: {east: [49, 52], north: [126, 130], z: [12, 12.4], sun: 0},
+        wallSun: {east: [30, 30.2], north: [120, 128], z: [10, 19], sun: 255},
+        wallShade: {east: [30, 30.2], north: [130, 138], z: [10, 18.5], sun: 0},
+      };
+      const indexWith = async sunny => {
+        const index = JSON.parse(JSON.stringify(rippledIndex));
+        const names = [];
+        for (const shape of Object.values(shapes)) {
+          const bytes = sunBox({...shape, sun: sunny ? shape.sun : null});
+          const name = `1-1000-1000-structure-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+          await writeFile(join(folder, name), bytes);
+          names.push(name);
+        }
+        const node = index.root.children[0];
+        node.contents = [{uri: tileName}, ...names.map(uri => ({uri}))];
+        delete node.content;
+        node.boundingVolume = {box: [128, 128, 30, 128, 0, 0, 0, 128, 0, 0, 0, 30]};
+        await writeIndex(index);
+      };
+      const view = {top: '1000,1000,48,128,28,0,90', wall: '1000,1000,44,129,24,270,25'};
+      const open = async (key, extra = '') => {
+        await goto(base + `/3d?reload=600&reflections=off&bounds=off&labels=off${extra}&camera=${view[key]}`, "document.body?.dataset.preset === 'custom'");
+        await until(async () => await field('allTilesLoaded') === 'true', `the structure-caustics ${key} view loaded`);
+        await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.normalMap === rippledName && state; }, `the structure-caustics ${key} view: the rippled water`);
+        await until(async () => { const r = await evaluate('anax3d.refraction'); return r.structures >= 4 && r.fields.length === 1 && r; }, `the structure-caustics ${key} view: the structure field`);
+        await until(async () => (await evaluate('anax3d.caustics')).layer, `the structure-caustics ${key} view: the caustic patterns traced`);
+      };
+      const STRUCTURE_FRAMES = (refraction, tiers) => `(async () => {
+        const {renderer, scene, THREE} = anax3d;
+        const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        const tops = ${JSON.stringify(Object.fromEntries(Object.entries(shapes).map(([k, s]) => [k, s.z[1]])))};
+        const box3 = new THREE.Box3(), mine = {};
+        scene.traverse(m => { if (m.isMesh && m.userData.anaxStructure) { const top = box3.setFromObject(m).max.z; for (const [k, z] of Object.entries(tops)) if (Math.abs(top - z) < 0.05) (mine[k] ??= []).push(m); } });
+        anax3d.setAerial(false);
+        anax3d.setRefraction(${refraction});
+        anax3d.setCaustics(false);
+        const off = grab(), again = grab();
+        let unstable = 0;
+        for (let k = 0; k < off.length; k++) if (off[k] !== again[k]) unstable++;
+        const masks = {};
+        for (const [key, list] of Object.entries(mine)) {
+          for (const m of list) m.visible = false;
+          const hidden = grab();
+          for (const m of list) m.visible = true;
+          const mask = new Uint8Array(w * h);
+          for (let k = 0; k < w * h; k++) mask[k] = Math.max(Math.abs(off[4 * k] - hidden[4 * k]), Math.abs(off[4 * k + 1] - hidden[4 * k + 1]), Math.abs(off[4 * k + 2] - hidden[4 * k + 2])) > 6 ? 1 : 0;
+          masks[key] = mask;
+        }
+        const out = {meshes: Object.fromEntries(Object.entries(mine).map(([k, l]) => [k, l.length])), unstable, tiers: {}};
+        for (const tier of ${JSON.stringify(tiers)}) {
+          anax3d.setCaustics(tier);
+          const on = grab(), report = {};
+          for (const [key, mask] of Object.entries(masks)) {
+            let pixels = 0, changed = 0, strong = 0, most = 0;
+            for (let k = 0; k < w * h; k++) {
+              if (!mask[k]) continue;
+              pixels++;
+              const d = Math.max(Math.abs(on[4 * k] - off[4 * k]), Math.abs(on[4 * k + 1] - off[4 * k + 1]), Math.abs(on[4 * k + 2] - off[4 * k + 2]));
+              if (d > 0) changed++;
+              if (d > 2) strong++;
+              if (d > most) most = d;
+            }
+            report[key] = {pixels, changed, strong, most};
+          }
+          out.tiers[tier] = report;
+        }
+        anax3d.setCaustics('auto');
+        anax3d.setRefraction(true);
+        anax3d.setAerial(true);
+        return JSON.stringify(out);
+      })()`;
+      await indexWith(true);
+      const results = {};
+      for (const [key, shown] of [['top', ['plateSun', 'plateShade']], ['wall', ['wallSun', 'wallShade']]]) {
+        await open(key);
+        const patched = (await evaluate('anax3d.caustics')).structures;
+        assert.ok(patched && patched.structures >= 4, `the four contents with a sun page have their materials patched: ${JSON.stringify(patched)}`);
+        for (const refraction of [true, false]) {
+          const r = JSON.parse(await evaluate(STRUCTURE_FRAMES(refraction, ['layers', 'fine', 'procedural'])));
+          results[`${key} refraction ${refraction}`] = r;
+          assert.equal(r.unstable, 0, `the ${key} view draws the same frame twice (refraction ${refraction}): ${JSON.stringify(r)}`);
+          for (const name of shown) assert.ok(r.meshes[name] >= 1, `the ${key} view finds ${name}: ${JSON.stringify(r)}`);
+          for (const tier of ['layers', 'fine', 'procedural']) {
+            const lit = r.tiers[tier][shown[0]], shaded = r.tiers[tier][shown[1]];
+            const where = `${key} view, refraction ${refraction}, ${tier}: ${JSON.stringify(r.tiers[tier])}`;
+            assert.ok(lit.pixels > 300 && shaded.pixels > 300, `the view shows both contents (${shown.join(', ')}): ${where}`);
+            assert.ok(lit.changed >= 0.04 * lit.pixels && lit.strong >= 20, `the sun-lit ${shown[0]} carries the caustic on a good part of its pixels: ${where}`);
+            assert.ok(shaded.changed <= 0.01 * shaded.pixels, `the shaded ${shown[1]} carries none: ${where}`);
+          }
+        }
+      }
+      console.log(`[3d] caustics on structures: ${JSON.stringify(results)}`);
+      // `?caustics=off`: a content with a sun page is drawn as the same content without one, and the contents without are not patched.
+      const HASH = `(async () => {
+        const {renderer} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        anax3d.bench(1);
+        const b = new Uint8Array(w * h * 4);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('');
+      })()`;
+      const hashes = {};
+      for (const sunny of [true, false]) {
+        await indexWith(sunny);
+        for (const key of ['top', 'wall']) {
+          await open(key, '&caustics=off');
+          const state = await evaluate('anax3d.caustics');
+          assert.ok(!state.on && state.tier === 'off' && state.requested === 'off', `?caustics=off: ${JSON.stringify(state)}`);
+          assert.equal(state.structures.structures, sunny ? 4 : 0, `${sunny ? 'with' : 'without'} sun pages: ${JSON.stringify(state.structures)}`);
+          hashes[`${key} ${sunny}`] = await evaluate(HASH);
+        }
+      }
+      for (const key of ['top', 'wall']) assert.equal(hashes[`${key} true`], hashes[`${key} false`], `?caustics=off: the ${key} view of the contents with sun pages is that of the contents without`);
+      // The contents without a sun page are drawn as before at every tier (no gain: nothing is patched).
+      await open('top');
+      const plain = JSON.parse(await evaluate(STRUCTURE_FRAMES(true, ['layers'])));
+      for (const name of ['plateSun', 'plateShade']) assert.equal(plain.tiers.layers[name].changed, 0, `without a sun page ${name} carries no caustic: ${JSON.stringify(plain.tiers.layers)}`);
+    }
+    await writeIndex(waterIndex);
+    await goto(waterView, "document.body?.dataset.preset === 'custom'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the water view loaded again');
+    await until(async () => { const state = await evaluate('anax3d.water'); return state.normalMap === normalName && state.on && state.meshes === 2 && state; }, 'the one-normal map back');
     // About 108 m into region 1000 (water) and into region 1001 (land).
     const sampled = async (fraction, row = 0.5) => {
       const shot = await page.call('Page.captureScreenshot', {format: 'png'});
@@ -2616,13 +2981,30 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     await settled();
     const departed = await currentView();
     assert.ok(departed.pitch > STRAIGHT_DOWN + 0.05 && departed.heading !== 0, 'the view was turned and tilted: ' + JSON.stringify(departed));
+    // ADR 0076 amended: the address follows the camera once a move settles (400 ms after). The tab's kept pose is checked on its own:
+    // the address is put back to the one the page was entered with, as for a reload before the address caught up, and the reload restores the pose
+    // from the tab's storage and the address follows it.
+    const posedAddress = async label => {
+      let address = '';
+      await until(async () => { address = await evaluate('location.hash'); return /&z=.*&heading=.*&pitch=/.test(address); }, label)
+        .catch(error => { throw new Error(`${error.message}: ${address}`); });
+      return address;
+    };
+    await posedAddress('the address to carry the pose after the move');
+    await evaluate(`history.replaceState(history.state, '', '${poseUrl.slice(poseUrl.indexOf('#'))}')`);
     await page.call('Page.reload');
     await reloaded();
     const restored = await currentView();
     const bothAre = (a, b, label) => assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < 0.5 && Math.abs(a.z - b.z) < 2 && Math.abs(a.range / b.range - 1) < 0.01 &&
       Math.abs(a.heading - b.heading) < 1e-3 && Math.abs(a.pitch - b.pitch) < 1e-3, `${label}: ${JSON.stringify([a, b])}`);
     bothAre(restored, departed, 'a reload restores the pose');
-    // A page that is not a reload, with the same fragment (the link typed into the tab again), is a fresh visit.
+    // The page's own address (its fragment with the pose) opened as a new navigation, as a shared link is, comes back to the same view.
+    const address = await posedAddress('the address to carry the restored pose');
+    await goto(base + '/3d?reload=603' + address, "document.body?.dataset.ready === 'true'");
+    await until(async () => await field('allTilesLoaded') === 'true', 'the shared link\'s page to load its tiles', 60000);
+    await delay(1200);
+    bothAre(await currentView(), departed, 'a shared link with the page\'s address restores the pose');
+    // A page that is not a reload, with the same fragment without the pose (the 2D link typed into the tab again), is a fresh visit.
     await goto(base + '/3d?reload=601#x=256256&y=256128&zoom=-0.25', "document.body?.dataset.ready === 'true'");
     assert.deepEqual([(await currentView()).pitch, (await currentView()).heading], [STRAIGHT_DOWN, 0], 'a new navigation to the same link starts straight down');
     // Gesture again, then a reload with another fragment's page: reload the same page but with the fragment changed first (a different link), which is fresh.
@@ -2638,7 +3020,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     await page.call('Page.reload');
     await until(async () => await evaluate("performance.getEntriesByType('navigation')[0].type === 'reload' && document.body?.dataset.preset === 'water-p30'"), 'the preset page reloaded', 90000);
     assert.equal(await evaluate('anax3d.getView().pitch'), -Math.PI / 6, 'a preset wins over a stored pose');
-    console.log('A reload of the 3D page restored the camera\'s target, range, heading and pitch; a new navigation, another fragment and a preset all gave the usual first view.');
+    console.log('A reload of the 3D page and its own address as a shared link restored the camera\'s target, range, heading and pitch; a new navigation to a 2D fragment, another fragment and a preset all gave the usual first view.');
 
     // ADR 0073, amended: the directory, region bounds and labels. These checks use the real layout, with the sidebar.
     await page.call('Page.removeScriptToEvaluateOnNewDocument', {identifier: hideSidebar.identifier});

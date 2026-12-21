@@ -23,6 +23,8 @@
   chain), `view3d-ocean.test.js` (the refraction switch's names), `eng/test-demo-browser.mjs --only-3d` (the grove's ground wholly covered under
   its crowns; its crowns the same with the ocean on and off, with refraction on and off and with everything behind them hidden),
   `PlantLightTests.MeasureLeafVisibilityAgainstTheGrid` (explicit). Seen on the owner's development-grid render in headless Chrome (software WebGL)
+  Amended by [0087](0087-underwater-sunlight.md) (below): the submerged plants' tint `_WATER` in `Tiles3D/Plants/PlantContent.cs`,
+  `PlantLighting.cs` and `PlantLook.cs` (`PlantLookLight.WaterTint`), the page's `view3d-plants.js` and `view3d-field.js`
 - Extends: [0080](0080-linden-plants-as-instanced-species-models.md) (the plant contents), [0063](0063-textured-lit-structures-and-traced-shadows.md)
   (the tracer and the structures' texel light), [0034](0034-environment-light-and-haze.md) and [0047](0047-projectors-as-textured-frustum-lights.md) (the scene's point lights
   and projectors)
@@ -177,3 +179,27 @@ The all-dark trees in the owner's content stand under much larger neighbours (th
 tall; the one at (84, 31.9, 0) stands between trees 36 and 41 m tall, 12 and 4 m away), the grids' packing decodes as the page reads it, and the
 shapes persist with the light off. The grids darken the crowns of the reproduction view by about 8% against `?plantLight=off`; the rest of their
 darkness is this change's recorded gap against 2D (the side-lit crossed quads' vertex colour), unchanged.
+
+## Amendment 2026-12-20 (ADR 0087): `_WATER`, the submerged plants' tint
+
+Owner decision (2026-12-20, [0087](0087-underwater-sunlight.md)): a plant under the water loses light, hue first, on the sun's and the sky's
+way down, and only nodes that have such a plant carry anything new.
+
+- **Grid A keeps its meaning** (the sun's visibility, traced along the bent ray under the water since ADR 0087). The colour the water takes is a
+  per-instance tint: a lit node with at least one plant whose model box's middle lies under its region's water carries the normalised byte
+  instance attribute `_WATER` (VEC4, beside `_LIGHTGRID` or `_LIGHT` in `EXT_mesh_gpu_instancing`'s attributes): R, G and B the tint, A 255, and
+  `(255, 255, 255, 255)` for its instances above the water. A node with no submerged plant has no `_WATER` and its bytes are what they were; a
+  dry region's plant contents are byte-identical. A parent keeps the tint of a submerged plant it keeps.
+- **The tint** is `PlantLookLight.WaterTint`: per channel, the look's mean colour on a side face lit at the middle's depth by the one renderer's
+  submerged light (the refracted sun with its beam, the sun's leg and the sky's leg through the water, ADR 0087) over the same colour above the
+  water, at the instance's mean visibility, each displayed (in doubles, then one byte). A derived value: no fog field ships (the artist-data rule).
+- **Page.** A mesh with `_WATER` gets its own program (`anax-plant-light-<mode>-water`): the texel's light is
+  `mix(ambient, full, visibility) · water + local` (the local light, which the water does not dim, is added after); the structure fields read the
+  tint the same way (white for a mesh without it). `?plantLight=off` draws the plants without it, as a client that ignores `ANAX_plant_light` does.
+- **Approximated:** one tint per plant, at its middle and at its mean visibility, applied in display values to the sun-and-sky mix, while the true
+  loss differs between the sun's share and the sky's and along a tall plant's height; a plant whose middle is above the water takes no tint even
+  where its lower samples are under it. Recorded; below the detail bar for the pond's kelp and the grid's plants.
+- **Tests:** `UnderwaterShadowTests.ASubmergedPlantCarriesTheWatersTintOnItsOwnNodeAndADryOneNothing` (a dry region and a plant above the water
+  carry nothing and change no byte; a submerged tree's tint loses red first and reads back; only its node has `_WATER`; a parent keeps it),
+  `view3d-plants.test.js` (the shade with and without the tint; only a mesh with the attribute reads it, in its own program) and
+  `view3d-field.test.js` (the fields' tint switch).

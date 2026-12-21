@@ -218,6 +218,29 @@ namespace Anaximander.Tiles3D.Plants {
 		internal static byte Ratio(byte value, byte of) => of == 0 ? (byte)255 : (byte)Math.Clamp((int)Math.Round(255.0 * value / of), 0, 255);
 
 		/// <summary>
+		/// A submerged plant's tint (ADR 0087): per channel, the mean colour on a side face (up 0, as <see cref="LocalShare"/>) lit
+		/// <paramref name="depth"/> metres under the water (the refracted sun with its beam, the sun's and the sky's legs through the water: the one
+		/// renderer's light, <see cref="SkyLight.Irradiance(Vec3, double, double)"/>), its body's light scaled by <paramref name="visibility"/>, over the
+		/// same colour above the water, both displayed (in doubles, so a dark colour's ratio is not lost to 8-bit steps); as the bytes R, G, B, 255. A
+		/// derived value: no fog field ships.
+		/// </summary>
+		internal byte[] WaterTint(double visibility, double depth) {
+			var dry = Point(0, 1 - Math.Clamp(double.IsNaN(visibility) ? 1 : visibility, 0, 1));
+			var above = Shown(Grade.ShadeLinear(Mean, dry));
+			var under = Shown(Grade.ShadeLinear(Mean, dry with { Depth = depth }));
+			static byte Share(double value, double of) => of > 0 ? (byte)Math.Clamp((int)Math.Round(255 * value / of), 0, 255) : (byte)255;
+			return [Share(under.X, above.X), Share(under.Y, above.Y), Share(under.Z, above.Z), 255];
+		}
+
+		/// <summary>A lit linear colour as <see cref="Display"/> shows it (encoded, then the frame's display step), unquantized.</summary>
+		private Vec3 Shown(Vec3 linear) {
+			var clamped = linear.Clamp(0, 1);
+			if (Display.Hdr) return DisplayTransform.DisplayHdr(clamped);
+			double gamma = Grade.Sky.Frame.Gamma;
+			return clamped.Map(c => DisplayTransform.LegacyGamma(WaterFog.LinearToSrgb(c), gamma));
+		}
+
+		/// <summary>
 		/// What local light adds to the plant, per channel, as a share of the reference colour (0 and up, not clamped): the mean colour on a side face
 		/// (up 0, the crossed leaves' own) under the sky, its body's light scaled by <paramref name="visibility"/>, with and without the local
 		/// irradiance <paramref name="local"/> (linear, the lights' units before the sky's light scale), each graded and displayed.

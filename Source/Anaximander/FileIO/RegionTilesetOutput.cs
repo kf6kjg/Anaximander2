@@ -467,7 +467,7 @@ namespace Anaximander {
 			// Panes only where the tile has a look (as before ADR 0078, when the look coloured their ramp).
 			if (aerial != null && water.Across != null) mesh.AddRegionPanes(TileMesh.RegionHeights(terrain), terrain.WaterHeight, water.Across);
 			var colour = MeanColour(drape, water.Submerged) ?? throw new InvalidDataException("A water tile has no submerged texel.");
-			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), colour, EncodeProperty(water.Width, water.Height, water.Depth, water.Lit));
+			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), colour, EncodeProperty(water.Width, water.Height, water.Depth, water.Lit, water.Sun));
 		}
 
 		/// <summary>
@@ -519,11 +519,13 @@ namespace Anaximander {
 			return mask;
 		}
 
-		/// <summary>The water property image: 8-bit RGBA PNG, depth code in red, sun lit share in green, blue 0, alpha opaque.</summary>
-		internal static byte[] EncodeProperty(int width, int height, byte[] depth, byte[] lit) {
+		/// <summary>The water property image: 8-bit RGBA PNG, depth code in red, the surface's sun lit share in green, the bed's sun share in
+		/// blue (ADR 0087: the share of the bed's light the sun adds, which the page's caustic gain multiplies; 0 where none is given), alpha
+		/// opaque.</summary>
+		internal static byte[] EncodeProperty(int width, int height, byte[] depth, byte[] lit, byte[] sun = null) {
 			using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
 			var pixels = new byte[width * height * 4];
-			for (int i = 0; i < width * height; ++i) { pixels[4 * i] = depth[i]; pixels[4 * i + 1] = lit[i]; pixels[4 * i + 3] = 255; }
+			for (int i = 0; i < width * height; ++i) { pixels[4 * i] = depth[i]; pixels[4 * i + 1] = lit[i]; pixels[4 * i + 2] = sun?[i] ?? 0; pixels[4 * i + 3] = 255; }
 			System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bitmap.GetPixels(), pixels.Length);
 			return EncodePropertyBitmap(bitmap);
 		}

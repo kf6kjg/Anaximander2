@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {AMBIENT_ATTRIBUTE, GRID_ATTRIBUTE, MODE_GRID, MODE_INSTANCE, SAMPLE_ATTRIBUTE, applyPlantLight, coverageMips, decodeLocal, gridCoordinate,
-  patchShader, plantLightInfo, plantLightPlugin, plantLightUniforms, plantShade, preserveCoverage} from './view3d-plants.js';
+  patchShader, plantLightInfo, plantLightPlugin, plantLightUniforms, plantShade, preserveCoverage, WATER_ATTRIBUTE} from './view3d-plants.js';
 
 // The server's packing (PlantContent.Write): slot s at texels (side (s mod columns), side (s div columns)), x fastest, then y, then z slices; a grid's own
 // bytes ((z side + y) side + x) 4.
@@ -154,6 +154,46 @@ test('the loader plugin reads the grids into one 3D texture, gives each lit node
   tree.material.onBeforeCompile(shader);
   assert.equal(shader.uniforms.anaxLightGrid.value, texture);
   assert.notEqual(tree.material.customProgramCacheKey(), blade.material.customProgramCacheKey());
+});
+
+test('a submerged plant\'s tint (ADR 0087) scales its sun and sky light, not its local light; white is the light as before', () => {
+  const full = [0.8, 0.7, 0.6], ambient = [0.2, 0.25, 0.3], sample = [64 / 255, 32 / 255, 0, 0.6], water = [0.2, 0.5, 0.7];
+  assert.deepEqual(plantShade(full, ambient, sample, 16, [1, 1, 1]), plantShade(full, ambient, sample, 16));
+  const wet = plantShade(full, ambient, sample, 16, water), dry = plantShade(full, ambient, sample, 16);
+  for (let c = 0; c < 3; c++) {
+    const local = decodeLocal(sample[c], 16);
+    assert.ok(Math.abs(wet[c] - ((dry[c] - local) * water[c] + local)) < 1e-12, `channel ${c}`);
+  }
+});
+
+test('only a mesh with the water attribute reads it, in the shader and in its own program', () => {
+  for (const mode of [MODE_GRID, MODE_INSTANCE]) {
+    const dry = {vertexShader: VERTEX, fragmentShader: FRAGMENT};
+    patchShader(dry, mode);
+    assert.doesNotMatch(dry.vertexShader, new RegExp(WATER_ATTRIBUTE), 'no attribute without water');
+    assert.doesNotMatch(dry.fragmentShader, /vAnaxWater/);
+    const wet = {vertexShader: VERTEX, fragmentShader: FRAGMENT};
+    assert.equal(patchShader(wet, mode, true), true);
+    assert.match(wet.vertexShader, new RegExp(`attribute vec4 ${WATER_ATTRIBUTE};`));
+    assert.match(wet.vertexShader, new RegExp(`vAnaxWater = ${WATER_ATTRIBUTE}\\.rgb;`));
+    assert.match(wet.fragmentShader, /varying vec3 vAnaxWater;/);
+    assert.match(wet.fragmentShader, /anaxPlantLight\(vColor\.rgb, vAnaxAmbient, [^;]*, vAnaxWater\);/);
+    // The tint multiplies the sun-and-sky mix, before the local light is added.
+    assert.match(wet.fragmentShader, /mix\(ambient, full, light\.a\) \* water \+ anaxLocalRange/);
+  }
+  const shared = new Material('leaves');
+  const json = JSON_OF();
+  const dry = instanced([AMBIENT_ATTRIBUTE, SAMPLE_ATTRIBUTE, 'color'], shared);
+  const wet = instanced([AMBIENT_ATTRIBUTE, SAMPLE_ATTRIBUTE, WATER_ATTRIBUTE, 'color'], shared);
+  assert.equal(applyPlantLight(THREE, dry, plantLightInfo(json, 1), null), true);
+  assert.equal(applyPlantLight(THREE, wet, plantLightInfo(json, 1), null), true);
+  assert.equal(dry.material.userData.anaxPlantLight.water, false);
+  assert.equal(wet.material.userData.anaxPlantLight.water, true);
+  assert.equal(dry.material.customProgramCacheKey(), `anax-plant-light-${MODE_INSTANCE}`, 'a dry node keeps its program');
+  assert.notEqual(wet.material.customProgramCacheKey(), dry.material.customProgramCacheKey());
+  const shader = {vertexShader: VERTEX, fragmentShader: FRAGMENT, uniforms: {}};
+  wet.material.onBeforeCompile(shader);
+  assert.match(shader.vertexShader, new RegExp(`attribute vec4 ${WATER_ATTRIBUTE};`));
 });
 
 test('a content without the extension is not touched, and a grid texture no mesh takes is disposed', async () => {

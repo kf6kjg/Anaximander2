@@ -195,7 +195,10 @@ see **Structures** below). Linden plants are a third content, instanced species 
   cracks between levels of detail and the paper edge beside the void (accepted under [ADR 0071](adr/0071-best-effort-3d-tiles-compatibility.md)). The surface and the
   water quad both use one unlit (`KHR_materials_unlit`) material whose texture is the drape (an embedded JPEG), so the water shows the 2D map's water look and hides the
   terrain under it. With environments enabled and water in the region ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)) the tile has two
-  primitives instead: the terrain textured with the **bed** (the same drape with the submerged ground lit but not fogged and no water surface), and the water quad
+  primitives instead: the terrain textured with the **bed** (the same drape with the submerged ground lit but not fogged and no water surface; under the
+  water it, and every submerged structure texel, is lit by the sun bent at the surface and dimmed per channel along the sun's and the sky's legs through
+  the water, its shadows' edges softened by the share of eight rays spread by the waves' slopes, [ADR 0087](adr/0087-underwater-sunlight.md); the 2D tile takes
+  the same light since ADR 0087's 2D lighting, from the same light model), and the water quad
   with its own material (`alphaMode` `BLEND`, alpha 1) whose picture is **one flat colour**, `baseColorFactor`, the mean of the drape over the region's submerged
   texels (a plain glTF viewer shows flat water, not the 2D map's water; ADR 0078), the `_ANAXWATER` marker attribute, and `EXT_structural_metadata` (used, not required)
   with a lossless property texture (PNG: `depth` code and `lit` sunlit fraction; the unmipmapped linear sampler is its own; the page reads the bed from the terrain's drape
@@ -259,7 +262,9 @@ see **Structures** below). Linden plants are a third content, instanced species 
   sample the sun's visibility (8 rays through the structures' grid, the terrain and every placed plant's masked leaves) and the local light (point
   lights without shadows, projectors with traced shadows) as a share of the reference colour; `_AMBIENT` is the sky-only vertex light beside
   `COLOR_0`'s full-sun one, and the page lights a texel `mix(ambient, full, visibility) + local`, sampling a content's one 3D grid texture by the
-  model-frame position. Every kept plant (a neighbour's tree that 2D draws too) shadows the region's drape: the drape's sun shadow and its
+  model-frame position. A node with a plant whose middle is under its region's water also carries the instance attribute `_WATER`
+  ([ADR 0087](adr/0087-underwater-sunlight.md): the tint the water's sun and sky legs give it, white above the water), and the page
+  lights it `mix(ambient, full, visibility) · water + local`. Every kept plant (a neighbour's tree that 2D draws too) shadows the region's drape: the drape's sun shadow and its
   projectors' light trace each texel through the placed models' triangles with their masks, as well as the structures' grid; the structures'
   texels are shaded by the plants the same way (sun and projectors). Plants do not shade the water. A parent (zoom 2 and
   up) composes its children's plants with the cheaper models (bark at 3 sides on segments at least a quarter of the trunk's width), keeping those
@@ -473,7 +478,13 @@ no surface. Measured cost at 4096 px on a synthetic scene about 85 % water: the 
 E2 light and E3 haze ([ADR 0034](adr/0034-environment-light-and-haze.md), in the absolute terms of ADR 0049): every frame, the default's
 included, lights its surfaces and hazes the picture by its own values. Per pixel the order is surface colour, light, water fog
 (if submerged), haze, display: the viewer lights a surface before fogging it, and water keeps its fog colour at
-night. A submerged surface's lit colour reaches the water fog in linear light, unclamped, as in the viewer; the stored stages are 8-bit, so a
+night. A submerged surface's lit colour reaches the water fog in linear light, unclamped, as in the viewer. In a **wet** region (the lowest of its 256 x 256
+terrain samples under the water) that colour is the light under the water ([ADR 0087](adr/0087-underwater-sunlight.md), the same code as the 3D drape):
+the sun bent at the surface with its transmittance and the beam's spread, the sun's and the sky's light dimmed per channel by the region's own water over the depth
+(a terrain pixel's, and a prim fragment's), and the sun's shadow asked where the bent ray enters the water, softened by eight rays spread by the waves' slopes (the
+2D height field holds what stands above the water, so the part of a ray under water is not walked: neither terrain nor a submerged prim shades what lies under it in
+2D, and an entry pixel under land or a prim above the water blocks the ray). The water surface is drawn over the bed as before and no caustics are drawn in 2D. A dry
+region, and flat land at exactly the water's height (less than 1 micrometre under it), is lit as it always was. The stored stages are 8-bit, so a
 dry surface lit above white is clamped before the haze (a few levels in very bright skies, ADR 0049 amendment). The light is the viewer's deferred chain for a legacy diffuse surface under a sky whose `reflection_probe_ambiance` is 0 (every
 sky of Halcyon's default day): linear albedo times `amblit + min(n . L, lit fraction) * sunlit` plus the prim lights, where `sunlit` is
 the sunlight colour (scaled to a maximum channel of 1) through the atmosphere, converted to linear, and `amblit` the luminance of

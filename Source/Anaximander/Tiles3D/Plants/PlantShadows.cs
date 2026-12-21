@@ -72,6 +72,21 @@ namespace Anaximander.Tiles3D.Plants {
 			return Blocks(origin, toLight, near, (_top - origin.Z) / toLight.Z + 1);
 		}
 
+		/// <summary>
+		/// <see cref="SunBlocks"/> for a receiver under the water's top at <paramref name="waterHeight"/> (ADR 0087): the ray goes along the refracted
+		/// direction (or <paramref name="underDirection"/>, a ray of a <see cref="SunSpread"/>) up to the plane of the top, then on along
+		/// <paramref name="toLight"/>. An origin at or above the water takes the straight ray.
+		/// </summary>
+		internal bool SunBlocksBent(Vec3 origin, Vec3 toLight, double waterHeight, double near = 0, Vec3? underDirection = null) {
+			if (!(origin.Z < waterHeight) || Underwater.Refract(toLight) is not { } water) return SunBlocks(origin, toLight, near);
+			if (_bvh.Count == 0 || !(origin.Z < _top)) return false;
+			var under = underDirection ?? water.Direction;
+			double legLength = (waterHeight - origin.Z) / under.Z;
+			if (Blocks(origin, under, near, legLength)) return true;
+			var top = origin + under * legLength;
+			return SunBlocks(top, toLight);
+		}
+
 		/// <summary>Whether the segment from <paramref name="point"/> to a projector's origin meets a plant, from <paramref name="near"/> metres on.</summary>
 		internal bool ProjectorBlocks(Projector projector, Vec3 point, double near = 0) {
 			var toward = projector.Origin - point;
@@ -103,21 +118,27 @@ namespace Anaximander.Tiles3D.Plants {
 			_plants = plants ?? throw new ArgumentNullException(nameof(plants));
 		}
 
-		public ISunShadow Sun(Vec3 toLight, int width, int height) => new PlantSun(this, _inner.Sun(toLight, width, height), toLight, width, height);
+		public ISunShadow Sun(Vec3 toLight, int width, int height, double waterHeight = double.NegativeInfinity, Func<int, int, SunSpread> spreadAt = null) =>
+			new PlantSun(this, _inner.Sun(toLight, width, height, waterHeight, spreadAt), toLight, width, height, waterHeight);
 
 		public IProjectorShadow Projector(Projector projector) => new PlantProjector(_plants, _inner.Projector(projector), projector);
 
-		/// <summary>Whether the ray from <paramref name="point"/> toward the light meets an opaque texel of a plant.</summary>
-		internal bool Blocked(Vec3 point, Vec3 toLight) => _plants.SunBlocks(point + new Vec3(0, 0, Lift), toLight);
+		/// <summary>Whether the ray from <paramref name="point"/> toward the light meets an opaque texel of a plant; under <paramref name="waterHeight"/>
+		/// the ray is bent at the water's top (ADR 0087).</summary>
+		internal bool Blocked(Vec3 point, Vec3 toLight, double waterHeight = double.NegativeInfinity, Vec3? under = null) =>
+			_plants.SunBlocksBent(point + new Vec3(0, 0, Lift), toLight, waterHeight, 0, under);
 
-		private sealed class PlantSun(PlantShadows plants, ISunShadow inner, Vec3 toLight, int width, int height) : ISunShadow {
+		private sealed class PlantSun(PlantShadows plants, ISunShadow inner, Vec3 toLight, int width, int height, double waterHeight) : ISunShadow {
 			public bool TracesFromBed => inner.TracesFromBed;
 
 			public double Occlusion(int x, int y, double receiver) {
+				// Each ray of a submerged bed's spread is blocked by the structures or by a plant (ADR 0087).
+				if (inner is IBentSunShadow bent)
+					return bent.Occlusion(x, y, receiver, (point, under) => plants.Blocked(point, toLight, waterHeight, under));
 				double structures = inner.Occlusion(x, y, receiver);
 				if (structures >= 1 || !double.IsFinite(receiver)) return structures;
 				var (east, north) = ShadowTracer.DrapeSample(x, height - 1 - y, width, height);
-				return plants.Blocked(new Vec3(east, north, receiver), toLight) ? 1 : structures;
+				return plants.Blocked(new Vec3(east, north, receiver), toLight, waterHeight) ? 1 : structures;
 			}
 		}
 

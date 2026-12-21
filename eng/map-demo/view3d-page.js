@@ -1,7 +1,7 @@
 // The 3D demo page (ADR 0059, ADR 0073): three.js with 3DTilesRendererJS showing the renderer's 3D Tiles tileset (ADR 0058) in the grid frame.
 // Read-only. The tileset's frame is grid metres (x east, y north, z up, region (0,0)'s south-west corner at the origin), which is also the
 // engine's world frame, shifted by `origin` so numbers stay small. Nothing here is geographic and nothing is written back.
-import {readViewFragment, viewerNavigation} from './destination.js';
+import {readViewFragment, viewFragment, viewerNavigation} from './destination.js';
 import {bindLayerSettings} from './layer-settings.js';
 import {createRegionDirectory, fetchCatalog, regionKey} from './region-directory.js';
 import {createRegionList} from './region-list.js';
@@ -15,12 +15,15 @@ import {createOcean} from './view3d-ocean.js';
 import {createTileset, skirtUniforms} from './view3d-tiles.js';
 import {plantLightUniforms} from './view3d-plants.js';
 import {wallBottom} from './view3d-wall.js';
-import {createWaterPass, normalVariance} from './view3d-water-pass.js';
+import {causticTexture, createWaterPass, normalPixels} from './view3d-water-pass.js';
+import {lostVariance} from './view3d-water.js';
+import {causticPatterns} from './view3d-caustics.js';
 import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
 import {createFieldPasses} from './view3d-field.js';
+import {createStructureCaustics} from './view3d-structure-caustics.js';
 import {PANE_SLOTS, TIER_SETTINGS, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes, rankPanePlanes} from './view3d-reflect.js';
-import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, loadSummary, occupiedRegions, poseRecord, restorePose,
-  nearestRegions, region, regionExtent, regionFlight, regionTops, regionsPollSeconds, reloadSeconds, toFragmentView} from './view3d-logic.js';
+import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, hasPose, loadSummary, occupiedRegions, poseRecord, restorePose,
+  nearestRegions, region, regionExtent, regionFlight, regionTops, regionsPollSeconds, reloadSeconds, toFragmentView, toHashView} from './view3d-logic.js';
 import {anchorAtDepth, cameraPosition, constrainView, depthOf, easeOut, groundPoint, lerpView, maximumRange, projectToScreen} from './view3d-controls.js';
 import {presetFromSearch, viewForPreset} from './view3d-presets.js';
 
@@ -141,7 +144,7 @@ setInterval(progress.update, 100);
 // (view3d-haze.js) and the water pass (view3d-water-pass.js) draw from them.
 const LOOK_NAME = /^environment-[0-9a-f]{16}\.json$/;
 const WATER_NORMAL_NAME = /^water-normal-[0-9a-f]{16}\.png$/;
-const look = {name: null, parsed: null, ocean: null, normalName: null, normalTexture: null};
+const look = {name: null, parsed: null, ocean: null, normalName: null, normalTexture: null, normalPixels: null, causticTexture: null, causticKey: null, causticMs: null, causticTrace: null};
 const flags = {water: params.get('water') !== 'off'};
 // The skirts' strata (ADR 0075): on by default, off with /3d?strata=off or `anax3d.setStrata(false)` (the edge colour and the gradient stay).
 skirtUniforms.u_strata.value = params.get('strata') === 'off' ? 0 : 1;
@@ -160,6 +163,11 @@ water.setMode(params.get('water') === 'nosun' ? 'nosun' : flags.water);
 // Refraction (ADR 0076 amended): on by default (REFRACTION_ON); off with /3d?refraction=off or
 // `anax3d.setRefraction(false)`. The regions' water bends by the bed trace; the ocean bends only with its clipped source (below), not drawn by default.
 if (params.has('refraction')) water.setRefraction(params.get('refraction') !== 'off');
+// The bed caustics (ADR 0087): on by default, their tier following the reflection ladder's (below): `best` and `full` draw every
+// wave layer's photon pattern ('layers'), `reduced` the finest layer's ('fine'), `off` the procedural lines ('procedural'). The patterns are traced here
+// from the normal map after it loads (`buildCaustics`). /3d?caustics=layers|fine|procedural or `anax3d.setCaustics(<tier>)` pins a tier ('auto' follows
+// the ladder again); /3d?caustics=off or `anax3d.setCaustics(false)` draws the water exactly as before the bed caustics.
+if (params.has('caustics')) water.setCaustics(params.get('caustics'));
 // The ocean (ADR 0076): bottomless water at the index's ocean height outside every region, drawn by the page with the water pass's shader (over the
 // scene while the pass draws, flat into the opaque pass while it is off). On by default, off with /3d?ocean=off or `anax3d.setOcean(false)`, or a diagnostic
 // ('coast'). The server's ocean nodes are skipped whenever the index names an ocean and the look file has the water values (`createTileset({skipOcean})`).
@@ -183,6 +191,7 @@ const refraction = createPlanePasses({THREE, engine, keep: 'below', cap: planeCa
 // chooses the tier from the measured frame time: `best`, `full`, `reduced` or `off`; `?reflections=<tier>` or `anax3d.setReflections(<tier>)` pins it
 // (`'auto'` lets the ladder choose again).
 let ladder = ladderState(params.get('reflections'), performance.now());
+water.setCausticLadder(ladder.tier);
 let lastMirrors = [];
 const mirrors = createPlanePasses({THREE, engine, keep: 'above', mirror: true, cap: 0, scale: TIER_SETTINGS.full.scale,
   onClip: clipSkirts});
@@ -194,7 +203,9 @@ const paneMirrors = createPlanePasses({THREE, engine, keep: 'above', mirror: tru
 let lastPanes = [];
 // The structure fields (ADR 0076 amended): the submerged structures under each water plane in view (nearest first, up to FIELD_PLANES),
 // drawn from above and below into a height field the region water traces its bent ray through with the bed. `?refraction=off` draws none.
-const fields = createFieldPasses({THREE, engine});
+// Caustics on the structures and plants (ADR 0087): their materials and the fields' top pass take the bed's gain on what lies under the water.
+const structureCaustics = createStructureCaustics({THREE, water});
+const fields = createFieldPasses({THREE, engine, caustics: structureCaustics});
 const fieldCorners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 function cameraRays() {
   camera.updateMatrixWorld();
@@ -256,6 +267,22 @@ function report() {
   document.body.dataset.heading = view.heading.toFixed(4);
   document.body.dataset.pitch = view.pitch.toFixed(4);
   updateLinks(toFragmentView(view, cameraShape()), target);
+}
+
+// The address follows the camera (ADR 0076 amended): HASH_MS after a move settles (a gesture, a flight or `anax3d.setView`), the view's
+// fragment (the 2D viewers' x, y and zoom, the pose and the destination: toHashView) replaces the page's history entry, so a reload or a shared link
+// comes back to the view; so does a pose the tab kept and restored on a reload. The arrival view and the ground adjustments as tiles arrive leave
+// the address as it was entered.
+const HASH_MS = 400;
+let hashTimer = 0;
+function followHash() {
+  clearTimeout(hashTimer);
+  hashTimer = setTimeout(() => {
+    hashTimer = 0;
+    if (!state.view) return;
+    const fragment = viewFragment(toHashView(state.view, cameraShape()), target);
+    if (fragment !== location.hash) history.replaceState(history.state, '', fragment);
+  }, HASH_MS);
 }
 
 // The ground under the camera, from the tiles themselves, so the camera can be kept above terrain and structures. The sample is reused
@@ -403,7 +430,7 @@ function loop(now) {
     lastDrawn = null;
     ladder = ladderStep(ladder, {now});
   }
-  if (ladder.tier !== before) dirty = true;
+  if (ladder.tier !== before) { dirty = true; water.setCausticLadder(ladder.tier); }
 }
 
 // Picking reads the last frame's depth, which belongs to the camera only if it has not moved since: draw first if it has.
@@ -441,6 +468,7 @@ function settle() {
   changeView(state.view);
   report();
   savePose();
+  followHash();
 }
 function scheduleSettle() { clearTimeout(settleTimer); settleTimer = setTimeout(settle, 250); }
 
@@ -570,7 +598,7 @@ async function loadLooks(index) {
     syncBackground();
   }
   if (normal !== look.normalName) {
-    look.normalName = look.normalTexture = null;
+    look.normalName = look.normalTexture = look.normalPixels = null;
     water.setNormal(null);
     if (normal) {
       try {
@@ -580,12 +608,48 @@ async function loadLooks(index) {
         look.normalName = normal;
         look.normalTexture = texture;
         // The slope its mip levels average away, which widens the glitter's lobe where a pixel covers many waves.
-        water.setNormal(texture, normalVariance(texture.image));
+        const rgb = normalPixels(texture.image);
+        look.normalPixels = rgb;
+        water.setNormal(texture, rgb ? lostVariance(rgb, texture.image.width) : []);
       } catch (error) {
         console.warn('3D water normal map not loaded', normal, error);
       }
     }
   }
+  buildCaustics();
+}
+
+// ADR 0087: the caustic patterns, traced from the normal map's bytes (never shipped) for the look of the camera's region at load (its
+// sun and lean; the shader scales the depth to each look's), in the background so the tiles are not held up: each slice yields to the page. A new
+// map or look file starts again; a build overtaken by another is dropped.
+let causticBuild = 0;
+async function buildCaustics() {
+  const at = state.view ? `${Math.floor(state.view.x / 256)},${Math.floor(state.view.y / 256)}` : null;
+  const parsed = look.parsed, rgb = look.normalPixels, texture = look.normalTexture;
+  const traced = parsed?.looks[parsed.regions.get(at)?.common ?? parsed.void]?.water ?? parsed?.looks.find(l => l.water)?.water ?? null;
+  const key = rgb && traced ? `${look.normalName} ${look.name} ${traced.light.join()} ${traced.lean.join()}` : null;
+  if (key === look.causticKey) return;
+  const build = ++causticBuild;
+  look.causticKey = key;
+  water.setCausticArray(null);
+  look.causticTexture?.dispose();
+  look.causticTexture = look.causticTrace = null;
+  dirty = true;
+  if (!key) return;
+  const started = performance.now();
+  let patterns = null;
+  try {
+    patterns = await causticPatterns(rgb, texture.image.width, {sun: traced.light, lean: traced.lean}, () => new Promise(resolve => setTimeout(resolve, 0)));
+  } catch (error) {
+    console.warn('3D caustic patterns not traced', error);
+  }
+  if (build !== causticBuild) return;
+  const array = causticTexture(THREE, renderer, rgb, texture.image.width, patterns);
+  look.causticTexture = array?.texture ?? null;
+  look.causticMs = performance.now() - started;
+  look.causticTrace = array ? {sun: [...traced.light], lean: [...traced.lean]} : null;
+  water.setCausticArray(array);
+  dirty = true;
 }
 
 async function fetchIndex() {
@@ -605,7 +669,8 @@ async function buildTileset(wait, rootText) {
   const skipOcean = Boolean(look.parsed?.water && look.parsed.ocean !== null);
   const layer = createTileset({url: TILESET_URL, origin, rootText, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full', skipOcean,
     wallBottom: wallBottom(look.parsed),
-    onModel: root => { water.adopt(root); fields.adopt(root); }, onDispose: root => { water.release(root); fields.release(root); }});
+    onModel: root => { water.adopt(root); fields.adopt(root); structureCaustics.adopt(root); },
+    onDispose: root => { water.release(root); fields.release(root); structureCaustics.release(root); }});
   layer.rootLoaded = false;
   layer.failed = null;
   layer.busy = true;
@@ -678,7 +743,10 @@ async function refreshTileset() {
       // A reload, or a return to this tab's page, comes back to the camera it left (a preset wins; a fresh visit starts straight down).
       let stored = null;
       try { stored = sessionStorage.getItem(POSE_KEY); } catch { /* no storage */ }
-      const restored = restorePose(stored, supplied?.view ?? null, {navigation: performance.getEntriesByType('navigation')[0]?.type, preset: Boolean(requested.preset), limits: state.limits});
+      // A fragment with the pose (the address following the camera: a reload or a shared link) is taken as it is, as a stored pose is.
+      const posed = !requested.preset && hasPose(supplied?.view) ? fromFragmentView(supplied.view, shape) : null;
+      const restored = posed ? constrainView(posed, {...state.limits, clampPitch: false})
+        : restorePose(stored, supplied?.view ?? null, {navigation: performance.getEntriesByType('navigation')[0]?.type, preset: Boolean(requested.preset), limits: state.limits});
       let view = requested.preset ? viewForPreset(requested.preset) : restored ?? (supplied ? fromFragmentView(supplied.view, shape) : state.fitted);
       if (supplied && !requested.preset && !restored) view.z = Math.max(view.z, 0);
       state.view = constrainView(view, {...state.limits, clampPitch: false});
@@ -687,6 +755,7 @@ async function refreshTileset() {
       poseKept = !requested.preset || Boolean(restored);
       applyView();
       report(); // the position readout and the 2D links are right from the first moment, not a frame later
+      if (restored && !posed) followHash(); // a pose kept by the tab (a reload before the address caught up) is the camera's: the address follows it
     }
     progress.waiting('Loading 3D tiles…');
     await loadLooks(index);
@@ -757,7 +826,7 @@ window.anax3d = Object.freeze({
   panel: $('extension-panel'),
   gridToWorld: (x, y, z = 0) => engine.gridToWorld(x, y, z),
   getView: () => state.view && {...state.view},
-  setView: next => changeView({...state.view, ...next}),
+  setView: next => { changeView({...state.view, ...next}); followHash(); },
   /** The grid height of the highest drawn surface at (x, y), or null while none is drawn there. */
   groundHeight: sampleGround,
   /** The vertical field of view in degrees (the viewer's default is 60); the presets set it. */
@@ -781,8 +850,24 @@ window.anax3d = Object.freeze({
     glintVariance: water.glintVariance}; },
   /** true, false (the tiles' own baked water and opaque panes), 'terms' (red the path in the water / 64 m, 1 for none behind; green the property depth / 64 m; blue the lit share),
    * 'glint' (red the glitter's brightest channel in linear light, to 1; green the lit share; blue the lobe's widening, 1 - shipped alpha / widened alpha),
+   * 'caustic' (with a caustic tier drawn: red k' / 4, the faded caustic gain; green the bed's sun share f; blue the fade; (0.25, 0, 0) where no bed is hit),
    * or 'nosun' (W3: the water as drawn without the sun's specular, the glitter and a pane's glint; a measurement switch for the seam check). */
   setWater: on => { flags.water = Boolean(on); water.setMode(on); dirty = true; },
+  // ADR 0087: the bed caustics. `on` is true while a tier is drawn (it needs the water pass and the patterns traced from the
+  // normal map), `tier` the tier drawn ('layers', 'fine', 'procedural' or 'off'), `requested` the switch ('auto' follows the reflection ladder, or a
+  // pinned tier, or 'off'), `ladder` the reflection tier it follows, `layer` whether the patterns are in place, `buildMs` their trace's time and `trace`
+  // the look they were traced for ({sun, lean}: the look file's derived values, for checks); `water` and `bed` count the region
+  // water pixels of the last frame and those with a bed hit, and `bedShare` is their ratio (read back from B's alpha marks: slow, for checks; 0 while off).
+  // `structures` counts the structure materials with a sun page and the submerged plants' materials given the gain: {structures, plants, live}.
+  get caustics() {
+    const {tier, requested, ladder: following, layer} = water.caustics, on = water.active && tier !== 'off';
+    const marks = on ? engine.readWaterMarks() : {water: 0, bed: 0};
+    return {on, tier: on ? tier : 'off', requested, ladder: following, layer, buildMs: look.causticMs, trace: look.causticTrace, water: marks.water, bed: marks.bed,
+      bedShare: marks.water > 0 ? marks.bed / marks.water : 0, structures: structureCaustics.counts};
+  },
+  /** true, 'on' or 'auto' (follow the reflection ladder), false or 'off' (the water exactly as before the bed caustics), or a tier's name ('layers', 'fine',
+   * 'procedural') to pin it; returns false for anything else. */
+  setCaustics: value => { const known = water.setCaustics(value); dirty = true; return known; },
   // ADR 0076: the page-drawn ocean. `on` is true while it draws; `drawn` is 'water' (over the scene, in the water pass), 'flat' (the deep colour in
   // the opaque pass, with the water pass off) or 'none'; `height` is the index's ocean height; `origin` is the first region of the occupancy square;
   // `skipped` counts the server's ocean nodes the tileset dropped; `mode` is 'coast' for the diagnostic.
@@ -810,7 +895,7 @@ window.anax3d = Object.freeze({
       panes: lastPanes.map(p => ({...p})), panesDrawn: paneMirrors.count};
   },
   /** Pin a tier ('best', 'full', 'reduced', 'off'), or let the ladder choose ('auto' or null). */
-  setReflections: tier => { ladder = pinLadder(ladder, tier); dirty = true; },
+  setReflections: tier => { ladder = pinLadder(ladder, tier); water.setCausticLadder(ladder.tier); dirty = true; },
   // ADR 0075: the skirts' procedural strata; the skirt's edge colour and depth gradient always draw.
   get strata() { return skirtUniforms.u_strata.value > 0.5; },
   setStrata: on => { skirtUniforms.u_strata.value = on ? 1 : 0; dirty = true; },

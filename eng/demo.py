@@ -49,6 +49,8 @@ STATIC.update({"view3d-skirt.js", "view3d-skirt-glsl.js"})  # the skirt material
 STATIC.add("view3d-wall.js")  # the skirt walls the page builds under each terrain tile's border: geometry and the fade depth (ADR 0077)
 STATIC.add("view3d-water.js")  # water arithmetic (ADR 0068)
 STATIC.update({"view3d-water-glsl.js", "view3d-water-pass.js"})  # the water pass in GLSL and its three.js plumbing (ADR 0076)
+STATIC.add("view3d-caustics.js")  # the bed caustics: per-layer photon patterns traced on the page from the normal map, and their tiers (ADR 0087)
+STATIC.add("view3d-structure-caustics.js")  # the caustic gain on structures and plants: the materials' patch and its controller (ADR 0087)
 STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy and the skipped server nodes (ADR 0076)
 STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
 STATIC.add("view3d-reflect.js")  # reflections: the quality ladder, the mirror planes and their geometry (ADR 0076)

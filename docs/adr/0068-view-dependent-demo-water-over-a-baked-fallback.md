@@ -1,6 +1,6 @@
 # 0068. View-dependent water on the 3D page over an unchanged baked fallback
 
-- Status: Accepted; partly superseded by 0073, 0076 and 0078
+- Status: Accepted; partly superseded by 0073, 0076 and 0078; amended by 0087 (the property texture's blue channel)
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -55,7 +55,11 @@ sun lit share as E7 reads it), and `bed` read from the bed image itself through 
 blend reference is exactly what the terrain draws behind the water and costs no bytes. The property texture's entries use their own linear,
 unmipmapped, clamped sampler (EXT_structural_metadata allows only nearest or linear filtering); the bed and the
 baked water as drawn keep the mipmapped one. The marker attribute `_ANAXWATER` (scalar 1) confines the page's shader to
-water primitives.
+water primitives. *Amended 2026-12-20 by [0087](0087-underwater-sunlight.md):* the PNG's blue channel, 0 until then, carries a third
+property, `sun` (channel 2): the bed's sun share, `round(255 (1 - Y_without / Y_with))` with `Y` the Rec. 709 luminance in linear light of the
+submerged bed texel's graded light with and without the sun's direct term (the same point with its shadow 1), 0 on land, at night and in full
+shadow. It is a derived render value (no EEP field, texture or asset ships with it); the page's bed caustics scale the bed's light by it. Alpha
+stays 255 and the depth and lit channels are unchanged.
 
 **Derived water values.** Each look of the look file (schema 3) carries a `water` object of integer codes, quantized many-to-one and moved by
 -1, 0 or +1 by the content-keyed jitter of ADR 0064 (`anax-water-jitter/1`): `fog` (the water fog colour, 1/1024), `thick` (how fast it

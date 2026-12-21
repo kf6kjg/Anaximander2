@@ -61,7 +61,7 @@ namespace UnitTests.Rendering {
 
 		/// <summary>What the whole chain says for a flat terrain pixel of the 256 px tile at world (x, y): the reference function with a given shadow.</summary>
 		private static SKColor Expected(EnvironmentFrame frame, int x, int y, double z, double shadow, double? waterDepth = null) =>
-			new EnvironmentLook(frame, SceneLights.None).Compose(Ground, waterDepth, new SurfacePoint(x + 0.5, y + 0.5, z, Up, false, shadow));
+			new EnvironmentLook(frame, SceneLights.None).Compose(Ground, waterDepth, new SurfacePoint(x + 0.5, y + 0.5, z, Up, false, shadow, waterDepth ?? 0));
 
 		// ---- land
 
@@ -409,9 +409,9 @@ namespace UnitTests.Rendering {
 		/// <summary>Pixel hashes of the review scenes, recorded only after the images were inspected: a tripwire, regenerated with a new look at the images
 		/// (last by ADR 0065, the viewer's terrain composition).</summary>
 		private static readonly Dictionary<string, string> ReviewGoldens = new() {
-			["low-sun"] = "70B9CF052BDFED8B37E76756074913C37E76EBE87B34928B483E8F922E502A5F",
-			["noon"] = "57C276E766E1D0524072262E1B86ECE3333CEB34B270BAE85DB1704F851A178E",
-			["dusk"] = "E4E878FDA8B9E628DF865CD9795BA1EF4C2BBB1222F9780A75506676178F8FC4",
+			["low-sun"] = "E97F6A875A1F64A8220FF37E1B418866DFD1F0092EFBCDC559A35DFA02E5B2E5",
+			["noon"] = "27067E829C6FF79B47D2C1BC9FCD87F6544B59AA78C46B11D918BC641C441D80",
+			["dusk"] = "DDF3D71BD06EE58A9E98407BCA8973C6452E1A430A5FB2C95D09AF1DC80E1AB1",
 			["hill"] = "824D39F81A1FCEC36812D385A39944C116957D62A3A7261112054B0E167800DF",
 		};
 

@@ -23,9 +23,19 @@ export function handoff(region, target, {sample, gridAuthority}) {
   return {url: `hop://${gridAuthority}/${name}/${target.localX}/${target.localY}/${target.z}`};
 }
 
+const DEGREES = 180 / Math.PI;
+// The 3D page's own fragment also carries its camera's pose (ADR 0076 amended): the pivot's height `z` (m) and the `heading` and `pitch`
+// (degrees), so a reload or a shared link restores the view. A view without all three (every 2D viewer's, and the links between viewers) writes none.
+const POSE_LIMIT = 1e6;
+
 export function viewFragment(view, target) {
   if (!view) return '';
   const params = new URLSearchParams({x: view.x.toFixed(4), y: view.y.toFixed(4), zoom: view.zoom.toFixed(6)});
+  if ([view.z, view.heading, view.pitch].every(Number.isFinite)) {
+    params.set('z', view.z.toFixed(2));
+    params.set('heading', (view.heading * DEGREES).toFixed(3));
+    params.set('pitch', (view.pitch * DEGREES).toFixed(3));
+  }
   if (target) params.set('destination', [target.x, target.y, target.localX, target.localY, target.z].join(','));
   return '#' + params;
 }
@@ -38,12 +48,19 @@ export function readViewFragment(hash) {
   // padded extent is checked before restoring this view.
   if (![x, y, zoom].every(Number.isFinite) || x < -GRID_EDGE || y < -GRID_EDGE || x > 2 * GRID_EDGE || y > 2 * GRID_EDGE ||
       zoom < -10 || zoom > 5) return null;
+  const view = {x, y, zoom};
+  // The pose, when all three are there and in range (the pitch from straight down to level; the 3D page keeps it within its own limits).
+  const [z, heading, pitch] = ['z', 'heading', 'pitch'].map(key => number(params.get(key)));
+  if ([z, heading, pitch].every(Number.isFinite) && Math.abs(z) <= POSE_LIMIT && Math.abs(heading) <= 36000 && pitch >= -90 && pitch <= 0) {
+    const turn = 2 * Math.PI, h = heading / DEGREES;
+    Object.assign(view, {z, heading: ((h % turn) + turn) % turn, pitch: pitch / DEGREES});
+  }
   const fields = params.get('destination')?.split(',').map(number);
-  if (fields?.length !== 5) return {view: {x, y, zoom}, target: null};
-  const [gridX, gridY, localX, localY, z] = fields;
-  const target = {x: gridX, y: gridY, localX, localY, z};
+  if (fields?.length !== 5) return {view, target: null};
+  const [gridX, gridY, localX, localY, tz] = fields;
+  const target = {x: gridX, y: gridY, localX, localY, z: tz};
   const valid = [gridX, gridY].every(value => Number.isInteger(value) && value >= 0 && value <= MAX_GRID);
-  return {view: {x, y, zoom}, target: valid && validLocal(target) ? target : null};
+  return {view, target: valid && validLocal(target) ? target : null};
 }
 
 export function viewerNavigation(nav, current) {

@@ -11,12 +11,24 @@
 // and which lives as long as the pass, so it is compiled once. `THREE` is passed in, so Node can test the bookkeeping with stand-ins.
 import {GLINT_LEVELS, REFRACTION_ON, lostVariance, waterTable, wavePhases} from './view3d-water.js';
 import {OCEAN_VERTEX_SHADER, VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
+import {CAUSTIC_ARRAY_LAYERS, CAUSTIC_BRACKETS, CAUSTIC_CODES, CAUSTIC_TIERS, causticArrayLayer, causticUniforms, ladderCaustics} from './view3d-caustics.js';
 import {planeKey} from './view3d-planes.js';
 import {PANE_SLOTS, paneKey, panePlanesOf, viewShare} from './view3d-reflect.js';
 
 /** The camera layer the water and panes are drawn on while the pass is on (the opaque pass draws layer 0). */
 export const WATER_LAYER = 1;
-const MODES = {terms: 2, glint: 3, mirror: 4, legs: 5};
+const MODES = {terms: 2, glint: 3, mirror: 4, legs: 5, caustic: 6};
+/**
+ * The bed caustics' switch value (ADR 0087): true, 'on' or 'auto' follow the mirror ladder (ladderCaustics of view3d-caustics.js), false
+ * or 'off' none, a tier's name ('layers', 'fine', 'procedural') pins it; null for anything else.
+ */
+export function causticTier(value) {
+  if (value === true || value === 'on' || value === 'auto') return 'auto';
+  if (value === false) return 'off';
+  return typeof value === 'string' && CAUSTIC_TIERS.includes(value) ? value : null;
+}
+/** The tier drawn: none while asked off or without patterns, the ladder's while following it (`ladder` its tier), else the pinned tier. */
+export const causticDrawnTier = (asked, ladder, ready) => (asked === 'off' || !ready ? 'off' : asked === 'auto' ? ladderCaustics(ladder) : asked);
 
 /** The property texture (depth and lit share) of a water mesh: the texture EXT_structural_metadata names for `depth`, or null. */
 function propertyTexture(mesh) {
@@ -91,23 +103,71 @@ export function surfacePlanes(positions, toWorld) {
  * image cannot be read (no widening). `document` is passed in so Node can test without one.
  */
 export function normalVariance(image, document = globalThis.document) {
+  const rgb = normalPixels(image, document);
+  return rgb ? lostVariance(rgb, image.width) : [];
+}
+
+/** A loaded square normal map image's bytes (rows from the image's top, three a texel), read through a canvas; null where it cannot be read. */
+export function normalPixels(image, document = globalThis.document) {
   const width = image?.width, height = image?.height;
-  if (!document || !(width > 0) || width !== height) return [];
+  if (!document || !(width > 0) || width !== height) return null;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d', {willReadFrequently: true});
-  if (!context) return [];
+  if (!context) return null;
   let rgba;
   try {
     context.drawImage(image, 0, 0);
     rgba = context.getImageData(0, 0, width, height).data;
   } catch {
-    return [];
+    return null;
   }
   const rgb = new Uint8Array(width * height * 3);
   for (let i = 0; i < width * height; i++) { rgb[3 * i] = rgba[4 * i]; rgb[3 * i + 1] = rgba[4 * i + 1]; rgb[3 * i + 2] = rgba[4 * i + 2]; }
-  return lostVariance(rgb, width);
+  return rgb;
+}
+
+/**
+ * The normal texture array of the bed caustics: layer 0 the normal map (`rgb` as normalPixels reads it, `size` a side, put in GL's row
+ * order as the page's 2D texture holds it), its mip levels the GPU's as the 2D texture's are; then each wave layer's pattern brackets (`patterns`,
+ * causticPatterns of view3d-caustics.js, derived on the page from the same bytes and never shipped) at causticArrayLayer, whose levels are uploaded as
+ * computed (box means: a GPU's own mip filter of the 16-bit pairs would mix the high and low bytes). Returns {texture, patterns} (the caller disposes
+ * the texture), or null without patterns or where the GPU texture cannot be made.
+ */
+export function causticTexture(THREE, renderer, rgb, size, patterns) {
+  if (!rgb || !patterns || patterns.size !== size || !renderer?.initTexture) return null;
+  const texels = size * size, data = new Uint8Array(texels * 4 * CAUSTIC_ARRAY_LAYERS);
+  for (let j = 0; j < size; j++) for (let c = 0; c < size; c++) {
+    const o = 4 * (j * size + c), i = 3 * ((size - 1 - j) * size + c);
+    data[o] = rgb[i]; data[o + 1] = rgb[i + 1]; data[o + 2] = rgb[i + 2]; data[o + 3] = 255;
+  }
+  patterns.layers.forEach((layer, i) => layer.brackets.forEach((bracket, j) => data.set(bracket.levels[0], texels * 4 * causticArrayLayer(i, j))));
+  const texture = new THREE.DataArrayTexture(data, size, size, CAUSTIC_ARRAY_LAYERS);
+  texture.format = THREE.RGBAFormat;
+  texture.type = THREE.UnsignedByteType;
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.colorSpace = THREE.NoColorSpace;
+  texture.unpackAlignment = 1;
+  texture.needsUpdate = true;
+  renderer.initTexture(texture);
+  const gl = renderer.getContext(), handle = renderer.properties.get(texture).__webglTexture;
+  if (!handle) { texture.dispose(); return null; }
+  renderer.state.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  patterns.layers.forEach((layer, i) => layer.brackets.forEach((bracket, j) => {
+    for (let L = 1; L < bracket.levels.length; L++) {
+      const s = size >> L;
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, L, 0, 0, causticArrayLayer(i, j), s, s, 1, gl.RGBA, gl.UNSIGNED_BYTE, bracket.levels[L]);
+    }
+  }));
+  renderer.state.unbindTexture();
+  return {texture, patterns};
 }
 
 /**
@@ -124,6 +184,13 @@ export function createWaterPass({haze, THREE}) {
     u_void: U(0), u_voidCol: U(new THREE.Vector3(-2, 0, 0)), u_phase: U(new THREE.Vector2()), u_layer0: U(new THREE.Vector2()),
     u_layer1: U(new THREE.Vector2()), u_layer2: U(new THREE.Vector2()), u_refract: U(REFRACTION_ON), u_mode: U(1), u_background: U(new THREE.Vector3()),
     u_glintVar: U(new Array(GLINT_LEVELS).fill(0)), u_glintLevels: U(0), u_sun: U(1),
+    // The drawn tier's pattern uniforms (causticUniforms of view3d-caustics.js; read while CAUSTICS is defined). u_causticTrace.x 0: none.
+    u_causticCode: U(new THREE.Vector3(1, 1, 1)), u_causticFocal: U(new THREE.Vector3()), u_causticSpread: U(new THREE.Vector3()),
+    u_causticWash: U(new THREE.Vector3()), u_causticBlend: U(Array.from({length: 3 * CAUSTIC_BRACKETS}, () => new THREE.Vector3())),
+    u_causticTrace: U(new THREE.Vector2(0, 1)),
+    // The engine's world to the camera region's local frame (x, y), which the structure and plant materials' caustic gain reads (the same
+    // uniforms as the water's, shared; view3d-structure-caustics.js).
+    u_structureOffset: U(new THREE.Vector3()),
     // The haze pass's fog boxes' heights and window columns, and the listed regions' columns, for the reflected leg's walk.
     u_zRange: U(new THREE.Vector2(1, -1)), u_rect: U(new THREE.Vector4(1, 1, 0, 0)), u_legRect: U(new THREE.Vector4(1, 1, 0, 0)),
   };
@@ -136,6 +203,15 @@ export function createWaterPass({haze, THREE}) {
     return o.visible && o.isScene === true;
   };
   let parsed = null, waterTexture = null, normal = null, requested = true, mode = 1;
+  // The caustic switch ('auto' follows the mirror ladder's tier `causticLadder`), the normal texture array ({texture, patterns} of
+  // causticTexture, or null). The array replaces the 2D map in u_normal while a tier is drawn, with that tier's CAUSTICS define in every shader of the
+  // pass (the flat ocean's too: they share the uniform).
+  let causticAsked = 'auto', causticLadder = 'off', caustic = null, causticState = 'off', causticSet = null;
+  const causticDrawn = () => causticDrawnTier(causticAsked, causticLadder, Boolean(caustic && normal));
+  const causticDefines = () => { const tier = causticDrawn(); return tier === 'off' ? {} : {CAUSTICS: CAUSTIC_CODES[tier]}; };
+  // Whoever else compiles the caustic code (the structure and plant materials, the structure fields' top pass) hears of each change of tier.
+  const causticListeners = [];
+  const flats = new Set();
   // Each surface reads the refraction source of its own plane (view3d-planes.js; `bindRefraction`); the panes, which look into the water from the
   // side, read A, and bend fully.
   // The materials that bend the view (surfaces, panes, the ocean in the pass): the bend's code is compiled in only while refraction is on (REFRACT).
@@ -147,9 +223,31 @@ export function createWaterPass({haze, THREE}) {
   // three.js keeps each variant's program, so a plane gaining or losing its field switches programs without compiling again.
   const bends = material => {
     material.defines = {...(shared.u_refract.value > 0 ? {REFRACT: 1} : {}), ...(mirroring ? {MIRROR: 1} : {}), ...(legs ? {LEGS: 1} : {}),
-      ...(material.userData?.anaxFielded ? {FIELD: 1} : {})};
+      ...(material.userData?.anaxFielded ? {FIELD: 1} : {}), ...causticDefines()};
     return material;
   };
+  /** Put u_normal, the caustic uniforms and every shader's CAUSTICS define in the state the tier asks for. */
+  function syncCaustics() {
+    const tier = causticDrawn();
+    shared.u_normal.value = tier === 'off' ? normal : caustic.texture;
+    // The procedural tier's octaves follow the layers as the full patterns do: it reads the 'layers' tier's uniforms.
+    const key = tier === 'off' ? null : tier === 'procedural' ? 'layers' : tier;
+    if (causticSet?.key !== key || causticSet?.patterns !== caustic?.patterns) {
+      const u = key ? causticUniforms(caustic.patterns, key) : null;
+      causticSet = {key, patterns: caustic?.patterns};
+      shared.u_causticCode.value.set(...(u?.code ?? [1, 1, 1]));
+      shared.u_causticFocal.value.set(...(u?.focal ?? [0, 0, 0]));
+      shared.u_causticSpread.value.set(...(u?.spread ?? [0, 0, 0]));
+      shared.u_causticWash.value.set(...(u?.wash ?? [0, 0, 0]));
+      shared.u_causticBlend.value.forEach((v, q) => v.set(...(u?.blend[q] ?? [0, 0, 0])));
+      shared.u_causticTrace.value.set(u?.trace ?? 0, u?.size ?? 1);
+    }
+    if (tier === causticState) return;
+    causticState = tier;
+    for (const material of shaders()) { bends(material); material.needsUpdate = true; }
+    for (const material of flats) { material.defines = causticDefines(); material.needsUpdate = true; }
+    for (const listener of causticListeners) listener(tier);
+  }
   const fielded = (material, on) => {
     if (!material.userData || Boolean(material.userData.anaxFielded) === on) return;
     material.userData.anaxFielded = on;
@@ -275,6 +373,7 @@ export function createWaterPass({haze, THREE}) {
     const material = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: OCEAN_VERTEX_SHADER, fragmentShader: fragmentShader(kind),
       side: THREE.DoubleSide, depthTest: true, depthWrite: true, transparent: false, uniforms});
     if (kind === 'ocean') oceans.add(bends(material));
+    else { flats.add(material); material.defines = causticDefines(); }
     material.name = `anax-ocean-${kind}`;
     material.toneMapped = false;
     return material;
@@ -326,14 +425,46 @@ export function createWaterPass({haze, THREE}) {
     },
     /** The materials the pass made that are alive: the shared pane material and one per adopted surface (for the leak check). */
     get materials() { let n = 1; for (const mesh of meshes) if (mesh.userData.anaxWaterShader !== paneMaterial) n++; return n; },
-    /** The water normal map, and the slope variance its mip levels lose (`table`, from `normalVariance`; none: no widening). */
+    /**
+     * The water normal map and the slope variance its mip levels lose (`table`, from `normalVariance`; none: no widening). The caller owns the texture.
+     */
     setNormal(texture, table = []) {
       normal = texture;
-      shared.u_normal.value = texture;
+      if (!texture) caustic = null;
       const levels = Math.min(table.length, GLINT_LEVELS);
       shared.u_glintVar.value = Array.from({length: GLINT_LEVELS}, (_, i) => (i < levels ? table[i] : 0));
       shared.u_glintLevels.value = levels;
+      syncCaustics();
       apply();
+    },
+    /**
+     * The normal texture array with the caustic patterns (causticTexture's {texture, patterns}, or null: no caustics). The page builds the
+     * patterns after the map loads, so the array arrives later than the map. The caller owns the texture.
+     */
+    setCausticArray(causticArray) {
+      caustic = normal ? causticArray : null;
+      syncCaustics();
+    },
+    /**
+     * The bed caustics. `tier` is the tier drawn ('off' while off or without patterns), `requested` the switch (setCaustics: true, 'on' or
+     * 'auto' follow the mirror ladder, false or 'off' none, or a tier's name pins it; false is returned for anything else), `ladder` the mirror ladder's
+     * tier the pass follows, `layer` whether the patterns are in place.
+     */
+    get caustics() { return {tier: causticDrawn(), requested: causticAsked, ladder: causticLadder, layer: Boolean(caustic)}; },
+    /** `listener(tier)` is called whenever the tier drawn changes ('off' for none). */
+    onCaustics(listener) { causticListeners.push(listener); },
+    setCaustics(value) {
+      const tier = causticTier(value);
+      if (tier === null) return false;
+      causticAsked = tier;
+      syncCaustics();
+      return true;
+    },
+    /** The mirror ladder's tier (view3d-reflect.js TIERS), which the caustics follow while their switch is 'auto'. */
+    setCausticLadder(tier) {
+      if (tier === causticLadder) return;
+      causticLadder = tier;
+      syncCaustics();
     },
     /** Whether the view ray is bent (REFRACTION_ON by default). */
     get refraction() { return shared.u_refract.value > 0; },
@@ -371,8 +502,8 @@ export function createWaterPass({haze, THREE}) {
       }
     },
     /** true (the pass), false (the tiles' own water), 'terms' (the diagnostic: path, property depth, lit share), 'glint' (the glitter, the lit share,
-     * the lobe's widening), 'mirror', 'legs' (the reflected leg's haze) or 'nosun' (the water without the sun's specular, a
-     * measurement switch; W3). */
+     * the lobe's widening), 'mirror', 'legs' (the reflected leg's haze), 'caustic' (red k' / 4, green the bed's sun share,
+     * blue the fade) or 'nosun' (the water without the sun's specular, a measurement switch). */
     setMode(next) {
       requested = Boolean(next);
       mode = MODES[next] ?? 1;
@@ -411,6 +542,7 @@ export function createWaterPass({haze, THREE}) {
       // The tiles' frames for the bed trace, relative to the camera's region in doubles, so single precision holds in the shader. A tile's
       // frame is found once its water is in the scene (its world matrix is then the tile's).
       const rx = frame.camRegion.x * 256, ry = frame.camRegion.y * 256, origin = engine.origin;
+      shared.u_structureOffset.value.set(origin.x - rx, origin.y - ry, 0);
       for (const mesh of meshes) {
         if (mesh.userData.anaxKind !== 'water' || !mesh.userData.anaxBed) continue;
         if (!mesh.userData.anaxTile && shown(mesh)) {
