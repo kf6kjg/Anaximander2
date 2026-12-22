@@ -13,6 +13,7 @@ import {OLD_FLOOR, buildWalls, wallBoxPlugin} from './view3d-wall.js';
 import {STRUCTURE_LAYER, isPlant} from './view3d-field.js';
 import {fitToBudget, tileWeights} from './view3d-budget.js';
 import {prepareSunPage, sunTextureOf} from './view3d-structure-caustics.js';
+import {preparePropertyPictures} from './view3d-water-pass.js';
 import {plantLightPlugin, preserveCoverage} from './view3d-plants.js';
 
 export const ERROR_TARGET = 8; // screen-space error in pixels at which a tile is refined: the Cesium page's maximumScreenSpaceError
@@ -113,6 +114,7 @@ export function prepareModel(root, options = {}, tile = null) {
     else if (mesh.geometry.getAttribute(PANE_ATTRIBUTE)) mesh.userData.anaxKind = 'pane';
     else if (mesh.geometry.getAttribute(SKIRT_ATTRIBUTE)) { dropped.push(mesh); continue; }
     else if (oceanNode) mesh.userData.anaxKind = 'ocean'; // R's plain ocean tile has no marker: its node says what it is
+    if (mesh.userData.anaxKind === 'water') preparePropertyPictures(THREE, mesh);
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const material of materials) {
       material.toneMapped = false;

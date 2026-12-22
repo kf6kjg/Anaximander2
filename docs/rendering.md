@@ -256,8 +256,10 @@ see **Structures** below). Linden plants are a third content, instanced species 
   the same light since ADR 0087's 2D lighting, from the same light model), and the water quad
   with its own material (`alphaMode` `BLEND`, alpha 1) whose picture is **one flat colour**, `baseColorFactor`, the mean of the drape over the region's submerged
   texels (a plain glTF viewer shows flat water, not the 2D map's water; ADR 0078), the `_ANAXWATER` marker attribute, and `EXT_structural_metadata` (used, not required)
-  with a lossless property texture (PNG: `depth` code and `lit` sunlit fraction; the unmipmapped linear sampler is its own; the page reads the bed from the terrain's drape
-  and the schema has no `bed`). Depth codes are `round(255 sqrt(min(d, r) / r))` metres, with the range `r` 64 m, or the region's
+  with a lossless property texture: the `depth` code in a grey PNG, and the sunlit fraction `lit` and the bed's sun share `sun` in a second PNG that holds the ones that vary
+  (grey for one, red and green for two); one that is 0 or 1 all over the tile has no picture and is its class property's `default`
+  ([ADR 0094](adr/0094-smaller-textures-in-the-3d-tiles.md)). The unmipmapped linear sampler is their own; the page reads the bed from the terrain's drape
+  and the schema has no `bed`. Depth codes are `round(255 sqrt(min(d, r) / r))` metres, with the range `r` 64 m, or the region's
   deepest bed where that is deeper, which the water primitive then states as `extras.anaximander.depthRange` (ADR 0076, amended 2026-12-21; a parent takes its children's
   largest range and recodes the others). Where the water stands more than 0.25 m above what lies across a region edge
   (the neighbour's terrain or water, or 20 m, the default water height, over the void), a third primitive, the **side panes** (`_ANAXPANE`), closes the side from the
@@ -292,7 +294,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   and simplified with a proportionally larger tolerance; the children's decoded drapes scaled into its quadrants (area-averaged when the reduction is more than 2 : 1) in a drape of `PixelScale` pixels, also a JPEG q85. Empty quadrants have no geometry.
   When a child has view-dependent water (ADR 0068) the parent's surface is its terrain only, textured with the composed beds, and each
   child's water is a set of flat rectangles at that child's own water height over the parent cells whose centre is under it, with a
-  composed water picture and property texture (texels outside the water filled from the nearest water texel), so the page's water reaches
+  property texture composed of the children's (texels outside the water filled from the nearest water texel), so the page's water reaches
   every zoom; parents get side panes by the same rule along each region's water edges.
 - **Updates and safety.** Rendered regions' tiles are written first under new content names, then the changed ancestors, then
   `tileset.json` is replaced last; a reader sees the old tree or the new one. A superseded file stays for `[Tiles3D] RetainHours` (default
@@ -329,7 +331,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   version, the 2D size and the shares into its reuse key and writes reuse record format 5 (with the plant content's name and extent); a region
   without plants keeps its key and format 4 record, so it is not baked again.
 - **Structures.** A node with structures lists two contents, terrain first, and the second is `3d/<z>-<x>-<y>-structure-<hash>.glb`: one
-  unlit mesh with a texture atlas (PNG pages up to 2048 texels, 0.25 m texels at a region tile, the parent's cell at a parent) whose colour
+  unlit mesh with a texture atlas (PNG pages up to 2048 texels, square, or a square's upper half where the charts end there, 0.25 m texels at a region tile, the parent's cell at a parent) whose colour
   is the source surface's own, graded by the 2D map's light code at each texel's 3D point and normal (sun or moon, night, prim lights,
   projectors; fullbright unshaded; the display step after the grade, emissive texels included; no haze or ambient occlusion), with hard sun shadows traced through the voxel grid and the
   terrain and projector shadows cast by the source triangles under ADR 0047's rules (ADR 0063). Charts have 4-texel gutters on 4-texel

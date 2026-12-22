@@ -4,7 +4,7 @@
 // schema 3 look file or no normal map) the meshes keep the materials the tile carries and draw in the opaque pass: the baked water picture and the
 // opaque pane ramp, as any 3D Tiles client shows them. The page's own ocean (view3d-ocean.js) shares its uniforms and shader.
 //
-// Ownership (review R-1). The tile renderer records a tile's geometries, materials and textures (with the property texture) when it parses the tile,
+// Ownership. The tile renderer records a tile's geometries, materials and textures (with the property textures) when it parses the tile,
 // and disposes them with the tile; the pass adopts a tile's meshes only afterwards (on `load-model`), so what the renderer records is the tile's own
 // baked water and pane materials and their pictures, and those go with the tile whether or not the pass ever drew them. What the pass makes is its
 // own: a surface's material (one per mesh, disposed when its tile's model is) and the one pane material all panes share, which the renderer never sees
@@ -30,15 +30,46 @@ export function causticTier(value) {
 /** The tier drawn: none while asked off or without patterns, the ladder's while following it (`ladder` its tier), else the pinned tier. */
 export const causticDrawnTier = (asked, ladder, ready) => (asked === 'off' || !ready ? 'off' : asked === 'auto' ? ladderCaustics(ladder) : asked);
 
-/** The property texture (depth and lit share) of a water mesh: the texture EXT_structural_metadata names for `depth`, or null. */
-function propertyTexture(mesh) {
+const unit = channel => [0, 1, 2, 3].map(k => (k === channel ? 1 : 0));
+/**
+ * The pictures of a water mesh's properties (EXT_structural_metadata), or null without a depth: `depth` the texture whose red is the depth code, `shares` the
+ * texture both shares are read from and `lit` and `sun` the mask of each on it: its channel, or (0, 0, 0, share) where the tile states one share for all its
+ * water (the class property's `default`, ADR 0094; alpha reads 1). The depth, the lit share and the sun share were the red, green and blue of one picture
+ * before ADR 0094: `shares` is then `depth`. A share the tile does not name at all is 0 (the sun share before the bed caustics).
+ */
+export function propertyPictures(mesh) {
   const metadata = mesh.userData.structuralMetadata;
-  if (!metadata?.textures) return null;
-  for (const accessor of metadata.textureAccessors ?? []) {
-    const index = accessor.definition?.properties?.depth?.index;
-    if (Number.isInteger(index) && metadata.textures[index]) return metadata.textures[index];
+  for (const {definition} of metadata?.textureAccessors ?? []) {
+    const stored = definition?.properties, depth = metadata.textures?.[stored?.depth?.index];
+    if (!depth) continue;
+    const declared = metadata.schema?.classes?.[definition.class]?.properties;
+    const shares = metadata.textures[stored.lit?.index] ?? metadata.textures[stored.sun?.index] ?? depth;
+    const maskOf = name => {
+      if (stored[name] && metadata.textures[stored[name].index] === shares) return unit(stored[name].channels?.[0] ?? 0);
+      const everywhere = declared?.[name]?.default;
+      return [0, 0, 0, Number.isFinite(everywhere) ? everywhere : 0];
+    };
+    return {depth, shares, lit: maskOf('lit'), sun: maskOf('sun')};
   }
   return null;
+}
+
+/**
+ * Give a water mesh's property textures no more channels than their properties use (ADR 0094), a byte a texel each: the loader would hold every picture with
+ * four. Called as the model is parsed, before the renderer counts the tile's bytes.
+ */
+export function preparePropertyPictures(THREE, mesh) {
+  const metadata = mesh.userData.structuralMetadata, last = new Map();
+  for (const {definition} of metadata?.textureAccessors ?? []) {
+    for (const {index, channels} of Object.values(definition?.properties ?? {})) {
+      const texture = metadata.textures?.[index];
+      if (texture) last.set(texture, Math.max(last.get(texture) ?? 0, ...(channels ?? [0])));
+    }
+  }
+  for (const [texture, channel] of last) {
+    texture.colorSpace = THREE.NoColorSpace;
+    if (channel < 2) texture.format = channel === 0 ? THREE.RedFormat : THREE.RGFormat;
+  }
 }
 
 /**
@@ -52,19 +83,19 @@ export function statedRange(mesh) {
 
 /**
  * What a water mesh's tile gives the bed trace: the drape (the terrain's own picture, mipmapped, read at the bed's hit) and the property
- * texture (the depth). The terrain is the mesh beside the water in the tile's glb that is neither water, a pane, the ocean nor a wall. Null without a
+ * pictures (`propertyPictures`). The terrain is the mesh beside the water in the tile's glb that is neither water, a pane, the ocean nor a wall. Null without a
  * property texture or a drape: the server writes no `bed` property any more (ADR 0078), so a tile whose terrain has no picture has no bed to read.
  */
 function bedOf(mesh) {
-  const depth = propertyTexture(mesh);
-  if (!depth) return null;
+  const pictures = propertyPictures(mesh);
+  if (!pictures) return null;
   let drape = null;
   for (const sibling of mesh.parent?.children ?? []) {
     if (!sibling.isMesh || sibling.userData.anaxKind) continue;
     const material = Array.isArray(sibling.material) ? sibling.material[0] : sibling.material;
     if (material?.map) { drape = material.map; break; }
   }
-  return drape ? {depth, drape} : null;
+  return drape ? {pictures, drape} : null;
 }
 
 /**
@@ -286,14 +317,22 @@ export function createWaterPass({haze, THREE}) {
     u.u_fieldLo.value.set(box.x0 - rx, box.y0 - ry, box.z0, height);
     u.u_fieldHi.value.set(box.x1 - rx, box.y1 - ry, box.z1);
   };
+  /** Set a material's property textures from `propertyPictures`, or none (null). */
+  const setPictures = (u, pictures) => {
+    u.u_propTex.value = pictures?.depth ?? null;
+    u.u_shareTex.value = pictures?.shares ?? null;
+    u.u_litMask.value.set(...(pictures?.lit ?? [0, 0, 0, 0]));
+    u.u_sunMask.value.set(...(pictures?.sun ?? [0, 0, 0, 0]));
+  };
   /** A material's own mirror uniforms: the mirror of its plane, its share and the height it was drawn at. */
   const mirrorUniforms = () => ({mirrorColor: U(null), mirrorDepth: U(null), u_mirrorOn: U(0), u_mirrorHeight: U(0)});
-  const make = (pane, propTex = null) => {
+  const make = (pane, pictures = null) => {
     const material = bends(new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX_SHADER, fragmentShader: fragmentShader(pane),
       side: THREE.DoubleSide, depthTest: true, depthWrite: true, transparent: false,
-      uniforms: {...shared, u_propTex: U(propTex), u_bedTex: U(null), u_tile: U(new THREE.Vector3()), u_depthRange: U(0), ...fieldUniforms(), ...mirrorUniforms(),
+      uniforms: {...shared, u_propTex: U(null), u_shareTex: U(null), u_litMask: U(new THREE.Vector4()), u_sunMask: U(new THREE.Vector4()), u_bedTex: U(null), u_tile: U(new THREE.Vector3()), u_depthRange: U(0), ...fieldUniforms(), ...mirrorUniforms(),
         // The panes' own mirrors (bindPaneMirrors), side by side in mirrorColor and mirrorDepth while u_paneMirror is 1.
         ...(pane ? {u_paneMirror: U(0), u_panePlane: U(Array.from({length: PANE_SLOTS}, () => new THREE.Vector4()))} : {})}}));
+    setPictures(material.uniforms, pictures);
     material.name = pane ? 'anax-water-pane' : 'anax-water';
     material.toneMapped = false;
     return material;
@@ -305,7 +344,7 @@ export function createWaterPass({haze, THREE}) {
     if (material !== paneMaterial) return;
     const water = this.userData.anaxWaterOf, tile = water?.userData.anaxTile;
     const u = paneMaterial.uniforms;
-    u.u_propTex.value = tile ? water.userData.anaxBed.depth : null;
+    setPictures(u, tile ? water.userData.anaxBed.pictures : null);
     u.u_bedTex.value = tile ? water.userData.anaxBed.drape : null;
     u.u_tile.value.copy(tile ? water.userData.anaxTileLocal : zero);
     u.u_depthRange.value = tile ? water.userData.anaxRange : 0;
@@ -408,7 +447,7 @@ export function createWaterPass({haze, THREE}) {
         if ((kind !== 'water' && kind !== 'pane') || meshes.has(mesh)) return;
         // The tile's own material (the renderer disposes it, and its picture, with the tile), kept as the fallback.
         mesh.userData.anaxBaked = mesh.material;
-        mesh.userData.anaxWaterShader = kind === 'pane' ? paneMaterial : make(false, propertyTexture(mesh));
+        mesh.userData.anaxWaterShader = kind === 'pane' ? paneMaterial : make(false, propertyPictures(mesh));
         if (kind === 'water') {
           mesh.userData.anaxBed = bedOf(mesh);
           mesh.userData.anaxWaterShader.uniforms.u_bedTex.value = mesh.userData.anaxBed?.drape ?? null;

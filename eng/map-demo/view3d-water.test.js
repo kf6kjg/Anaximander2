@@ -369,7 +369,7 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
       'the above-plane rule, the second bend and the ocean beyond a face');
     // The march reads the depth at level 0 (its reads sit in loops and branches).
     assert.ok(text.includes('textureLod(depth, s, 0.0)') && !/texture\((sceneDepth|refrDepth|depth), (su|suv|mu)\)/.test(text), 'explicit-level depth reads');
-    for (const name of ['sceneColor', 'sceneDepth', 'u_lookTex', 'u_waterTex', 'u_regionTex', 'u_cellTex', 'u_skyTex', 'u_normal', 'u_propTex', 'u_nearFar',
+    for (const name of ['sceneColor', 'sceneDepth', 'u_lookTex', 'u_waterTex', 'u_regionTex', 'u_cellTex', 'u_skyTex', 'u_normal', 'u_propTex', 'u_shareTex', 'u_litMask', 'u_sunMask', 'u_nearFar',
       'u_reversed', 'u_res', 'u_tan', 'u_eyeToGrid', 'u_camLocal', 'u_camRegion', 'u_window', 'u_void', 'u_voidCol', 'u_phase', 'u_layer0', 'u_layer1',
       'u_layer2', 'u_refract', 'u_mode']) assert.match(text, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);
     assert.ok(text.includes('out vec4 fragColor;') && !text.includes('czm_') && !text.includes('`'), 'no engine names or stray quotes');
@@ -1061,7 +1061,7 @@ function atTier(text, code) {
   return out.join('\n');
 }
 
-test('the caustic shaders keep the sampler count, read the property texture once at a bed hit and leave the shader without CAUSTICS as it was', () => {
+test('the caustic shaders keep the sampler count, read each property picture once at a bed hit and leave the shader without CAUSTICS as it was', () => {
   for (const kind of ['surface', 'pane', 'ocean', 'flat']) {
     const text = fragmentShader(kind), on = withCaustics(text, true), off = withCaustics(text, false);
     const samplers = t => [...t.matchAll(/uniform (sampler\w+) (\w+);/g)].map(m => m[2]).sort();
@@ -1074,7 +1074,8 @@ test('the caustic shaders keep the sampler count, read the property texture once
   for (const kind of ['surface', 'pane']) {
     const on = withCaustics(fragmentShader(kind), true);
     assert.ok(on.includes('float w_causticGain(vec2 bed, float depth, vec3 sun, vec2 lean, float foot, out float sunPath)'), 'the gain behind one function: bed point and depth in, k out');
-    assert.equal(on.split('textureLod(u_propTex, bedUv(bedXY), 0.0)').length - 1, 1, 'one fetch of the property texture at a bed hit');
+    assert.equal(on.split('textureLod(u_propTex, bedUv(bedXY), 0.0)').length - 1, 1, 'one fetch of the depth at a bed hit');
+    assert.equal(on.split('dot(textureLod(u_shareTex, bedUv(bedXY), 0.0), u_sunMask)').length - 1, 1, 'and one of the shares, the sun share by its mask');
     assert.ok(on.includes('bool causticHit = shows == SHOW_SAMPLE && fromBed;') && on.includes('causticFade = pow(0.98, max(w_water(bedLook, 0).a, 0.0) * sunPath);')
       && on.includes('float caustic = 1.0 + (causticKp - 1.0) * sunShare * bedShare;') && on.includes('through *= caustic;'), 'the fade and the sun share outside the gain, on the bed\'s light');
     assert.ok(on.includes('if (u_mode > 5.5) { fragColor = vec4(causticKp / 4.0, sunShare, causticFade, 1.0); return; }'), 'the caustic diagnostic');

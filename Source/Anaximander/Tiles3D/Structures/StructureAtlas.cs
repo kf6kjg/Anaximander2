@@ -66,7 +66,9 @@ namespace Anaximander.Tiles3D.Structures {
 	/// to whole <see cref="Block"/>s and packed at whole blocks, so a bilinear read at a vertex's texture coordinates (at most one texel past
 	/// the chart's last owned centre) takes only its own chart's texels at mip levels 0 to 2.</item>
 	/// <item><b>Pages.</b> Charts sorted by height, width, then first triangle, shelf-packed into pages of at most <see cref="MaxPage"/> on a
-	/// side: the smallest power-of-two square from <see cref="MinPage"/> holding everything left, else a full page and the rest on the next.</item>
+	/// side: the smallest power-of-two square from <see cref="MinPage"/> holding everything left, else a full page and the rest on the next. The
+	/// shelves fill a square from its first row, so a page whose charts end in its upper half is stored as that half (ADR 0094,
+	/// <see cref="HeightOf"/>): the same texels and the same texture coordinates on half the memory.</item>
 	/// </list>
 	/// Deterministic: fixed orders and doubles throughout.
 	/// </summary>
@@ -77,6 +79,11 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>Charts are whole blocks of this many texels on a side, at whole blocks of their page, so no texel of mip level 2 mixes two of them.</summary>
 		internal const int Block = 4;
 		internal const int MinPage = 64, MaxPage = 2048;
+		/// <summary>
+		/// The unused rows a halved page keeps under its last chart (ADR 0094): a bilinear read inside a chart then stays in the page at mip levels 0 to 6
+		/// (level 6 reaches 32 rows), so it reads what it would read in the square.
+		/// </summary>
+		internal const int HalvingMargin = 32;
 		/// <summary>
 		/// Bytes per atlas texel for the stop lines: the page's colour (4), its owned and done flags (2), the finished page (3), the dilation's
 		/// queue (4) and, for an owned texel, its entry in its chart's texel list (12, at most 18 with the list's growth): 31; 32 is used.
@@ -123,6 +130,9 @@ namespace Anaximander.Tiles3D.Structures {
 			// Colour the owned texels, then the gutters and gaps, page by page.
 			var pageColours = new List<int[]>();
 			var pageOwned = new List<bool[]>();
+			var foot = new int[pages.Count];
+			foreach (var chart in charts) foot[chart.Page] = Math.Max(foot[chart.Page], chart.Y + chart.Height);
+			for (int p = 0; p < pages.Count; ++p) pages[p] = (pages[p].Width, HeightOf(pages[p].Width, foot[p]));
 			foreach (var (w, h) in pages) { pageColours.Add(new int[w * h]); pageOwned.Add(new bool[w * h]); }
 			foreach (var chart in charts) {
 				int width = pages[chart.Page].Width;
@@ -147,7 +157,7 @@ namespace Anaximander.Tiles3D.Structures {
 			for (int p = 0; p < pages.Count; ++p) pageTriangles[p] = new List<int>();
 			for (int c = 0; c < charts.Count; ++c) {
 				var chart = charts[c];
-				var (pw, ph) = pages[chart.Page];
+				var (pw, ph) = pages[chart.Page]; // pw is the square's side too
 				foreach (int t in chart.Triangles) {
 					for (int k = 0; k < 3; ++k) {
 						int vertex = indices[3 * t + k];
@@ -158,7 +168,9 @@ namespace Anaximander.Tiles3D.Structures {
 							var p = new Vec3(positions[3 * vertex], positions[3 * vertex + 1], positions[3 * vertex + 2]);
 							outPositions.Add(p.X); outPositions.Add(p.Y); outPositions.Add(p.Z);
 							uvs.Add((chart.X + Gutter + p.Dot(chart.E1) / texel - chart.I0) / pw);
-							uvs.Add((chart.Y + Gutter + p.Dot(chart.E2) / texel - chart.J0) / ph);
+							double v = (chart.Y + Gutter + p.Dot(chart.E2) / texel - chart.J0) / pw;
+							// In a halved page the stored coordinate is the square's own (a normalized 16-bit value), scaled by a power of two: the same point of the same texel.
+							uvs.Add(ph == pw ? v : Math.Round(Math.Clamp(v, 0, 1) * ushort.MaxValue) * (pw / ph) / ushort.MaxValue);
 						}
 						pageTriangles[chart.Page].Add(index);
 					}
@@ -377,6 +389,18 @@ namespace Anaximander.Tiles3D.Structures {
 				}
 		}
 
+		/// <summary>
+		/// The height of a page of <paramref name="side"/> texels whose charts end at row <paramref name="foot"/> (ADR 0094): the side, halved while the charts
+		/// and <see cref="HalvingMargin"/> rows under them fit in half of it. A power of two, so the texture coordinates scale exactly and every mip level
+		/// down to the shorter side's last holds the square's texels.
+		/// </summary>
+		internal static int HeightOf(int side, int foot) {
+			int height = side;
+			while (foot + HalvingMargin <= height / 2) height /= 2;
+			return height;
+		}
+
+		/// <summary>The pages as squares, against <paramref name="maxTexels"/> as squares too, so what a bake holds does not depend on <see cref="HeightOf"/>.</summary>
 		private static List<(int Width, int Height)> Pack(List<Chart> charts, long maxTexels) {
 			var order = new List<int>(charts.Count);
 			for (int c = 0; c < charts.Count; ++c) order.Add(c);

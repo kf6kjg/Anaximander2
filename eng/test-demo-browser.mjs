@@ -277,16 +277,23 @@ function grayPng(width, height, value) {
 // ADR 0087: a textured structure content of one open box in the shape the renderer bakes (ADR 0063): float POSITION and TEXCOORD_0, one
 // unlit material with a 4 x 4 page of one grey, and, with `sun` (0 to 255), the page's sun share as an EXT_structural_metadata property texture
 // (class `structure`, property `sun`, channel 0 of a 4 x 4 grey PNG) named by the primitive, as Glb.WriteTexturedStructure writes it. The box's every texel
-// has the same colour and share, so the share is the box's own: what changes with the caustic tier is the gain alone.
-function sunBox({east, north, z, grey = 150, sun = null}) {
+// has the same colour and share, so the share is the box's own: what changes with the caustic tier is the gain alone. With `page` (its height, 128 or 64) the
+// pictures are 128 texels wide with a pattern in their first 32 rows, which the box shows, and the stored coordinates are normalized shorts: ADR 0094's page
+// whose charts end in its upper half, whole or stored as that half (the same texels, the coordinate down the page twice as large).
+function sunBox({east, north, z, grey = 150, sun = null, page = null}) {
   const corners = [];
   for (const up of z) for (const [e, n] of [[east[0], north[0]], [east[1], north[0]], [east[1], north[1]], [east[0], north[1]]]) corners.push([e, up, -n]);
   const faces = [[4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
   const positions = Buffer.alloc(96), uvs = Buffer.alloc(64), indices = Buffer.alloc(faces.length * 6);
-  corners.forEach((p, i) => { p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)); uvs.writeFloatLE(0.5, i * 8); uvs.writeFloatLE(0.5, i * 8 + 4); });
+  corners.forEach((p, i) => { p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)); 
+    if (page) { uvs.writeUInt16LE([2311, 60123, 57005, 4099][i % 4], i * 4); uvs.writeUInt16LE([2203, 3511, 13007, 14111, 12001, 2777, 4001, 9001][i] * 128 / page, i * 4 + 2); }
+    else { uvs.writeFloatLE(0.5, i * 8); uvs.writeFloatLE(0.5, i * 8 + 4); } });
   faces.flat().forEach((v, i) => indices.writeUInt16LE(v, i * 2));
   const pad = data => Buffer.concat([data, Buffer.alloc((4 - data.length % 4) % 4)]);
-  const raw = [positions, uvs, indices, png(4, 4, () => [grey, grey, grey, 255]), ...(sun !== null ? [grayPng(4, 4, () => sun)] : [])];
+  const noise = (x, y, k) => (y < 32 ? (x * 7919 + y * 104729 + k * 1299709) >>> 3 & 255 : k < 3 ? 90 : 0);
+  const pictures = page ? [png(128, page, (x, y) => [noise(x, y, 0), noise(x, y, 1), noise(x, y, 2), 255]), grayPng(128, page, (x, y) => noise(x, y, 3))]
+    : [png(4, 4, () => [grey, grey, grey, 255]), grayPng(4, 4, () => sun)];
+  const raw = [positions, page ? uvs.subarray(0, 32) : uvs, indices, ...pictures.slice(0, sun !== null ? 2 : 1)];
   const parts = raw.map(pad), lengths = raw.map(r => r.length), offsets = []; let at = 0;
   for (const p of parts) { offsets.push(at); at += p.length; }
   const primitive = {attributes: {POSITION: 0, TEXCOORD_0: 1}, indices: 2, material: 0, mode: 4};
@@ -302,7 +309,7 @@ function sunBox({east, north, z, grey = 150, sun = null}) {
     samplers: [{magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071}, ...(sun !== null ? [{magFilter: 9729, minFilter: 9729, wrapS: 33071, wrapT: 33071}] : [])],
     images: [{bufferView: 3, mimeType: 'image/png'}, ...(sun !== null ? [{bufferView: 4, mimeType: 'image/png'}] : [])],
     accessors: [{bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [east[0], z[0], -north[1]], max: [east[1], z[1], -north[0]]},
-      {bufferView: 1, componentType: 5126, count: 8, type: 'VEC2'}, {bufferView: 2, componentType: 5123, count: faces.length * 3, type: 'SCALAR'}],
+      {bufferView: 1, count: 8, type: 'VEC2', ...(page ? {componentType: 5123, normalized: true} : {componentType: 5126})}, {bufferView: 2, componentType: 5123, count: faces.length * 3, type: 'SCALAR'}],
     bufferViews: [{buffer: 0, byteOffset: offsets[0], byteLength: lengths[0], target: 34962}, {buffer: 0, byteOffset: offsets[1], byteLength: lengths[1], target: 34962},
       {buffer: 0, byteOffset: offsets[2], byteLength: lengths[2], target: 34963}, ...lengths.slice(3).map((byteLength, k) => ({buffer: 0, byteOffset: offsets[3 + k], byteLength}))],
     buffers: [{byteLength: at}],
@@ -364,10 +371,19 @@ function skirtTile({color, height, checker = [0, 0, 0]}) {
 // has a side pane from the bed to the water: its own primitive with the `_ANAXPANE` marker, no texture coordinates and a flat opaque colour.
 // `bed` is a colour, or a function of the 64 x 64 bed picture's texel (a pattern, so where the water's ray reads the bed shows).
 // `sun` is the bed's sun share (property blue), a byte or a function of the 4 x 4 property texel's column (x 0 at the west edge). `depthRange` is
-// the range the tile states for its depth codes, metres (ADR 0076 amended 2026-12-21); without one a code of 255 is a bed of unknown depth.
-function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0, pane = null, depthRange = null}) {
+// the range the tile states for its depth codes, metres (ADR 0076 amended 2026-12-21); without one a code of 255 is a bed of unknown depth. `lit` is a byte or a
+// function of the column too. The properties are written as the renderer writes them since ADR 0094: the depth in a grey picture, the shares that vary in a
+// second one (grey for one, red and green for two), and a share that is 0 or 255 everywhere as its class property's `default`; with `packed`, all three in one
+// RGBA picture, as it wrote them before.
+function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0, pane = null, depthRange = null, packed = false}) {
+  const shares = Object.entries({lit, sun}).map(([name, share]) => [name, typeof share === 'function' ? share : () => share]);
+  const everywhere = Object.fromEntries(packed ? [] : shares.map(([name, share]) => [name, share(0)]).filter(([, value], i) => (value === 0 || value === 255) && [1, 2, 3].every(x => shares[i][1](x) === value)));
+  const varying = shares.filter(([name]) => !(name in everywhere));
+  const stored = name => ({index: varying.length && name !== 'depth' && !packed ? 2 : 1, texCoord: 0, channels: [name === 'depth' ? 0 : varying.findIndex(([own]) => own === name) + (packed ? 1 : 0)]});
   const images = [typeof bed === 'function' ? png(64, 64, bed) : png(4, 4, () => [...bed, 255]),
-    png(4, 4, x => [depthCode, lit, typeof sun === 'function' ? sun(x) : sun, 255])];
+    ...(packed ? [png(4, 4, x => [typeof depthCode === 'function' ? depthCode(x) : depthCode, ...shares.map(([, share]) => share(x)), 255])]
+      : [grayPng(4, 4, x => (typeof depthCode === 'function' ? depthCode(x) : depthCode)), ...(varying.length === 1 ? [grayPng(4, 4, varying[0][1])]
+        : varying.length === 2 ? [png(4, 4, x => [varying[0][1](x), varying[1][1](x), 0, 255])] : [])])];
   const linear = bytes => [...bytes.map(c => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }), 1];
   const parts = [];
   let offset = 0;
@@ -393,18 +409,18 @@ function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0,
     ...(blend ? {alphaMode: 'BLEND'} : {}), doubleSided: true, extensions: {KHR_materials_unlit: {}}});
   const flat = (colour, blend) => ({pbrMetallicRoughness: {baseColorFactor: linear(colour), metallicFactor: 0, roughnessFactor: 1},
     ...(blend ? {alphaMode: 'BLEND'} : {}), doubleSided: true, extensions: {KHR_materials_unlit: {}}});
-  const property = type => ({type, componentType: 'UINT8', normalized: true});
+  const property = name => ({type: 'SCALAR', componentType: 'UINT8', normalized: true, ...(name in everywhere ? {default: everywhere[name] / 255} : {})});
   const json = Buffer.from(JSON.stringify({
     asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit', 'EXT_structural_metadata'],
-    extensions: {EXT_structural_metadata: {schema: {id: 'anaximander_water', classes: {water: {properties: {depth: property('SCALAR'), lit: property('SCALAR'), sun: property('SCALAR')}}}},
-      propertyTextures: [{class: 'water', properties: {depth: {index: 1, texCoord: 0, channels: [0]}, lit: {index: 1, texCoord: 0, channels: [1]}, sun: {index: 1, texCoord: 0, channels: [2]}}}]}},
+    extensions: {EXT_structural_metadata: {schema: {id: 'anaximander_water', classes: {water: {properties: {depth: property('depth'), lit: property('lit'), sun: property('sun')}}}},
+      propertyTextures: [{class: 'water', properties: Object.fromEntries(['depth', ...varying.map(([name]) => name)].map(name => [name, stored(name)]))}]}},
     scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
     meshes: [{primitives: [{attributes: {POSITION: tp, TEXCOORD_0: tt}, indices: ti, material: 0},
       {attributes: {POSITION: wp, TEXCOORD_0: wt, _ANAXWATER: wm}, indices: wi, material: 1, extensions: {EXT_structural_metadata: {propertyTextures: [0]}},
         ...(depthRange ? {extras: {anaximander: {depthRange}}} : {})},
       ...(pane ? [{attributes: {POSITION: pp, _ANAXPANE: pm}, indices: pi, material: 2}] : [])]}],
     materials: [material(0, false), flat(baked, true), flat(pane ?? [0, 0, 0], false)],
-    textures: [0, 1].map(source => ({sampler: 0, source})),
+    textures: images.map((_, source) => ({sampler: 0, source})),
     samplers: [{magFilter: 9729, minFilter: 9729, wrapS: 33071, wrapT: 33071}],
     images: imageViews.map(bufferView => ({bufferView, mimeType: 'image/png'})),
     accessors, bufferViews: views, buffers: [{byteLength: offset}],
@@ -1767,6 +1783,67 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       })()`));
       console.log(`[3d] the same water without a stated range: ${JSON.stringify(old)}`);
       for (const [mode, r] of Object.entries(old)) assert.equal(r.changed, 0, `without a stated range the saturated bed shows the unbent ray (${mode}): ${JSON.stringify(old)}`);
+    }
+    // ADR 0094: what a tile keeps on the card is smaller and what is drawn is the same, byte for byte. The rippled water tile with its three properties in one
+    // RGBA picture (as before) and with the depth in one picture and the shares in another, or a share stated for the whole tile; beside it a submerged box
+    // whose atlas page and sun page are whole or stored as their upper half. Straight down, and with both shares from low and from far (the pages' mip levels),
+    // the frames of each pair are equal: the water, its terms (depth and lit share), its caustic diagnostic (the sun share) and the water with every caustic drawn.
+    {
+      const box = {east: [60, 100], north: [110, 150], z: [11, 24], sun: 255};
+      const tileOf = (lit, sun, depthCode, packed) => waterTile({bed: bedPattern, baked: [0, 0, 255], bedHeight: 10, waterHeight: 20, depthCode, lit, sun, pane: [5, 30, 50], packed});
+      const cases = {
+        'both shares vary': [x => [255, 200, 90, 0][x], x => [255, 31, 180, 0][x], x => [101, 99, 104, 90][x]],
+        'lit everywhere': [255, x => [255, 31, 180, 0][x], 101],
+        'both stated': [255, 0, 101],
+      };
+      const PAIR_FRAMES = `(async () => {
+        const gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, out = {};
+        const hash = async () => {
+          anax3d.bench(1);
+          const b = new Uint8Array(w * h * 4);
+          gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b);
+          return [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('');
+        };
+        anax3d.setCaustics('layers');
+        for (const mode of [true, 'terms', 'caustic']) { anax3d.setWater(mode); out['water ' + mode] = await hash(); }
+        anax3d.setWater(true);
+        return JSON.stringify({out, bytes: anax3d.stats.tileBytes});
+      })()`;
+      const saved = {};
+      for (const [name, [lit, sun, depthCode]] of Object.entries(cases)) {
+        const drawn = {};
+        for (const before of [true, false]) {
+          const contents = [];
+          for (const [part, bytes] of [['', tileOf(lit, sun, depthCode, before)], ['-structure', sunBox({...box, page: before ? 128 : 64})]]) {
+            const file = `1-1000-1000${part}-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+            await writeFile(join(folder, file), bytes);
+            contents.push({uri: file});
+          }
+          const index = JSON.parse(JSON.stringify({...waterIndex, root: {...waterIndex.root, extras: {anaximander: {environment: waterLookName, waterNormal: rippledName}}}}));
+          const node = index.root.children[0];
+          node.contents = contents;
+          delete node.content;
+          node.boundingVolume = {box: [128, 128, 30, 128, 0, 0, 0, 128, 0, 0, 0, 30]};
+          await writeIndex(index);
+          for (const camera of ['1000,1000,80,128,60,0,90', ...(name === 'both shares vary' ? ['1000,1000,110,60,45,20,18', '1000,1000,128,-300,900,0,40'] : [])]) {
+            await goto(base + `/3d?reload=600&reflections=off&bounds=off&labels=off&camera=${camera}`, "document.body?.dataset.preset === 'custom'");
+            await until(async () => await field('allTilesLoaded') === 'true', `the ${name} pair's view loaded`);
+            await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.normalMap === rippledName && state; }, `the ${name} pair's water`);
+            await until(async () => (await evaluate('anax3d.caustics')).layer, `the ${name} pair's caustic patterns traced`);
+            const frames = JSON.parse(await evaluate(PAIR_FRAMES));
+            assert.equal(new Set(Object.values(frames.out)).size, 3, `the three pictures differ from each other (${name}): ${JSON.stringify(frames)}`);
+            if (before) drawn[camera] = frames;
+            else {
+              assert.deepEqual(frames.out, drawn[camera].out, `${name}, ${camera}: the same frames from either layout`);
+              saved[name] = drawn[camera].bytes - frames.bytes;
+            }
+          }
+        }
+      }
+      // The box's pages: half of 128 x 128 texels at 4 bytes and at 1, with their mip levels. The properties: 4 x 4 texels, 1, 2 or 3 of their 4 bytes.
+      const pages = 128 * 64 * 5 * 4 / 3;
+      for (const [name, bytes] of [['both shares vary', 16], ['lit everywhere', 32], ['both stated', 48]]) assert.ok(Math.abs(saved[name] - pages - bytes) <= 2, `${name}: ${saved[name]} bytes less`);
+      console.log(`[3d] smaller data textures (ADR 0094): the same frames, ${JSON.stringify(saved)} bytes less a tile`);
     }
     // ADR 0087: caustics on structures. In the rippled water tile (bed 10 m, water 20 m) stand four submerged textured contents
     // each with a sun page (the property texture the bake writes): a plate 4 m by 3 m with a sun share of 1 (its top 7.8 m under the surface) and one of 0

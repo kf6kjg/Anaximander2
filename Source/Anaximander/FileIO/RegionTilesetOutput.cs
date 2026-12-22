@@ -528,7 +528,7 @@ namespace Anaximander {
 			// Panes only where the tile has a look (as before ADR 0078, when the look coloured their ramp).
 			if (aerial != null && water.Across != null) mesh.AddRegionPanes(TileMesh.RegionHeights(terrain), terrain.WaterHeight, water.Across);
 			var colour = MeanColour(drape, water.Submerged) ?? throw new InvalidDataException("A water tile has no submerged texel.");
-			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), colour, EncodeProperty(water.Width, water.Height, water.Depth, water.Lit, water.Sun), water.Range);
+			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), colour, new WaterProperty(water.Width, water.Height, water.Depth, water.Lit, water.Sun), water.Range);
 		}
 
 		/// <summary>
@@ -578,23 +578,6 @@ namespace Anaximander {
 					mask[py * pixels + px] = !double.IsNaN(waterCells[j * cells + i]);
 				}
 			return mask;
-		}
-
-		/// <summary>The water property image: 8-bit RGBA PNG, depth code in red, the surface's sun lit share in green, the bed's sun share in
-		/// blue (ADR 0087: the share of the bed's light the sun adds, which the page's caustic gain multiplies; 0 where none is given), alpha
-		/// opaque.</summary>
-		internal static byte[] EncodeProperty(int width, int height, byte[] depth, byte[] lit, byte[] sun = null) {
-			using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
-			var pixels = new byte[width * height * 4];
-			for (int i = 0; i < width * height; ++i) { pixels[4 * i] = depth[i]; pixels[4 * i + 1] = lit[i]; pixels[4 * i + 2] = sun?[i] ?? 0; pixels[4 * i + 3] = 255; }
-			System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bitmap.GetPixels(), pixels.Length);
-			return EncodePropertyBitmap(bitmap);
-		}
-
-		private static byte[] EncodePropertyBitmap(SKBitmap bitmap) {
-			using var image = SKImage.FromBitmap(bitmap);
-			using var encoded = image.Encode(SKEncodedImageFormat.Png, 100) ?? throw new InvalidDataException("Skia cannot encode PNG.");
-			return encoded.ToArray();
 		}
 
 		/// <summary>Writes a tile under its content name unless a regular file with that name and hash is already there.</summary>
@@ -987,7 +970,9 @@ namespace Anaximander {
 								using var oldPicture = SKBitmap.Decode(content.WaterImage) ?? throw new IOException($"3D tile {entry.Name}: its water picture cannot be decoded.");
 								if (MeanColour(oldPicture) is { } mean) waterColours.Add((mean.R, mean.G, mean.B, 1));
 							}
-							var propertyImage = SKBitmap.Decode(content.PropertyImage) ?? throw new IOException($"3D tile {entry.Name}: its water property image cannot be decoded.");
+							SKBitmap propertyImage;
+							try { propertyImage = content.PropertyPicture(); }
+							catch (InvalidDataException e) { throw new IOException($"3D tile {entry.Name}: its water properties cannot be decoded: {e.Message}", e); }
 							pictures.Children.Add(new ChildProperty(propertyImage, target, propertyImage.Width > 2 * half ? Imaging.AreaSampling : Imaging.Sampling, content.DepthRange));
 						}
 					}
@@ -1018,7 +1003,7 @@ namespace Anaximander {
 				var inWater = WaterTexels(waterCells, cells, _drapePixels);
 				using var property = WaterImage(pictures.Property, inWater);
 				AddParentPanes(parent, mesh, heights, waterCells, cells, next);
-				bytes = Glb.WriteWater(mesh, EncodeDrape(drape), MeanOf(waterColours), EncodePropertyBitmap(property), depthRange);
+				bytes = Glb.WriteWater(mesh, EncodeDrape(drape), MeanOf(waterColours), WaterProperty.Of(property), depthRange);
 			}
 			else bytes = Glb.Write(mesh, EncodeDrape(drape));
 			var composedEntry = WriteContent(parent, mesh, bytes, cancellationToken);

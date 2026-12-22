@@ -16,7 +16,7 @@ namespace Anaximander.Tiles3D {
 		/// <summary>The drape's encoded bytes, JPEG (ADR 0067) or PNG.</summary>
 		internal byte[] Image { get; init; }
 		internal bool Unlit { get; init; }
-		/// <summary>The water primitive's own vertices, indices and property image (depth, lit); null in a
+		/// <summary>ADR 0068: the water primitive's own vertices, indices and properties (depth, lit and sun share); null in a
 		/// tile without view-dependent water, whose <see cref="Primitives"/> then hold the water quad too and whose <see cref="Image"/> is the drape.
 		/// With them, <see cref="Image"/> is the bed picture. <see cref="WaterImage"/> is the baked water picture of a tile written before ADR 0078; null
 		/// in the current layout.</summary>
@@ -24,7 +24,29 @@ namespace Anaximander.Tiles3D {
 		internal float[] WaterTexCoords { get; init; }
 		internal int[] WaterIndices { get; init; }
 		internal byte[] WaterImage { get; init; }
-		internal byte[] PropertyImage { get; init; }
+		/// <summary>The water's properties as the file holds them: for depth, lit share and sun share the encoded image and its channel, or no image and
+		/// the value every texel has (ADR 0094). A tile written before ADR 0094 has the three in one RGBA image.</summary>
+		internal (byte[] Image, int Channel, byte Value)[] Property { get; init; }
+
+		/// <summary>The water's properties as one opaque picture: red the depth code, green the lit share, blue the bed's sun share. The caller disposes it.</summary>
+		internal SkiaSharp.SKBitmap PropertyPicture() {
+			if (Property == null) return null;
+			// The layout before ADR 0094: the picture is the image (blue is 0 in a tile from before the sun share).
+			if (ReferenceEquals(Property[0].Image, Property[1].Image))
+				return SkiaSharp.SKBitmap.Decode(Property[0].Image) ?? throw new InvalidDataException("The water property image cannot be decoded.");
+			int width = 0, height = 0;
+			var pixels = new System.Collections.Generic.Dictionary<byte[], byte[]>(ReferenceEqualityComparer.Instance);
+			byte[] Values(int property) {
+				var (image, channel, value) = Property[property];
+				if (image != null && !pixels.ContainsKey(image)) pixels.Add(image, Glb.DecodePng(image, ref width, ref height, "A water property image"));
+				var values = new byte[width * height];
+				if (image == null) Array.Fill(values, value);
+				else for (int i = 0; i < values.Length; ++i) values[i] = pixels[image][4 * i + channel];
+				return values;
+			}
+			byte[] depth = Values(0), lit = Values(1), sun = Values(2);
+			return new WaterProperty(width, height, depth, lit, sun).ToPicture();
+		}
 		/// <summary>The depth range the property image's codes are in, as the file states it (ADR 0076 amended 2026-12-21); null where it states none:
 		/// 64 m, and a saturated code then means "64 m or deeper, unknown".</summary>
 		internal double? DepthRange { get; init; }
@@ -224,8 +246,9 @@ namespace Anaximander.Tiles3D {
 		/// shows <paramref name="bed"/>, the lit bed before any water fog (the drape itself on land), unlit and single-sided. The water primitive
 		/// (<see cref="TileMesh.Water"/>, its own vertices and drape coordinates) has no picture: its material is the flat colour <paramref name="water"/>,
 		/// the mean of the baked water, unlit, <c>alphaMode: BLEND</c> at alpha 1, double-sided. It carries the marker attribute <see cref="WaterAttribute"/>
-		/// and an <c>EXT_structural_metadata</c> property texture, <c>depth</c>, <c>lit</c> and <c>sun</c> (channels 0, 1 and 2 of <paramref name="property"/>, a
-		/// PNG; <c>sun</c> is the bed's sun share, ADR 0087);
+		/// and an <c>EXT_structural_metadata</c> property texture of <paramref name="property"/>: <c>depth</c> (channel 0 of a grey PNG), and <c>lit</c> and
+		/// <c>sun</c> (the bed's sun share, ADR 0087) together in a second image, a channel each, so that a card holds a byte a value (ADR 0094); a
+		/// share that is 0 or 1 everywhere is left out of the property texture and is its class property's <c>default</c>;
 		/// the page's blend reference is the colour it draws behind the water, so no <c>bed</c> property is written. The water's side panes
 		/// (<see cref="TileMesh.Panes"/>), when there are any, are a third primitive with their own vertices (positions only) and the marker
 		/// <see cref="PaneAttribute"/>, unlit, double-sided and opaque in the same flat colour. The property texture has its own linear, unmipmapped,
@@ -234,13 +257,19 @@ namespace Anaximander.Tiles3D {
 		/// <c>extras.anaximander.depthRange</c> (ADR 0076 amended 2026-12-21); a tile no deeper states nothing and keeps the bytes it had.
 		/// Deterministic, as <see cref="Write(TileMesh, byte[])"/> is.
 		/// </summary>
-		internal static byte[] WriteWater(TileMesh mesh, byte[] bed, (byte R, byte G, byte B) water, byte[] property,
+		internal static byte[] WriteWater(TileMesh mesh, byte[] bed, (byte R, byte G, byte B) water, WaterProperty property,
 				double depthRange = Eep.WaterView.DepthRange) {
 			if (mesh == null) throw new ArgumentNullException(nameof(mesh));
 			if (!(depthRange >= Eep.WaterView.DepthRange && depthRange <= Eep.WaterView.MaxDepthRange)) throw new ArgumentOutOfRangeException(nameof(depthRange));
 			if (mesh.Terrain.Count == 0 || mesh.Water.Count == 0) throw new ArgumentException("A water tile needs terrain and water triangles.", nameof(mesh));
 			string bedMime = DrapeMime(bed);
-			if (DrapeMime(property) != "image/png") throw new ArgumentException("The water property image is a PNG.", nameof(property));
+			ArgumentNullException.ThrowIfNull(property);
+			// The shares' picture holds the ones that vary, lit before sun; with none there is no picture (ADR 0094).
+			byte? litEverywhere = WaterProperty.Constant(property.Lit), sunEverywhere = WaterProperty.Constant(property.Sun);
+			var pictures = new List<(byte[] Bytes, string Mime)> { (bed, bedMime), (WaterProperty.EncodeGrey(property.Width, property.Height, property.Depth), "image/png") };
+			if (litEverywhere == null && sunEverywhere == null) pictures.Add((WaterProperty.EncodePair(property.Width, property.Height, property.Lit, property.Sun), "image/png"));
+			else if (litEverywhere == null || sunEverywhere == null)
+				pictures.Add((WaterProperty.EncodeGrey(property.Width, property.Height, litEverywhere == null ? property.Lit : property.Sun), "image/png"));
 			bool panes = mesh.Panes.Count > 0;
 			// Each primitive gets its own vertices, in the mesh's order.
 			(List<TileVertex> Vertices, List<int> Indices) Split(List<int> list) {
@@ -298,7 +327,7 @@ namespace Anaximander.Tiles3D {
 				accessors.Add((views.Count - 1, indices.Count, "SCALAR", wide ? 5125 : 5123, null, null));
 			}
 			var images = new List<(int View, string Mime)>();
-			foreach (var (bytes, mime) in new[] { (bed, bedMime), (property, "image/png") }) {
+			foreach (var (bytes, mime) in pictures) {
 				long offset = bin.Length;
 				bin.Write(bytes);
 				View(offset, null);
@@ -313,10 +342,13 @@ namespace Anaximander.Tiles3D {
 				w.WriteStartObject("extensions"); w.WriteStartObject("EXT_structural_metadata");
 				w.WriteStartObject("schema"); w.WriteString("id", "anaximander_water");
 				w.WriteStartObject("classes"); w.WriteStartObject(WaterClass); w.WriteStartObject("properties");
-				void Property(string name, string type) {
-					w.WriteStartObject(name); w.WriteString("type", type); w.WriteString("componentType", "UINT8"); w.WriteBoolean("normalized", true); w.WriteEndObject();
+				void Property(string name, byte? everywhere = null) {
+					w.WriteStartObject(name); w.WriteString("type", "SCALAR"); w.WriteString("componentType", "UINT8"); w.WriteBoolean("normalized", true);
+					// The value of a property the property texture leaves out, in its final (normalized) form: 0 or 1.
+					if (everywhere is byte value) w.WriteNumber("default", value / 255);
+					w.WriteEndObject();
 				}
-				Property("depth", "SCALAR"); Property("lit", "SCALAR"); Property("sun", "SCALAR");
+				Property("depth"); Property("lit", litEverywhere); Property("sun", sunEverywhere);
 				w.WriteEndObject(); w.WriteEndObject(); w.WriteEndObject();
 				w.WriteEndObject();
 				w.WriteStartArray("propertyTextures"); w.WriteStartObject(); w.WriteString("class", WaterClass); w.WriteStartObject("properties");
@@ -325,7 +357,9 @@ namespace Anaximander.Tiles3D {
 					w.WriteStartArray("channels"); foreach (int c in channels) w.WriteNumberValue(c); w.WriteEndArray();
 					w.WriteEndObject();
 				}
-				Channels("depth", 1, 0); Channels("lit", 1, 1); Channels("sun", 1, 2);
+				Channels("depth", 1, 0);
+				if (litEverywhere == null) Channels("lit", 2, 0);
+				if (sunEverywhere == null) Channels("sun", 2, litEverywhere == null ? 1 : 0);
 				w.WriteEndObject(); w.WriteEndObject(); w.WriteEndArray();
 				w.WriteEndObject(); w.WriteEndObject();
 				w.WriteNumber("scene", 0);
@@ -366,9 +400,9 @@ namespace Anaximander.Tiles3D {
 				WriteFlatMaterial(w, water, true, true);
 				if (panes) WriteFlatMaterial(w, water, true, false);
 				w.WriteEndArray();
-				// 0 the bed picture, mipmapped; 1 the property image, unmipmapped.
+				// 0 the bed picture, mipmapped; then the property images, unmipmapped.
 				w.WriteStartArray("textures");
-				foreach (var (sampler, source) in new[] { (0, 0), (1, 1) }) { w.WriteStartObject(); w.WriteNumber("sampler", sampler); w.WriteNumber("source", source); w.WriteEndObject(); }
+				for (int i = 0; i < pictures.Count; ++i) { w.WriteStartObject(); w.WriteNumber("sampler", Math.Min(i, 1)); w.WriteNumber("source", i); w.WriteEndObject(); }
 				w.WriteEndArray();
 				w.WriteStartArray("samplers");
 				w.WriteStartObject();
@@ -574,30 +608,31 @@ namespace Anaximander.Tiles3D {
 		}
 
 		/// <summary>The PNG of an atlas page's sun share (ADR 0087): 8-bit grey, one value a texel, by Skia.</summary>
-		internal static byte[] EncodeSun(Structures.AtlasPage page) {
-			using var bitmap = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(page.Width, page.Height, SkiaSharp.SKColorType.Gray8, SkiaSharp.SKAlphaType.Opaque));
-			System.Runtime.InteropServices.Marshal.Copy(page.Sun, 0, bitmap.GetPixels(), page.Sun.Length);
-			using var image = SkiaSharp.SKImage.FromBitmap(bitmap);
-			using var encoded = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100) ?? throw new InvalidDataException("Skia cannot encode PNG.");
-			return encoded.ToArray();
-		}
+		internal static byte[] EncodeSun(Structures.AtlasPage page) => WaterProperty.EncodeGrey(page.Width, page.Height, page.Sun);
 
 		/// <summary>Decodes a sun share PNG written by <see cref="EncodeSun"/> (the red channel of any PNG of the page's size), or throws.</summary>
 		private static byte[] DecodeSun(byte[] png, int width, int height) {
-			using var stream = new SkiaSharp.SKMemoryStream(png);
-			using var codec = SkiaSharp.SKCodec.Create(stream) ?? throw new InvalidDataException("A sun share page is not an image.");
-			if (codec.EncodedFormat != SkiaSharp.SKEncodedImageFormat.Png) throw new InvalidDataException("A sun share page is not a PNG.");
-			if (codec.Info.Width != width || codec.Info.Height != height) throw new InvalidDataException("A sun share page is not its atlas page's size.");
-			var info = new SkiaSharp.SKImageInfo(width, height, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Unpremul);
-			var pixels = new byte[width * height * 4];
-			var handle = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
-			try {
-				if (codec.GetPixels(info, handle.AddrOfPinnedObject()) != SkiaSharp.SKCodecResult.Success) throw new InvalidDataException("A sun share page cannot be decoded.");
-			}
-			finally { handle.Free(); }
+			var pixels = DecodePng(png, ref width, ref height, "A sun share page");
 			var sun = new byte[width * height];
 			for (int i = 0; i < sun.Length; ++i) sun[i] = pixels[4 * i];
 			return sun;
+		}
+
+		/// <summary>Decodes a PNG of <paramref name="width"/> x <paramref name="height"/> (of any size, which they receive, when 0) into RGBA bytes, or throws.</summary>
+		internal static byte[] DecodePng(byte[] png, ref int width, ref int height, string what) {
+			using var stream = new SkiaSharp.SKMemoryStream(png);
+			using var codec = SkiaSharp.SKCodec.Create(stream) ?? throw new InvalidDataException($"{what} is not an image.");
+			if (codec.EncodedFormat != SkiaSharp.SKEncodedImageFormat.Png) throw new InvalidDataException($"{what} is not a PNG.");
+			if (width == 0) (width, height) = (codec.Info.Width, codec.Info.Height);
+			if (codec.Info.Width != width || codec.Info.Height != height) throw new InvalidDataException($"{what} is not the size of the one it belongs to.");
+			var info = new SkiaSharp.SKImageInfo(width, height, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Unpremul);
+			var pixels = new byte[checked(width * height * 4)];
+			var handle = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
+			try {
+				if (codec.GetPixels(info, handle.AddrOfPinnedObject()) != SkiaSharp.SKCodecResult.Success) throw new InvalidDataException($"{what} cannot be decoded.");
+			}
+			finally { handle.Free(); }
+			return pixels;
 		}
 
 		/// <summary>The class of a structure content's sun share property texture (EXT_structural_metadata).</summary>
@@ -1067,8 +1102,24 @@ namespace Anaximander.Tiles3D {
 				waterColour = ColourOf(values);
 			}
 			else throw new InvalidDataException("The water has neither a picture nor a colour.");
-			var propertyTexture = root.GetProperty("extensions").GetProperty("EXT_structural_metadata").GetProperty("propertyTextures")[0].GetProperty("properties");
-			int propertyImage = root.GetProperty("textures")[propertyTexture.GetProperty("depth").GetProperty("index").GetInt32()].GetProperty("source").GetInt32();
+			var metadata = root.GetProperty("extensions").GetProperty("EXT_structural_metadata");
+			var propertyTexture = metadata.GetProperty("propertyTextures")[0];
+			var classProperties = metadata.GetProperty("schema").GetProperty("classes").GetProperty(propertyTexture.GetProperty("class").GetString()).GetProperty("properties");
+			var propertyImages = new Dictionary<int, byte[]>();
+			(byte[] Image, int Channel, byte Value) Property(string name) {
+				if (propertyTexture.GetProperty("properties").TryGetProperty(name, out var stored)) {
+					int source = root.GetProperty("textures")[stored.GetProperty("index").GetInt32()].GetProperty("source").GetInt32(), channel = stored.GetProperty("channels")[0].GetInt32();
+					if (channel is < 0 or > 3) throw new InvalidDataException("A property's channel is out of range.");
+					if (!propertyImages.TryGetValue(source, out var bytes)) propertyImages.Add(source, bytes = Image(source));
+					return (bytes, channel, 0);
+				}
+				if (name == "depth") throw new InvalidDataException("The water has no depth.");
+				// Left out: the same everywhere, as its class property says (ADR 0094); 0 where it says nothing (the sun share before ADR 0087).
+				double everywhere = classProperties.TryGetProperty(name, out var declared) && declared.TryGetProperty("default", out var value) ? value.GetDouble() : 0;
+				if (!(everywhere is >= 0 and <= 1)) throw new InvalidDataException("A property's default is out of range.");
+				return (null, 0, (byte)Math.Round(everywhere * 255));
+			}
+			var property = new[] { Property("depth"), Property("lit"), Property("sun") };
 			double? depthRange = null;
 			if (wp.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object && extras.TryGetProperty("anaximander", out var own)
 					&& own.ValueKind == JsonValueKind.Object && own.TryGetProperty(DepthRangeField, out var stated)) {
@@ -1086,7 +1137,7 @@ namespace Anaximander.Tiles3D {
 				PanePositions = panePositions, PaneIndices = paneIndices, WaterColour = waterColour,
 				Positions = positions, TexCoords = tex, Primitives = lists, Image = drape, Unlit = unlit,
 				WaterPositions = waterPositions, WaterTexCoords = waterTex, WaterIndices = Indices(wp, waterPositions.Length / 3),
-				WaterImage = waterImage, PropertyImage = Image(propertyImage), DepthRange = depthRange,
+				WaterImage = waterImage, Property = property, DepthRange = depthRange,
 			};
 		}
 	}

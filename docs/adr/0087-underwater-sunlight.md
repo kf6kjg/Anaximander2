@@ -1,6 +1,6 @@
 # 0087. Underwater sunlight
 
-- Status: Accepted (implemented)
+- Status: Accepted (all parts implemented, with the review's fixes); partly superseded by 0094
 - Date: 2026-12-20
 - Recorded: 2026-12-20
 - Kind: Change
@@ -74,7 +74,8 @@
   structures' and the drape's texel light) and [0082](0082-linden-plants-lit-by-per-instance-light-grids.md) (the plants' grids: their sun
   visibility is traced along the bent ray)
 - Supersedes: None
-- Superseded by: None
+- Superseded by: in part, [0094](0094-smaller-textures-in-the-3d-tiles.md): the bed's sun share in the water property picture's blue channel and its one fetch at a bed hit (the shares
+  now have a picture of their own, read through a mask, and the water shaders bind one sampler more), and a sun page as large as a whole square
 
 ## Context
 

@@ -85,6 +85,79 @@ public class UnderwaterStructureSunTests {
 		Assert.That(wet.Bytes(), Is.GreaterThan(dry.Bytes()));
 	}
 
+	/// <summary>ADR 0094: a page whose charts end in its upper half is stored as that half: the same texels, the same stored point of each vertex.</summary>
+	[Test]
+	public void AHalfEmptyPageIsStoredAsItsUpperHalfWithTheSameTexelsAndCoordinates() {
+		// A strip of 20 x 400 texels, which its chart lays along the page (u south, v east): it needs a page 512 wide and 32 rows of it.
+		double[] positions = [0, 0, 5, 5, 0, 5, 5, 100, 5, 0, 100, 5];
+		foreach (var (name, sun) in new (string, Func<double, int>)[] { ("dry", _ => 0), ("lit all over", _ => 255), ("lit at its border alone", y => y > 99.7 ? 90 : 0) }) {
+			int Colour(Vec3 p) => (int)(p.X * 50) << 16 | (int)(p.Y * 2.5) << 8 | 77 | sun(p.Y) << 24;
+			var mesh = StructureAtlas.Bake(positions, [0, 1, 2, 0, 2, 3], 0.25, 1 << 20, (_, p, _) => Colour(p), CancellationToken.None);
+			var page = mesh.Pages.Single();
+			Assert.That((page.Width, page.Height), Is.EqualTo((512, 64)), name);
+			Assert.That(page.Sun == null, Is.EqualTo(name == "dry"));
+			var back = Glb.ReadStructure(Glb.WriteStructure(mesh));
+			Assert.That(back.Pages[0].Rgb, Is.EqualTo(page.Rgb));
+			Assert.That(back.Pages[0].Sun, Is.EqualTo(page.Sun));
+			// The chart starts at the gutter; the coordinates are those of the 512 x 512 page as it was stored, 8 times as large down the page.
+			for (int v = 0; v < 4; ++v) {
+				double x = 4 + (100 - positions[3 * v + 1]) / 0.25, y = 4 + positions[3 * v] / 0.25;
+				Assert.That(Math.Round(back.Uvs[2 * v] * 65535), Is.EqualTo(Math.Round(x / 512 * 65535)));
+				Assert.That(Math.Round(back.Uvs[2 * v + 1] * 65535), Is.EqualTo(8 * Math.Round(y / 512 * 65535)), "the square's own 16-bit value, scaled");
+			}
+			if (page.Sun != null) Assert.That(page.SampleSun(back.Uvs[4], back.Uvs[5]), Is.EqualTo(sun(100)), "read back at the north-east vertex");
+			Assert.That(StructureAtlas.Bake(positions, [0, 1, 2, 0, 2, 3], 0.25, 512 * 512, (_, p, _) => Colour(p), CancellationToken.None).Pages, Has.Count.EqualTo(1));
+			Assert.That(() => StructureAtlas.Bake(positions, [0, 1, 2, 0, 2, 3], 0.25, 512 * 512 - 1, (_, p, _) => Colour(p), CancellationToken.None),
+				Throws.InstanceOf<StructureLimitException>(), "the texel line still counts the square");
+		}
+	}
+
+	[Test]
+	public void APageIsHalvedOnlyWhileItsChartsAndTheMarginFit() {
+		foreach (var (side, foot, height) in new[] { (2048, 2048, 2048), (2048, 993, 2048), (2048, 992, 1024), (2048, 481, 1024), (2048, 480, 512), (1024, 32, 64), (64, 1, 64), (64, 64, 64), (128, 32, 64) })
+			Assert.That(StructureAtlas.HeightOf(side, foot), Is.EqualTo(height), $"{side}, {foot}");
+	}
+
+	/// <summary>
+	/// ADR 0094: what a card reads of a halved page is what it reads of the square, at every point of a chart and every mip level down to the one the margin is
+	/// for (level 6); the levels are box means, as the page has them made.
+	/// </summary>
+	[Test]
+	public void AHalvedPageReadsAsTheSquareAtEveryMipLevelTheMarginCovers() {
+		const int side = 256, foot = 96;
+		Assert.That(StructureAtlas.HeightOf(side, foot), Is.EqualTo(128));
+		var random = new Random(7);
+		var square = new double[side * side];
+		for (int i = 0; i < foot * side; ++i) square[i] = random.Next(256);
+		Array.Fill(square, 101, foot * side, square.Length - foot * side); // the unused texels hold the page's mean
+		double[][] Levels(double[] texels, int width, int height) {
+			var levels = new System.Collections.Generic.List<double[]> { texels };
+			while (width > 1 || height > 1) {
+				int w = Math.Max(1, width / 2), h = Math.Max(1, height / 2);
+				var next = new double[w * h];
+				for (int y = 0; y < h; ++y)
+					for (int x = 0; x < w; ++x) {
+						int x1 = Math.Min(2 * x + 1, width - 1), y1 = Math.Min(2 * y + 1, height - 1);
+						next[y * w + x] = Math.Round((texels[2 * y * width + 2 * x] + texels[2 * y * width + x1] + texels[y1 * width + 2 * x] + texels[y1 * width + x1]) / 4);
+					}
+				levels.Add(texels = next); width = w; height = h;
+			}
+			return levels.ToArray();
+		}
+		static double Read(double[] level, int width, int height, double u, double v) {
+			double x = u * width - 0.5, y = v * height - 0.5, x0 = Math.Floor(x), y0 = Math.Floor(y);
+			double At(double i, double j) => level[(int)Math.Clamp(j, 0, height - 1) * width + (int)Math.Clamp(i, 0, width - 1)];
+			return (At(x0, y0) * (1 - x + x0) + At(x0 + 1, y0) * (x - x0)) * (1 - y + y0) + (At(x0, y0 + 1) * (1 - x + x0) + At(x0 + 1, y0 + 1) * (x - x0)) * (y - y0);
+		}
+		var whole = Levels(square, side, side);
+		var half = Levels(square[..(side * 128)], side, 128);
+		for (int level = 0; level <= 6; ++level)
+			for (int k = 0; k < 2000; ++k) {
+				double u = random.Next(65536) / 65535d, stored = random.Next(65535 * foot / side + 1);
+				Assert.That(Read(half[level], side >> level, 128 >> level, u, 2 * stored / 65535), Is.EqualTo(Read(whole[level], side >> level, side >> level, u, stored / 65535)), $"level {level}");
+			}
+	}
+
 	[Test]
 	public void AParentTakesItsChildrensSunShareAsItTakesTheirColour() {
 		double[] positions = [0, 0, 5, 10, 0, 5, 10, 10, 5, 0, 10, 5];

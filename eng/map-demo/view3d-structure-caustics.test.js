@@ -29,10 +29,11 @@ test('one caustic model: the structures call the water shader\'s own gain, look 
   assert.equal(depth, 0);
 });
 
-test('stop line b: the water shaders declare the samplers they did before the structure caustics', () => {
-  // Counted from the text of the shaders now (the surface and pane kinds bind 15 of 16 with MIRROR and FIELD on; the ocean's kind is at 16).
-  assert.equal(samplers(fragmentShader(false)), 16);
-  assert.equal(samplers(fragmentShader(true)), 16);
+test('the water shaders stay within the 16 samplers WebGL2 guarantees (the structure caustics added none; ADR 0094 the picture of the shares)', () => {
+  // Counted from the text, which declares u_normal twice (the map, or the array with CAUSTICS): a surface and a pane bind 16 of 16 with MIRROR and FIELD on.
+  assert.equal(samplers(fragmentShader(false)), 17);
+  assert.equal(samplers(fragmentShader(true)), 17);
+  for (const kind of [false, true]) assert.equal(new Set([...fragmentShader(kind).matchAll(/uniform (?:highp )?sampler\w+ (\w+)/g)].map(m => m[1])).size, 16);
   assert.equal(samplers(fragmentShader('ocean')), 14);
   assert.equal(samplers(fragmentShader('flat')), 8);
 });

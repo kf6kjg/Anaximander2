@@ -1032,8 +1032,8 @@ export function wavePhases(rx, ry) {
   };
 }
 
-// Bed caustics (ADR 0087). The waves focus the sun's light on the bed: a gain on the bed's baked sun share (the property texture's blue
-// channel, `f`), C' = C (1 + (k' - 1) f) in linear light, so the bed's mean light is the bake's. The sun's ray to a bed point p, `depth` metres under
+// Bed caustics (ADR 0087). The waves focus the sun's light on the bed: a gain on the bed's baked sun share (the tile's `sun`
+// property, `f`), C' = C (1 + (k' - 1) f) in linear light, so the bed's mean light is the bake's. The sun's ray to a bed point p, `depth` metres under
 // the water's top, crossed the flat surface at x_s = p + l_r depth / l_r.z (l_r the refracted direction to the sun). A wave slope s there moves where
 // the ray lands on the bed by depth G s, G the derivative of the refracted ray's horizontal run per metre of depth with the slope (worked out from
 // Snell's law about the flat normal, ADR 0087: G = g0 I + g1 l_xy l_xy^T, g0 = (cos θr - η cos θi) / cos θr, g1 = η (η - η² cos θi / cos θr) / cos² θr,

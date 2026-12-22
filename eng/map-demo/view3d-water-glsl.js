@@ -7,8 +7,8 @@
 // own depth test against A, so no water fragment shows where the opaque pass drew something in front of it. The view ray is bent at the surface or pane
 // (Snell's law) and marched through A's depth to its first true hit, so what is behind, the path in the water and its fog belong to one ray. Grid positions are relative to the camera's
 // region (`u_camRegion`, an absolute region index) as in the haze pass, so single precision holds; the eye-to-grid rotation is built in doubles every frame.
-// The region window, look table and sky table are the haze pass's own textures. `u_propTex` is a surface's property texture (red the depth code, green the
-// sun's lit share, blue the bed's sun share); a pane (`PANE` defined) reads its water's for the bed.
+// The region window, look table and sky table are the haze pass's own textures. `u_propTex` is a surface's depth codes and `u_shareTex` its shares (the
+// surface's lit share, the bed's sun share), each read through its mask (ADR 0094); a pane (`PANE` defined) reads its water's for the bed.
 // With CAUSTICS defined (the bed caustics' tier: 1 every layer's photon pattern, 2 the finest layer's, 3 the procedural lines) `u_normal` is
 // a texture array: layer 0 the normal map, then each wave layer's pattern brackets (causticPatterns of view3d-caustics.js), so the shader keeps its
 // sampler count. Without it the shader is the one before the bed caustics.
@@ -236,7 +236,10 @@ uniform sampler2D u_normal;
 ${ocean ? `uniform sampler2D u_occ;       // the regions around the view: red 1 in a cell that holds a region (R8, ${OCCUPANCY_SIDE} x ${OCCUPANCY_SIDE})
 uniform vec2 u_occOrigin;      // the absolute region index of the texture's texel (0, 0)
 uniform float u_oceanHeight;   // the ocean's height (grid metres)
-uniform float u_oceanMode;     // 0 the ocean; 1 its coast diagnostic (red the ripple strength, green the distance to the coast / ${COAST_METRES} m, blue 1 where a region is near)` : `uniform sampler2D u_propTex;
+uniform float u_oceanMode;     // 0 the ocean; 1 its coast diagnostic (red the ripple strength, green the distance to the coast / ${COAST_METRES} m, blue 1 where a region is near)` : `uniform sampler2D u_propTex;   // the tile's depth codes (red)
+uniform sampler2D u_shareTex;  // the picture of its lit share and its bed's sun share (ADR 0094; in a tile from before it, u_propTex's own), read through
+uniform vec4 u_litMask;        // the mask of each: one channel, or the share itself on alpha, which is 1, where the tile states it for the whole tile
+uniform vec4 u_sunMask;
 uniform sampler2D u_bedTex;    // the tile's drape (its bed picture: the bed's colour under the water)
 uniform vec3 u_tile;           // the tile's south-west corner (camera-region-local grid metres) and side; side 0: no bed to trace (the bent ray marches the scene)
 uniform float u_depthRange;    // the depth range the tile states for its depth codes (m), 0: none stated (ADR 0076 amended 2026-12-21)`}
@@ -1145,8 +1148,8 @@ ${ocean ? `  // The ripple strength falls from 1 at a region's edge to 0 at ${CO
   vec3 r3 = w_wave(p.xy, u_layer2, vec2(${LAYERS[2][0]}, ${LAYERS[2][1]}));
   vec3 w1 = flatten(r1, keep), w2 = flatten(r2, keep), w3 = flatten(r3, keep);
   float top = u_oceanHeight;
-` : `  vec4 prop = texture(u_propTex, vUv);
-  float depth = bedRange() * prop.r * prop.r, lit = clamp(prop.g, 0.0, 1.0);
+` : `  float code = texture(u_propTex, vUv).r;
+  float depth = bedRange() * code * code, lit = clamp(dot(texture(u_shareTex, vUv), u_litMask), 0.0, 1.0);
   vec3 w1 = w_wave(p.xy, u_layer0, vec2(${LAYERS[0][0]}, ${LAYERS[0][1]}));
   vec3 w2 = w_wave(p.xy, u_layer1, vec2(${LAYERS[1][0]}, ${LAYERS[1][1]}));
   vec3 w3 = w_wave(p.xy, u_layer2, vec2(${LAYERS[2][0]}, ${LAYERS[2][1]}));
@@ -1403,14 +1406,13 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   }
 #ifdef CAUSTICS
   // The bed caustics. At a bed hit the gain k from the waves over x_s, faded by the share of the sunlight reaching the bed unscattered
-  // (k' = 1 + (k - 1) 0.98^(kd L_s), the bed's own look), scales the bed's light by 1 + (k' - 1) f (f the bake's sun share, property blue), in linear
+  // (k' = 1 + (k - 1) 0.98^(kd L_s), the bed's own look), scales the bed's light by 1 + (k' - 1) f (f the bake's sun share), in linear
   // light (through), by the bed's share of what is seen.
   bool causticHit = shows == SHOW_SAMPLE && fromBed;
   float causticK = 1.0, causticFade = 0.0, sunShare = 0.0;
   if (causticHit) {
-    vec4 bedProp = textureLod(u_propTex, bedUv(bedXY), 0.0);
-    float bedDepth = bedRange() * bedProp.r * bedProp.r, sunPath;
-    sunShare = clamp(bedProp.b, 0.0, 1.0);
+    float bedCode = textureLod(u_propTex, bedUv(bedXY), 0.0).r, bedDepth = bedRange() * bedCode * bedCode, sunPath;
+    sunShare = clamp(dot(textureLod(u_shareTex, bedUv(bedXY), 0.0), u_sunMask), 0.0, 1.0);
     int bedLook = w_lookAt(vec3(bedXY, top - bedDepth));
     float causticFoot = max(length(gx), length(gy)) * (dist + path) / max(dist, 1.0e-3);
     causticK = w_causticGain(bedXY, bedDepth, w_water(bedLook, 1).xyz, vec2(w_water(bedLook, 2).a, w_water(bedLook, 3).a), causticFoot, sunPath);

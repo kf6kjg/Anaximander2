@@ -294,8 +294,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// are jittered per value under a private salt (ADR 0069), so every region is baked and drawn again once. 8: the skirts are their own primitive,
 		/// coloured from the drape's edge (ADR 0074), so every region tile is drawn again once. 9: the skirts carry the drape's edge coordinate and a depth, and the page draws them (ADR 0075), so every region tile is drawn again once.
 		/// 10: ADR 0078: a tile has no skirts, no baked water picture and no <c>bed</c> property, its water and panes are one flat colour, and the ocean is one
-		/// plain tile, so every region and parent is baked and drawn again once.</remarks>
-		internal const int BakeVersion = 10;
+		/// plain tile, so every region and parent is baked and drawn again once. 11: ADR 0094: an atlas page whose charts end in its upper half is stored as that
+		/// half, and the water property image is stored as one picture for the depth and one for the shares, so every region and parent is baked and drawn again once.</remarks>
+		internal const int BakeVersion = 11;
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
@@ -763,7 +764,7 @@ namespace Anaximander.Tiles3D.Structures {
 			foreach (var child in children) {
 				bytes += child.Mesh.Bytes() + (long)child.Mesh.VertexCount * StructureLimits.BytesPerCluster
 					+ (long)child.Mesh.TriangleCount * (StructureLimits.BytesPerSurfaceTriangle + StructureLimits.BytesPerParentTriangle);
-				foreach (var page in child.Mesh.Pages ?? []) bytes += (long)page.Width * page.Height * StructureAtlas.BytesPerTexel;
+				foreach (var page in child.Mesh.Pages ?? []) bytes += (long)page.Width * page.Width * StructureAtlas.BytesPerTexel; // as squares, as the parent packs its own
 			}
 			return bytes;
 		}
@@ -1240,7 +1241,8 @@ namespace Anaximander.Tiles3D.Structures {
 					Done($"texture ({texel} m texels, {mesh.Pages.Count} page(s))");
 					if (counts != null) {
 						counts.AtlasTexels = 0;
-						foreach (var page in mesh.Pages) counts.AtlasTexels += (long)page.Width * page.Height;
+						// As squares, as the line counts them (a page stored as half a square was packed as a whole one).
+						foreach (var page in mesh.Pages) counts.AtlasTexels += (long)page.Width * page.Width;
 						counts.CoarserTexels = coarsening > 0;
 					}
 					if (coarsening > 0) LOG.Warn($"A structure atlas was made with {texel} m texels: at finer texels it passed its line of {limits.AtlasTexels} texels.");
