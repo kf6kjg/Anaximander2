@@ -13,6 +13,7 @@
 
   Those records' implementations stand until a later change replaces them. Only the constraint behind them is relaxed.
 - Superseded by: None
+- Applied by: [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md): the tiles require `KHR_texture_basisu` and `KHR_mesh_quantization`, with no fallback for a client without them
 
 ## Context
 

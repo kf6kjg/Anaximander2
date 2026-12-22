@@ -20,6 +20,8 @@
     <PackageReference Include="CoreJ2K.Skia" />
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
+    <!-- Runs the basis_universal texture modules (ADR 0096). -->
+    <PackageReference Include="Wasmtime" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../DataReader/DataReader.csproj" />
@@ -35,4 +37,13 @@
     <!-- Licence notices for the Halcyon library packages, which carry none (ADR 0062). -->
     <None Include="../../third-party/Halcyon/*" Link="third-party-notices/Halcyon/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- The texture encoder of the 3D tiles (ADR 0096): two pinned WebAssembly modules that eng/vendor-basis.py fetches, and their notices. Without them the build
+       succeeds and the service writes JPEG and PNG pictures; a release refuses to be packaged. -->
+  <ItemGroup>
+    <None Include="../../third-party/BasisUniversal/modules/*.wasm" Link="basis/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../third-party/BasisUniversal/*" Link="third-party-notices/BasisUniversal/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="TellAboutMissingTextureEncoder" BeforeTargets="CoreCompile" Condition="!Exists('../../third-party/BasisUniversal/modules/basisu_module_st.wasm')">
+    <Message Importance="high" Text="The KTX2 texture encoder is not there, so this build writes the 3D tiles' pictures as JPEG and PNG. Run `python3 eng/vendor-basis.py` (network access once) and build again." />
+  </Target>
 </Project>

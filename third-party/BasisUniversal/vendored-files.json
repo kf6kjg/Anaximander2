@@ -1,0 +1,26 @@
+{
+  "name": "basis_universal",
+  "version": "2.50",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/BinomialLLC/basis_universal",
+  "tag": "v2_50",
+  "commit": "9bebe16726b3a61c8c213eeee3b7cffb462ef34e",
+  "source": "https://raw.githubusercontent.com/BinomialLLC/basis_universal/9bebe16726b3a61c8c213eeee3b7cffb462ef34e/python/basisu_py/wasm/",
+  "sourceArchive": {
+    "url": "https://codeload.github.com/BinomialLLC/basis_universal/tar.gz/refs/tags/v2_50",
+    "sha256": "216e49e1f4213d4bfa4afaa07527e16bac28533dddd444197d3aa19230ac130c"
+  },
+  "obtainedWith": "python3 eng/vendor-basis.py",
+  "files": [
+    {
+      "file": "basisu_module_st.wasm",
+      "bytes": 7165939,
+      "sha256": "6bb6dd89c28e0bc1b639da2b897781de753d5b50e6ddbbf287212182c3a2b0b8"
+    },
+    {
+      "file": "basisu_transcoder_module_st.wasm",
+      "bytes": 2347682,
+      "sha256": "55d9480cca82d8d97c5a18eaf8e4debfbdc5667da6729eab5a85efc059e5a4e9"
+    }
+  ]
+}

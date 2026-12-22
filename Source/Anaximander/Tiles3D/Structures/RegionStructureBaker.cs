@@ -95,6 +95,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// pass counts its plants' footprints and budgets at that size, so a region with plants takes it into its reuse key.</summary>
 		internal int PlantPixelScale { get; init; } = Constants.PixelScale;
 
+		/// <summary>Whether the tile's pictures are written as KTX2 (ADR 0096; <see cref="RegionTilesetOutput.Textures"/>): part of the reuse key.</summary>
+		internal bool Textures { get; init; }
+
 		/// <summary>Where a bake at a cell size asks for its memory, and what it may need at most (ADR 0091); null asks nowhere and has no limit (tests, auto).</summary>
 		internal MemoryGate Memory { get; init; }
 		/// <summary>The peak estimate from which such a bake is logged: what a standard bake may use at most.</summary>
@@ -211,7 +214,8 @@ namespace Anaximander.Tiles3D.Structures {
 				int terrainPassVersion = ViewerTerrain.TerrainComposition.Version) {
 			w.Int(_drapeSize);
 			// The drape's stored encoding (ADR 0067): a published PNG leaf is never reused as the JPEG one.
-			w.Int(DrapeDensity.EncodingId); w.Int(DrapeDensity.JpegQuality);
+			var (format, settings) = DrapeDensity.EncodingId(Textures);
+			w.Int(format); w.Int(settings);
 			w.Int(drape.Environment == null ? 0 : 1);
 			if (drape.Environment is { } field) {
 				w.Int(field.Frames.Count);

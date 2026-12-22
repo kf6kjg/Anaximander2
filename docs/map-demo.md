@@ -494,7 +494,7 @@ the page builds under every terrain tile (border detection, wall building, the f
 - **The page keeps drawing while it loads** ([ADR 0095](adr/0095-the-3d-page-keeps-drawing-while-it-loads.md)). A first visit compiles some three dozen shader programs, the
   largest for seconds each. The page makes them in the background (`view3d-programs.js`) and draws what it drew until they are ready:
   - a tile takes its parent's place only when its materials' programs are made and its pictures are on the card (`view3d-pictures.js`: decoded as bitmaps away from the
-    page's thread, copied in strips of 2 MiB for at most 6 ms a frame, and let go);
+    page's thread, copied in strips of 2 MiB for at most 6 ms a frame, and let go; KTX2 pictures by two workers into the card's own blocks, copied the same way, see **KTX2 pictures**);
   - until the water's programs are ready, the tiles' own flat water and a flat ocean show, as with `/3d?water=off`;
   - a change of reflection tier waits for its programs, which are made one at a time while the page rests.
 
@@ -502,6 +502,11 @@ the page builds under every terrain tile (border detection, wall building, the f
   `data-programs-busy` and `anax3d.stats.compiling` tell compiling from loading. `anax3d.stats` also has `programsMaking`, `programsHeld`, `programsMissed` (programs a draw had to compile
   itself: 0 unless something was not foreseen), `picturesPending` and `picturesUploaded`. The switches of `anax3d` (`setWater`, `setCaustics`, `setReflections`, ...) are drawn by the next frame,
   whatever it has to compile. After a lost WebGL context the page makes its programs and loads its tileset again.
+- **KTX2 pictures** ([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md); `view3d-ktx2.js`, `view3d-basis-worker.js`). The drapes and structure pictures stay compressed on the card. Up to two
+  workers turn a file's blocks into the first of these the card offers: BC7, ASTC, ETC2, BC1, else plain RGBA, which takes four times the memory and is counted at that. The mip levels are the file's.
+  `anax3d.stats.pictureFormat` names the format and `picturesCompressed` counts them. Where the worker or WebAssembly is missing a notice says so, and the ground and buildings are drawn without pictures.
+  The worker's file is the only one the launcher answers with `'wasm-unsafe-eval'` in its policy; the pages' own policy does not change. On a static host the worker has no policy of its own, and a page's
+  `<meta>` policy does not reach it. Tried in Chrome only.
 - **A view's tiles are held to a memory budget** (`view3d-budget.js`, [ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md), amended
   2026-12-21). A view that needs more is drawn with less detail everywhere, never with holes: the page asks for a larger screen-space error, then for a
   shallower tree, until what the view wants fits, and for more again once the camera rests or there is plenty of room. The root's children, which cover
@@ -603,6 +608,8 @@ viewers. The page relies on these conventions; a change to any of them changes t
 | `extras.anaximander.depthRange` | the water primitive of a tile with water deeper than 64 m | The range of its depth codes, metres (at most 4096). `statedRange` (`view3d-water-pass.js`) gives it to the bed trace and the structure field. Without it a red of 255 is a bed of unknown depth, drawn with the unbent ray ([ADR 0076](adr/0076-water-and-ocean-drawn-by-the-page.md), amended 2026-12-21) |
 | `contents` | tile property in `tileset.json` | A tile may list several contents; the first is the tile's own `content`, the rest (terrain with structures, say) are drawn with it. See the plugin below |
 | `<z>-<x>-<y>-plants-<hash>.glb` | the last of a node's `contents` | The node's Linden plants ([ADR 0080](adr/0080-linden-plants-as-instanced-species-models.md)): one node per species with `EXT_mesh_gpu_instancing` (required; the loader makes `InstancedMesh`es) and `extras.anaximander.plant` (`kind`, `species`, `lod`, `light`). `prepareModel` marks every such mesh `anaxPlant` (an instanced mesh, or under a node with that extra) besides `anaxStructure`, and cuts its masked (`alphaTest`) materials boolean at the cutoff, as the viewers do (alpha to coverage off, so a kept leaf writes alpha 1 in every pass; each picture gets a coverage-keeping mip chain, `preserveCoverage` in `view3d-plants.js`, so crowns do not thin with distance, [ADR 0082](adr/0082-linden-plants-lit-by-per-instance-light-grids.md) amended); they are drawn, hazed, fogged and reflected as structures are, the structure fields draw them by their instance matrices and cut them by their masks (`view3d-field.js`), and the labels' line of sight ignores them. Unlit, display values, with vertex colours (normalised bytes) that multiply the lit texture. A client without the instancing extension cannot draw them |
+| `KHR_texture_basisu` | the drape's and the structures' textures (required) | KTX2 pictures, UASTC with all their mip levels, sRGB by their header and read raw like every texture. A tile from before [ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md) has a JPEG drape and PNG pages, which the page still reads |
+| `KHR_mesh_quantization` | a structure's meshes (required) | 16-bit positions; each node's scale and translation place them. A structure may have several nodes and several meshes with one material |
 | `ANAX_MULTIPLE_CONTENTS` | `view3d-multicontent.js` | The page's own plugin (priority 100) that makes the renderer fetch and draw every entry of `contents` as one tile |
 | `Content-Security-Policy` | `eng/demo.py` response header | `script-src 'self'` plus the import map's hash on `/3d` and `/view3d.html`; see above |
 
@@ -629,7 +636,9 @@ integrity and the files against the SHA-256 lists tracked in [third-party/ThreeJ
 [third-party/3DTilesRendererJS](../third-party/3DTilesRendererJS/vendored-files.json), and replaces the folders; `--tarball NAME=PATH` uses a
 downloaded tarball instead of the network. With neither network nor folders it stops with one message. Only the files the import map points to (and
 what they import) are kept; each `NOTICE.md` says what was left out. The licences are tracked in `third-party/` and copied beside the fetched files; keep
-them with any copy of the demo. The release archive does not include the demo or either library. Starting `python3 eng/demo.py` directly skips the fetch:
+them with any copy of the demo. `mise run demo:vendor` also puts basis_universal's transcoder (2.3 MB of WebAssembly, Apache-2.0) and its licences in
+[eng/map-demo/vendor/basis](../eng/map-demo/vendor/basis/) (`python3 eng/vendor-basis.py`, checked against [third-party/BasisUniversal](../third-party/BasisUniversal/vendored-files.json)); a snapshot carries them too.
+The release archive does not include the demo or either JavaScript library. Starting `python3 eng/demo.py` directly skips the fetch:
 the 2D viewers work without them, and `/3d` then says to run the script.
 
 ## Destinations and Firestorm

@@ -14,7 +14,9 @@
 - Supersedes: [0058](0058-terrain-and-water-3d-tiles.md), in part: "the drape follows `PixelScale`" (Configuration), "The tile renderer's own passes ... at
   `PixelScale`" (The drape) for a region tile, "One unlit material ... carries the drape as its base colour texture, embedded as PNG" (Region tile), and the
   consequence "The drape is PNG at `PixelScale`" (Consequences). Everything else of 0058 stands, parents included.
-- Superseded by: in part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it)
+- Superseded by: in part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it);
+  in part, [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md): the drapes are KTX2, encoded from the lossless bake, and so are the atlas pages; KTX2's rejection is reversed. The density, the parents' scaling and
+  the reuse key's rule stand, and JPEG remains what a build without the texture modules writes
 
 ## Context
 

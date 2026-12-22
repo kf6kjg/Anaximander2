@@ -25,6 +25,7 @@
 - Extends: [0052](0052-linked-2d-map-demos.md) (the linked viewers, their links and the launcher's loopback boundary) and
   [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the 3D page and its Content-Security-Policy)
 - Superseded by: None
+- Extended by: [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md): the snapshot also carries the texture worker and its transcoder with their notices, checked against the recorded hashes
 
 ## Context
 

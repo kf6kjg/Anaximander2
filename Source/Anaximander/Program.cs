@@ -221,7 +221,7 @@ namespace Anaximander {
                         TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) {
                         StructureDeadline = unlimited ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds),
                         ParentLimits = unlimited ? Tiles3D.Structures.StructureLimits.Unlimited : Tiles3D.Structures.StructureLimits.Production,
-                        Detail = detail, Memory = memory,
+                        Detail = detail, Memory = memory, Textures = Tiles3D.BasisTextures.Shared,
                         // The look file's void look is the grid's default (ADR 0066), as most recently resolved by a render.
                         GridDefault = () => _tileGenerator.RegionRenderer.CurrentDefaultFrame,
                         LookSalt = lookSalt,
@@ -230,7 +230,8 @@ namespace Anaximander {
                     };
                     // ADR 0060: the region's structures, baked from the tile renderer's own per-prim path under the render deadline.
                     _structures = new Tiles3D.Structures.RegionStructureBaker(_tileGenerator.RegionRenderer, _processedStore,
-                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds)) { LookSalt = lookSalt, PlantPixelScale = configSource.MapTileInfo.PixelScale, Memory = memory };
+                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds)) { LookSalt = lookSalt, PlantPixelScale = configSource.MapTileInfo.PixelScale, Memory = memory,
+                            Textures = Tiles3D.BasisTextures.Shared != null };
                 }
 
                 LOG.Debug("Writing ocean tile.");

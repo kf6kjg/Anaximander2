@@ -106,6 +106,11 @@ for x, color, height in ((1000, (0.2, 0.8, 0.3), 20), (1001, (0.95, 0.45, 0.05),
     (root / '3d' / name).write_bytes(data)
     children.append({'transform': [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x * 256, 1000 * 256, 0, 1], 'geometricError': 0, 'content': {'uri': name},
                      'boundingVolume': {'box': [128, 128, height / 2, 128, 0, 0, 0, 128, 0, 0, 0, height / 2]}})
+# Region 1001 carries the renderer's own structure with KTX2 pictures (ADR 0096), which the page reads with a worker and WebAssembly under the snapshot's policy.
+block = Path('eng/map-demo/testdata/ktx2-structure.glb').read_bytes()
+name = f'1-1001-1000-structure-{hashlib.sha256(block).hexdigest()[:16]}.glb'
+(root / '3d' / name).write_bytes(block)
+children[1]['contents'] = [children[1].pop('content'), {'uri': name}]
 (root / '3d' / '1-1000-1000-fedcba9876543210.glb').write_bytes(b'superseded')
 west, east, south, north = 1000 * 256, 1002 * 256, 1000 * 256, 1001 * 256
 (root / '3d/tileset.json').write_text(json.dumps({'asset': {'version': '1.1'}, 'geometricError': 1024, 'root': {
@@ -225,6 +230,13 @@ async function checkSite(site, {fixture, credits}, dir, context) {
     await until(async () => (await evaluate("document.querySelectorAll('.region-tag.shown').length")) === 2, 'both region tags');
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.region-tag.shown')].map(tag => tag.textContent).sort()"),
       ['Harbor1000, 1000 · (General)', 'Reef1001, 1000 · (Mature)']);
+    // The KTX2 pictures (ADR 0096): the worker and its transcoder come from the snapshot itself, and the page's own policy, which allows no WebAssembly, stands.
+    const pictures = await until(async () => { const s = await evaluate('anax3d.stats'); return s.picturesPending === 0 && s.picturesCompressed > 0 && s; }, 'the KTX2 pictures', 60000);
+    assert.deepEqual([typeof pictures.pictureFormat, pictures.failed, await text('#notice')], ['string', 0, '']);
+    const fetched = events.filter(event => event.method === 'Network.requestWillBeSent').map(event => new URL(event.params.request.url).pathname);
+    assert.ok(fetched.includes(base.pathname + 'view3d-basis-worker.js'), 'the texture worker is the snapshot\'s own file');
+    assert.doesNotMatch(await evaluate(`document.querySelector('meta[http-equiv="Content-Security-Policy"]').content`), /wasm|unsafe-eval/);
+    assert.equal(await evaluate(`(async () => { try { await WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)); return 'allowed'; } catch { return 'refused'; } })()`), 'refused', 'WebAssembly on the page itself');
   }
   await noPresence();
   const fromThree = await pose('#viewer-links a[href^="classic.html"]');

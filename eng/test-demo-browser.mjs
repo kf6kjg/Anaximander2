@@ -559,6 +559,9 @@ async function check3dAttempt(dir, context) {
 
 async function check3dBody(dir, context, child) {
   // The engine is fetched, not committed (ADR 0073): say what to run rather than fail on 404s.
+  try { await stat('eng/map-demo/vendor/basis/basisu_transcoder_module_st.wasm'); } catch {
+    throw new Error('The texture transcoder is not in eng/map-demo/vendor. Run python3 eng/vendor-basis.py (mise run test:demo:browser does it first).');
+  }
   try { await stat('eng/map-demo/vendor/three/build/three.module.js'); await stat('eng/map-demo/vendor/3d-tiles-renderer/build/index.three.js'); } catch {
     throw new Error('three.js and 3DTilesRendererJS are not in eng/map-demo/vendor. Run python3 eng/vendor-three.py (mise run test:demo:browser does it first).');
   }
@@ -1682,6 +1685,85 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       console.log('The 3D page drew nothing it had not made ready while loading, and came back whole from a lost WebGL context.');
       await goto(waterView, "document.body?.dataset.preset === 'custom'");
       await until(async () => await field('allTilesLoaded') === 'true', 'the rippled water view loaded again');
+    }
+    // ADR 0096: the renderer's own tiles with KTX2 pictures and vertices of 16 bits (Ktx2TileTests), against the same tiles with a JPEG and PNG pictures. They draw the
+    // same view but for the pictures' loss; the pictures stay in the card's block format and weigh what they take there; a card without one gets plain texels at their
+    // whole weight; where no worker can run, the page says so and draws the shapes; and a tile that goes takes its textures with it.
+    {
+      const index = await readFile(join(folder, 'tileset.json'));
+      const publish = async kind => {
+        const contents = [];
+        for (const part of ['terrain', 'structure']) {
+          const bytes = await readFile(`eng/map-demo/testdata/${kind}-${part}.glb`);
+          const name = `1-1000-1000-${part === 'structure' ? 'structure-' : ''}${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+          await writeFile(join(folder, name), bytes);
+          contents.push({uri: name});
+        }
+        const box = [128, 128, 1024, 128, 0, 0, 0, 128, 0, 0, 0, 1024];
+        await writeIndex({asset: {version: '1.1'}, geometricError: 1024, root: {geometricError: 512, refine: 'REPLACE', boundingVolume: {box: [256128, 256128, 1024, 128, 0, 0, 0, 128, 0, 0, 0, 1024]},
+          children: [{contents, geometricError: 0, boundingVolume: {box}, transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 256000, 256000, 0, 1]}]}});
+        return contents.map(content => content.uri);
+      };
+      const views = ['1000,1000,128,-60,120,0,30', '1000,1000,128,128,400,0,90', '1000,1000,128,-400,900,0,40'];
+      const FRAME = `(() => { anax3d.bench(2); const gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, b = new Uint8Array(w * h * 4), out = [];
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        for (let y = 4; y < h; y += 8) for (let x = 4; x < w; x += 8) out.push(...b.subarray((y * w + x) * 4, (y * w + x) * 4 + 3));
+        return JSON.stringify({out, stats: anax3d.stats, notice: document.getElementById('notice').textContent, textures: anax3d.renderer.info.memory.textures}); })()`;
+      const look = async (view, extra = '') => {
+        await goto(base + `/3d?reload=1&${extra}camera=${view}`, "document.body?.dataset.preset === 'custom'");
+        await until(async () => await field('allTilesLoaded') === 'true', `the pictures' view ${view}`);
+        return JSON.parse(await evaluate(FRAME));
+      };
+      const off = (a, b) => { let sum = 0, far = 0; a.out.forEach((v, i) => { const d = Math.abs(v - b.out[i]); sum += d; if (d > 24) far++; }); return {mean: sum / a.out.length, far: far / a.out.length}; };
+      await publish('plain');
+      const plain = [];
+      for (const view of views) plain.push(await look(view));
+      assert.deepEqual([plain[0].stats.picturesCompressed, plain[0].stats.pictureFormat], [0, null]);
+      const named = await publish('ktx2'), seen = page.events.length;
+      const compressed = [];
+      for (const [i, view] of views.entries()) {
+        const frame = await look(view), d = off(frame, plain[i]);
+        assert.ok(new Set(frame.out).size > 40, 'the stripes are drawn');
+        assert.ok(d.mean < 2.5 && d.far < 0.01, `${view}: as with the plain pictures: ${JSON.stringify(d)}`);
+        compressed.push(frame);
+      }
+      const {stats} = compressed[0];
+      assert.deepEqual([stats.picturesCompressed, stats.failed, compressed[0].notice], [2, 0, '']);
+      assert.notEqual(stats.pictureFormat, null);
+      const answers = page.events.slice(seen).filter(event => event.method === 'Network.responseReceived').map(event => event.params.response);
+      assert.match(header(answers.find(response => new URL(response.url).pathname === '/3d')), /script-src 'self' 'sha256-[^;]*;/);
+      assert.doesNotMatch(header(answers.find(response => new URL(response.url).pathname === '/3d')), /wasm/, 'the page\'s policy allows no WebAssembly');
+      // A card with no block format: the browser's extensions hidden from the page.
+      const hidden = await page.call('Page.addScriptToEvaluateOnNewDocument', {source: `if (location.pathname === '/3d') { const own = WebGL2RenderingContext.prototype.getExtension;
+        WebGL2RenderingContext.prototype.getExtension = function (name) { return /compress/i.test(name) ? null : own.call(this, name); }; }`});
+      const unpacked = await look(views[0]);
+      await page.call('Page.removeScriptToEvaluateOnNewDocument', {identifier: hidden.identifier});
+      assert.deepEqual([unpacked.stats.pictureFormat, unpacked.stats.picturesCompressed, unpacked.stats.failed], ['RGBA', 2, 0]);
+      assert.ok(off(unpacked, compressed[0]).mean < 1.5, 'the same picture from plain texels');
+      const texels = (unpacked.stats.tileBytes - stats.tileBytes) / (stats.pictureFormat === 'RGBA' ? 1 : /ETC2|BC1/.test(stats.pictureFormat) ? 3.5 : 3);
+      if (stats.pictureFormat !== 'RGBA') assert.ok(texels > 128 * 128 * 4 / 3 && unpacked.stats.tileBytes > 2 * stats.tileBytes, `plain texels weigh what they are: ${unpacked.stats.tileBytes} and ${stats.tileBytes} bytes`);
+      // No worker at all: said once, and the shapes stand.
+      const broken = await page.call('Page.addScriptToEvaluateOnNewDocument', {source: `if (location.pathname === '/3d') { const Own = Worker; window.Worker = function (url, ...rest) { if (String(url).includes('basis')) throw new Error('not here'); return new Own(url, ...rest); }; }`});
+      const bare = await look(views[0]);
+      await page.call('Page.removeScriptToEvaluateOnNewDocument', {identifier: broken.identifier});
+      assert.match(bare.notice, /WebAssembly/);
+      assert.deepEqual([bare.stats.failed, bare.stats.picturesCompressed, bare.stats.loaded >= 1], [0, 0, true]);
+      // The tiles replaced on an open page, there and back: nothing stays behind on the card.
+      const first = await look(views[0]);
+      for (const kind of ['plain', 'ktx2']) {
+        const revision = Number(await field('tilesetRevision'));
+        await publish(kind);
+        await until(async () => Number(await field('tilesetRevision')) > revision && await field('allTilesLoaded') === 'true', `the ${kind} tiles in their place`);
+      }
+      const last = JSON.parse(await until(async () => { const text = await evaluate(FRAME); return JSON.parse(text).textures <= first.textures && text; }, 'the replaced tiles\' textures to go'));
+      assert.deepEqual([last.stats.tileBytes, off(last, first).mean], [first.stats.tileBytes, 0]);
+      console.log(`[3d] KTX2 pictures (ADR 0096): ${stats.pictureFormat}, ${stats.tileBytes} bytes a view against ${plain[0].stats.tileBytes} with plain pictures; ${JSON.stringify(compressed.map((frame, i) => +off(frame, plain[i]).mean.toFixed(2)))} levels off on average.`);
+      for (const name of named) await stat(join(folder, name));
+      await writeFile(join(folder, 'tileset.json'), index);
+      await goto(waterView, "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the rippled water view after the KTX2 tiles');
+      await until(async () => { const state = await evaluate('anax3d.water'); return state.normalMap === rippledName && state.on && state.meshes === 2 && state; }, 'its water');
+      await until(async () => (await evaluate('anax3d.caustics')).layer, 'its caustic patterns');
     }
     const CAUSTIC_COMPARE = `(async () => {
       const [water, aerial, caustics] = await Promise.all([import('/view3d-water.js'), import('/view3d-aerial.js'), import('/view3d-caustics.js')]);

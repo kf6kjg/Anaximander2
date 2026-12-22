@@ -248,7 +248,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   0.25 m of its triangle, and an opaque water quad at the region's water height. There are **no skirts** ([ADR 0078](adr/0078-3d-output-trimmed-for-the-reference-page.md),
   The page builds its walls, [ADR 0077](adr/0077-skirts-built-by-the-page.md)); the surface mesh ends at the region's edge, so a generic client shows the
   cracks between levels of detail and the paper edge beside the void (accepted under [ADR 0071](adr/0071-best-effort-3d-tiles-compatibility.md)). The surface and the
-  water quad both use one unlit (`KHR_materials_unlit`) material whose texture is the drape (an embedded JPEG), so the water shows the 2D map's water look and hides the
+  water quad both use one unlit (`KHR_materials_unlit`) material whose texture is the drape (an embedded KTX2 picture), so the water shows the 2D map's water look and hides the
   terrain under it. With environments enabled and water in the region ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md)) the tile has two
   primitives instead: the terrain textured with the **bed** (the same drape with the submerged ground lit but not fogged and no water surface; under the
   water it, and every submerged structure texel, is lit by the sun bent at the surface and dimmed per channel along the sun's and the sky's legs through
@@ -281,7 +281,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   written; the 2D ocean ring is unchanged. The names are owned like the others: written before the index, kept 24 h after the index stops naming them (the superseded
   ring and far files too, once), removed only from an authoritative snapshot. Environments disabled, no look file or no regions: no ocean tile.
 - **Drape.** The same renderer and passes as the region tile, called with no prims, at a constant 0.25 m per texel (1024 px for the region's 256 m)
-  whatever `PixelScale` is, stored as a JPEG at quality 85 ([ADR 0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md)): terrain colour, water fog, light grade
+  whatever `PixelScale` is ([ADR 0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md)), stored as KTX2 ([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md), see **Pictures**): terrain colour, water fog, light grade
   (sun or moon, hillshade, night, prim lights), shadows of the terrain on itself, wavelets on water. The overhead haze is left out because a 3D
   view is not overhead; the display step is applied last, per pixel with its cell's frame, as for structure texels (ADR 0064: the identity for
   gamma-1 legacy and classic skies, so those tiles are unchanged). No prim is drawn, but the structures cast their shadows on it:
@@ -291,7 +291,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   2D tile keeps its own height-field shadows. Environments disabled: the classic terrain and palette water. The lighting is baked; there is
   no normal map or height map for viewer lighting.
 - **Parents.** One per 2D zoom tile: the children's visible surfaces (the higher of terrain and water) resampled at the parent's spacing
-  and simplified with a proportionally larger tolerance; the children's decoded drapes scaled into its quadrants (area-averaged when the reduction is more than 2 : 1) in a drape of `PixelScale` pixels, also a JPEG q85. Empty quadrants have no geometry.
+  and simplified with a proportionally larger tolerance; the children's decoded drapes scaled into its quadrants (area-averaged when the reduction is more than 2 : 1) in a drape of `PixelScale` pixels, also KTX2. Empty quadrants have no geometry.
   When a child has view-dependent water (ADR 0068) the parent's surface is its terrain only, textured with the composed beds, and each
   child's water is a set of flat rectangles at that child's own water height over the parent cells whose centre is under it, with a
   property texture composed of the children's (texels outside the water filled from the nearest water texel), so the page's water reaches
@@ -331,7 +331,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   version, the 2D size and the shares into its reuse key and writes reuse record format 5 (with the plant content's name and extent); a region
   without plants keeps its key and format 4 record, so it is not baked again.
 - **Structures.** A node with structures lists two contents, terrain first, and the second is `3d/<z>-<x>-<y>-structure-<hash>.glb`: one
-  unlit mesh with a texture atlas (PNG pages up to 2048 texels, square, or a square's upper half where the charts end there, 0.25 m texels at a region tile, the parent's cell at a parent) whose colour
+  unlit mesh with a texture atlas (KTX2 pages up to 2048 texels, square, or a square's upper half where the charts end there, 0.25 m texels at a region tile, the parent's cell at a parent) whose colour
   is the source surface's own, graded by the 2D map's light code at each texel's 3D point and normal (sun or moon, night, prim lights,
   projectors; fullbright unshaded; the display step after the grade, emissive texels included; no haze or ambient occlusion), with hard sun shadows traced through the voxel grid and the
   terrain and projector shadows cast by the source triangles under ADR 0047's rules (ADR 0063). Charts have 4-texel gutters on 4-texel
@@ -376,7 +376,16 @@ see **Structures** below). Linden plants are a third content, instanced species 
   and blends over the bed so straight down it reproduces the 2D water (development grid measurements in ADR 0068). The fog runs along the view
   ray to the scene depth the opaque pass drew behind the surface (the page's own scene pass, ADR 0076); since ADR 0078 the tiles ship no baked water
   picture and no `bed` property, so the page reads the bed from the terrain's drape and a generic client sees flat water. No animation.
-- **Size.** The region-leaf drape is 1024 px at any `PixelScale` and JPEG q85, so a region tile is about 0.1 to 0.7 MB (development grid; ADR 0067 has the
+- **Pictures** ([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md)). The drapes and the structures' atlas pages are KTX2 (`KHR_texture_basisu`, required: there is no other picture beside it), which a graphics card keeps
+  compressed: a byte a texel instead of four. They are UASTC blocks (level 1 for the pages, level 0 with optimization 1 for the drapes) with every mip level in the file, made from the lossless bake,
+  each level the mean of 2 x 2 stored values of the one above, and Zstandard on each level. basis_universal's own WebAssembly modules make and read them, run by Wasmtime inside the service (`BasisTextures`),
+  so the bytes do not depend on the processor or the number of threads and a fault in them is an ordinary error. At most `MaxParallelism` strips of 256 rows are encoded at once in the process. A parent
+  reads its children's published pictures. The water properties, the sun pages and the plants' pictures stay PNG. Without the modules (a source build that could not fetch them) the service says so
+  once and writes JPEG drapes and PNG pages; a region is drawn again once when they come or go. A drape whose `PixelScale` is not a multiple of 4 stays a JPEG. Tiles of either kind are read.
+- **Structure vertices** ([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md)). Positions are 16-bit (`KHR_mesh_quantization`, required) on a lattice of 1/128 m in a region tile, twice that a zoom level, whose points are the same places in every tile of
+  the zoom, so neighbours still meet bit for bit. The bake puts the mesh on it. Each atlas page is one primitive, or several where it has more than 65,535 vertices, with vertices and 16-bit indices of its own; a
+  node holds what lies within 512 m (doubled per zoom), and what stands farther off, a skybox, has another node. The terrain and water keep float32.
+- **Size.** The region-leaf drape is 1024 px at any `PixelScale`, about 0.1 to 0.5 MB as KTX2 (ADR 0067 and 0096 have the
   numbers), and the drape work per region update is about four times that of a 512 px drape. Parents follow `PixelScale` squared.
 
 ## Linden trees and grass (ADR 0039)

@@ -295,8 +295,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// coloured from the drape's edge (ADR 0074), so every region tile is drawn again once. 9: the skirts carry the drape's edge coordinate and a depth, and the page draws them (ADR 0075), so every region tile is drawn again once.
 		/// 10: ADR 0078: a tile has no skirts, no baked water picture and no <c>bed</c> property, its water and panes are one flat colour, and the ocean is one
 		/// plain tile, so every region and parent is baked and drawn again once. 11: ADR 0094: an atlas page whose charts end in its upper half is stored as that
-		/// half, and the water property image is stored as one picture for the depth and one for the shares, so every region and parent is baked and drawn again once.</remarks>
-		internal const int BakeVersion = 11;
+		/// half, and the water property image is stored as one picture for the depth and one for the shares, so every region and parent is baked and drawn again once. 12: ADR 0096: the vertices lie on
+		/// the tile's lattice and are stored in 16 bits, and the colour pictures are KTX2, so every region and parent is baked and drawn again once.</remarks>
+		internal const int BakeVersion = 12;
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
@@ -751,7 +752,7 @@ namespace Anaximander.Tiles3D.Structures {
 				}
 				double error = Math.Max(childError, cell > VoxelAt(zoom) ? CoarseningError(cell) : 0);
 				if (mesh != null && error > 0) mesh = mesh.WithError(error);
-				return new ParentBake(mesh, cell, passed);
+				return new ParentBake(StructureLattice.Snap(mesh, StructureLattice.Step(zoom)), cell, passed);
 			}
 		}
 
@@ -1246,7 +1247,7 @@ namespace Anaximander.Tiles3D.Structures {
 						counts.CoarserTexels = coarsening > 0;
 					}
 					if (coarsening > 0) LOG.Warn($"A structure atlas was made with {texel} m texels: at finer texels it passed its line of {limits.AtlasTexels} texels.");
-					return geometry.Level == 0 ? mesh : mesh.WithError(CoarseningError(v));
+					return StructureLattice.Snap(geometry.Level == 0 ? mesh : mesh.WithError(CoarseningError(v)), StructureLattice.Step(1));
 				}
 				catch (StructureLimitException) when (coarsening < MaxTexelCoarsening) { }
 			}

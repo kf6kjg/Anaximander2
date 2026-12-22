@@ -169,8 +169,9 @@ export function prepareModel(root, options = {}, tile = null) {
 }
 
 // The library's measures of a geometry and a picture; a leaf's mip levels, which the page makes, are not counted once they are made (view3d-plants.js).
-const measures = {geometryBytes: estimateBytesUsed, textureBytes: ({image, format, type, generateMipmaps, userData}) => (image ? THREE.TextureUtils.getByteLength(image.width, image.height, format, type)
-  * (generateMipmaps && userData.anaxCutoff === undefined ? 4 / 3 : 1) : 0)};
+const measures = {geometryBytes: estimateBytesUsed, textureBytes: ({image, format, type, generateMipmaps, userData, isCompressedTexture, mipmaps}) => (!image ? 0
+  : isCompressedTexture ? mipmaps.reduce((sum, level) => sum + THREE.TextureUtils.getByteLength(level.width, level.height, format, type), 0)
+  : THREE.TextureUtils.getByteLength(image.width, image.height, format, type) * (generateMipmaps && userData.anaxCutoff === undefined ? 4 / 3 : 1))};
 
 /**
  * The tileset. `onModel(root)` is called for every tile's model once it is loaded (the renderer's `load-model`, after prepareModel ran and after the
@@ -195,6 +196,7 @@ export function createTileset({url, origin, budget, rootText = null, loadSibling
     // The loader's default reads each embedded image through createImageBitmap from a blob: URL it fetch()es, which `connect-src 'self'`
     // refuses. Ours takes the bytes, and only their size for now: the pictures are decoded and uploaded below, before the tile is shown (ADR 0095).
     parser.textureLoader = pictures.loader;
+    parser.options.ktx2Loader = pictures.loader; // the pictures `KHR_texture_basisu` names (ADR 0096)
     return {name: 'ANAX_IMAGE_LOADER'};
   }, plantLightPlugin(THREE, plantLight)]}));
   // The walls (ADR 0077) hang to `wallBottom`, one height for the whole tileset; `walls` counts what the page built and the server's skirts it dropped.

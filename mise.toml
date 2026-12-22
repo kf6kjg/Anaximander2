@@ -33,16 +33,23 @@ run = [
   "dotnet restore tests/Rendering.Smoke/Rendering.Smoke.csproj --force-evaluate",
 ]
 
+[tasks."vendor:textures"]
+description = "Fetch basis_universal's two pinned WebAssembly modules, the 3D tiles' texture encoder and transcoder (no-op when they are in place; without network access a message, and the build goes on)"
+run = "python3 eng/vendor-basis.py --if-possible"
+
 [tasks.build]
 description = "Build all projects (Debug by default)"
+depends = ["vendor:textures"]
 run = "dotnet build Anaximander.slnx"
 
 [tasks.build-release]
 description = "Build all projects in Release"
+depends = ["vendor:textures"]
 run = "dotnet build Anaximander.slnx -c Release"
 
 [tasks.test]
 description = "Run fast container-free unit and HTTP tests"
+depends = ["vendor:textures"]
 run = "dotnet test Anaximander.slnx --filter TestCategory!=Integration"
 
 [tasks."test:release"]
@@ -55,6 +62,7 @@ run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter FullyQualif
 
 [tasks.test-rendering]
 description = "Run the Linux asset, rendering and atomic-output tests"
+depends = ["vendor:textures"]
 run = "dotnet test Source/UnitTests/IntegrationTests.csproj --filter TestCategory=Rendering"
 
 [tasks.test-database]
@@ -85,6 +93,7 @@ run = [
 
 [tasks."test:integration"]
 description = "Fresh Linux publish, isolated process and real MySQL/WHIP integration (Docker required)"
+depends = ["vendor:textures"]
 run = "python3 eng/test-integration.py"
 
 [tasks."test:all"]
@@ -97,14 +106,17 @@ run = "python3 eng/dev.py init"
 
 [tasks.dev]
 description = "Run locally with hot reload and automatic restart for unsupported edits"
+depends = ["vendor:textures"]
 run = "python3 eng/dev.py host"
 
 [tasks."dev:build"]
 description = "Publish Debug output and notify the watched dev container after success"
+depends = ["vendor:textures"]
 run = "python3 eng/dev.py build"
 
 [tasks."dev:container"]
 description = "Build and run the watched runtime container against local grid services"
+depends = ["vendor:textures"]
 run = "python3 eng/dev.py container"
 
 [tasks."dev:down"]
@@ -116,8 +128,8 @@ description = "Follow the dev container's console logs"
 run = "python3 eng/dev.py logs"
 
 [tasks."demo:vendor"]
-description = "Fetch the pinned three.js and 3DTilesRendererJS for the 3D demo page into the git-ignored eng/map-demo/vendor (no-op when they are in place)"
-run = "python3 eng/vendor-three.py"
+description = "Fetch the pinned three.js, 3DTilesRendererJS and texture transcoder for the 3D demo page into the git-ignored eng/map-demo/vendor (no-op when they are in place)"
+run = ["python3 eng/vendor-three.py", "python3 eng/vendor-basis.py"]
 
 [tasks.demo]
 description = "Explore public map tiles in the local Leaflet, Classic World Map and 3D demos"

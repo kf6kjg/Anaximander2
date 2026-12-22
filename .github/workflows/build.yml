@@ -39,6 +39,8 @@ jobs:
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
       - run: mise run test:release
       - run: mise run restore
+      - name: Fetch the pinned texture modules (checked against their recorded SHA-256)
+        run: python3 eng/vendor-basis.py
       - run: mise run build
       - run: mise run build-release
       - run: mise run test -- -c Release --no-build

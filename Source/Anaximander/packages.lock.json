@@ -97,6 +97,12 @@
           "System.Security.Cryptography.ProtectedData": "11.0.0"
         }
       },
+      "Wasmtime": {
+        "type": "Direct",
+        "requested": "[51.0.2, )",
+        "resolved": "51.0.2",
+        "contentHash": "GMSOkLtx66c1lZB2g2vNdy8jmNzdp4tK5JUV3GfByelfkI5dltYhDDKReBwFOF/nzESUtuocxxY8oU0VFaxN/Q=="
+      },
       "LibreMetaverse.Assets": {
         "type": "Transitive",
         "resolved": "3.3.0",
@@ -366,6 +372,12 @@
         "requested": "[3.119.4, )",
         "resolved": "3.119.4",
         "contentHash": "iFnpOfZoim2SwhSPy0EJNZtQAaWM7D0A6Q1YvquwOXUdQAFrSy81Tfb1I4c0IHrrQnoVjcZPcwOc1+VM2ja77w=="
+      },
+      "Wasmtime": {
+        "type": "Direct",
+        "requested": "[51.0.2, )",
+        "resolved": "51.0.2",
+        "contentHash": "GMSOkLtx66c1lZB2g2vNdy8jmNzdp4tK5JUV3GfByelfkI5dltYhDDKReBwFOF/nzESUtuocxxY8oU0VFaxN/Q=="
       },
       "SkiaSharp.NativeAssets.macOS": {
         "type": "Transitive",

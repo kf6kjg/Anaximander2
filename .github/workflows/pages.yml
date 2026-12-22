@@ -33,9 +33,9 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
         run: python3 eng/pages_snapshot.py gate --event "$EVENT" --tag "$TAG" --prerelease "$PRERELEASE" --pin eng/pages/demo-data.json --output "$GITHUB_OUTPUT"
-      - name: Fetch the pinned three.js and 3DTilesRendererJS (checked against their recorded integrity)
+      - name: Fetch the pinned three.js, 3DTilesRendererJS and texture transcoder (checked against their recorded integrity)
         if: steps.gate.outputs.deploy == 'true'
-        run: python3 eng/vendor-three.py
+        run: python3 eng/vendor-three.py && python3 eng/vendor-basis.py
       - name: Download, verify and assemble the pinned data snapshot with this commit's viewers
         if: steps.gate.outputs.deploy == 'true'
         run: python3 eng/pages_snapshot.py build --pin eng/pages/demo-data.json --out _site

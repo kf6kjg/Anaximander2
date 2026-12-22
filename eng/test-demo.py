@@ -528,8 +528,16 @@ class DemoTests(unittest.TestCase):
             self.assertNotIn("blob:", strict, path)
         for path in ("/view3d-app.js", "/view3d-page.js", "/view3d-engine.js", "/view3d-input.js", "/view3d-tiles.js", "/view3d-multicontent.js", "/view3d-logic.js",
                      "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-wall.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js", "/view3d-stats.js",
-                     "/view3d-programs.js", "/view3d-pictures.js", "/view3d-caustics.js", "/view3d-caustics-trace.js", "/view3d-caustics-worker.js"):
+                     "/view3d-programs.js", "/view3d-pictures.js", "/view3d-caustics.js", "/view3d-caustics-trace.js", "/view3d-caustics-worker.js", "/view3d-ktx2.js"):
             self.assertEqual(self.request(path)[0], 200, path)
+            self.assertNotIn("eval", self.request(path)[1]["Content-Security-Policy"], path)
+        # ADR 0096: the one file whose answer allows WebAssembly is the texture worker's, for itself alone: nothing else to load, no eval, no page.
+        worker = self.request("/view3d-basis-worker.js")
+        self.assertEqual((worker[0], worker[1]["Content-Security-Policy"]), (200, "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"))
+        for path in ("/view3d-basis-worker.js?x=1", "/view3d-basis-worker.js"):
+            self.assertIn("'wasm-unsafe-eval'", self.request(path, "HEAD")[1]["Content-Security-Policy"], path)
+        for path in ("/view3d-basis-worker.js/", "/x/view3d-basis-worker.js", "/3d?view3d-basis-worker.js"):
+            self.assertNotIn("wasm", self.request(path)[1].get("Content-Security-Policy", ""), path)
         for path in ("/vendor/cesium/Cesium.js", "/Workers/x.js"):
             self.assertEqual(self.request(path)[0], 404, path)
 
@@ -546,6 +554,54 @@ class DemoTests(unittest.TestCase):
         self.assertNotEqual(changed, original)
         self.assertIn("script-src 'self' 'sha256-", changed)
         self.assertIn("script-src 'self';", none, "a page with no import map gets no inline script at all")
+
+    def test_the_texture_transcoder_is_the_recorded_one_and_served_with_its_licences(self):
+        """ADR 0096: fetched by eng/vendor-basis.py like the engine, checked against the tracked hashes, and refused when it is another file."""
+        notices = demo.ROOT / "third-party/BasisUniversal"
+        record = json.loads((notices / "vendored-files.json").read_text())
+        self.assertEqual((record["version"], record["license"], record["commit"]), ("2.50", "Apache-2.0", "9bebe16726b3a61c8c213eeee3b7cffb462ef34e"))
+        self.assertTrue(record["source"].startswith("https://raw.githubusercontent.com/BinomialLLC/basis_universal/" + record["commit"] + "/"))
+        hashes = {entry["file"]: entry["sha256"] for entry in record["files"]}
+        self.assertEqual(set(hashes), {"basisu_module_st.wasm", "basisu_transcoder_module_st.wasm"})
+        served = {name for name in demo.STATIC if name.startswith("vendor/basis/")}
+        self.assertEqual(served, {"vendor/basis/" + name for name in ("basisu_transcoder_module_st.wasm", "LICENSE", "NOTICE", "Zstandard-LICENSE")})
+        module = demo.WEB / "vendor/basis/basisu_transcoder_module_st.wasm"
+        if not module.is_file():
+            self.fail("The texture transcoder is not in eng/map-demo/vendor/basis. Run python3 eng/vendor-basis.py (mise run test:demo does it first).")
+        status, headers, body = self.request("/vendor/basis/basisu_transcoder_module_st.wasm")
+        self.assertEqual((status, headers["Content-Type"], hashlib.sha256(body).hexdigest()), (200, "application/wasm", hashes[module.name]))
+        for name in ("LICENSE", "NOTICE", "Zstandard-LICENSE"):
+            self.assertEqual(self.request("/vendor/basis/" + name)[2], (notices / name).read_bytes(), name)
+        self.assertEqual(self.request("/vendor/basis/basisu_module_st.wasm")[0], 404, "the encoder is the server's")
+        # The service's own copy of the hashes is the record's.
+        code = (demo.ROOT / "Source/Anaximander/Tiles3D/BasisTextures.cs").read_text()
+        for digest in hashes.values():
+            self.assertIn(digest, code)
+
+        spec = importlib.util.spec_from_file_location("vendor_basis", demo.ROOT / "eng/vendor-basis.py")
+        vendor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vendor)
+        with tempfile.TemporaryDirectory(prefix="anax-basis-") as temp, mock.patch("builtins.print"):
+            root = Path(temp)
+            with mock.patch.multiple(vendor, MODULES=root / "modules", PAGE=root / "page"):
+                def refuse(*args, **kwargs):
+                    raise OSError("no network in this test")
+                with mock.patch.object(vendor.urllib.request, "urlopen", refuse), mock.patch.object(sys, "argv", ["vendor-basis.py"]):
+                    with self.assertRaises(SystemExit) as failed:
+                        vendor.main()
+                    self.assertIn("network access once", str(failed.exception))
+                with mock.patch.object(vendor.urllib.request, "urlopen", refuse), mock.patch.object(sys, "argv", ["vendor-basis.py", "--if-possible"]):
+                    vendor.main()  # a message, and the build goes on
+                self.assertFalse((root / "modules").exists() and any((root / "modules").iterdir()))
+                with mock.patch.object(vendor.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"another file")), self.assertRaises(SystemExit) as failed:
+                    vendor.install()
+                self.assertIn("does not match", str(failed.exception))
+                self.assertFalse((root / "modules").exists() and any((root / "modules").iterdir()))
+                vendor.install(vendor.NOTICES / "modules")
+                (root / "page" / "basisu_module_st.wasm").write_bytes(b"left over")
+                with mock.patch.object(vendor.urllib.request, "urlopen", refuse):
+                    vendor.install()  # in place: no network, and nothing but the page's files stays
+                self.assertEqual({p.name for p in (root / "page").iterdir()}, {"basisu_transcoder_module_st.wasm", "LICENSE", "NOTICE", "Zstandard-LICENSE"})
 
     def require_engine(self):
         """The engine is fetched, not committed (ADR 0073): tests that need its files fail loudly, never pass silently without them."""
@@ -828,7 +884,7 @@ class ExportTests(ExportFixture):
         web = {n for n in files if not n.startswith(("tiles/", "3d/", "api/"))}
         expected_web = (demo.STATIC - {"index.html", "view3d.html"} - {"live-overlay.js", "live-subscriber.js", "live-wire.js", "demo-sprites.js", "server-sprites.js"}
                         | {"index.html", "classic.html", "3d.html", "build.json", "credits.json", "credits.html", "vendor/three/NOTICE.md",
-                           "vendor/3d-tiles-renderer/NOTICE.md", "vendor/leaflet/provenance.json"})
+                           "vendor/3d-tiles-renderer/NOTICE.md", "vendor/basis/NOTICE.md", "vendor/leaflet/provenance.json"})
         self.assertEqual(web, expected_web)
         self.assertEqual({n for n in files if n.startswith("api/")}, {"api/demo.json", "api/map.json", "api/regions.json"})
         # No identifier in any JSON (nor in any page or image), and no presence: names, ratings and positions only.

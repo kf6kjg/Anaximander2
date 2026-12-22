@@ -77,7 +77,11 @@ let disturbed = 0;
 const noteWork = () => { disturbed = 2; };
 const pulse = createPulse(engine.gl);
 const programs = createPrograms({THREE, renderer, camera, pulse, worked: noteWork, idle: () => !loading && !state.busy && performance.now() - lastMotion > 700});
-const pictures = createPictures({THREE, renderer, worked: noteWork, busy: () => programs.busy});
+const pictures = createPictures({THREE, renderer, worked: noteWork, busy: () => programs.busy, unavailable(reason) {
+  console.warn('3D pictures cannot be read', reason);
+  notice(/not found/.test(reason) ? 'The 3D map\'s texture transcoder is missing, so the ground and buildings are drawn without pictures. Run python3 eng/vendor-basis.py.'
+    : 'This browser cannot read the 3D map\'s pictures (it needs WebAssembly), so the ground and buildings are drawn without them. The 2D maps work.');
+}});
 const prepare = (entries, options) => { const job = programs.prepare(entries, options); if (!job.ready) void job.promise.then(() => { dirty = true; }); return job; };
 /** The programs every frame needs, and those of the look file's passes and of what stands in for the water: nothing is drawn before them. */
 let screenJob = prepare(engine.programEntries(false)), looksJob = null;
@@ -1088,7 +1092,7 @@ window.anax3d = Object.freeze({
   // view has settled), `detail` is 'reduced' while the budget holds the view below its usual detail, `tileBudgetSource` what set the budget ('url', 'touch',
   // 'memory' or 'desktop').
   get stats() { const {lastIndex, ...counters} = stats; return {...counters, tileBudget: tileBudget.bytes, tileBudgetSource: tileBudget.source, ...(current?.stats ?? {}),
-    compiling: compiling(), programsMaking: programs.making, programsHeld: programs.held, programsMissed: programs.missed, picturesUploaded: pictures.uploaded, picturesPending: pictures.pending,
+    compiling: compiling(), programsMaking: programs.making, programsHeld: programs.held, programsMissed: programs.missed, picturesUploaded: pictures.uploaded, picturesPending: pictures.pending, picturesCompressed: pictures.compressed, pictureFormat: pictures.format,
     reversedDepth: engine.reversed, planes: [...engine.planes]}; },
   // ADR 0064: the look file shown and the haze and sky pass. `on` is true while the pass draws; `requested` is whether the page asked for it
   // (`?aerial=off`, `setAerial`); `mode` names a diagnostic ('sky' no haze, 'mask', 'haze') or is null.

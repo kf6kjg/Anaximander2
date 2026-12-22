@@ -128,8 +128,10 @@ namespace Anaximander {
 		/// <summary>Where parents without budgets (<see cref="ParentLimits"/> <see cref="StructureLimits.Unlimited"/>, ADR 0091) ask for their memory; null asks
 		/// nowhere.</summary>
 		internal MemoryGate Memory { get; init; }
-		/// <summary>The version this output writes in its index, its parents' cell size included.</summary>
-		private string IndexVersion => Tileset.VersionFor(Detail);
+		/// <summary>Makes the drapes and the structures' colour pages KTX2 pictures (ADR 0096); null, without the texture modules, leaves them JPEG and PNG.</summary>
+		internal BasisTextures Textures { get; init; }
+		/// <summary>The version this output writes in its index, its parents' cell size and pictures included.</summary>
+		private string IndexVersion => Textures == null ? Tileset.VersionFor(Detail) : Tileset.VersionFor(Detail) + "-ktx2";
 		/// <summary>
 		/// Whether the published parents' structures were baked by this bake version for this cell size (the index's <c>asset.tilesetVersion</c>), so a
 		/// parent whose children are unchanged may keep its structure.
@@ -264,7 +266,7 @@ namespace Anaximander {
 			if (drape != null) {
 				bool waterTile = water is { Bed: not null } && water.Width == drape.Width && water.Height == drape.Height && water.Any;
 				var mesh = TileMesh.ForRegion(terrain, drape.Width, drape.Height);
-				entry = WriteContent(key, mesh, waterTile ? WaterTile(mesh, drape, water, terrain, aerial) : Glb.Write(mesh, EncodeDrape(drape)), cancellationToken);
+				entry = WriteContent(key, mesh, waterTile ? WaterTile(mesh, drape, water, terrain, aerial, cancellationToken) : Glb.Write(mesh, EncodeDrape(drape, Textures, cancellationToken)), cancellationToken);
 			}
 			else if (structure is { Reused: true, ReusedTerrain: string terrainName }) {
 				if (Tileset.ParseName(terrainName) != key) throw new IOException($"The reused 3D tile {terrainName} belongs to another node.");
@@ -409,7 +411,20 @@ namespace Anaximander {
 			}
 		}
 
-		/// <summary>A drape's bytes (ADR 0067): JPEG at <see cref="DrapeDensity.JpegQuality"/>, by Skia. A drape is opaque, so no alpha is lost. A parent
+		/// <summary>A drape's bytes: KTX2 (ADR 0096) by <paramref name="textures"/>, or, without it or for a drape that is not whole blocks, <see cref="EncodeDrape(SKBitmap)"/>'s.</summary>
+		internal static byte[] EncodeDrape(SKBitmap bitmap, BasisTextures textures, CancellationToken cancellationToken) {
+			if (textures == null || !BasisTextures.Fits(bitmap.Width, bitmap.Height)) return EncodeDrape(bitmap);
+			var rgba = new byte[bitmap.Width * bitmap.Height * 4];
+			var pixels = new PixelAccess(bitmap);
+			for (int y = 0, to = 0; y < bitmap.Height; ++y)
+				foreach (uint stored in pixels.Row(y)) {
+					var c = pixels.Read(stored);
+					rgba[to++] = c.Red; rgba[to++] = c.Green; rgba[to++] = c.Blue; rgba[to++] = 255;
+				}
+			return textures.Encode(new RgbaPicture(bitmap.Width, bitmap.Height, rgba), PictureKind.Drape, cancellationToken);
+		}
+
+		/// <summary>A drape's bytes without the texture encoder (ADR 0067): JPEG at <see cref="DrapeDensity.JpegQuality"/>, by Skia. A drape is opaque, so no alpha is lost. A parent
 		/// reads its children's decoded drapes, so the loss is taken once more per level (measured on the development grid: mean CIEDE2000 1.3 at a region
 		/// tile against its lossless drape).</summary>
 		internal static byte[] EncodeDrape(SKBitmap bitmap) {
@@ -524,11 +539,11 @@ namespace Anaximander {
 		/// <summary>A region tile with view-dependent water: the bed, the water's flat colour (the mean of the drape's baked water on the
 		/// submerged texels, ADR 0078) and the property image; and the water's side panes where it stands above what lies across an edge (ADR 0068),
 		/// in the same flat colour.</summary>
-		private static byte[] WaterTile(TileMesh mesh, SKBitmap drape, DrapeWater water, DataReader.Terrain terrain, Eep.AerialRegion aerial) {
+		private byte[] WaterTile(TileMesh mesh, SKBitmap drape, DrapeWater water, DataReader.Terrain terrain, Eep.AerialRegion aerial, CancellationToken cancellationToken) {
 			// Panes only where the tile has a look (as before ADR 0078, when the look coloured their ramp).
 			if (aerial != null && water.Across != null) mesh.AddRegionPanes(TileMesh.RegionHeights(terrain), terrain.WaterHeight, water.Across);
 			var colour = MeanColour(drape, water.Submerged) ?? throw new InvalidDataException("A water tile has no submerged texel.");
-			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), colour, new WaterProperty(water.Width, water.Height, water.Depth, water.Lit, water.Sun), water.Range);
+			return Glb.WriteWater(mesh, EncodeDrape(water.Bed, Textures, cancellationToken), colour, new WaterProperty(water.Width, water.Height, water.Depth, water.Lit, water.Sun), water.Range);
 		}
 
 		/// <summary>
@@ -597,9 +612,22 @@ namespace Anaximander {
 			return entry;
 		}
 
+		/// <summary>About what encoding a structure's pages takes at most (ADR 0096): an instance for each strip worked on at once, and a batch of pictures with their levels.</summary>
+		private static long EncodingBytes(StructureMesh mesh) {
+			long texels = 0, largest = 0;
+			foreach (var page in mesh.Pages ?? []) { texels += (long)page.Width * page.Height; largest = Math.Max(largest, (long)page.Width * page.Height); }
+			long strips = Math.Min(RenderParallelism.Degree, texels / (BasisTextures.StripRows * 256) + 1);
+			return strips * BasisTextures.InstanceBytes + Math.Min(texels, 8 * largest) * 8;
+		}
+
 		/// <summary>Writes a structure content under its content name unless a regular file with that name and hash is already there.</summary>
 		private string WriteStructureContent(NodeKey key, StructureMesh mesh, CancellationToken cancellationToken) {
-			byte[] bytes = Glb.WriteStructure(mesh);
+			byte[] bytes;
+			// A composition's lease covers its encoding; a region's bake has given its own back.
+			using (var lease = key.Zoom == 1 && ParentLimits.IsUnlimited && Textures != null ? Memory?.Open($"The pictures of the 3D node {key.Zoom}-{key.X}-{key.Y}") : null) {
+				lease?.ReserveAsync(EncodingBytes(mesh), cancellationToken).GetAwaiter().GetResult();
+				bytes = Glb.WriteStructure(mesh, Textures, cancellationToken);
+			}
 			string name = Tileset.StructureNameFor(key, bytes);
 			string path = Path.Combine(_folder, name);
 			switch (Inspect(path)) {
@@ -1003,9 +1031,9 @@ namespace Anaximander {
 				var inWater = WaterTexels(waterCells, cells, _drapePixels);
 				using var property = WaterImage(pictures.Property, inWater);
 				AddParentPanes(parent, mesh, heights, waterCells, cells, next);
-				bytes = Glb.WriteWater(mesh, EncodeDrape(drape), MeanOf(waterColours), WaterProperty.Of(property), depthRange);
+				bytes = Glb.WriteWater(mesh, EncodeDrape(drape, Textures, cancellationToken), MeanOf(waterColours), WaterProperty.Of(property), depthRange);
 			}
-			else bytes = Glb.Write(mesh, EncodeDrape(drape));
+			else bytes = Glb.Write(mesh, EncodeDrape(drape, Textures, cancellationToken));
 			var composedEntry = WriteContent(parent, mesh, bytes, cancellationToken);
 			if (plants.Count > 0 && Tiles3D.Plants.PlantContent.Compose(plants, parent.Zoom,
 					ParentLimits.IsUnlimited ? int.MaxValue : Tiles3D.Plants.PlantContent.MaxParentInstances) is { InstanceCount: > 0 } parentPlants && parentPlants.Bounds() is { } plantBounds) {
@@ -1134,7 +1162,7 @@ namespace Anaximander {
 				if (entry.Structure != null && !TryLoadStructure(entry.Structure, out structure, out string structureError))
 					throw new InvalidDataException($"its structure {entry.Structure}: {structureError}");
 				if (entry.Plants != null) plants = LoadPlants(entry.Plants);
-				image = SKBitmap.Decode(content.Image) ?? throw new InvalidDataException("the drape cannot be decoded");
+				image = Glb.DecodePicture(content.Image);
 				return true;
 			}
 			catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) {

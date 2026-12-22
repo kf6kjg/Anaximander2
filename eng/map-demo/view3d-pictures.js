@@ -6,13 +6,19 @@
 // picture go. What is drawn is the same, bit for bit: no colour conversion, no premultiplied alpha, rows as they are in the file. Where the browser cannot
 // decode like that, an image element does it, as before, one picture a frame.
 //
+// A KTX2 picture (ADR 0096) goes the same way: workers make the card's own blocks of it (view3d-ktx2.js), all its mip levels with it, and those are copied in strips.
+// It is never unpacked, unless the card has no block format at all; then it is plain RGBA, and weighs what that weighs.
+//
 // A lost context takes the pictures with it, and the page has let them go: it then loads its tileset again (view3d-page.js).
+import {chooseTarget, createTranscoder, emptyLevels, ktx2Header, levelStrips} from './view3d-ktx2.js';
 import {preserveCoverage} from './view3d-plants.js';
 
 /** The time a frame gives to uploads (ms), and the most texels it sends: the card's process works on them after the page's thread is done. */
 export const FRAME_MS = 6, FRAME_TEXELS = 1.5 * 1024 * 1024;
 /** The texels of one strip: 2 MiB at four bytes, about 2 ms. */
 export const STRIP_TEXELS = 512 * 1024;
+/** The bytes of a texel, in which the two limits above count a block-compressed picture's bytes. */
+const TEXEL_BYTES = 4;
 /** Pictures decoded at a time. */
 export const DECODERS = 3;
 /**
@@ -72,8 +78,9 @@ export async function bitmapsExact(options, canvas = document.createElement('can
   }
 }
 
-/** The size and type a PNG or JPEG file states, or null for anything else. */
+/** The size and type a PNG, JPEG or KTX2 file states (and the last's `levels`), or null for anything else. */
 export function pictureHeader(bytes) {
+  if (bytes[0] === 0xab) return ktx2Header(bytes);
   const u16 = i => bytes[i] << 8 | bytes[i + 1];
   if (bytes.length > 24 && bytes[0] === 0x89 && u16(1) === 0x504e) return {type: 'image/png', width: u16(16) * 65536 + u16(18), height: u16(20) * 65536 + u16(22)};
   if (bytes.length < 4 || u16(0) !== 0xffd8) return null;
@@ -123,24 +130,30 @@ async function decodeByElement(blob) {
 
 /**
  * The pictures' controller. `worked()` is called on every frame that uploaded something, and `busy()` says whether shader programs are made or new. The rest are the browser's, passed in by tests: `options` of
- * bitmapOptions, `exact()` of bitmapsExact, `decode(blob, options)`, `decodeWhole(blob)`, `frame(run)` and `now()`.
+ * bitmapOptions, `exact()` of bitmapsExact, `decode(blob, options)`, `decodeWhole(blob)`, `frame(run)` and `now()`. `unavailable(reason)` is called once when KTX2
+ * pictures cannot be read at all, and `transcoder` is view3d-ktx2.js's.
  */
 export function createPictures({THREE, renderer, worked = () => {}, busy = () => false, options: supported = bitmapOptions(), exact = () => bitmapsExact(supported), decode = (blob, how) => createImageBitmap(blob, how), decodeWhole = decodeByElement,
-  frame = run => requestAnimationFrame(run), now = () => performance.now()}) {
+  frame = run => requestAnimationFrame(run), now = () => performance.now(), unavailable = () => {}, transcoder = createTranscoder({unavailable})}) {
   const files = new WeakMap(); // a texture's source -> its file, until it is decoded
   const waiting = [], steps = [], fences = [];
   // The options until it has shown that the browser does not keep to them; tried at once, while the GPU process has nothing else to do.
   let options = supported;
   const checked = options ? exact().then(ok => { if (!ok) { options = null; console.info('3D pictures are decoded by image elements: this browser does not give bitmaps exactly.'); } }) : null;
-  let decoding = 0, running = false, uploaded = 0, open = 0;
+  let decoding = 0, running = false, uploaded = 0, open = 0, format = null, compressed = 0;
+  /** The block format a KTX2 picture becomes on this card, and the one each source was given. */
+  const targets = new WeakMap(), targetFor = alpha => chooseTarget(name => renderer.extensions.has(name), alpha);
 
   const loader = {
     // The glTF loader hands a loader with this mark the picture's bytes; any other gets a blob: address, which the page's policy lets only an image element read.
     isKTX2Loader: true,
     parse(buffer, done, failed) {
       const bytes = new Uint8Array(buffer), header = pictureHeader(bytes);
-      if (!header || !(header.width > 0 && header.height > 0)) { failed(new Error('not a PNG or JPEG picture')); return; }
-      const texture = new THREE.Texture({width: header.width, height: header.height});
+      if (!header || !(header.width > 0 && header.height > 0)) { failed(new Error('not a PNG, JPEG or KTX2 picture')); return; }
+      const target = header.levels ? targetFor(header.alpha) : null;
+      const texture = target ? new THREE.CompressedTexture(emptyLevels(header), header.width, header.height, THREE[target.format], THREE.UnsignedByteType)
+        : new THREE.Texture({width: header.width, height: header.height});
+      if (target) { targets.set(texture.source, target); format ??= target.name; }
       texture.source.dataReady = false;
       texture.needsUpdate = true;
       files.set(texture.source, new Blob([bytes], {type: header.type}));
@@ -151,6 +164,37 @@ export function createPictures({THREE, renderer, worked = () => {}, busy = () =>
 
   const mipped = texture => texture.generateMipmaps && texture.minFilter !== THREE.NearestFilter && texture.minFilter !== THREE.LinearFilter;
   const formatOf = texture => { const gl = renderer.getContext(); return new Map([[THREE.RGBAFormat, gl.RGBA], [THREE.RGFormat, gl.RG], [THREE.RedFormat, gl.RED]]).get(texture.format); };
+
+  /** Copy a KTX2 picture's levels to every texture that shows it, as `copy` below does a decoded one. */
+  function* copyLevels({source, textures}, levels) {
+    const gl = renderer.getContext(), state = renderer.state, format = targets.get(source), handles = new Set();
+    for (const texture of textures) {
+      renderer.initTexture(texture); // its storage, with every level
+      const handle = renderer.properties.get(texture).__webglTexture;
+      if (handle) handles.add(handle);
+    }
+    for (const handle of handles) {
+      let sent = 0;
+      for (const [k, level] of levels.entries()) {
+        for (const [y, rows, at, bytes] of levelStrips(format, level, STRIP_TEXELS * TEXEL_BYTES)) {
+          state.bindTexture(gl.TEXTURE_2D, handle);
+          const part = level.data.subarray(at, at + bytes);
+          if (format.blockBytes) gl.compressedTexSubImage2D(gl.TEXTURE_2D, k, 0, y, level.width, rows, format.gl, part);
+          else {
+            state.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+            gl.texSubImage2D(gl.TEXTURE_2D, k, 0, y, level.width, rows, format.gl, gl.UNSIGNED_BYTE, part);
+          }
+          state.unbindTexture();
+          sent += bytes / TEXEL_BYTES;
+          if (sent < STRIP_TEXELS / 2) continue; // the small levels go together
+          gl.flush();
+          yield sent;
+          sent = 0;
+        }
+      }
+      if (sent) { gl.flush(); yield sent; }
+    }
+  }
 
   /** Copy a decoded picture to every texture that shows it: a generator, one strip or one whole picture a step, giving the texels it sent. */
   function* copy({source, textures}, image) {
@@ -235,21 +279,23 @@ export function createPictures({THREE, renderer, worked = () => {}, busy = () =>
   async function one(item) {
     const {source, alive} = item, blob = files.get(source);
     if (!blob || !alive()) return;
-    let image = null;
+    let image = null, levels = null;
     await checked;
     try {
-      image = options ? await decode(blob, options).catch(() => decodeWhole(blob)) : await decodeWhole(blob);
+      if (blob.type === 'image/ktx2') levels = await transcoder.transcode(await blob.arrayBuffer(), targets.get(source).target);
+      else image = options ? await decode(blob, options).catch(() => decodeWhole(blob)) : await decodeWhole(blob);
     } catch (error) {
-      console.warn('3D picture not decoded', error);
+      if (!transcoder.missing) console.warn('3D picture not decoded', error); // what is missing has been said once
       item.failed(source);
       return;
     }
     if (alive()) {
-      await new Promise(done => { steps.push({alive, work: copy(item, image), done}); start(); });
+      await new Promise(done => { steps.push({alive, work: levels ? copyLevels(item, levels) : copy(item, image), done}); start(); });
       files.delete(source);
       uploaded++;
+      if (levels) compressed++;
     }
-    image.close?.();
+    image?.close?.();
   }
   function decodeNext() {
     while (decoding < DECODERS && waiting.length) {
@@ -277,6 +323,9 @@ export function createPictures({THREE, renderer, worked = () => {}, busy = () =>
     /** Pictures uploaded since the page began, models whose pictures are on their way. */
     get uploaded() { return uploaded; },
     get pending() { return open; },
+    /** The KTX2 pictures uploaded, and the format they have on the card (null before the first). */
+    get compressed() { return compressed; },
+    get format() { return format; },
     /**
      * Decode and upload every picture of a model; resolves when all are on the card, or soon after `alive()` turns false (its tile was dropped). A picture that
      * cannot be decoded is taken off its materials, as the glTF loader leaves out one it cannot load.

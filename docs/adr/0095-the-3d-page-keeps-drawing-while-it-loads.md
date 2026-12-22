@@ -16,6 +16,7 @@
   [0076](0076-water-and-ocean-drawn-by-the-page.md) (when the reflection ladder measures and changes)
 - Supersedes: in part, [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md): tile pictures decoded by an image element from a blob URL (now the fallback)
 - Superseded by: None
+- Extended by: [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md): KTX2 pictures go through the same uploads, their blocks made by a worker
 
 ## Context
 

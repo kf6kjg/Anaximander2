@@ -54,6 +54,8 @@ STATIC.update({"view3d-water-glsl.js", "view3d-water-pass.js"})  # the water pas
 STATIC.add("view3d-caustics.js")  # the bed caustics: per-layer photon patterns traced on the page from the normal map, and their tiers (ADR 0087)
 STATIC.update({"view3d-caustics-trace.js", "view3d-caustics-worker.js"})  # where those patterns are traced: a worker of this origin, or the page (ADR 0095)
 STATIC.update({"view3d-programs.js", "view3d-pictures.js"})  # shader programs made in the background, pictures decoded and uploaded away from the frames (ADR 0095)
+STATIC.update({"view3d-ktx2.js", "view3d-basis-worker.js"})  # KTX2 pictures, and the worker that makes the card's own blocks of them (ADR 0096)
+STATIC.update({"vendor/basis/basisu_transcoder_module_st.wasm", "vendor/basis/LICENSE", "vendor/basis/NOTICE", "vendor/basis/Zstandard-LICENSE"})  # its transcoder (eng/vendor-basis.py)
 STATIC.add("view3d-structure-caustics.js")  # the caustic gain on structures and plants: the materials' patch and its controller (ADR 0087)
 STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy and the skipped server nodes (ADR 0076)
 STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
@@ -94,7 +96,7 @@ CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 # images are already compressed. The compressed body is kept in memory (bounded) because the file it comes from is replaced,
 # never edited, so its identity (device, inode, mtime, size) is its version. Files outside the size window are sent as they are.
 GZIP_TYPES = frozenset({"text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8",
-                        "application/json", "model/gltf-binary"})
+                        "application/json", "model/gltf-binary", "application/wasm"})
 GZIP_MIN_BYTES = 1024
 GZIP_MAX_FILE_BYTES = 32 * 1024 * 1024
 GZIP_CACHE_BYTES = 128 * 1024 * 1024
@@ -128,7 +130,11 @@ class GzipCache:
 
 GZIP_CACHE = GzipCache(GZIP_CACHE_BYTES)
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-        ".png": "image/png", ".map": "application/json", ".json": "application/json"}
+        ".png": "image/png", ".map": "application/json", ".json": "application/json", ".wasm": "application/wasm"}
+# The one script that may compile WebAssembly: a worker takes its policy from its own file's answer, so no page's policy says so (ADR 0096). On a static host
+# without such a header a worker has no policy of its own, and its page's <meta> tag does not reach it.
+BASIS_WORKER = "view3d-basis-worker.js"
+WORKER_POLICY = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
 IMPORT_MAP = re.compile(rb'<script type="importmap">(.*?)</script>', re.S)
 
 
@@ -146,7 +152,7 @@ def import_map_hash(page=None):
 
 def page_policy(is_3d_page, connect_sources="'self'", meta=False, page=None):
     """The pages' Content-Security-Policy. Every page gets `script-src 'self'`: no eval, no WebAssembly, and no worker but one from a file of this
-    origin (the 3D page's caustics, ADR 0095: without a `worker-src`, `script-src` decides). The 3D page (ADR 0073)
+    origin (the 3D page's caustics, ADR 0095, and its pictures, ADR 0096: without a `worker-src`, `script-src` decides). The 3D page (ADR 0073)
     adds the hash of its one inline script, the import map, and blob: images, because the glTF loader's img-element path reads embedded tile
     textures through blob: URLs. `meta`: the same policy for a <meta http-equiv> tag of the static export (ADR 0089), which leaves out
     `frame-ancestors` because a browser ignores it there (and reports it); `page` is then the page whose import map is hashed."""
@@ -583,8 +589,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                 self.send_header("Last-Modified", modified)
         self.send_header("X-Content-Type-Options", "nosniff")
         # The policy of page_policy. The match is the exact page path: `/3d/...` (the tiles) and the scripts get the strict policy.
-        is_3d_page = urlsplit(self.path).path in ("/3d", "/view3d.html")
-        self.send_header("Content-Security-Policy", page_policy(is_3d_page, self.server.connect_sources))
+        path = urlsplit(self.path).path
+        self.send_header("Content-Security-Policy", WORKER_POLICY if path == "/" + BASIS_WORKER else page_policy(path in ("/3d", "/view3d.html"), self.server.connect_sources))
         self.end_headers()
 
     def not_modified(self, etag, modified_seconds):

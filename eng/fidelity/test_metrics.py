@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import shutil
 import struct
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from PIL import Image
 import fidmetrics as m
 import measure
 from fidcolour import ciede2000, srgb_to_lab
-from fidglb import read_terrain
+from fidglb import Terrain, read_terrain
 
 
 def smooth_tile(size=128, seed=3):
@@ -340,6 +341,17 @@ class GlbAndCliTests(unittest.TestCase):
         (self.root / "3d" / name).write_bytes(ramp_terrain_glb())
         (self.root / "3d" / "tileset.json").write_text(json.dumps({"root": {"children": [{"content": {"uri": name}}]}}))
         return self.root / "3d" / name
+
+    @unittest.skipUnless(shutil.which("node") and (Path(__file__).parent.parent / "map-demo/vendor/basis/basisu_transcoder_module_st.wasm").is_file(),
+                         "needs Node and python3 eng/vendor-basis.py")
+    def test_a_ktx2_drape_is_read_and_a_damaged_one_is_refused(self):
+        data = (Path(__file__).parent.parent / "map-demo/testdata/two-colours.ktx2").read_bytes()
+        picture = Terrain(None, None, None, data).drape()
+        self.assertEqual(picture.size, (16, 8))
+        for x, colour in ((1, (20, 30, 120)), (14, (230, 130, 20))):
+            self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(picture.getpixel((x, 4)), colour)))
+        with self.assertRaises(ValueError):
+            Terrain(None, None, None, data[:200]).drape()
 
     def test_the_terrain_reader_gives_the_plane_the_water_height_and_the_drape(self):
         terrain = read_terrain(self.write_glb())

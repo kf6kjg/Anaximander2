@@ -12,8 +12,9 @@ namespace Anaximander.Tiles3D {
 		internal const int RegionLeafPixels = 1024;
 		/// <summary>The quality of the JPEG every drape is stored as (ADR 0067; Skia's default 4:2:0 subsampling).</summary>
 		internal const int JpegQuality = 85;
-		/// <summary>The drape's encoding in the region's reuse key (format, then quality): 2 is JPEG, 1 was PNG (never written to a key). A published
-		/// drape of another encoding is never reused.</summary>
-		internal const int EncodingId = 2;
+		/// <summary>The encoding of the drape and the structure pages in the region's reuse key (format, then the drape's settings): 3 is KTX2 (ADR 0096), 2 is a JPEG drape
+		/// and PNG pages, which a build without the texture modules writes, 1 was a PNG drape. Raise it with any other setting of <see cref="BasisTextures"/>. A published tile of another encoding is never reused, so each
+		/// region is drawn again once when the modules come or go.</summary>
+		internal static (int Format, int Settings) EncodingId(bool ktx2) => ktx2 ? (3, BasisTextures.StripRows) : (2, JpegQuality);
 	}
 }

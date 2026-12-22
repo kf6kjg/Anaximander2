@@ -103,6 +103,12 @@ namespace Anaximander {
 			}, _ => { }));
 		}
 
+		/// <summary>Runs <paramref name="work"/> <paramref name="times"/> times at once, on this thread and the pool's; returns when every one has ended.</summary>
+		internal static void All(int times, Action work) {
+			if (times <= 1) { work(); return; }
+			Run(() => Parallel.For(0, times, new ParallelOptions { MaxDegreeOfParallelism = times }, _ => work()));
+		}
+
 		private static ParallelOptions Options(int degree, CancellationToken cancellationToken) =>
 			new() { MaxDegreeOfParallelism = degree, CancellationToken = cancellationToken };
 

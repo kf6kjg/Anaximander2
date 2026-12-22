@@ -43,6 +43,7 @@ PAGES = {"index.html": ("index.html", False), "classic.html": ("index.html", Fal
 # Each library's notice beside its files (the licence is in the launcher's static list already).
 NOTICES = {"vendor/three/NOTICE.md": "third-party/ThreeJS/NOTICE.md",
            "vendor/3d-tiles-renderer/NOTICE.md": "third-party/3DTilesRendererJS/NOTICE.md",
+           "vendor/basis/NOTICE.md": "third-party/BasisUniversal/NOTICE.md",
            "vendor/leaflet/provenance.json": "eng/map-demo/vendor/leaflet/provenance.json"}
 STATIC_MARKER = b'  <meta name="anaximander-static-site" content="1">\n'
 CHARSET = b'<meta charset="utf-8">\n'
@@ -227,6 +228,14 @@ def check_engine():
     for package in vendor.PACKAGES:
         if not vendor.folder_matches(package, vendor.recorded(package)):
             raise ExportError(f"{package['target']} is missing or not the recorded build. Run python3 eng/vendor-three.py first.")
+    # The texture transcoder (ADR 0096): every file of it the snapshot publishes, against the tracked hash or the tracked licence.
+    notices = demo.ROOT / "third-party/BasisUniversal"
+    hashes = {entry["file"]: entry["sha256"] for entry in json.loads((notices / "vendored-files.json").read_text())["files"]}
+    for name in sorted(demo.STATIC):
+        if name.startswith("vendor/basis/"):
+            path, file = demo.WEB / name, name.rsplit("/", 1)[1]
+            if not path.is_file() or vendor.sha256(path.read_bytes()) != (hashes.get(file) or vendor.sha256((notices / file).read_bytes())):
+                raise ExportError(f"{name} is missing or not the recorded build. Run python3 eng/vendor-basis.py first.")
     record = json.loads((demo.WEB / "vendor/leaflet/provenance.json").read_text())
     for entry in record["files"]:
         if vendor.sha256((demo.WEB / "vendor/leaflet" / entry["file"]).read_bytes()) != entry["sha256"]:

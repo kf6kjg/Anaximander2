@@ -261,3 +261,7 @@ __pycache__/
 # three.js and 3DTilesRendererJS for the 3D demo page: fetched by eng/vendor-three.py (ADR 0073), never committed
 eng/map-demo/vendor/three/
 eng/map-demo/vendor/3d-tiles-renderer/
+
+# basis_universal's WebAssembly modules for the 3D tiles' textures: fetched by eng/vendor-basis.py (ADR 0096), never committed
+third-party/BasisUniversal/modules/
+eng/map-demo/vendor/basis/

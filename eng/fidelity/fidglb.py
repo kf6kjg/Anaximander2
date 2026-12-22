@@ -3,15 +3,18 @@
 The terrain content is one glTF binary with two primitives that share a vertex array: the terrain mesh and a two-triangle water quad.
 With the page's water (ADR 0068) each primitive has its own vertices and image 0 is the bed (submerged ground lit, not fogged).
 glTF axes are x east, y up and z = -north, in region-local metres, so region-local (x, y) is (x, -z) and the height is y.
-Only the standard library, numpy and Pillow are used.
+Only the standard library, numpy and Pillow are used, and Node for a KTX2 drape (ADR 0096).
 """
 import io
 import json
 import struct
+import subprocess
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
+KTX2 = bytes((0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A))
 _COMPONENT = {5121: "<u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
 _WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
@@ -32,6 +35,13 @@ class Terrain:
         return float(self.water_positions[self.water_indices][:, 1].mean())
 
     def drape(self):
+        if self.image_bytes and self.image_bytes.startswith(KTX2):
+            # A KTX2 drape (ADR 0096), by the 3D page's own transcoder.
+            done = subprocess.run(["node", str(Path(__file__).with_name("ktx2-rgba.mjs"))], input=self.image_bytes, capture_output=True, timeout=60)
+            if done.returncode != 0:
+                raise ValueError(f"The KTX2 drape cannot be read ({done.stderr.decode(errors='replace').strip()[-200:]}). It needs Node and `python3 eng/vendor-basis.py`.")
+            width, height = struct.unpack_from("<II", done.stdout)
+            return Image.frombytes("RGBA", (width, height), done.stdout[8:]).convert("RGB")
         return Image.open(io.BytesIO(self.image_bytes)).convert("RGB") if self.image_bytes else None
 
     def heights(self, size=256, step=1.0):

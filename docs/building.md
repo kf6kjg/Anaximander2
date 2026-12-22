@@ -11,6 +11,7 @@ Halcyon libraries, and each project's committed `packages.lock.json` pins what t
 - mise and the pinned SDK (`mise install`).
 - Python 3.12+ and Git for the release and development tooling.
 - Public NuGet access (nuget.org) or a populated package cache.
+- Access to raw.githubusercontent.com once, for the two texture modules (below). No compiler is needed.
 - Docker accessible to the caller for integration tests and container builds.
 
 The Halcyon libraries are the published [packages](halcyon-libraries.md) Chattel,
@@ -40,6 +41,12 @@ restore (the demo launchers then report that their helper could not be built); a
 `mise run restore:update` first. To change a
 version, edit [Directory.Packages.props](../Directory.Packages.props), run
 `mise run restore:update` and commit the lock files; see [library notes](halcyon-libraries.md).
+
+`mise run build`, `build-release` and `test` first run `mise run vendor:textures` (`python3 eng/vendor-basis.py`), which fetches the 3D tiles' texture encoder and
+transcoder: two WebAssembly modules (9.5 MB) of basis_universal 2.50, from one commit, checked against the SHA-256 list in
+[third-party/BasisUniversal](../third-party/BasisUniversal/NOTICE.md) and kept in its git-ignored `modules/` folder
+([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md)). When they are in place it does nothing and needs no network; `--from FOLDER` takes them from a folder. Without
+them the build succeeds with a message, the service writes the 3D tiles' pictures as JPEG and PNG and says so at startup, and the tests of `Ktx2TileTests` fail and name the command.
 
 Output defaults to ignored `artifacts/`, separated by project and configuration.
 For disposable verification, append `-p:ArtifactsPath=/tmp/your-workspace` to a

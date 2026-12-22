@@ -8,6 +8,7 @@
     <PackageVersion Include="SkiaSharp" Version="3.119.4" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.4" />
     <PackageVersion Include="protobuf-net" Version="3.4.40" />
+    <PackageVersion Include="Wasmtime" Version="51.0.2" />
   </ItemGroup>
   <ItemGroup Label="Direct application dependencies">
     <PackageVersion Include="MySqlConnector" Version="2.6.2" />

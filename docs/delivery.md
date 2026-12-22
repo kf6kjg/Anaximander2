@@ -4,7 +4,7 @@ The verified distribution is Linux x64 and framework-dependent. Operators need
 Microsoft.NETCore.App and Microsoft.AspNetCore.App 11.0; self-contained output
 and other runtime identifiers require separate verification. Source builds use
 the SDK pinned in [mise.toml](../mise.toml), Python 3.12+ and the NuGet packages
-pinned by the committed lock files ([Halcyon libraries](halcyon-libraries.md)). JPEG2000 textures are decoded by managed CoreJ2K ([ADR 0028](adr/0028-decode-textures-as-stored.md)); the archive has no native decoder and needs no compiler.
+pinned by the committed lock files ([Halcyon libraries](halcyon-libraries.md)). JPEG2000 textures are decoded by managed CoreJ2K ([ADR 0028](adr/0028-decode-textures-as-stored.md)); the archive has no native decoder and needs no compiler. The 3D tiles' textures are encoded by two WebAssembly modules, run by the native library of the Wasmtime package ([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md)); no toolchain is needed for them either.
 
 ## Package an archive
 
@@ -18,7 +18,9 @@ The script exports tracked HEAD into a disposable clean workspace, publishes
 with version/informational-version metadata, collects resolved package notices,
 nuspecs and applicable SPDX license texts, and adds the application license,
 docs, sanitized samples and source provenance, which records the
-SHA-256 of every `packages.lock.json` (the locked package content hashes). The Halcyon libraries' licence notices (BSD-3-Clause, Apache-2.0 and MIT; the packages carry none) come from the tracked [third-party/Halcyon](../third-party/Halcyon/NOTICE.md) into `dependency-notices/Halcyon/`, and the script fails without them, or without the avatar skeleton the LibreMetaverse package adds to the publish (`linden/character/avatar_skeleton.xml`, [ADR 0092](adr/0092-animated-objects-as-a-still-frame.md)). It hashes archive files
+SHA-256 of every `packages.lock.json` (the locked package content hashes). The Halcyon libraries' licence notices (BSD-3-Clause, Apache-2.0 and MIT; the packages carry none) come from the tracked [third-party/Halcyon](../third-party/Halcyon/NOTICE.md) into `dependency-notices/Halcyon/`, and the script fails without them, or without the avatar skeleton the LibreMetaverse package adds to the publish (`linden/character/avatar_skeleton.xml`, [ADR 0092](adr/0092-animated-objects-as-a-still-frame.md)). basis_universal's two modules are taken from this checkout's `third-party/BasisUniversal/modules`, or fetched, by the archived
+source's own `eng/vendor-basis.py`; the script fails unless `basis/` in the publish holds exactly the recorded files, with their notices (Apache-2.0, and BSD for Zstandard) in
+`dependency-notices/BasisUniversal/`, and `libwasmtime.so` is there. It hashes archive files
 and emits `artifacts/releases/Anaximander-VERSION-linux-x64.tar.gz` and its checksum.
 Tracked dirty inputs are refused. Local configuration, maps, logs, caches and
 older bin/ contents are excluded. The archive also carries the separate

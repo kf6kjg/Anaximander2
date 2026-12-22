@@ -57,6 +57,15 @@ def require_tag_names(tag,identity,cwd=ROOT):
     tagged=subprocess.run(['git','rev-parse','--verify','--quiet',tag+'^{commit}'],cwd=cwd,capture_output=True,text=True).stdout.strip()
     if tagged and tagged!=identity:raise ValueError(f'{tag} names {tagged}, not HEAD {identity}')
 
+def check_textures(notices,pub):
+    """The publish must carry the texture encoder and transcoder exactly as recorded, with their licences, and the library that runs them."""
+    for entry in json.loads((notices/'vendored-files.json').read_text())['files']:
+        path=pub/'basis'/entry['file']
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=entry['sha256']:raise RuntimeError('The publish lacks the recorded '+entry['file'])
+    for name in ('LICENSE','NOTICE','NOTICE.md','Zstandard-LICENSE'):
+        if not (pub/'third-party-notices/BasisUniversal'/name).is_file():raise RuntimeError('The publish lacks the basis_universal notice '+name)
+    if not (pub/'libwasmtime.so').is_file():raise RuntimeError('The publish lacks libwasmtime.so')
+
 def main():
     p=argparse.ArgumentParser();which=p.add_mutually_exclusive_group(required=True)
     which.add_argument('--version',help='the version to package, MAJOR.MINOR.PATCH[-PRERELEASE]')
@@ -79,6 +88,9 @@ def main():
         with (work/'source.tar').open('wb') as f:subprocess.run(['git','archive',identity],cwd=ROOT,stdout=f,check=True)
         with tarfile.open(work/'source.tar') as t:t.extractall(src,filter='data')
         build=work/'build';pub=work/'Anaximander';
+        # The texture modules (ADR 0096) are pinned by the archived source and fetched, or taken from this checkout; either way against its recorded SHA-256.
+        modules=ROOT/'third-party/BasisUniversal/modules'
+        run('python3','eng/vendor-basis.py',*(['--from',str(modules)] if modules.is_dir() else []),cwd=src)
         run('dotnet','publish','Source/Anaximander/Anaximander.csproj','-c','Release','-r','linux-x64','--self-contained','false','-p:RestoreLockedMode=true',f'-p:ArtifactsPath={build}',f'-p:Version={a.version}',f'-p:InformationalVersion={a.version}+{identity}','-o',str(pub),cwd=src)
         shutil.copy2(src/'LICENSE',pub/'LICENSE');shutil.copytree(src/'docs',pub/'docs')
         packages=collect_notices(build/'obj/Anaximander/project.assets.json',pub/'dependency-notices')
@@ -88,6 +100,8 @@ def main():
         if 'StratusAsset-BSD-3-Clause-header.txt' not in expected or 'Halcyon.Whip.Client-LICENSE' not in expected:raise RuntimeError('third-party/Halcyon is incomplete')
         shutil.copytree(src/'third-party/Halcyon',pub/'dependency-notices/Halcyon')
         if sorted(f.name for f in (pub/'third-party-notices/Halcyon').iterdir())!=expected:raise RuntimeError('The publish lacks the Halcyon notices')
+        check_textures(src/'third-party/BasisUniversal',pub)
+        shutil.copytree(src/'third-party/BasisUniversal',pub/'dependency-notices/BasisUniversal',ignore=shutil.ignore_patterns('modules'))
         # Animated objects are posed on the viewers' skeleton, a content file of the LibreMetaverse package (ADR 0092). The container image is built from this archive.
         if not (pub/'linden/character/avatar_skeleton.xml').is_file():raise RuntimeError('The publish lacks the avatar skeleton')
         # The live map relay (ADR 0045) ships beside the application as its own framework-dependent executable, with its own notices

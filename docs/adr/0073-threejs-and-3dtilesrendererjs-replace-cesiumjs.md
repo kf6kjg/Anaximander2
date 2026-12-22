@@ -29,7 +29,7 @@
   [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): the page code written against Cesium's post-process stage and custom materials (rewritten for
   three.js in the port's later stages); their arithmetic, look file, fog boxes and output stand
 - Superseded by: in part, [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md): tile pictures decoded by an image element from a blob URL, now the fallback, and
-  no worker anywhere: the page starts one from a file of its own origin, under the same policy
+  no worker anywhere: the page starts one from a file of its own origin, under the same policy. In part, [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md): "no WebAssembly", now allowed to one worker file by that file's own policy; the pages' policy is unchanged
 - Extended by: [0089](0089-a-published-static-snapshot-of-the-demo.md): the page's policy, as a meta tag, is what the published snapshot carries
 
 ## Context

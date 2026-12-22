@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 
 namespace Anaximander.Tiles3D {
@@ -81,9 +82,56 @@ namespace Anaximander.Tiles3D {
 		internal static string DrapeMime(byte[] image) =>
 			image is { Length: > 8 } && image[0] == 0xFF && image[1] == 0xD8 && image[2] == 0xFF ? "image/jpeg"
 			: image is { Length: > 8 } && image[0] == 0x89 && image[1] == 0x50 && image[2] == 0x4E && image[3] == 0x47 ? "image/png"
-			: throw new InvalidDataException("The drape is neither a JPEG nor a PNG.");
+			: Ktx2.Is(image) ? Ktx2Mime
+			: throw new InvalidDataException("The drape is neither a JPEG, a PNG nor a KTX2 picture.");
 
-		/// <summary>Writes <paramref name="mesh"/> with <paramref name="png"/> (a JPEG or PNG image) as its drape.</summary>
+		private const string Ktx2Mime = "image/ktx2", BasisExtension = "KHR_texture_basisu", QuantizationExtension = "KHR_mesh_quantization";
+
+		/// <summary>The extensions a file uses, and of these the ones a client cannot do without: a KTX2 picture has no other beside it, and quantized vertices are in no
+		/// other form (ADR 0096).</summary>
+		private static void WriteExtensions(Utf8JsonWriter w, bool metadata, bool ktx2, bool quantized) {
+			w.WriteStartArray("extensionsUsed");
+			w.WriteStringValue("KHR_materials_unlit");
+			if (metadata) w.WriteStringValue("EXT_structural_metadata");
+			if (ktx2) w.WriteStringValue(BasisExtension);
+			if (quantized) w.WriteStringValue(QuantizationExtension);
+			w.WriteEndArray();
+			if (!ktx2 && !quantized) return;
+			w.WriteStartArray("extensionsRequired");
+			if (ktx2) w.WriteStringValue(BasisExtension);
+			if (quantized) w.WriteStringValue(QuantizationExtension);
+			w.WriteEndArray();
+		}
+
+		/// <summary>A texture: a KTX2 picture is named by its extension, as <c>KHR_texture_basisu</c> asks.</summary>
+		private static void WriteTexture(Utf8JsonWriter w, int sampler, int source, bool ktx2) {
+			w.WriteStartObject(); w.WriteNumber("sampler", sampler);
+			if (ktx2) { w.WriteStartObject("extensions"); w.WriteStartObject(BasisExtension); }
+			w.WriteNumber("source", source);
+			if (ktx2) { w.WriteEndObject(); w.WriteEndObject(); }
+			w.WriteEndObject();
+		}
+
+		/// <summary>The image a texture shows: its KTX2 one when it has one.</summary>
+		private static int SourceOf(JsonElement texture) =>
+			(texture.TryGetProperty("extensions", out var extensions) && extensions.TryGetProperty(BasisExtension, out var basis) ? basis : texture).GetProperty("source").GetInt32();
+
+		/// <summary>The texels of a drape's or a page's file, whatever its format; the caller disposes the picture. Throws <see cref="InvalidDataException"/> when there are none.</summary>
+		internal static SkiaSharp.SKBitmap DecodePicture(byte[] image) {
+			if (!Ktx2.Is(image)) return SkiaSharp.SKBitmap.Decode(image) ?? throw new InvalidDataException("the drape cannot be decoded");
+			var picture = DecodeKtx2(image);
+			// As Skia decodes a JPEG, so that a parent treats the two alike.
+			var bitmap = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(picture.Width, picture.Height, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque));
+			var pixels = picture.Rgba;
+			for (int i = 0; i < pixels.Length; i += 4) { (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]); pixels[i + 3] = 255; }
+			System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bitmap.GetPixels(), pixels.Length);
+			return bitmap;
+		}
+
+		private static RgbaPicture DecodeKtx2(byte[] image) =>
+			(BasisTextures.Shared ?? throw new InvalidDataException($"a KTX2 picture needs the texture modules, which are not there ({BasisTextures.FetchHint})")).Decode(image);
+
+		/// <summary>Writes <paramref name="mesh"/> with <paramref name="png"/> (a JPEG, PNG or KTX2 image) as its drape.</summary>
 		internal static byte[] Write(TileMesh mesh, byte[] png) {
 			if (mesh == null) throw new ArgumentNullException(nameof(mesh));
 			if (png == null || png.Length == 0) throw new ArgumentException("The drape image is required.", nameof(png));
@@ -129,7 +177,7 @@ namespace Anaximander.Tiles3D {
 			using (var w = new Utf8JsonWriter(json)) {
 				w.WriteStartObject();
 				w.WriteStartObject("asset"); w.WriteString("version", "2.0"); w.WriteString("generator", "Anaximander2"); w.WriteEndObject();
-				w.WriteStartArray("extensionsUsed"); w.WriteStringValue("KHR_materials_unlit"); w.WriteEndArray();
+				WriteExtensions(w, false, mime == Ktx2Mime, false);
 				w.WriteNumber("scene", 0);
 				w.WriteStartArray("scenes"); w.WriteStartObject(); w.WriteStartArray("nodes"); w.WriteNumberValue(0); w.WriteEndArray(); w.WriteEndObject(); w.WriteEndArray();
 				w.WriteStartArray("nodes"); w.WriteStartObject(); w.WriteNumber("mesh", 0); w.WriteEndObject(); w.WriteEndArray();
@@ -155,7 +203,7 @@ namespace Anaximander.Tiles3D {
 					w.WriteEndObject();
 				}
 				w.WriteEndArray();
-				w.WriteStartArray("textures"); w.WriteStartObject(); w.WriteNumber("sampler", 0); w.WriteNumber("source", 0); w.WriteEndObject(); w.WriteEndArray();
+				w.WriteStartArray("textures"); WriteTexture(w, 0, 0, mime == Ktx2Mime); w.WriteEndArray();
 				// Linear, trilinear minification, clamped: the drape covers exactly the unit square.
 				w.WriteStartArray("samplers"); w.WriteStartObject();
 				w.WriteNumber("magFilter", 9729); w.WriteNumber("minFilter", 9987); w.WriteNumber("wrapS", 33071); w.WriteNumber("wrapT", 33071);
@@ -338,7 +386,7 @@ namespace Anaximander.Tiles3D {
 			using (var w = new Utf8JsonWriter(json)) {
 				w.WriteStartObject();
 				w.WriteStartObject("asset"); w.WriteString("version", "2.0"); w.WriteString("generator", "Anaximander2"); w.WriteEndObject();
-				w.WriteStartArray("extensionsUsed"); w.WriteStringValue("KHR_materials_unlit"); w.WriteStringValue("EXT_structural_metadata"); w.WriteEndArray();
+				WriteExtensions(w, true, bedMime == Ktx2Mime, false);
 				w.WriteStartObject("extensions"); w.WriteStartObject("EXT_structural_metadata");
 				w.WriteStartObject("schema"); w.WriteString("id", "anaximander_water");
 				w.WriteStartObject("classes"); w.WriteStartObject(WaterClass); w.WriteStartObject("properties");
@@ -402,7 +450,7 @@ namespace Anaximander.Tiles3D {
 				w.WriteEndArray();
 				// 0 the bed picture, mipmapped; then the property images, unmipmapped.
 				w.WriteStartArray("textures");
-				for (int i = 0; i < pictures.Count; ++i) { w.WriteStartObject(); w.WriteNumber("sampler", Math.Min(i, 1)); w.WriteNumber("source", i); w.WriteEndObject(); }
+				for (int i = 0; i < pictures.Count; ++i) WriteTexture(w, Math.Min(i, 1), i, pictures[i].Mime == Ktx2Mime);
 				w.WriteEndArray();
 				w.WriteStartArray("samplers");
 				w.WriteStartObject();
@@ -507,15 +555,17 @@ namespace Anaximander.Tiles3D {
 		}
 
 		/// <summary>
-		/// Writes a structure content. A textured mesh (ADR 0063, what a bake makes): float32 POSITION and TEXCOORD_0 as normalized unsigned
-		/// shorts shared by one primitive per atlas page, each with its own unlit, double-sided material, texture and PNG image (8-bit RGB), one
-		/// linear, trilinear, clamped sampler, unsigned 16- or 32-bit indices. A vertex-coloured mesh (ADR 0060's contents and test
+		/// Writes a structure content. A textured mesh (ADR 0063, what a bake makes) as <see cref="Structures.StructureLattice.Cut"/> cuts it (ADR 0096): a node for each
+		/// box, whose scale is the lattice's step and whose translation is the box's corner, and a primitive for each part, with its own vertices, POSITION as unsigned
+		/// shorts and TEXCOORD_0 as normalized ones, 16-bit indices, and the unlit, double-sided material of its atlas page: one KTX2 or PNG image and one linear,
+		/// trilinear, clamped sampler. A vertex-coloured mesh (ADR 0060, its contents and test
 		/// fixtures): one unlit, double-sided white material, COLOR_0 as normalized unsigned bytes (VEC3, stride 4). Deterministic, as
 		/// <see cref="Write(TileMesh, byte[])"/> is.
 		/// </summary>
-		internal static byte[] WriteStructure(Structures.StructureMesh mesh) {
+		/// <param name="textures">Makes the pages KTX2 pictures (ADR 0096); null for PNG ones.</param>
+		internal static byte[] WriteStructure(Structures.StructureMesh mesh, BasisTextures textures = null, System.Threading.CancellationToken cancellationToken = default) {
 			if (mesh == null) throw new ArgumentNullException(nameof(mesh));
-			if (mesh.Textured) return WriteTexturedStructure(mesh);
+			if (mesh.Textured) return WriteTexturedStructure(mesh, textures, cancellationToken);
 			int count = mesh.VertexCount;
 			if (count == 0 || mesh.TriangleCount == 0) throw new ArgumentException("A structure content needs triangles.", nameof(mesh));
 			bool wide = count > ushort.MaxValue;
@@ -641,8 +691,16 @@ namespace Anaximander.Tiles3D {
 		/// <summary>The largest atlas page a structure content may hold, texels on a side.</summary>
 		private const int MaxPageSide = Structures.StructureAtlas.MaxPage;
 
-		/// <summary>Decodes an atlas page written by <see cref="EncodePage"/> (any PNG up to <see cref="MaxPageSide"/> on a side) into RGB.</summary>
+		/// <summary>Decodes an atlas page (KTX2, or any PNG up to <see cref="MaxPageSide"/> on a side) into RGB.</summary>
 		private static Structures.AtlasPage DecodePage(byte[] png) {
+			if (Ktx2.Is(png)) {
+				var (across, down) = Ktx2.Size(png);
+				if (across > MaxPageSide || down > MaxPageSide) throw new InvalidDataException("An atlas page is too large.");
+				var picture = DecodeKtx2(png);
+				var texels = new byte[across * down * 3];
+				for (int i = 0; i < across * down; ++i) { texels[3 * i] = picture.Rgba[4 * i]; texels[3 * i + 1] = picture.Rgba[4 * i + 1]; texels[3 * i + 2] = picture.Rgba[4 * i + 2]; }
+				return new Structures.AtlasPage(across, down, texels);
+			}
 			using var stream = new SkiaSharp.SKMemoryStream(png);
 			using var codec = SkiaSharp.SKCodec.Create(stream) ?? throw new InvalidDataException("An atlas page is not an image.");
 			if (codec.EncodedFormat != SkiaSharp.SKEncodedImageFormat.Png) throw new InvalidDataException("An atlas page is not a PNG.");
@@ -660,71 +718,79 @@ namespace Anaximander.Tiles3D {
 			return new Structures.AtlasPage(width, height, rgb);
 		}
 
-		private static byte[] WriteTexturedStructure(Structures.StructureMesh mesh) {
-			int count = mesh.VertexCount;
-			if (count == 0 || mesh.TriangleCount == 0) throw new ArgumentException("A structure content needs triangles.", nameof(mesh));
-			bool wide = count > ushort.MaxValue;
+		/// <summary>The atlas pages encoded at once: enough to keep every processor busy, and no more pictures in memory than that takes.</summary>
+		private const int PagesAtOnce = 8;
+
+		/// <summary>The pages' pictures: KTX2 by <paramref name="textures"/>, PNG without it.</summary>
+		private static List<byte[]> EncodePages(IReadOnlyList<Structures.AtlasPage> pages, BasisTextures textures, System.Threading.CancellationToken cancellationToken) {
+			var files = new List<byte[]>();
+			if (textures == null || pages.Any(page => !BasisTextures.Fits(page.Width, page.Height))) {
+				foreach (var page in pages) { cancellationToken.ThrowIfCancellationRequested(); files.Add(EncodePage(page)); }
+				return files;
+			}
+			foreach (var some in pages.Chunk(PagesAtOnce))
+				files.AddRange(textures.Encode(Array.ConvertAll(some, page => {
+					var rgba = new byte[page.Width * page.Height * 4];
+					for (int i = 0; i < page.Width * page.Height; ++i) {
+						rgba[4 * i] = page.Rgb[3 * i]; rgba[4 * i + 1] = page.Rgb[3 * i + 1]; rgba[4 * i + 2] = page.Rgb[3 * i + 2]; rgba[4 * i + 3] = 255;
+					}
+					return new RgbaPicture(page.Width, page.Height, rgba);
+				}), PictureKind.StructurePage, cancellationToken));
+			return files;
+		}
+
+		private static byte[] WriteTexturedStructure(Structures.StructureMesh mesh, BasisTextures textures, System.Threading.CancellationToken cancellationToken) {
+			if (mesh.VertexCount == 0 || mesh.TriangleCount == 0) throw new ArgumentException("A structure content needs triangles.", nameof(mesh));
+			// A bake's mesh is on its tile's lattice; one made by hand is put on a region tile's.
+			if (mesh.Step == 0) mesh = Structures.StructureLattice.Snap(mesh, Structures.StructureLattice.Step(1));
+			foreach (double uv in mesh.Uvs) if (!double.IsFinite(uv)) throw new InvalidDataException("A texture coordinate is not finite.");
+			var boxes = Structures.StructureLattice.Cut(mesh);
 			using var bin = new MemoryStream();
-			var min = new[] { float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity };
-			var max = new[] { float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity };
 			var four = new byte[4];
-			for (int v = 0; v < count; ++v) {
-				var p = new[] { (float)mesh.Positions[3 * v], (float)mesh.Positions[3 * v + 2], (float)-mesh.Positions[3 * v + 1] };
-				for (int k = 0; k < 3; ++k) {
-					if (!float.IsFinite(p[k])) throw new InvalidDataException("A vertex is not finite.");
-					min[k] = Math.Min(min[k], p[k]); max[k] = Math.Max(max[k], p[k]);
-					BinaryPrimitives.WriteSingleLittleEndian(four, p[k]); bin.Write(four);
+			void U16(int value) { BinaryPrimitives.WriteUInt16LittleEndian(four, (ushort)value); bin.Write(four, 0, 2); }
+			// Each part has three accessors, in this order: positions (with their bounds in steps), texture coordinates, indices.
+			var views = new List<(long Offset, long Length, int Stride, int? Target)>();
+			var parts = new List<(Structures.StructureLattice.Part Part, int[] Min, int[] Max)>();
+			foreach (var box in boxes)
+				foreach (var part in box.Parts) {
+					cancellationToken.ThrowIfCancellationRequested();
+					int[] min = [ushort.MaxValue, ushort.MaxValue, ushort.MaxValue], max = [0, 0, 0];
+					long offset = bin.Length;
+					var p = new int[3];
+					foreach (int v in part.Vertices) {
+						// glTF is y up: (east, up, -north) from the box's corner, which is its northern edge there.
+						p[0] = (int)(mesh.Positions[3 * v] / mesh.Step) - box.Low[0];
+						p[1] = (int)(mesh.Positions[3 * v + 2] / mesh.Step) - box.Low[2];
+						p[2] = box.High[1] - (int)(mesh.Positions[3 * v + 1] / mesh.Step);
+						for (int k = 0; k < 3; ++k) { min[k] = Math.Min(min[k], p[k]); max[k] = Math.Max(max[k], p[k]); U16(p[k]); }
+						U16(0); // a vertex starts at a multiple of four
+					}
+					views.Add((offset, bin.Length - offset, 8, 34962));
+					offset = bin.Length;
+					foreach (int v in part.Vertices)
+						for (int k = 0; k < 2; ++k) U16((int)Math.Round(Math.Clamp(mesh.Uvs[2 * v + k], 0, 1) * ushort.MaxValue));
+					views.Add((offset, bin.Length - offset, 0, 34962));
+					offset = bin.Length;
+					foreach (ushort index in part.Indices) U16(index);
+					views.Add((offset, bin.Length - offset, 0, 34963));
+					Pad(bin, 0);
+					parts.Add((part, min, max));
 				}
-			}
-			long positionsLength = bin.Length;
-			foreach (double uv in mesh.Uvs) {
-				if (!double.IsFinite(uv)) throw new InvalidDataException("A texture coordinate is not finite.");
-				BinaryPrimitives.WriteUInt16LittleEndian(four, (ushort)Math.Round(Math.Clamp(uv, 0, 1) * ushort.MaxValue)); bin.Write(four, 0, 2);
-			}
-			long uvLength = bin.Length - positionsLength;
-			Pad(bin, 0);
-			var views = new List<(long Offset, long Length, int Count)>();
-			int triangle = 0;
-			foreach (int pageTriangles in mesh.PageTriangles) {
-				long offset = bin.Length;
-				for (int i = 3 * triangle; i < 3 * (triangle + pageTriangles); ++i) {
-					int index = mesh.Indices[i];
-					if ((uint)index >= (uint)count) throw new InvalidDataException("An index is out of range.");
-					if (wide) { BinaryPrimitives.WriteUInt32LittleEndian(four, (uint)index); bin.Write(four); }
-					else { BinaryPrimitives.WriteUInt16LittleEndian(four, (ushort)index); bin.Write(four, 0, 2); }
-				}
-				views.Add((offset, bin.Length - offset, 3 * pageTriangles));
-				triangle += pageTriangles;
-				Pad(bin, 0);
-			}
-			var images = new List<(long Offset, long Length)>();
-			foreach (var page in mesh.Pages) {
-				byte[] png = EncodePage(page);
-				long offset = bin.Length;
-				bin.Write(png);
-				images.Add((offset, png.Length));
-				Pad(bin, 0);
-			}
-			int pages = mesh.Pages.Count;
+			int pages = mesh.Pages.Count, firstImageView = views.Count;
+			var pictures = EncodePages(mesh.Pages, textures, cancellationToken);
+			bool ktx2 = Ktx2.Is(pictures[0]);
+			void Image(byte[] image) { long offset = bin.Length; bin.Write(image); views.Add((offset, image.Length, 0, null)); Pad(bin, 0); }
+			foreach (byte[] picture in pictures) Image(picture);
 			// The sun share of a page that has texels under water (ADR 0087): a grey PNG beside the page's own, named by a property texture.
 			var sunPages = new List<int>();
-			var sunImages = new List<(long Offset, long Length)>();
-			for (int p = 0; p < pages; ++p) {
-				if (mesh.Pages[p].Sun == null) continue;
-				byte[] png = EncodeSun(mesh.Pages[p]);
-				long offset = bin.Length;
-				bin.Write(png);
-				sunImages.Add((offset, png.Length));
-				sunPages.Add(p);
-				Pad(bin, 0);
-			}
+			for (int p = 0; p < pages; ++p) if (mesh.Pages[p].Sun != null) { sunPages.Add(p); Image(EncodeSun(mesh.Pages[p])); }
 			int sunCount = sunPages.Count;
 
 			using var json = new MemoryStream();
 			using (var w = new Utf8JsonWriter(json)) {
 				w.WriteStartObject();
 				w.WriteStartObject("asset"); w.WriteString("version", "2.0"); w.WriteString("generator", "Anaximander2"); w.WriteEndObject();
-				w.WriteStartArray("extensionsUsed"); w.WriteStringValue("KHR_materials_unlit"); if (sunCount > 0) w.WriteStringValue("EXT_structural_metadata"); w.WriteEndArray();
+				WriteExtensions(w, sunCount > 0, ktx2, true);
 				if (sunCount > 0) {
 					// The sun share property textures: one per page that has one, `sun` in the grey PNG's channel 0 (the water's own class's `sun` is
 					// channel 2 of its RGBA property image, ADR 0068).
@@ -744,22 +810,39 @@ namespace Anaximander.Tiles3D {
 					w.WriteEndObject(); w.WriteEndObject();
 				}
 				w.WriteNumber("scene", 0);
-				w.WriteStartArray("scenes"); w.WriteStartObject(); w.WriteStartArray("nodes"); w.WriteNumberValue(0); w.WriteEndArray(); w.WriteEndObject(); w.WriteEndArray();
-				w.WriteStartArray("nodes"); w.WriteStartObject(); w.WriteNumber("mesh", 0); w.WriteEndObject(); w.WriteEndArray();
-				w.WriteStartArray("meshes"); w.WriteStartObject(); w.WriteStartArray("primitives");
-				for (int p = 0; p < pages; ++p) {
-					w.WriteStartObject();
-					w.WriteStartObject("attributes"); w.WriteNumber("POSITION", 0); w.WriteNumber("TEXCOORD_0", 1); w.WriteEndObject();
-					w.WriteNumber("indices", 2 + p); w.WriteNumber("material", p); w.WriteNumber("mode", 4);
-					int sunIndex = sunPages.IndexOf(p);
-					if (sunIndex >= 0) {
-						w.WriteStartObject("extensions"); w.WriteStartObject("EXT_structural_metadata");
-						w.WriteStartArray("propertyTextures"); w.WriteNumberValue(sunIndex); w.WriteEndArray();
-						w.WriteEndObject(); w.WriteEndObject();
-					}
+				w.WriteStartArray("scenes"); w.WriteStartObject(); w.WriteStartArray("nodes");
+				for (int b = 0; b < boxes.Count; ++b) w.WriteNumberValue(b);
+				w.WriteEndArray(); w.WriteEndObject(); w.WriteEndArray();
+				w.WriteStartArray("nodes");
+				for (int b = 0; b < boxes.Count; ++b) {
+					w.WriteStartObject(); w.WriteNumber("mesh", b);
+					w.WriteStartArray("translation");
+					w.WriteNumberValue(boxes[b].Low[0] * mesh.Step); w.WriteNumberValue(boxes[b].Low[2] * mesh.Step); w.WriteNumberValue(-boxes[b].High[1] * mesh.Step);
+					w.WriteEndArray();
+					w.WriteStartArray("scale"); for (int k = 0; k < 3; ++k) w.WriteNumberValue(mesh.Step); w.WriteEndArray();
 					w.WriteEndObject();
 				}
-				w.WriteEndArray(); w.WriteEndObject(); w.WriteEndArray();
+				w.WriteEndArray();
+				w.WriteStartArray("meshes");
+				int at = 0;
+				foreach (var box in boxes) {
+					w.WriteStartObject(); w.WriteStartArray("primitives");
+					foreach (var part in box.Parts) {
+						w.WriteStartObject();
+						w.WriteStartObject("attributes"); w.WriteNumber("POSITION", at); w.WriteNumber("TEXCOORD_0", at + 1); w.WriteEndObject();
+						w.WriteNumber("indices", at + 2); w.WriteNumber("material", part.Page); w.WriteNumber("mode", 4);
+						int sunIndex = sunPages.IndexOf(part.Page);
+						if (sunIndex >= 0) {
+							w.WriteStartObject("extensions"); w.WriteStartObject("EXT_structural_metadata");
+							w.WriteStartArray("propertyTextures"); w.WriteNumberValue(sunIndex); w.WriteEndArray();
+							w.WriteEndObject(); w.WriteEndObject();
+						}
+						w.WriteEndObject();
+						at += 3;
+					}
+					w.WriteEndArray(); w.WriteEndObject();
+				}
+				w.WriteEndArray();
 				w.WriteStartArray("materials");
 				for (int p = 0; p < pages; ++p) {
 					w.WriteStartObject();
@@ -773,44 +856,41 @@ namespace Anaximander.Tiles3D {
 				}
 				w.WriteEndArray();
 				w.WriteStartArray("textures");
-				for (int p = 0; p < pages; ++p) { w.WriteStartObject(); w.WriteNumber("sampler", 0); w.WriteNumber("source", p); w.WriteEndObject(); }
+				for (int p = 0; p < pages; ++p) WriteTexture(w, 0, p, ktx2);
 				// A property texture's sampler is linear and unmipmapped, clamped (EXT_structural_metadata allows nothing else); the page mips it as it loads.
-				for (int k = 0; k < sunCount; ++k) { w.WriteStartObject(); w.WriteNumber("sampler", 1); w.WriteNumber("source", pages + k); w.WriteEndObject(); }
+				for (int k = 0; k < sunCount; ++k) WriteTexture(w, 1, pages + k, false);
 				w.WriteEndArray();
 				w.WriteStartArray("samplers"); w.WriteStartObject();
 				w.WriteNumber("magFilter", 9729); w.WriteNumber("minFilter", 9987); w.WriteNumber("wrapS", 33071); w.WriteNumber("wrapT", 33071);
 				w.WriteEndObject();
 				if (sunCount > 0) { w.WriteStartObject(); w.WriteNumber("magFilter", 9729); w.WriteNumber("minFilter", 9729); w.WriteNumber("wrapS", 33071); w.WriteNumber("wrapT", 33071); w.WriteEndObject(); }
 				w.WriteEndArray();
-				int firstImageView = 2 + pages;
 				w.WriteStartArray("images");
-				for (int p = 0; p < pages; ++p) { w.WriteStartObject(); w.WriteNumber("bufferView", firstImageView + p); w.WriteString("mimeType", "image/png"); w.WriteEndObject(); }
-				for (int k = 0; k < sunCount; ++k) { w.WriteStartObject(); w.WriteNumber("bufferView", firstImageView + pages + k); w.WriteString("mimeType", "image/png"); w.WriteEndObject(); }
+				for (int p = 0; p < pages + sunCount; ++p) {
+					w.WriteStartObject(); w.WriteNumber("bufferView", firstImageView + p); w.WriteString("mimeType", p < pages && ktx2 ? Ktx2Mime : "image/png"); w.WriteEndObject();
+				}
 				w.WriteEndArray();
 				w.WriteStartArray("accessors");
-				w.WriteStartObject();
-				w.WriteNumber("bufferView", 0); w.WriteNumber("componentType", 5126); w.WriteNumber("count", count); w.WriteString("type", "VEC3");
-				w.WriteStartArray("min"); foreach (float m in min) w.WriteNumberValue(m); w.WriteEndArray();
-				w.WriteStartArray("max"); foreach (float m in max) w.WriteNumberValue(m); w.WriteEndArray();
-				w.WriteEndObject();
-				w.WriteStartObject(); w.WriteNumber("bufferView", 1); w.WriteNumber("componentType", 5123); w.WriteBoolean("normalized", true);
-				w.WriteNumber("count", count); w.WriteString("type", "VEC2"); w.WriteEndObject();
-				for (int p = 0; p < pages; ++p) {
-					w.WriteStartObject(); w.WriteNumber("bufferView", 2 + p); w.WriteNumber("componentType", wide ? 5125 : 5123);
-					w.WriteNumber("count", views[p].Count); w.WriteString("type", "SCALAR"); w.WriteEndObject();
+				for (int i = 0; i < parts.Count; ++i) {
+					var (part, min, max) = parts[i];
+					w.WriteStartObject();
+					w.WriteNumber("bufferView", 3 * i); w.WriteNumber("componentType", 5123); w.WriteNumber("count", part.Vertices.Count); w.WriteString("type", "VEC3");
+					w.WriteStartArray("min"); foreach (int m in min) w.WriteNumberValue(m); w.WriteEndArray();
+					w.WriteStartArray("max"); foreach (int m in max) w.WriteNumberValue(m); w.WriteEndArray();
+					w.WriteEndObject();
+					w.WriteStartObject(); w.WriteNumber("bufferView", 3 * i + 1); w.WriteNumber("componentType", 5123); w.WriteBoolean("normalized", true);
+					w.WriteNumber("count", part.Vertices.Count); w.WriteString("type", "VEC2"); w.WriteEndObject();
+					w.WriteStartObject(); w.WriteNumber("bufferView", 3 * i + 2); w.WriteNumber("componentType", 5123);
+					w.WriteNumber("count", part.Indices.Count); w.WriteString("type", "SCALAR"); w.WriteEndObject();
 				}
 				w.WriteEndArray();
 				w.WriteStartArray("bufferViews");
-				void View(long offset, long length, int? target) {
+				foreach (var (offset, length, stride, target) in views) {
 					w.WriteStartObject(); w.WriteNumber("buffer", 0); w.WriteNumber("byteOffset", offset); w.WriteNumber("byteLength", length);
+					if (stride > 0) w.WriteNumber("byteStride", stride);
 					if (target is int t) w.WriteNumber("target", t);
 					w.WriteEndObject();
 				}
-				View(0, positionsLength, 34962);
-				View(positionsLength, uvLength, 34962);
-				foreach (var view in views) View(view.Offset, view.Length, 34963);
-				foreach (var image in images) View(image.Offset, image.Length, null);
-				foreach (var image in sunImages) View(image.Offset, image.Length, null);
 				w.WriteEndArray();
 				w.WriteStartArray("buffers"); w.WriteStartObject(); w.WriteNumber("byteLength", bin.Length); w.WriteEndObject(); w.WriteEndArray();
 				if (mesh.Error > 0) {
@@ -849,7 +929,7 @@ namespace Anaximander.Tiles3D {
 
 		private static Structures.StructureMesh ReadStructureChecked(ReadOnlySpan<byte> bytes) {
 			var (root, bin, document) = Chunks(bytes);
-			using var _ = document;
+			using var owned = document;
 			var views = root.GetProperty("bufferViews");
 			var accessors = root.GetProperty("accessors");
 			(int Offset, int Length, int Stride) View(int index) {
@@ -865,17 +945,43 @@ namespace Anaximander.Tiles3D {
 			var primitive = primitives[0];
 			if (primitive.TryGetProperty("mode", out var mode) && mode.GetInt32() != 4) throw new InvalidDataException("Only triangles are supported.");
 			var attributes = primitive.GetProperty("attributes");
-			var pa = accessors[attributes.GetProperty("POSITION").GetInt32()];
-			if (pa.GetProperty("componentType").GetInt32() != 5126 || pa.GetProperty("type").GetString() != "VEC3") throw new InvalidDataException("Unexpected positions.");
-			int count = pa.GetProperty("count").GetInt32();
-			var pv = View(pa.GetProperty("bufferView").GetInt32());
-			if (count < 1 || pv.Stride is not (0 or 12) || (long)count * 12 > pv.Length) throw new InvalidDataException("Positions out of range.");
-			var positions = new double[count * 3];
-			for (int v = 0; v < count; ++v) {
-				float e = BinaryPrimitives.ReadSingleLittleEndian(bin.AsSpan(pv.Offset + v * 12)), u = BinaryPrimitives.ReadSingleLittleEndian(bin.AsSpan(pv.Offset + v * 12 + 4)),
-					s = BinaryPrimitives.ReadSingleLittleEndian(bin.AsSpan(pv.Offset + v * 12 + 8));
-				if (!float.IsFinite(e) || !float.IsFinite(u) || !float.IsFinite(s)) throw new InvalidDataException("A value is not finite.");
-				positions[3 * v] = e; positions[3 * v + 1] = -(double)s; positions[3 * v + 2] = u;
+			// The vertices of a POSITION accessor in the tile's frame: float32 (a file from before ADR 0096), or unsigned shorts on the lattice `node` states.
+			double step = 0;
+			double[] Positions(int accessor, JsonElement node) {
+				var pa = accessors[accessor];
+				int type = pa.GetProperty("componentType").GetInt32(), number = pa.GetProperty("count").GetInt32();
+				if (pa.GetProperty("type").GetString() != "VEC3" || type is not (5126 or 5123)) throw new InvalidDataException("Unexpected positions.");
+				if (node.TryGetProperty("matrix", out _) || node.TryGetProperty("rotation", out _)) throw new InvalidDataException("Unexpected node transform.");
+				var pv = View(pa.GetProperty("bufferView").GetInt32());
+				int width = type == 5126 ? 12 : 6, stride = pv.Stride == 0 ? width : pv.Stride;
+				if (number < 1 || stride < width || (long)(number - 1) * stride + width > pv.Length) throw new InvalidDataException("Positions out of range.");
+				var found = new double[checked(number * 3)];
+				if (type == 5126) {
+					if (node.TryGetProperty("scale", out _) || node.TryGetProperty("translation", out _) || step != 0) throw new InvalidDataException("Unexpected node transform.");
+					for (int v = 0; v < number; ++v) {
+						var at = bin.AsSpan(pv.Offset + v * stride);
+						float e = BinaryPrimitives.ReadSingleLittleEndian(at), u = BinaryPrimitives.ReadSingleLittleEndian(at[4..]), s = BinaryPrimitives.ReadSingleLittleEndian(at[8..]);
+						if (!float.IsFinite(e) || !float.IsFinite(u) || !float.IsFinite(s)) throw new InvalidDataException("A value is not finite.");
+						found[3 * v] = e; found[3 * v + 1] = -(double)s; found[3 * v + 2] = u;
+					}
+					return found;
+				}
+				double[] Three(string name) {
+					var values = node.GetProperty(name);
+					if (values.GetArrayLength() != 3) throw new InvalidDataException("Unexpected node transform.");
+					return [values[0].GetDouble(), values[1].GetDouble(), values[2].GetDouble()];
+				}
+				double[] scale = Three("scale"), corner = Three("translation");
+				if (!(scale[0] is > 0 and < 1e6) || scale[1] != scale[0] || scale[2] != scale[0] || step != 0 && step != scale[0]
+						|| corner.Any(c => !(Math.Abs(c / scale[0]) <= 1 << 30) || c / scale[0] != Math.Floor(c / scale[0]))) throw new InvalidDataException("The vertices are on no lattice.");
+				step = scale[0];
+				for (int v = 0; v < number; ++v) {
+					var at = bin.AsSpan(pv.Offset + v * stride);
+					found[3 * v] = corner[0] + step * BinaryPrimitives.ReadUInt16LittleEndian(at);
+					found[3 * v + 1] = -(corner[2] + step * BinaryPrimitives.ReadUInt16LittleEndian(at[4..]));
+					found[3 * v + 2] = corner[1] + step * BinaryPrimitives.ReadUInt16LittleEndian(at[2..]);
+				}
+				return found;
 			}
 			double error = 0;
 			if (root.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object && extras.TryGetProperty("anaximander", out var ours)
@@ -883,7 +989,7 @@ namespace Anaximander.Tiles3D {
 				error = stored.GetDouble();
 				if (!double.IsFinite(error) || error < 0) throw new InvalidDataException("Bad geometric error.");
 			}
-			int[] ReadIndices(JsonElement of) {
+			int[] ReadIndices(JsonElement of, int count) {
 				var ia = accessors[of.GetProperty("indices").GetInt32()];
 				int type = ia.GetProperty("componentType").GetInt32(), indexCount = ia.GetProperty("count").GetInt32(), size = type == 5125 ? 4 : type == 5123 ? 2 : 0;
 				var iv = View(ia.GetProperty("bufferView").GetInt32());
@@ -896,58 +1002,79 @@ namespace Anaximander.Tiles3D {
 				}
 				return read;
 			}
-			if (attributes.TryGetProperty("TEXCOORD_0", out var texcoord)) {
-				// A textured content (ADR 0063): every primitive shares POSITION and TEXCOORD_0 and has its own page.
-				int uvAccessor = texcoord.GetInt32();
-				var ta = accessors[uvAccessor];
-				if (ta.GetProperty("componentType").GetInt32() != 5123 || ta.GetProperty("type").GetString() != "VEC2" || ta.GetProperty("count").GetInt32() != count
-					|| !(ta.TryGetProperty("normalized", out var normalized) && normalized.ValueKind == JsonValueKind.True))
-					throw new InvalidDataException("Unexpected texture coordinates.");
-				var tv = View(ta.GetProperty("bufferView").GetInt32());
-				int uvStride = tv.Stride == 0 ? 4 : tv.Stride;
-				if (uvStride < 4 || (long)(count - 1) * uvStride + 4 > tv.Length) throw new InvalidDataException("Texture coordinates out of range.");
-				var uvs = new double[count * 2];
-				for (int v = 0; v < count; ++v) {
-					uvs[2 * v] = BinaryPrimitives.ReadUInt16LittleEndian(bin.AsSpan(tv.Offset + v * uvStride)) / (double)ushort.MaxValue;
-					uvs[2 * v + 1] = BinaryPrimitives.ReadUInt16LittleEndian(bin.AsSpan(tv.Offset + v * uvStride + 2)) / (double)ushort.MaxValue;
+			if (attributes.TryGetProperty("TEXCOORD_0", out _)) {
+				// A textured content (ADR 0063): each atlas page is a material, and each primitive a part of a page's triangles. A file from before ADR 0096 has one node and
+				// one primitive a page, which share their vertices; now each has its own (Structures.StructureLattice).
+				var materials = root.GetProperty("materials");
+				int pageCount = materials.GetArrayLength();
+				var positions = new List<double[]>();
+				var uvs = new List<double[]>();
+				var bases = new Dictionary<(int Node, int Position, int Uv), int>();
+				var indicesOf = new List<int>[pageCount];
+				var sunOf = new JsonElement?[pageCount];
+				int vertices = 0, nodeIndex = -1;
+				foreach (var node in root.GetProperty("nodes").EnumerateArray()) {
+					++nodeIndex;
+					foreach (var each in root.GetProperty("meshes")[node.GetProperty("mesh").GetInt32()].GetProperty("primitives").EnumerateArray()) {
+						if (each.TryGetProperty("mode", out var m) && m.GetInt32() != 4) throw new InvalidDataException("Only triangles are supported.");
+						var a = each.GetProperty("attributes");
+						var key = (nodeIndex, a.GetProperty("POSITION").GetInt32(), a.GetProperty("TEXCOORD_0").GetInt32());
+						var ta = accessors[key.Item3];
+						int count = ta.GetProperty("count").GetInt32();
+						if (!bases.TryGetValue(key, out int first)) {
+							if (ta.GetProperty("componentType").GetInt32() != 5123 || ta.GetProperty("type").GetString() != "VEC2"
+								|| !(ta.TryGetProperty("normalized", out var normalized) && normalized.ValueKind == JsonValueKind.True))
+								throw new InvalidDataException("Unexpected texture coordinates.");
+							var tv = View(ta.GetProperty("bufferView").GetInt32());
+							int uvStride = tv.Stride == 0 ? 4 : tv.Stride;
+							if (count < 1 || uvStride < 4 || (long)(count - 1) * uvStride + 4 > tv.Length) throw new InvalidDataException("Texture coordinates out of range.");
+							var read = new double[count * 2];
+							for (int v = 0; v < count; ++v) {
+								read[2 * v] = BinaryPrimitives.ReadUInt16LittleEndian(bin.AsSpan(tv.Offset + v * uvStride)) / (double)ushort.MaxValue;
+								read[2 * v + 1] = BinaryPrimitives.ReadUInt16LittleEndian(bin.AsSpan(tv.Offset + v * uvStride + 2)) / (double)ushort.MaxValue;
+							}
+							var points = Positions(key.Item2, node);
+							if (points.Length != 3 * count) throw new InvalidDataException("Attribute counts differ.");
+							bases.Add(key, first = vertices);
+							vertices = checked(vertices + count);
+							positions.Add(points);
+							uvs.Add(read);
+						}
+						int page = each.GetProperty("material").GetInt32();
+						if (page < 0 || page >= pageCount) throw new InvalidDataException("A primitive has no page.");
+						// The page's sun share, when its primitives name a property texture for it.
+						sunOf[page] ??= SunImageOf(root, each);
+						var list = indicesOf[page] ??= new List<int>();
+						foreach (int index in ReadIndices(each, count)) list.Add(first + index);
+					}
 				}
 				var all = new List<int>();
-				var pageTriangles = new int[primitives.GetArrayLength()];
+				var pageTriangles = new int[pageCount];
 				var pages = new List<Structures.AtlasPage>();
-				for (int p = 0; p < primitives.GetArrayLength(); ++p) {
-					var each = primitives[p];
-					if (each.TryGetProperty("mode", out var m) && m.GetInt32() != 4) throw new InvalidDataException("Only triangles are supported.");
-					var a = each.GetProperty("attributes");
-					if (a.GetProperty("POSITION").GetInt32() != attributes.GetProperty("POSITION").GetInt32() || a.GetProperty("TEXCOORD_0").GetInt32() != uvAccessor)
-						throw new InvalidDataException("The primitives do not share their vertices.");
-					var material = root.GetProperty("materials")[each.GetProperty("material").GetInt32()];
-					var texture = root.GetProperty("textures")[material.GetProperty("pbrMetallicRoughness").GetProperty("baseColorTexture").GetProperty("index").GetInt32()];
-					var image = root.GetProperty("images")[texture.GetProperty("source").GetInt32()];
-					var imageView = View(image.GetProperty("bufferView").GetInt32());
-					var decoded = DecodePage(bin.AsSpan(imageView.Offset, imageView.Length).ToArray());
-					// The page's sun share, when its primitive names a property texture for it.
-					var sunImage = SunImageOf(root, each);
-					if (sunImage is JsonElement sun) {
-						var sunView = View(sun.GetProperty("bufferView").GetInt32());
-						decoded = new Structures.AtlasPage(decoded.Width, decoded.Height, decoded.Rgb, DecodeSun(bin.AsSpan(sunView.Offset, sunView.Length).ToArray(), decoded.Width, decoded.Height));
-					}
+				for (int p = 0; p < pageCount; ++p) {
+					byte[] Bytes(JsonElement image) { var (offset, length, _) = View(image.GetProperty("bufferView").GetInt32()); return bin.AsSpan(offset, length).ToArray(); }
+					var texture = root.GetProperty("textures")[materials[p].GetProperty("pbrMetallicRoughness").GetProperty("baseColorTexture").GetProperty("index").GetInt32()];
+					var decoded = DecodePage(Bytes(root.GetProperty("images")[SourceOf(texture)]));
+					if (sunOf[p] is JsonElement sun) decoded = new Structures.AtlasPage(decoded.Width, decoded.Height, decoded.Rgb, DecodeSun(Bytes(sun), decoded.Width, decoded.Height));
 					pages.Add(decoded);
-					var indicesOf = ReadIndices(each);
-					all.AddRange(indicesOf);
-					pageTriangles[p] = indicesOf.Length / 3;
+					if (indicesOf[p] == null) continue;
+					all.AddRange(indicesOf[p]);
+					pageTriangles[p] = indicesOf[p].Count / 3;
 				}
-				return new Structures.StructureMesh(positions, all.ToArray(), uvs, pageTriangles, pages) { Error = error };
+				return new Structures.StructureMesh(positions.SelectMany(x => x).ToArray(), all.ToArray(), uvs.SelectMany(x => x).ToArray(), pageTriangles, pages) { Error = error, Step = step };
 			}
 			if (primitives.GetArrayLength() != 1) throw new InvalidDataException("A vertex-coloured structure content has one primitive.");
+			var coloured = Positions(attributes.GetProperty("POSITION").GetInt32(), root.GetProperty("nodes")[0]);
+			int count0 = coloured.Length / 3;
 			var ca = accessors[attributes.GetProperty("COLOR_0").GetInt32()];
-			if (ca.GetProperty("componentType").GetInt32() != 5121 || ca.GetProperty("type").GetString() != "VEC3" || ca.GetProperty("count").GetInt32() != count)
+			if (ca.GetProperty("componentType").GetInt32() != 5121 || ca.GetProperty("type").GetString() != "VEC3" || ca.GetProperty("count").GetInt32() != count0)
 				throw new InvalidDataException("Unexpected colours.");
 			var cv = View(ca.GetProperty("bufferView").GetInt32());
 			int stride = cv.Stride == 0 ? 3 : cv.Stride;
-			if (stride < 3 || (long)(count - 1) * stride + 3 > cv.Length) throw new InvalidDataException("Colours out of range.");
-			var colors = new byte[count * 3];
-			for (int v = 0; v < count; ++v) bin.AsSpan(cv.Offset + v * stride, 3).CopyTo(colors.AsSpan(3 * v));
-			return new Structures.StructureMesh(positions, colors, ReadIndices(primitive)) { Error = error };
+			if (stride < 3 || (long)(count0 - 1) * stride + 3 > cv.Length) throw new InvalidDataException("Colours out of range.");
+			var colors = new byte[count0 * 3];
+			for (int v = 0; v < count0; ++v) bin.AsSpan(cv.Offset + v * stride, 3).CopyTo(colors.AsSpan(3 * v));
+			return new Structures.StructureMesh(coloured, colors, ReadIndices(primitive, count0)) { Error = error };
 		}
 
 		/// <summary>The image of a primitive's sun share property texture, or null when the primitive names none.</summary>
@@ -956,7 +1083,7 @@ namespace Anaximander.Tiles3D {
 				|| !own.TryGetProperty("propertyTextures", out var named) || named.GetArrayLength() != 1) return null;
 			var table = root.GetProperty("extensions").GetProperty("EXT_structural_metadata").GetProperty("propertyTextures");
 			var texture = root.GetProperty("textures")[table[named[0].GetInt32()].GetProperty("properties").GetProperty("sun").GetProperty("index").GetInt32()];
-			return root.GetProperty("images")[texture.GetProperty("source").GetInt32()];
+			return root.GetProperty("images")[SourceOf(texture)];
 		}
 
 		internal static (JsonElement Root, byte[] Bin, JsonDocument Document) Chunks(ReadOnlySpan<byte> bytes) {
@@ -1044,7 +1171,7 @@ namespace Anaximander.Tiles3D {
 			byte[] Image(int index) {
 				var image = root.GetProperty("images")[index];
 				var bytes = View(image.GetProperty("bufferView").GetInt32(), bin).ToArray();
-				if (image.GetProperty("mimeType").GetString() != DrapeMime(bytes)) throw new InvalidDataException("An image must be a JPEG or a PNG, as its mime type says.");
+				if (image.GetProperty("mimeType").GetString() != DrapeMime(bytes)) throw new InvalidDataException("An image must be a JPEG, a PNG or a KTX2 picture, as its mime type says.");
 				return bytes;
 			}
 			// ADR 0068: the water primitive has its own vertices and the marker attribute; every other primitive is terrain.
@@ -1095,7 +1222,7 @@ namespace Anaximander.Tiles3D {
 			byte[] waterImage = null;
 			(byte R, byte G, byte B)? waterColour = null;
 			if (waterMaterial.TryGetProperty("baseColorTexture", out var waterTexture))
-				waterImage = Image(root.GetProperty("textures")[waterTexture.GetProperty("index").GetInt32()].GetProperty("source").GetInt32());
+				waterImage = Image(SourceOf(root.GetProperty("textures")[waterTexture.GetProperty("index").GetInt32()]));
 			else if (waterMaterial.TryGetProperty("baseColorFactor", out var factor) && factor.ValueKind == JsonValueKind.Array && factor.GetArrayLength() >= 3) {
 				var values = new List<double>();
 				foreach (var v in factor.EnumerateArray()) values.Add(v.GetDouble());

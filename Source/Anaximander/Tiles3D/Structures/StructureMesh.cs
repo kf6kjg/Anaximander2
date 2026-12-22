@@ -30,7 +30,14 @@ namespace Anaximander.Tiles3D.Structures {
 
 		/// <summary>The same content with another geometric error.</summary>
 		internal StructureMesh WithError(double error) =>
-			Pages == null ? new StructureMesh(Positions, _colors, Indices) { Error = error } : new StructureMesh(Positions, Indices, Uvs, PageTriangles, Pages) { Error = error };
+			Pages == null ? new StructureMesh(Positions, _colors, Indices) { Error = error, Step = Step } : new StructureMesh(Positions, Indices, Uvs, PageTriangles, Pages) { Error = error, Step = Step };
+
+		/// <summary>The same content with its vertices moved to <paramref name="positions"/>, which lie on the lattice of <paramref name="step"/>.</summary>
+		internal StructureMesh WithPositions(double[] positions, double step) =>
+			Pages == null ? new StructureMesh(positions, _colors, Indices) { Error = Error, Step = step } : new StructureMesh(positions, Indices, Uvs, PageTriangles, Pages) { Error = Error, Step = step };
+
+		/// <summary>The step of the lattice every vertex lies on, metres (<see cref="StructureLattice"/>, ADR 0096); 0 when they lie on none, as in a file from before it.</summary>
+		internal double Step { get; init; }
 
 		/// <summary>East, north, up per vertex.</summary>
 		internal double[] Positions { get; }

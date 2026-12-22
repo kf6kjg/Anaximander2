@@ -1352,7 +1352,7 @@ namespace UnitTests.Rendering {
 			var a = Edge(west, 512);
 			Assert.That(a, Has.Count.EqualTo(1), "the five vertices are one edge cluster");
 			Assert.That(Edge(east, 0), Is.EqualTo(a), "the same position on both sides, to the bit");
-			Assert.That(a[0].Y, Is.EqualTo(10.22).Within(1e-6));
+			Assert.That(a[0].Y, Is.EqualTo(10.22).Within(1 / 128d), "their mean, on the parent's lattice of 1/64 m (ADR 0096)");
 			// An atlas splits a vertex at its chart seams, so one child can hold a position twice that its neighbour's holds once: a border
 			// cluster takes the mean of its distinct positions, so the copy does not move it (the grandparents' seam).
 			var split = StructureBake.BakeParent([new StructureBake.ParentPart(Fan(256, -5, [0, 0, 1, 2, 3, 4]), 256, 0)], 2, CancellationToken.None);
