@@ -477,7 +477,8 @@ export function structureFirst(cross, q, b, bed) {
 
 // The structure field (ADR 0076 amended). Per water plane the page draws the submerged structures from straight above and from straight
 // below (view3d-field.js) into a height field of square texels: per texel the top and bottom heights of what stands there under the plane, and the colour
-// seen from above. A hit through a column's top (or bottom) takes the column's colour; through its side, the colour shaded by the side's facing
+// seen from above, for up to two solids with the tallest stretch of open water between them (amended 2026-12-22: `layer` 0 the upper, 1 the one under it, so
+// that a ray passes between a thing that floats and what it floats over; a third solid is one with the nearer of its neighbours). A hit through a column's top (or bottom) takes the column's colour; through its side, the colour shaded by the side's facing
 // (`structureShade`, SIDE_AMBIENT the share of light that does not depend on the facing: a design choice, not a viewer constant). It replaces the
 // screen-space structure march of the first bed trace, which lost structures behind occluders and off the screen.
 //
@@ -524,10 +525,26 @@ export function fieldTexel(field, x, y) {
   return null;
 }
 
-/** Whether the grid point q lies in a column of the field (from its bottom to its top). */
+/**
+ * What the opaque pass's depth says of a grid point: -1 where it drew what lies past the point (or nothing), so that the eye sees through it and nothing
+ * stands there; 1 where it drew that very point; 0 where it cannot say (something nearer hides it, or it is off the screen: `sceneZ` NaN). `sceneZ` and `z`
+ * are view depths (metres) as for `sideSeen`. A field's solid that may join several things over one another (`doubted` of view3d-field.js, amended
+ * 2026-12-22) is asked this where the ray meets it; seen through, the ray goes on through the water and it is asked again, a texel further or a DOUBT_STEPS'th of
+ * what is left of it in the texel, whichever is more. Where the screen cannot say, only the share of the solid the field keeps stands.
+ */
+export const DOUBT_STEPS = 4;
+export function soundAt(sceneZ, z) {
+  if (!(z > 0) || Number.isNaN(sceneZ)) return 0;
+  return sceneZ > z + marchThickness(z) ? -1 : sceneZ < z - marchThickness(z) ? 0 : 1;
+}
+
+/** The solids of a field's texel from above, [{top, bottom}] by layer (grid heights; the second absent where the field holds one a texel). */
+const solidsAt = (field, level, i, j) => Array.from({length: field.layers ?? 1}, (_, layer) => ({top: field.top(level, i, j, layer), bottom: field.bottom(level, i, j, layer)}));
+
+/** Whether the grid point q lies in a solid of the field (from its bottom to its top). */
 export function inColumn(field, q) {
   const t = fieldTexel(field, q[0], q[1]);
-  return t !== null && q[2] <= field.top(t[2], t[0], t[1]) && q[2] >= field.bottom(t[2], t[0], t[1]);
+  return t !== null && solidsAt(field, t[2], t[0], t[1]).some(({top, bottom}) => q[2] <= top && q[2] >= bottom);
 }
 
 /**
@@ -580,7 +597,7 @@ export function gridWalk(start, dir, x0, y0, size, count, s0, s1, axis, limit, v
 }
 
 // The coarse cells of a field (view3d-field.js draws them for the page): per FIELD_COARSE x FIELD_COARSE texels, the lowest bottom and the highest top of
-// the texels that hold a column, [Infinity, -Infinity] where none does. A field read back or built for a test has them worked out from its texels.
+// the texels' first solids, then of their second, [Infinity, -Infinity] where none has one. A field read back or built for a test has them worked out from its texels.
 const coarseMemo = new WeakMap();
 export function coarseCell(field, level, I, J) {
   if (field.coarse) return field.coarse(level, I, J);
@@ -589,17 +606,18 @@ export function coarseCell(field, level, I, J) {
   const key = `${level},${I},${J}`;
   if (memo.has(key)) return memo.get(key);
   const n = field.levels[level].n;
-  let lo = Infinity, hi = -Infinity;
+  const range = [Infinity, -Infinity, Infinity, -Infinity];
   for (let j = J * FIELD_COARSE; j < Math.min((J + 1) * FIELD_COARSE, n); j++) {
     for (let i = I * FIELD_COARSE; i < Math.min((I + 1) * FIELD_COARSE, n); i++) {
-      const t = field.top(level, i, j);
-      if (t === -Infinity) continue;
-      hi = Math.max(hi, t);
-      lo = Math.min(lo, field.bottom(level, i, j));
+      solidsAt(field, level, i, j).forEach(({top, bottom}, layer) => {
+        if (top === -Infinity) return;
+        range[2 * layer] = Math.min(range[2 * layer], bottom);
+        range[2 * layer + 1] = Math.max(range[2 * layer + 1], top);
+      });
     }
   }
-  memo.set(key, [lo, hi]);
-  return [lo, hi];
+  memo.set(key, range);
+  return range;
 }
 
 /**
@@ -623,51 +641,73 @@ function squareSpan(start, dir, f, s0, s1, axis) {
  * along the unit `dir`, to `end` metres (the bed's hit, or the ray's limit). `field` {levels, box, top(level, i, j), bottom(level, i, j)}: its squares
  * [{x0, y0, texel, n}] (the south-west corner, texel side and texels per side, grid metres; `fieldTexel`; the fine square first, read first where they
  * overlap), the submerged structures' bounds {x0, y0, z0, x1, y1, z1} (null: nothing to meet), and a texel's top and bottom grid heights (its column; no
- * column where the top is -Infinity or under the bottom). Only the stretch inside `box` is walked. Returns {kind: 'none'} or {kind: 'hit', s, point,
- * texel, face ('top', 'bottom' or 'side'), normal}: s metres along, the texel whose colour shows, and the face's outward normal (a side's from
- * `fieldNormal`).
+ * column where the top is -Infinity or under the bottom); a field of two `layers` holds a second solid under the first, read by a fourth argument (the
+ * layer, 0 or 1), and the ray passes through the water between them. Where a solid is doubted (`field.doubted(level, i, j, layer)`, a share
+ * of its height, else null), `sound(point)` (`soundAt`) says whether it is met there. Only the stretch inside `box` is walked. Returns {kind: 'none'} or {kind: 'hit', s,
+ * point, texel, layer, face ('top', 'bottom' or 'side'), normal}: s metres along, the texel and the solid whose colour shows, and the face's outward
+ * normal (a side's from `fieldNormal`).
  */
-export function traceField(start, dir, field, end) {
+export function traceField(start, dir, field, end, sound = null) {
   if (!field.box) return {kind: 'none'};
   const span = fieldSpan(start, dir, field.box, end);
   if (!(span.b > span.a)) return {kind: 'none'};
   const point = s => add(start, scale(dir, s));
   const vertical = () => (dir[2] < 0 ? {face: 'top', normal: [0, 0, 1]} : {face: 'bottom', normal: [0, 0, -1]});
-  const sideOf = (q, texel, k) => {
-    const size = field.levels[texel[2]].texel, top = field.top(texel[2], texel[0], texel[1]), bottom = field.bottom(texel[2], texel[0], texel[1]);
+  const sideOf = (q, texel, k, {top, bottom}) => {
+    const size = field.levels[texel[2]].texel;
     const axisNormal = [k === 0 ? -Math.sign(dir[0]) : 0, k === 1 ? -Math.sign(dir[1]) : 0, 0];
     // Read a texel's side below the top's and above the bottom's few centimetres of unevenness, else a tilted top's steps would turn the side.
     const z = Math.max(Math.min(q[2], top - size), Math.min(bottom + size, q[2]));
     return {face: 'side', normal: fieldNormal(field, [q[0], q[1], z], size, axisNormal)};
   };
-  // One texel's column [bottom, top] met by the ray over [a, b], entered across `axis`: the box's entry, or null.
-  const column = (level, i, j, a, b, axis) => {
-    const top = field.top(level, i, j), bottom = field.bottom(level, i, j);
-    if (!(top >= bottom)) return null;
-    let enter = a, exit = b, through = false;
-    if (dir[2] !== 0) {
-      const t1 = (bottom - start[2]) / dir[2], t2 = (top - start[2]) / dir[2];
-      if (Math.min(t1, t2) > a) { enter = Math.min(t1, t2); through = true; }
-      exit = Math.min(b, Math.max(t1, t2));
-    } else if (start[2] < bottom || start[2] > top) return null;
-    if (!(enter <= exit)) return null;
-    const q = point(enter), size = field.levels[level].texel, texel = [i, j, level];
+  // One texel's solids, each [bottom, top] (those the coarse cell says the ray may meet), met by the ray over [a, b], entered across `axis`: the nearer's
+  // entry, null, or {again}: a doubted solid the screen shows the water of, to be asked about once more from there.
+  const column = (level, i, j, layers, a, b, axis) => {
+    let met = null;
+    for (let layer = 0; layer < 2; layer++) {
+      if (!layers[layer]) continue;
+      const top = field.top(level, i, j, layer), bottom = field.bottom(level, i, j, layer);
+      if (!(top >= bottom)) continue;
+      let enter = a, leave = b, through = false;
+      if (dir[2] !== 0) {
+        const t1 = (bottom - start[2]) / dir[2], t2 = (top - start[2]) / dir[2];
+        if (Math.min(t1, t2) > a) { enter = Math.min(t1, t2); through = true; }
+        leave = Math.min(b, Math.max(t1, t2));
+      } else if (start[2] < bottom || start[2] > top) continue;
+      if (enter <= leave && (!met || enter < met.enter)) met = {layer, top, bottom, enter, leave, through};
+    }
+    if (!met) return null;
+    const {layer, top, bottom, enter, leave} = met, size = field.levels[level].texel, texel = [i, j, level], side = axis === 0 || axis === 1;
     // Through the top (or bottom): where the ray crosses its plane inside the texel, where it starts inside, and where it comes in through a texel's
     // side within one texel's side of the top (bottom): a top crossed near a texel boundary, or a step of a few centimetres between texels of one
     // tilted face, is not taken for a side.
-    if (through || !(axis === 0 || axis === 1) || (dir[2] < 0 ? q[2] > top - size : q[2] < bottom + size)) return {kind: 'hit', s: enter, point: q, texel, ...vertical()};
-    return {kind: 'hit', s: enter, point: q, texel, ...sideOf(q, texel, axis)};
+    const q = point(enter), wall = side && !met.through && !(dir[2] < 0 ? q[2] > top - size : q[2] < bottom + size);
+    const kept = sound ? field.doubted?.(level, i, j, layer) ?? null : null;
+    if (kept !== null) {
+      const edge = layer === 0 ? top - kept * (top - bottom) : bottom + kept * (top - bottom), says = sound(q);
+      if (says < 0 || (says === 0 && !(layer === 0 ? q[2] >= edge : q[2] <= edge))) return {again: enter + Math.max((leave - enter) / DOUBT_STEPS, size)};
+    }
+    return {kind: 'hit', s: enter, point: q, texel, layer, ...(wall ? sideOf(q, texel, axis, {top, bottom}) : vertical())};
   };
-  // One square's stretch: its coarse cells, and the texels of those the ray's heights across them meet.
+  // One square's stretch: its coarse cells, and the texels of those the ray's heights across them meet, for the first solids or the second: a ray in the
+  // water between them skips the cell.
   const walkSquare = (level, s0, s1, axis) => {
     const f = field.levels[level], cells = Math.ceil(f.n / FIELD_COARSE), size = f.texel * FIELD_COARSE;
     return gridWalk(start, dir, f.x0, f.y0, size, cells, s0, s1, axis, FIELD_CELLS, (I, J, a, b, along) => {
-      const [lo, hi] = coarseCell(field, level, I, J);
+      const range = coarseCell(field, level, I, J);
       const za = start[2] + dir[2] * a, zb = start[2] + dir[2] * b;
-      if (!(hi >= lo) || Math.max(za, zb) < lo || Math.min(za, zb) > hi) return null;
+      const layers = [0, 1].map(layer => range[2 * layer + 1] >= range[2 * layer] && Math.max(za, zb) >= range[2 * layer] && Math.min(za, zb) <= range[2 * layer + 1]);
+      if (!layers[0] && !layers[1]) return null;
       const count = Math.min(FIELD_COARSE, f.n - I * FIELD_COARSE);
       return gridWalk(start, dir, f.x0 + I * size, f.y0 + J * size, f.texel, count, a, b, along, 2 * FIELD_COARSE + 2,
-        (i, j, fa, fb, fAxis) => column(level, I * FIELD_COARSE + i, J * FIELD_COARSE + j, fa, fb, fAxis));
+        (i, j, fa, fb, fAxis) => {
+          for (;;) {
+            const met = column(level, I * FIELD_COARSE + i, J * FIELD_COARSE + j, layers, fa, fb, fAxis);
+            if (met?.again === undefined) return met;
+            if (!(met.again <= fb)) return null;
+            fa = met.again;
+          }
+        });
     });
   };
   // The fine square where the ray is over it, the coarse one before and after.
@@ -757,7 +797,7 @@ export function bedRay(input, sceneAlong, bed, field = null) {
     // The structure field, traced to the bed's hit (read on past the tile's edge where the trace leaves it), the nearer hit winning. The
     // field spans the plane's tiles in view, so a structure beyond the tile's edge is met as it is (no edge fade).
     const end = b.kind === 'hit' ? b.s : far?.kind === 'hit' ? far.s : limit;
-    const f = traceField(start, t, field, end);
+    const f = traceField(start, t, field, end, soundBy(sceneAlong, eye, forward));
     if (f.kind === 'hit') return {dir: t, scene: f.s, sample: unit(add(f.point, scale(eye, -1))), structure: f, refracted: true, reason: 'structure', traced: b.kind};
   }
   if (b.kind === 'exit') {
@@ -783,6 +823,9 @@ export function bedRay(input, sceneAlong, bed, field = null) {
   if (b.kind === 'hit') return {dir: t, scene: b.s, sample: unit(add(b.point, scale(eye, -1))), bed: b.point, refracted: true, reason: 'bed', traced: 'hit'};
   return {dir: t, scene: Infinity, sample: unit(add(b.point, scale(eye, -1))), refracted: true, reason: t[2] > 0 ? 'top' : 'nothing', traced: 'none'};
 }
+
+/** `traceField`'s `sound` from the opaque depth `sceneAlong` (as for `bedRay`), the eye and the unit forward direction. */
+const soundBy = (sceneAlong, eye, forward) => q => { const r = add(q, scale(eye, -1)); return soundAt(sceneAlong(unit(r)), dot(r, forward)); };
 
 /** The share of the bend a pixel at screen position (u, v) (0..1 across the screen) keeps: 0 at the screen's edge, 1 from EDGE_FADE inwards. */
 export const edgeFade = (u, v) => smoothstep(0, EDGE_FADE, Math.min(u, 1 - u, v, 1 - v));
@@ -887,7 +930,7 @@ export function followWater(input, scene) {
   // trace leaves the tile, or ends over a bed of unknown depth.
   const limit2 = bed ? bedLimit(e, bend.dir, input.top, bed.range) : 0;
   const b2 = bed ? traceBed(e, bend.dir, bed, limit2) : null, known = b2 && b2.kind !== 'exit' && b2.kind !== 'unknown';
-  const f2 = field ? traceField(e, bend.dir, field, b2?.kind === 'hit' ? b2.s : limit2) : null;
+  const f2 = field ? traceField(e, bend.dir, field, b2?.kind === 'hit' ? b2.s : limit2, soundBy(sceneBelow, eye, forward)) : null;
   if (f2?.kind === 'hit') {
     along = f2.s;
     what = {structure: f2};

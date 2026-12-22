@@ -25,7 +25,7 @@ import {traceCaustics} from './view3d-caustics-trace.js';
 import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
 import {createFieldPasses} from './view3d-field.js';
 import {createStructureCaustics} from './view3d-structure-caustics.js';
-import {PANE_SLOTS, TIER_SETTINGS, ladderHold, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes, rankPanePlanes} from './view3d-reflect.js';
+import {fieldSolids, PANE_SLOTS, TIER_SETTINGS, ladderHold, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes, rankPanePlanes} from './view3d-reflect.js';
 import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, hasPose, loadSummary, occupiedRegions, poseRecord, restorePose,
   nearestRegions, region, regionExtent, regionFlight, regionTops, regionsPollSeconds, reloadSeconds, toFragmentView, toHashView} from './view3d-logic.js';
 import {anchorAtDepth, cameraPosition, constrainView, depthOf, easeOut, groundPoint, lerpView, maximumRange, projectToScreen} from './view3d-controls.js';
@@ -327,6 +327,7 @@ let lastPanes = [];
 // Caustics on the structures and plants (ADR 0087): their materials and the fields' top pass take the bed's gain on what lies under the water.
 const structureCaustics = createStructureCaustics({THREE, water});
 const fields = createFieldPasses({THREE, engine, caustics: structureCaustics});
+let solids = 2; // how many a texel holds: `fieldSolids`, a step under the reflection ladder
 const fieldCorners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 function cameraRays() {
   camera.updateMatrixWorld();
@@ -480,7 +481,7 @@ function drawFrame() {
   } else {
     // The structure fields of the region planes in view.
     const {eye, corners} = cameraRays();
-    fields.frame(regionPlanes, eye, corners, 2 * Math.tan(camera.fov * Math.PI / 360) / Math.max(1, engine.size.y));
+    fields.frame(regionPlanes, eye, corners, 2 * Math.tan(camera.fov * Math.PI / 360) / Math.max(1, engine.size.y), solids);
     water.bindField(fields.sourceFor);
     // The planes in view: only the ocean's, while it draws over the scene. A region surface traces its bent ray to its own bed and
     // marches A for what stands on it, so it needs no clipped source of its own (`water.candidates` still finds each surface's height); one at the
@@ -585,6 +586,9 @@ function loop(now) {
     ladder = step({now});
   }
   if (ladder.tier !== before) { dirty = true; followLadder(); }
+  const held = solids;
+  solids = fieldSolids(ladder, held, now);
+  if (solids !== held) dirty = true;
 }
 
 // Picking reads the last frame's depth, which belongs to the camera only if it has not moved since: draw first if it has.
@@ -1124,9 +1128,9 @@ window.anax3d = Object.freeze({
   setOcean: on => { ocean.setMode(on); dirty = true; },
   /** The refraction sources of the last frame: whether refraction is on, the planes in view [{key, height, distance}], how many were drawn and their shares. */
   // `fields` the structure fields drawn last frame [{height, levels: [{x0, y0, texel, n}] (near first), box}] (grid metres), `structures`
-  // the structure meshes held.
+  // the structure meshes held, `solids` how many a texel of a field holds (1 while the camera moves in very slow frames).
   get refraction() { return {on: water.refraction, candidates: lastCandidates.map(c => ({...c})), drawn: refraction.count, shares: [...refraction.shares],
-    fields: fields.fields, structures: fields.structures}; },
+    fields: fields.fields, structures: fields.structures, solids}; },
   /** The structure field drawn last frame for the water plane at `height`, read back (slow; for checks), or null: view3d-field.js `read`. */
   readStructureField: height => fields.read(height),
   /** Bend the view ray at the water (the default), or not. */

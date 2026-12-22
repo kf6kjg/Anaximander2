@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {CLIMB_MS, DROP_FRAMES, DROP_MS, EYE_CLEARANCE, PROBE_FRAMES, RETRY_MAX_MS, RETRY_MS, SETTLE_MS, START_TIER, TIERS, TIER_SETTINGS, ladderHold, ladderState,
-  ladderStep, ladderWantsFrames, mirrorAxes, mirrorEye, mirrorTexel, PANE_SLOTS, paneKey, paneMirrorAxes, paneMirrorEye, panePlanesOf, parseTier, pinLadder,
+import {CLIMB_MS, DROP_FRAMES, DROP_MS, EYE_CLEARANCE, FIELD_SLOW_MS, PROBE_FRAMES, RETRY_MAX_MS, RETRY_MS, SETTLE_MS, START_TIER, TIERS, TIER_SETTINGS, fieldSolids,
+  ladderHold, ladderState, ladderStep, ladderWantsFrames, mirrorAxes, mirrorEye, mirrorTexel, PANE_SLOTS, paneKey, paneMirrorAxes, paneMirrorEye, panePlanesOf, parseTier, pinLadder,
   rankMirrorPlanes, rankPanePlanes, viewShare} from './view3d-reflect.js';
 import {fragmentShader} from './view3d-water-glsl.js';
 
@@ -137,6 +137,25 @@ test('a slow page (software WebGL) stays off: it never draws a mirror unless one
   const {tiers, state, now} = run(ladderState(), [...frames(10, 400), [null, false, 2000], ...frames(10, 450), [null, false, 60000]]);
   assert.ok(tiers.every(t => t === 'off'), tiers.join());
   assert.equal(ladderWantsFrames(state, now), false, 'once measured, it stops asking for frames');
+});
+
+test('the structure fields hold one solid a texel only while the camera moves in very slow frames with no mirror left to drop', () => {
+  const walk = (state, script, before, now = 0) => {
+    const seen = [];
+    for (const [ms, moving = false] of script) { now += ms ?? SETTLE_MS; state = ladderStep(state, {now, ms, moving}); before = fieldSolids(state, before, now); seen.push(before); }
+    return {state, before, seen, now};
+  };
+  const slow = FIELD_SLOW_MS * 1.5;
+  assert.ok(walk(ladderState(), frames(40, FIELD_SLOW_MS - 1, true), 2).seen.every(n => n === 2), 'frames that are not so slow');
+  assert.ok(walk({...ladderState(), tier: 'full'}, frames(1 + DROP_FRAMES, slow, true), 2).seen.every(n => n === 2), 'a mirror goes first');
+  const moved = walk(ladderState(), frames(DROP_FRAMES + 4, slow, true), 2);
+  assert.deepEqual(moved.seen, [2, 2, 1, 1, 1, 1, 1]);
+  // The frames it spares do not bring it back while the camera moves; the first moment it has settled does.
+  const eased = walk(moved.state, frames(20, 50, true), moved.before, moved.now);
+  assert.ok(eased.seen.every(n => n === 1));
+  assert.equal(walk(eased.state, [[null]], eased.before, eased.now).before, 2);
+  assert.ok(walk(ladderState(), frames(20, 700), 2).seen.every(n => n === 2), 'slow frames of a still view (tiles loading)');
+  assert.ok(walk(ladderState('off'), frames(20, 500, true), 2).seen.every(n => n === 2), 'pinned');
 });
 
 test('the ocean is mirrored first, then the other water height that covers most of the view, only below the eye', () => {

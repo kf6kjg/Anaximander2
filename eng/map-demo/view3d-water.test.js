@@ -360,7 +360,7 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
       && text.includes('traceField(e, b, top, b2 == B_HIT ? b2S : bedLimit(e, b, top), s2, t2, n2) == F_HIT') && text.includes('behind = fieldColour(fieldAt, fieldN, fieldQ);')
       && new RegExp(`const int FIELD_COARSE = ${FIELD_COARSE};`).test(text) && new RegExp(`const int FIELD_CELLS = ${FIELD_CELLS};`).test(text)
       && new RegExp(`const float SIDE_AMBIENT = ${SIDE_AMBIENT};`).test(text) && new RegExp(`const int FIELD_NORMAL_REACH = ${FIELD_NORMAL_REACH};`).test(text), 'the structure field in the bent and the totally reflected ray');
-    for (const name of ['u_fieldTop', 'u_fieldBottom', 'u_fieldCoarse', 'u_field', 'u_fieldFar', 'u_fieldLo', 'u_fieldHi']) assert.match(text, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);
+    for (const name of ['u_fieldTop', 'u_fieldColumns', 'u_fieldCoarse', 'u_field', 'u_fieldFar', 'u_fieldLo', 'u_fieldHi']) assert.match(text, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);
     assert.ok(new RegExp(`const float EDGE_FADE = ${EDGE_FADE};`).test(text));
     // The march and its bisections: MARCH_STEPS and REFINE_STEPS alone, STRUCTURE_STEPS and STRUCTURE_REFINE beside the bed trace.
     assert.ok(/for \(int k = 1; k <= steps; k\+\+\)/.test(text) && /for \(int j = 0; j < refine; j\+\+\)/.test(text)

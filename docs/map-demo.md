@@ -291,7 +291,12 @@ the page builds under every terrain tile (border detection, wall building, the f
   (`view3d-field.js`): per texel the colour seen from above and the top and bottom heights under the plane, a post standing out of the water cut at the
   plane. What the plane cuts is asked at each texel: a solid must be open at the plane from below and from above, which a third pass, looking up from the plane,
   tells (drawn only where a build crosses the plane); an open or inside-out piece under the water keeps its own height ([ADR
-  0076](adr/0076-water-and-ocean-drawn-by-the-page.md), amended 2026-12-22). Two squares of 1024 texels: a fine one around the eye (its texel about two pixels' footprint at the eye's height over the plane) and a coarse one
+  0076](adr/0076-water-and-ocean-drawn-by-the-page.md), amended 2026-12-22). A texel holds **up to two solids**, with the tallest stretch of open water of its column
+  between them, each with its top, bottom and colour, so a ray passes between a fish and the coral under it: a draw that counts, at 15 heights of each
+  column, how many solids hold it finds the water, and the structures are drawn once more down and up from there. A third solid is one with its nearer neighbour;
+  where the opaque depth shows that the eye sees through such a solid, the ray goes on, and where it cannot say (hidden, or off the screen) only the solid's outer end
+  is kept. While the camera moves in frames over 100 ms at the reflection ladder's lowest tier the field holds one solid a texel (`anax3d.refraction.solids`; a
+  pinned tier keeps 2). Two squares of 1024 texels: a fine one around the eye (its texel about two pixels' footprint at the eye's height over the plane) and a coarse one
   over the plane's water in view; texels are powers of two of metres on whole texels, so nothing shimmers as the camera moves. A hit through a column's
   top takes its colour, through a side the colour shaded by the side's facing. Nothing marches the screen's depth for structures any more, so they keep
   their shape behind occluders and off the screen (`anax3d.refraction.fields`, `structures`, `stats.structureFields`; `anax3d.readStructureField(height)` reads a field back for

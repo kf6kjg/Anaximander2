@@ -358,13 +358,13 @@ export function createWaterPass({haze, THREE, gate = null}) {
     return all;
   };
   /** A material's structure field: its plane's field, the square (camera-region-local) and the structures' bounds; texel 0 for none. */
-  const fieldUniforms = () => ({u_fieldTop: U(null), u_fieldBottom: U(null), u_fieldCoarse: U(null), u_field: U(new THREE.Vector4()), u_fieldFar: U(new THREE.Vector4()),
+  const fieldUniforms = () => ({u_fieldTop: U(null), u_fieldColumns: U(null), u_fieldCoarse: U(null), u_field: U(new THREE.Vector4()), u_fieldFar: U(new THREE.Vector4()),
     u_fieldLo: U(new THREE.Vector4()), u_fieldHi: U(new THREE.Vector3())});
   /** Set a material's field uniforms from `field` (view3d-field.js `sourceFor`) or null. */
   const setField = (u, field) => {
     const rx = shared.u_camRegion.value.x * 256, ry = shared.u_camRegion.value.y * 256;
-    u.u_fieldTop.value = field?.top ?? null;
-    u.u_fieldBottom.value = field?.bottom ?? null;
+    u.u_fieldTop.value = field?.colours ?? null;
+    u.u_fieldColumns.value = field?.columns ?? null;
     u.u_fieldCoarse.value = field?.coarse ?? null;
     if (!field) { u.u_field.value.set(0, 0, 0, 0); u.u_fieldFar.value.set(0, 0, 0, 0); return; }
     const {levels: [first, second], box, height} = field;

@@ -112,6 +112,18 @@ export function ladderWantsFrames(state, now) {
 }
 
 /**
+ * How many solids a texel of the structure fields holds (view3d-field.js, ADR 0076 amended 2026-12-22), a step under the ladder's lowest tier: 2, but 1 while
+ * the camera moves in frames slower than FIELD_SLOW_MS (smoothed) with no mirror left to drop, which spares three of the field's draws of the structures and
+ * joins a thing that floats to what it floats over. It is 2 again once the camera has settled, when the ladder climbs, and always where the tier is
+ * pinned: a still picture never has the streaks. `before`: what it was; `now`: the time (ms).
+ */
+export const FIELD_SLOW_MS = 100;
+export function fieldSolids(state, before, now) {
+  if (state.pinned || state.tier !== TIERS[0] || now - state.lastMotion >= SETTLE_MS) return 2;
+  return state.slow >= DROP_FRAMES && state.cost > FIELD_SLOW_MS ? 1 : before;
+}
+
+/**
  * The planes a tier draws mirrors for, ranked for `choosePlanes` of view3d-planes.js (its `distance` is the rank: the ocean first, then the other water
  * heights by how much of the view they cover). `regions` are the water surfaces' planes in view [{key, height, distance, area}] (`area`, their share of
  * the view), `ocean` the ocean's plane {key, height} while it draws over the scene, or null; `eyeZ` the eye's grid height. Only planes the eye is above

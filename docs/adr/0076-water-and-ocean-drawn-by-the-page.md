@@ -98,6 +98,10 @@
   `view3d-water-pass.test.js`, `eng/test-demo-browser.mjs` (a bed 245 m down with a block on it; the same tile without a stated range)
   Amended 2026-12-22 (what the plane cuts, below): `view3d-field.js` (`cutByPlane`, `nearness`, `crossesPlane`, `FIELD_FLUSH`, the pass over the plane; `reachesPlane`
   removed). Tests: `view3d-field.test.js`, `eng/test-demo-browser.mjs` (posts, a flush slab, open and inside-out pieces in one mesh, in water 10 and 245 m deep)
+  Amended 2026-12-22 (two solids a texel, below): `view3d-field.js` (`gapIn`, `opensAt`, `doubted`, `columnOf`, the passes and their targets), `view3d-water.js`
+  (`traceField`'s layers, `soundAt`), `view3d-water-glsl.js` (`u_fieldColumns`, `columnHit`), `view3d-water-pass.js` (the uniform), `view3d-reflect.js`
+  (`fieldSolids`), `view3d-page.js`. Tests: `view3d-field.test.js`, `view3d-reflect.test.js`, `eng/test-demo-browser.mjs` (boxes over boxes in water 10 and 245 m
+  deep)
 - Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
   page's skirts)
@@ -660,13 +664,69 @@ The page only; the server, its tiles, the water shader, the 2D output and the C#
 - **What changes in shallow water.** Only what was a pole. A hull of one skin, open to the sky, seen from inside through its back faces, was taken for a
   solid and is now that skin at its own height. The views compared below show none.
 - **What is not changed.** A texel still holds one column, from the lowest underside to the highest top: a platform over a build on the bed fills the water
-  between them, which shows as a curtain under Lantern Deep's platform. A post with vertical walls and no underside left at all has no face to
+  between them, which shows as a curtain under Lantern Deep's platform (changed by the next amendment). A post with vertical walls and no underside left at all has no face to
   see from above and is not in the field, as before; the showcase seems to have some (at 1004,998).
 - **Evidence.** Node vectors for the rule. Browser check: one mesh with a post, a post ending in its deck, a post the ground cuts, a flush slab, an open
   piece, an inside-out box and one under a box in the air, in water 10 m and 245 m deep: the field's columns in both squares, each piece's pixels by its bent
   rays, and no pixel beside them (13,486 and 43,655 before). Showcase, on the GPU: of
   983,040 pixels, seven views of five shallow regions with posts, quays and hulls at the waterline differ from before by more than 1 of 255 in 0 to 27, and
   in 266, faintly, at 997,1000 (five texels of open pieces about 2 m down); the lagoon loses its poles and keeps its pier and wreck.
+
+## Amendment 2026-12-22 (second): two solids a texel, so that what floats is not joined to what it floats over
+
+The page only; the server, its tiles, the 2D output and the C# reference (which has no structure field) are unchanged. Owner 2026-12-22: refraction draws a
+streak between two things over one another: a fish on a pole over a coral (Evensong Lagoon, 986,987), curtains and poles from Lantern Deep's platform and
+lamps down to the city about 240 m below (1000,988).
+
+- **Cause.** A texel of the structure field held one span, from the lowest underside to the highest top (the amendment above left it so).
+- **The rule.** A texel holds up to two solids, with the tallest stretch of open water of its column between them; each has its top, its underside and its
+  colour. The tallest and not the first from above: a gap of a few centimetres in a build would use up the first, and leave the streak. A stretch under
+  `FIELD_GAP` 0.25 m is not kept.
+- **Finding the water** (`gapIn`, `opensAt`). At `FIELD_SAMPLES` 15 heights, evenly down the column, one draw of the structures adds up the front faces
+  over the height less the back ones: how many solids hold it. The count from below is that less the whole column's. A height is open water where the two
+  do not agree that something holds it, so a solid with others inside it is not hollow; of those heights the ones with the least count are taken, since an
+  open sheet somewhere above shifts it; the longest run of them is the stretch. Then the structures are drawn down from a height in it, which gives the lower solid's
+  top and colour, and up from it, which gives the upper's underside, both exactly. It is kept if the faces met are an underside over a top; two of a kind
+  (an open or inside-out piece) are believed where nothing is said to hold the height. A stretch shorter than a fifteenth of the column may be missed, and is then filled as before.
+  Against the exact faces of the showcase's builds, 16 such heights found 99.8 % of the metres of this water in four shallow squares, nearly all at the
+  lagoon, and 96 % in Lantern Deep.
+- **What stays.** The rule for what the plane cuts, the posts that break the surface, sheets and open pieces at their own height. A solid open underneath still
+  reaches the field's floor near the bed: now the last one of the column. A lone open face that looks up cannot be told from the top of a box the ground
+  cuts, so it still reaches down to what is under it.
+- **A third solid** is one with its neighbour over the shorter stretch. More layers would not have been enough (a mast at Lantern Deep carries nine rings), so
+  such a solid is marked (`doubted`, in the colour's alpha) and the trace asks the opaque pass's depth there (`soundAt`): where the screen shows what lies past a point of
+  it, nothing stands there and the ray goes on; where the screen drew that very point, it stands. The screen only ever takes away: what the field does
+  not hold is never invented, so nothing breaks into shards as the earlier march did. Where it cannot say (hidden by something nearer, off
+  the screen), the solid is kept from its outer end to the first water sample only: a stub of a streak can stay, or a part of a third thing go missing.
+  Marked as well, so that a mistake is not a pole hundreds of metres tall, is a solid over `FIELD_TALL` 24 m that stands in one or two texels, or whose
+  column's faces do not pair up; the latter is kept whole where the screen cannot say, so single poles remain at the lower edge of a low view over deep
+  water. Water of 20 m has none of these two.
+- **The passes.** A square is drawn into one shared set of targets of a square's size, and a plane keeps its colours (now a byte a channel, as the opaque
+  pass's target; the second solids' beside the first's) and one half-float texture of all four heights (`columns`), which replaces the bottoms' texture:
+  no sampler is added. The coarse cells hold a range for each layer, so a ray between the two skips them. New programs: `anax-field-count`,
+  `anax-field-gap`, `anax-field-columns`, `anax-field-colour`; changed: `anax-field-top`, `anax-field-bottom`, `anax-field-over`, `anax-field-coarse` and the
+  water's and panes' with `FIELD`.
+- **Cost.** A square takes five draws of its structures where it took two (six for three where a build crosses the plane), so a frame's triangles go from 3.7 to
+  6.8 million at the lagoon and its GPU time from 3.7 to 4.1 ms (at 997,1000 from 2.2 to 4.0 million and 2.7 to 3.5 ms; medians of alternating runs on
+  an RTX 4070 Ti, busy machine). Whether a square needs the
+  second solid is not known without the counts, and every square looked at with structures under water did. Memory: 32 MiB a plane where it was 38, and 62 MiB
+  shared by all where it was 0 or 16. The trace reads one texel of heights where it read two, and one of colour at a hit; a doubted hit reads the depth.
+  Alone, the water programs with `FIELD` take about half a second longer to compile: the surface's 4.1 to 4.7 s, the panes' 5.1 to 5.5 s (least of five in turn).
+  With caustics as well, 4.3 to 4.8 s and 5.6 to 6.3 s. Most of it is the question to the depth; one trace call for both rays in a loop did not save any. The passes' programs are prepared with the others
+  (`programEntries`, [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md)).
+- **Weak devices.** The second solid is a step under the reflection ladder (`fieldSolids`): while the camera moves in frames slower than 100 ms with no
+  mirror left to drop, the field goes back to one solid a texel; once the camera has settled it holds two again, so a still picture has no streaks. A pinned
+  tier keeps two.
+- **Rejected.** The first gap from above (above). Peeling face by face: each face is a draw, and builds that run into one another have many. The nearest
+  faces without the counts, which hollows a solid with others in it. Telling the solids apart by the opaque depth alone: it says nothing off the screen.
+- **Evidence.** Node vectors: `columnOf` (the passes' arithmetic on lists of faces), the trace through a layered field against boxes met exactly, a post over
+  a box, the coarse cells, a doubted solid. Browser check: a small box over a big one and three over each other, in water 10 m and 245 m deep, from 45 degrees
+  and straight down: at least 98 % of the pixels whose bent ray meets a box, or passes between two, show what it meets at its distance (90 % for the third
+  box, part of which the eye does not see), and none of the water between is the upper box's colour; before, next to none of those rays got through.
+  Showcase, on the GPU: of 14 shallow views of nine regions the three of the lagoon lose their streaks (its pier, wreck and corals stand), one of 997,1000 changes in
+  608 pixels of 936,960, where a thing floats close over another, one of 1013,987 in 48 and of 1013,1009 in 4, and the other eight in none by more than 1 of 255.
+- **Found, not changed.** The field covers the plane's water in view, not how far the bent rays run on under it: over a deep bed, what stands beyond that
+  square's edge is not drawn with refraction on (two towers in the owner's view of Lantern Deep, 18 m past it).
 
 ## Consequences
 

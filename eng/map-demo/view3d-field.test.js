@@ -1,10 +1,11 @@
 // ADR 0076 amended: the structure field's squares and the trace of the bent ray through it, against analytic scenes.
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import * as fieldModule from './view3d-field.js';
-import {FIELD_DEPTH, FIELD_FLUSH, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SIZE, createFieldPasses, crossesPlane, cutByPlane, fieldFrame, footprint, isPlant, nearFrame, nearness, overlap, structureBox} from './view3d-field.js';
+import {FIELD_DEPTH, FIELD_FLUSH, FIELD_GAP, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SAMPLES, FIELD_SIZE, FIELD_TALL, columnOf, createFieldPasses, crossesPlane, cutByPlane, fieldFrame, footprint, isPlant, nearFrame, nearness, overlap, structureBox} from './view3d-field.js';
 import {FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, IOR, SIDE_AMBIENT, bedRay, coarseCell, fieldFor, fieldNormal, fieldSpan, fieldTexel,
-  followWater, gridWalk, inColumn, shadedColour, SIDE_SEEN_SLANT, SIDE_SEEN_TEXELS, sideSeen, sideTolerance, structureShade, traceField} from './view3d-water.js';
+  followWater, gridWalk, inColumn, shadedColour, SIDE_SEEN_SLANT, SIDE_SEEN_TEXELS, sideSeen, sideTolerance, soundAt, structureShade, traceField} from './view3d-water.js';
 import {fragmentShader} from './view3d-water-glsl.js';
 
 const unit = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
@@ -87,16 +88,17 @@ test('the field reaches the deepest bed of its plane\'s tiles and the margin, an
 
 test('the field passes draw each plane to its own depth: the cameras\' reach, the cleared floor and the open box\'s', () => {
   class V { constructor() { this.x = this.y = this.z = 0; } set(x, y, z) { Object.assign(this, {x, y, z}); return this; } copy() { return this; } setRGB(r) { this.r = r; return this; } setScalar() { return this; } }
-  const cameras = [], floors = [], clears = [], reaches = [], overs = [], cuts = [];
+  const cameras = [], floors = [], clears = [], reaches = [], overs = [], cuts = [], drawn = [];
   class Camera { constructor(l, r, t, b, near, far) { Object.assign(this, {near, far, position: new V(), quaternion: {setFromAxisAngle() {}}, layers: {set() {}}}); cameras.push(this); } updateProjectionMatrix() {} updateMatrixWorld() {} }
   class Material { constructor(o) { Object.assign(this, o); } dispose() {} }
-  class Target { constructor() { this.textures = [{}, {}]; this.texture = this.textures[0]; this.viewport = this.scissor = new V(); } dispose() {} }
+  class Target { constructor(width, height) { Object.assign(this, {width, height}); this.textures = [{}, {}]; this.texture = this.textures[0]; this.viewport = this.scissor = new V(); } dispose() {} }
   let highest = 250;
   class Box3 { constructor() { this.min = {x: 0, y: 0, z: 4}; this.max = {x: 8, y: 8, get z() { return highest; }}; } copy() { return this; } applyMatrix4() { return this; } }
   const THREE = {RawShaderMaterial: Material, GLSL3: '', Color: V, Vector3: V, OrthographicCamera: Camera, Box3, WebGLRenderTarget: Target, BufferGeometry: class { setAttribute() {} dispose() {} },
-    Float32BufferAttribute: class {}, Mesh: class { constructor() { this.layers = {set() {}}; } }, Scene: class { add() {} }};
+    Float32BufferAttribute: class {}, Mesh: class { constructor(geometry, material) { this.material = material; this.layers = {set() {}}; } }, Scene: class { add(mesh) { this.mesh = mesh; } }};
   const scene = {overrideMaterial: null};
   const renderer = {setRenderTarget() {}, setClearColor: c => clears.push(c.r), clear() {}, render(what, camera) {
+    drawn.push(what === scene ? scene.overrideMaterial.name : what.mesh.material.name);
     if (what === scene && scene.overrideMaterial.name === 'anax-field-over') { overs.push([camera.far, camera.position.z]); return; }
     if (what === scene && scene.overrideMaterial.name === 'anax-field-top') cuts.push(scene.overrideMaterial.uniforms.u_cut.value);
     if (what === scene) { floors.push(scene.overrideMaterial.uniforms.u_floor.value); reaches.push([camera.far, camera.position.z]); } }};
@@ -109,7 +111,7 @@ test('the field passes draw each plane to its own depth: the cameras\' reach, th
     fields.frame([{key: 1, height: 255, distance: 5, water: area, range}], [4, 4, 260], corners, 0.001);
     assert.equal(fields.count, 1);
     assert.ok(floors.length >= 2 && floors.every(f => f === depth), `${range}: ${floors}`);
-    assert.ok(clears.includes(-depth), `${range}: ${clears}`);
+    assert.ok(clears.includes(1 + depth), `${range}: a texel with nothing seen from below it is open down to the floor: ${clears}`);
     assert.ok(reaches.every(([far, z]) => far === depth && (z === 255 || z === 255 - depth)), `${range}: ${JSON.stringify(reaches)}`);
     assert.equal(fields.fields[0].box.z0, Math.max(4, 255 - depth));
   }
@@ -123,7 +125,24 @@ test('the field passes draw each plane to its own depth: the cameras\' reach, th
   assert.equal(fields.overs, 1);
   assert.equal(overs.length, fields.fields[0].levels.length);
   assert.ok(overs.every(([far, z]) => z === 255 - FIELD_FLUSH && z + far >= 300), JSON.stringify(overs));
-  assert.ok(cuts.length === overs.length && cuts.every(c => c === 1));
+  // A square is seen down from the plane and, a second time, from the water kept.
+  assert.ok(cuts.length === 2 * overs.length && cuts.every(c => c === 1));
+  // Two solids a texel take three more draws of the structures a square than one: the counts, and the looks down and up from the water kept.
+  const levels = fields.fields[0].levels.length;
+  // Each pass has its program made beforehand (ADR 0095), with the caustic tier's define for the tops alone.
+  const entries = fields.programEntries(2);
+  const frame = layers => {
+    drawn.length = 0;
+    fields.frame([{key: 1, height: 255, distance: 5, water: area, range: 251}], [4, 4, 260], corners, 0.001, layers);
+    return drawn.reduce((n, name) => ({...n, [name.replace('anax-field-', '')]: (n[name.replace('anax-field-', '')] ?? 0) + 1}), {});
+  };
+  assert.deepEqual(frame(2), {over: levels, top: 2 * levels, bottom: 2 * levels, count: levels, gap: levels, columns: levels, colour: 2 * levels, coarse: 1});
+  assert.equal(fields.seconds, 1);
+  assert.deepEqual([...new Set(drawn)].sort(), entries.map(e => e.material.name).sort());
+  assert.deepEqual(entries.filter(e => Object.keys(e.defines).length).map(e => [e.key, e.defines]), [['field-top', {CAUSTICS: 2}]]);
+  assert.ok(new Set(entries.map(e => e.key)).size === 8 && entries.every(e => e.mesh));
+  assert.deepEqual(frame(1), {over: levels, top: levels, bottom: levels, columns: levels, colour: levels, coarse: 1});
+  assert.equal(fields.seconds, 0);
 });
 
 // ADR 0076 amended 2026-12-22: a region's builds are one mesh, so whether the plane cuts a back face seen from above is asked at each texel.
@@ -443,8 +462,8 @@ test('the trace meets a wall a texel thin and a column held as a sheet, at any s
 test('the coarse cells hold the highest top and the lowest bottom of their texels, and the walk skips the empty ones', () => {
   const field = fieldOf([block], [coarse], 10);
   // The block covers texels 20 to 23 east and 16 to 27 north (0.5 m texels): coarse cell (1, 1) of 16 x 16 texels holds it, the others nothing.
-  assert.deepEqual(coarseCell(field, 0, 1, 1), [2, 6]);
-  assert.deepEqual(coarseCell(field, 0, 0, 0), [Infinity, -Infinity]);
+  assert.deepEqual(coarseCell(field, 0, 1, 1), [2, 6, Infinity, -Infinity]);
+  assert.deepEqual(coarseCell(field, 0, 0, 0), [Infinity, -Infinity, Infinity, -Infinity]);
   let reads = 0;
   const counted = {...field, top: (...a) => { reads++; return field.top(...a); }};
   assert.equal(traceField([1, 1, 9], unit([1, 0.05, -0.02]), counted, 7).kind, 'none');
@@ -474,15 +493,172 @@ test('the field passes draw a box open underneath as a column down to the floor,
   const THREE = {RawShaderMaterial: Material, GLSL3: '300 es', DoubleSide: 2, Color: class extends V { setRGB() { return this; } }, Vector3: V,
     OrthographicCamera: class { constructor() { this.quaternion = {setFromAxisAngle() {}}; this.layers = {set() {}}; } }, Box3: V};
   createFieldPasses({THREE, engine: {renderer: {}, scene: {}}});
-  const [top, bottom, over] = made;
-  assert.match(bottom.fragmentShader, /bool open = !gl_FrontFacing && !\(u_alphaTest > 0\.0\) && vZ - u_plane \+ u_floor <= 80\.0\s+&& texelFetch\(u_piece, .*\)\.r < 0\.5;/);
-  assert.match(bottom.fragmentShader, /open \? -u_floor : vZ - u_plane,/);
+  const [top, bottom, over, count] = made, source = readFileSync(new URL('./view3d-field.js', import.meta.url), 'utf8');
+  assert.match(bottom.fragmentShader, /!gl_FrontFacing && !\(u_alphaTest > 0\.0\) \? 1\.0 - z : z,/);
+  assert.match(source, /if \(open && low \+ u_floor <= \$\{FIELD_DEPTH\}\.0 && mark < 0\.75\) low = -u_floor;/);
+  // The second look of each, from the water kept, and the counts: every face counts, a leaf none.
+  assert.match(top.fragmentShader, /if \(u_under > 0\.5 && !\(vZ - u_plane < texelFetch\(u_over, .*\)\.r\)\) discard;/);
+  assert.match(bottom.fragmentShader, /if \(!\(at > -5000\.0 && z >= at\)\) discard;/);
+  assert.match(count.fragmentShader, /if \(u_alphaTest > 0\.0\) discard;/);
+  assert.deepEqual([count.name, count.depthTest, count.depthWrite], ['anax-field-count', false, false]);
   // The plane's cut (cutByPlane, ADR 0076 amended 2026-12-22), a back face at its own height elsewhere and marked for the bottom pass; leaves are sheets.
-  assert.match(top.fragmentShader, /bool back = !gl_FrontFacing && !\(u_alphaTest > 0\.0\), cut = false;\s+if \(back && u_cut > 0\.5\)/);
+  assert.match(top.fragmentShader, /bool back = !gl_FrontFacing && !\(u_alphaTest > 0\.0\), cut = false;\s+float solids = 0\.0;\s+if \(back && u_cut > 0\.5 && u_under < 0\.5\)/);
   assert.match(top.fragmentShader, /cut = over\.r > over\.g \|\| over\.a > 0\.5;/);
-  assert.match(top.fragmentShader, /cut \? 0\.0 : min\(vZ - u_plane, 0\.0\)\);\s+fragPiece = vec4\(back && !cut \? 1\.0 : 0\.0\);/);
+  assert.match(top.fragmentShader, /cut \? 0\.0 : min\(vZ - u_plane, 0\.0\)\);\s+fragMark = vec4\(back \? \(cut \? solids \/ 255\.0 : 1\.0\) : 0\.0\);/);
   assert.match(over.fragmentShader, /if \(u_alphaTest > 0\.0\) discard;/);
   assert.match(over.fragmentShader, /gl_FrontFacing \? vec4\(0\.0, near, 0\.0, -1\.0\) : vec4\(near, 0\.0, 0\.0, 1\.0\);/);
   assert.deepEqual([over.depthTest, over.depthWrite], [false, false], 'every face over the plane counts');
   assert.ok(FIELD_SIZE % FIELD_COARSE === 0 && FIELD_CELLS * FIELD_COARSE >= 2 * FIELD_SIZE / 8, 'whole coarse cells; the walk reaches far enough');
+});
+
+// ADR 0076 amended 2026-12-22 (two solids a texel): what the passes make of a texel's faces, [height under the plane, 1 a front face seen from above, -1 a
+// back one, 0 a masked sheet].
+const slab = (low, high) => [[high, 1], [low, -1]], heights = solids => solids.map(s => [s.top, s.bottom]);
+test('a column holds the thing that floats and what it floats over as two solids, with the tallest open water between them', () => {
+  // A fish over a coral in 10 m of water, and a platform at the surface over a city 240 m down.
+  assert.deepEqual(columnOf([...slab(-4, -3.7), ...slab(-9, -6)]), [{top: -3.7, bottom: -4, kept: null}, {top: -6, bottom: -9, kept: null}]);
+  assert.deepEqual(heights(columnOf([...slab(-3, -1), ...slab(-245, -240)], {floor: 267})), [[-1, -3], [-240, -245]]);
+  // One thing, two that touch, and two closer than FIELD_GAP are one.
+  assert.deepEqual(heights(columnOf(slab(-6, -4))), [[-4, -6]]);
+  assert.deepEqual(heights(columnOf([...slab(-6, -4), ...slab(-8, -6)])), [[-4, -8]]);
+  assert.deepEqual(heights(columnOf([...slab(-6, -4), ...slab(-8, -6 - FIELD_GAP / 2)])), [[-4, -8]]);
+  // Things that run into each other are one, with water under them; things inside a closed solid do not hollow it.
+  assert.deepEqual(heights(columnOf([...slab(-3, -1), ...slab(-4, -2), ...slab(-9, -8)])), [[-1, -4], [-8, -9]]);
+  assert.deepEqual(columnOf([...slab(-9, -1), ...slab(-3, -2), ...slab(-8, -7)]), [{top: -1, bottom: -9, kept: null}]);
+  assert.deepEqual(columnOf([]), []);
+});
+
+test('a third solid is one with its nearer neighbour, and the field says how much of that to believe', () => {
+  const [upper, lower] = columnOf([...slab(-2, -1), ...slab(-4, -3), ...slab(-10, -9)]);
+  assert.deepEqual([upper.top, upper.bottom, lower.top, lower.bottom, lower.kept], [-1, -4, -9, -10, null], 'the shorter water is filled');
+  // The solid of two things is kept from its top to the first sample in the water between them where the screen cannot say.
+  const step = 9 / FIELD_SAMPLES;
+  assert.ok(upper.kept * 3 >= 1 - 1e-9 && upper.kept * 3 <= 1 + step, `${upper.kept}`);
+  const under = columnOf([...slab(-2, -1), ...slab(-8, -7), ...slab(-10, -9)])[1];
+  assert.ok(under.top === -7 && under.bottom === -10 && under.kept * 3 >= 1 - 1e-9 && under.kept * 3 <= 1 + step, JSON.stringify(under));
+  // A solid taller than FIELD_TALL is doubted where it stands alone, or where its column's faces do not pair up; a tower whose neighbours hold it is not.
+  const tower = [[-10, 1], [-240, -1]];
+  assert.deepEqual([8, 2].map(beside => columnOf([...slab(-2, -1), ...tower], {floor: 267, beside})[1].kept), [null, 0]);
+  assert.equal(columnOf([[-10, 1], [-20, 1], [-60, -1]], {floor: 267})[0].kept, 1);
+  assert.ok(FIELD_TALL > 20, 'water 20 m deep has none');
+  assert.equal(columnOf([[-6, 1]], {beside: 0})[0].kept, null, 'a post the ground cuts, whose column goes on to the field\'s floor, is as tall as its faces');
+});
+
+test('posts through the surface, pieces, sheets and what the ground cuts keep their shapes with something under or over them', () => {
+  // A post through the surface that ends over a box, one that runs up into its deck, and one that goes down to the bed.
+  assert.deepEqual(heights(columnOf([[-2, -1], ...slab(-9, -6)], {over: [[3, 1]]})), [[0, -2], [-6, -9]]);
+  assert.deepEqual(heights(columnOf([[-2, -1], ...slab(-9, -6)], {over: [[2, -1], [2.5, 1], [2.8, 1]]})), [[0, -2], [-6, -9]]);
+  assert.deepEqual(heights(columnOf([[-10, -1]], {over: [[3, 1]]})), [[0, -10]]);
+  assert.deepEqual(columnOf([], {over: [[3, 1]]}), []);
+  // A box the ground cuts (no bottom left) reaches the field's floor, alone and under a fish; in a deep field only near the floor.
+  assert.deepEqual(heights(columnOf([[-6, 1]])), [[-6, -FIELD_DEPTH]]);
+  assert.deepEqual(heights(columnOf([...slab(-4, -3.7), [-6, 1]])), [[-3.7, -4], [-6, -FIELD_DEPTH]]);
+  assert.deepEqual(heights(columnOf([...slab(-3, -1), [-60, 1]], {floor: 267})), [[-1, -3], [-60, -60]]);
+  // An open piece that looks down, over a solid and under a fish; an inside-out box, alone, over a solid and under one: each ends where it is.
+  assert.deepEqual(heights(columnOf([[-3, -1], ...slab(-9, -6)])), [[-3, -3], [-6, -9]]);
+  assert.deepEqual(heights(columnOf([...slab(-4, -3.7), [-8, -1]])), [[-3.7, -4], [-8, -8]]);
+  assert.deepEqual(heights(columnOf([[-3, -1], [-4, 1]])), [[-3, -4]]);
+  assert.deepEqual(heights(columnOf([[-3, -1], [-4, 1], ...slab(-9, -6)])), [[-3, -4], [-6, -9]]);
+  assert.deepEqual(heights(columnOf([...slab(-2, -1), [-6, -1], [-7, 1]])), [[-1, -2], [-6, -7]], 'no pole down to the floor');
+  // A sheet over a sheet: leaves (masked) and a plane with two faces at one height; an open sheet that looks up, over a solid.
+  assert.deepEqual(heights(columnOf([[-3, 0], [-7, 0]])), [[-3, -3], [-7, -7]]);
+  assert.deepEqual(heights(columnOf([[-3, 1], [-3, -1], [-7, 1], [-7, -1]])), [[-3, -3], [-7, -7]]);
+  assert.equal(columnOf([[-3, 1], ...slab(-9, -6)]).length, 1, 'a lone face that looks up may be the top of a solid the ground cuts: one, as before');
+});
+
+// A field whose texels hold up to two solids: boxes {x0, y0, x1, y1, bottom, top, colour, kept} by layer, at most one a texel in each.
+function layeredField(first, second, levels, height) {
+  const of = (level, i, j, layer = 0) => {
+    const f = levels[level], x = f.x0 + (i + 0.5) * f.texel, y = f.y0 + (j + 0.5) * f.texel;
+    return (layer ? second : first).find(b => x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1) ?? null;
+  };
+  const bounds = [...first, ...second].map(b => ({x0: b.x0, y0: b.y0, z0: b.bottom, x1: b.x1, y1: b.y1, z1: b.top}));
+  return {levels, height, layers: 2, box: structureBox(bounds, levels, height), top: (...t) => { const b = of(...t); return b ? Math.min(b.top, height) : -Infinity; },
+    bottom: (...t) => of(...t)?.bottom ?? Infinity, colour: (...t) => of(...t)?.colour ?? [0, 0, 0], doubted: (...t) => of(...t)?.kept ?? null};
+}
+// The distance along the ray from p along d to where it enters the box, or null.
+function enters(p, d, b) {
+  let a = 0, e = Infinity;
+  const lo = [b.x0, b.y0, b.bottom], hi = [b.x1, b.y1, b.top];
+  for (let k = 0; k < 3; k++) {
+    if (d[k] === 0) { if (p[k] < lo[k] || p[k] > hi[k]) return null; continue; }
+    const t1 = (lo[k] - p[k]) / d[k], t2 = (hi[k] - p[k]) / d[k];
+    a = Math.max(a, Math.min(t1, t2)); e = Math.min(e, Math.max(t1, t2));
+  }
+  return a <= e ? a : null;
+}
+// A yellow box (x 14 to 16, z 7 to 8) over a red one (x 10 to 20, z 1 to 3): under the yellow one the red is the second solid, beside it the first.
+const yellow = {x0: 14, y0: 10, x1: 16, y1: 12, bottom: 7, top: 8, colour: [1, 1, 0]}, red = {x0: 10, y0: 6, x1: 20, y1: 16, bottom: 1, top: 3, colour: [1, 0, 0]};
+const around = [{...red, x1: 14}, {...red, x0: 16}, {...red, x0: 14, x1: 16, y1: 10}, {...red, x0: 14, x1: 16, y0: 12}], beneath = {...red, x0: 14, x1: 16, y0: 10, y1: 12};
+
+test('a ray passes through the water between two solids and meets the lower one, whose colour and faces are its own', () => {
+  const field = layeredField([yellow, ...around], [beneath], [coarse], 10);
+  // At many slants, against the two boxes met exactly: the same hit, height and colour.
+  let through = 0, lower = 0, met = 0;
+  for (let k = 0; k < 600; k++) {
+    const d = unit([Math.cos(k), Math.sin(k), -(0.3 + 0.01 * (k % 90))]), aim = [13 + 0.41 * (k % 11), 9.2 + 0.37 * (k % 13), 3], p = aim.map((c, n) => c - d[n] * (10 - 3) / -d[2]);
+    const hit = traceField(p, d, field, 60);
+    const first = [yellow, red].map(b => ({b, s: enters(p, d, b)})).filter(r => r.s !== null).sort((a, b) => a.s - b.s)[0];
+    assert.ok(first && hit.kind === 'hit' && near(hit.s, first.s, 1e-9), JSON.stringify({k, hit, first}));
+    assert.deepEqual(field.colour(hit.texel[2], hit.texel[0], hit.texel[1], hit.layer), first.b.colour, JSON.stringify({k, hit}));
+    met++;
+    if (first.b === red && enters(p, d, {...yellow, bottom: 3.01}) !== null) through++;
+    if (hit.layer === 1) lower++;
+  }
+  assert.ok(met === 600 && through > 60 && lower > 20, `${through} rays went through where the streak was, ${lower} met the second solid`);
+});
+
+test('the lower solid\'s side and the upper\'s underside are met with their own normals; a post through the surface stands over a box', () => {
+  const post = {x0: 14, y0: 10, x1: 16, y1: 12, bottom: 6, top: 14, colour: [0.4, 0.2, 0.1]};
+  const field = layeredField([post], [beneath], [coarse], 10);
+  const side = traceField([4, 11, 10], unit([1, 0, -0.8]), field, 60);
+  assert.deepEqual([side.layer, side.face, near(side.point[0], 14), near(side.point[2], 2)], [1, 'side', true, true], JSON.stringify(side));
+  assert.ok(side.normal[0] < -0.85 && side.normal[2] === 0, JSON.stringify(side.normal));
+  const above = traceField([10, 11, 10], unit([1, 0, -0.5]), field, 60);
+  assert.deepEqual([above.layer, above.face, near(above.point[2], 8)], [0, 'side', true], 'the post, cut at the plane');
+  assert.equal(field.top(0, 28, 20, 0), 10);
+  const under = traceField([10, 11, 1.8], unit([1, 0, 0.85]), field, 60);
+  assert.deepEqual([under.layer, under.face, near(under.point[2], 6)], [0, 'bottom', true], JSON.stringify(under));
+  assert.equal(traceField([5, 11, 5], [1, 0, 0], field, 60).kind, 'none', 'level through the water between them');
+  // A point is in a solid by either layer: under the yellow box the red one goes on, with no wall where it changes layer.
+  const joined = layeredField([yellow, ...around], [beneath], [coarse], 10);
+  assert.ok(inColumn(joined, [15, 11, 2]) && inColumn(joined, [12, 11, 2]) && !inColumn(joined, [15, 11, 5]) && inColumn(joined, [15, 11, 7.5]));
+  assert.deepEqual(fieldNormal(joined, [15.25, 11.25, 2], 0.5, [0, 0, 9]), [0, 0, 9], 'inside the red box: no side there');
+});
+
+test('the coarse cells hold each solid\'s range, and a ray in the water between them reads no texel', () => {
+  assert.deepEqual(coarseCell(layeredField([yellow, ...around], [beneath], [coarse], 10), 0, 1, 1), [1, 8, 1, 3]);
+  const wide = {x0: 8, x1: 24, y0: 8, y1: 16}, field = layeredField([{...yellow, ...wide}], [{...red, ...wide}], [coarse], 10);
+  let reads = 0;
+  const counted = {...field, top: (...a) => { reads++; return field.top(...a); }};
+  for (let I = 0; I < 4; I++) for (let J = 0; J < 4; J++) coarseCell(counted, 0, I, J);
+  reads = 0;
+  assert.equal(traceField([6, 11, 5.2], unit([1, 0.01, -0.01]), counted, 30).kind, 'none');
+  assert.equal(reads, 0);
+  assert.equal(traceField([6, 11, 5.2], unit([1, 0.01, -0.3]), counted, 30).layer, 1);
+});
+
+test('a doubted solid is met where the screen shows it, passed through where the eye sees through it, and by its kept share where the screen cannot say', () => {
+  const ring = {x0: 14, y0: 10, x1: 16, y1: 12, bottom: 3, top: 9, colour: [1, 1, 1], kept: 1 / 6};
+  const field = layeredField([ring], [], [coarse], 10), p = [9, 11, 10], d = unit([1, 0, -0.8]);
+  assert.equal(traceField(p, d, field, 60).kind, 'hit', 'without a word from the screen it stands');
+  assert.equal(traceField(p, d, field, 60, () => 1).kind, 'hit');
+  assert.equal(traceField(p, d, field, 60, () => -1).kind, 'none');
+  assert.equal(traceField(p, d, field, 60, () => 0).kind, 'none', 'hidden or off the screen, 3 m under its top: only the first metre is kept');
+  assert.equal(traceField([13, 11, 10], d, field, 60, () => 0).face, 'top');
+  assert.equal(traceField(p, d, layeredField([{...ring, kept: null}], [], [coarse], 10), 60, () => -1).kind, 'hit', 'a solid that is not doubted is not asked about');
+  // Seen to be water down to 4 m: the ray goes on to there.
+  const steep = traceField([13.9, 11, 10], unit([0.15, 0, -1]), field, 60, q => (q[2] > 4 ? -1 : 1));
+  assert.ok(steep.kind === 'hit' && steep.point[2] <= 4 && steep.point[2] > 3, JSON.stringify(steep));
+  // The lower solid keeps from its bottom.
+  const low = layeredField([], [ring], [coarse], 10);
+  assert.equal(traceField(p, d, low, 60, () => 0).kind, 'none');
+  assert.equal(traceField([5.7, 11, 10], unit([1, 0, -0.8]), low, 60, () => 0).layer, 1);
+  assert.deepEqual([soundAt(30, 20), soundAt(20.3, 20), soundAt(12, 20), soundAt(NaN, 20), soundAt(Infinity, 20), soundAt(5, -1)], [-1, 1, 0, 0, -1, 0]);
+  // bedRay asks the opaque depth: nothing drawn along the camera's ray to the point, so there is water; something drawn right there, and it stands.
+  const bed = {x0: 0, y0: 0, size: 64, heightAt: () => 0}, eye = [5, 11, 16], view = unit([1, 0, -0.75]);
+  const input = {view, distance: 6 / 0.75 * Math.hypot(1, 0.75), forward: view, normal: [0, 0, 1], pane: false, sceneZ: Infinity, eye, top: 10, ocean: null};
+  assert.equal(bedRay(input, () => Infinity, bed, field).reason, 'bed');
+  const face = dir => (14 - eye[0]) / dir[0] * (dir[0] * view[0] + dir[1] * view[1] + dir[2] * view[2]);
+  assert.equal(bedRay(input, face, bed, field).reason, 'structure');
 });
