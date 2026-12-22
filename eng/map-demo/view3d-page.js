@@ -26,9 +26,12 @@ import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS,
   nearestRegions, region, regionExtent, regionFlight, regionTops, regionsPollSeconds, reloadSeconds, toFragmentView, toHashView} from './view3d-logic.js';
 import {anchorAtDepth, cameraPosition, constrainView, depthOf, easeOut, groundPoint, lerpView, maximumRange, projectToScreen} from './view3d-controls.js';
 import {presetFromSearch, viewForPreset} from './view3d-presets.js';
+import {showPresence} from './labels.js';
+import {loadSettings, showSiteFooter} from './site.js';
 
 const $ = id => document.getElementById(id);
-const TILESET_URL = '/3d/tileset.json';
+// Absolute, from the page's own address (a launcher at `/`, or a snapshot under a subpath, ADR 0089): the loader resolves the tiles against it.
+const TILESET_URL = new URL('3d/tileset.json', document.baseURI).href;
 const INITIAL_LOAD_TIMEOUT_MS = 30000;
 const QUIET_MS = 300; // the tileset counts as loaded once nothing has been outstanding for this long (the view's next tiles are asked for a frame later)
 const params = new URLSearchParams(location.search);
@@ -48,8 +51,10 @@ try {
 const {THREE, renderer, scene, camera} = engine;
 engine.renderer.domElement.tabIndex = -1; // the stage around it is the one tab stop
 
-// The index is fetched while the page does the rest of its start-up.
+// The index is fetched while the page does the rest of its start-up, and so are the launcher's options (`site`: static mode turns off the polls,
+// Refresh and presence, ADR 0089).
 let earlyIndex = fetchIndex();
+const siteReady = loadSettings();
 earlyIndex.catch(() => {}); // refreshTileset reports the failure when it awaits this
 const supplied = readViewFragment(location.hash);
 const requested = presetFromSearch(location.search);
@@ -507,7 +512,8 @@ async function loadCatalog() {
   $('refresh').disabled = true;
   directory.beginLoad();
   try {
-    directory.setCatalog(await fetchCatalog());
+    const [catalog] = await Promise.all([fetchCatalog(), siteReady]); // presence is decided before the first label is written
+    directory.setCatalog(catalog);
     if (target && !directory.has(regionKey(target))) target = null;
     indexDirectory();
     setTarget(target);
@@ -562,8 +568,18 @@ $('search-form').addEventListener('submit', event => {
 $('refresh').addEventListener('click', () => { void loadCatalog(); void refreshTileset(); });
 bindLayerSettings([{name: 'grid', control: $('grid-toggle')}, {name: 'labels', control: $('labels-toggle')}], applyLayers);
 void loadCatalog();
-setInterval(pollMetadata, regionsPollSeconds(location.search) * 1000);
-setInterval(pollSample, 2000);
+// A static snapshot (ADR 0089) never changes: no polls, no Refresh, no presence; its footer names the render.
+void siteReady.then(site => {
+  void showSiteFooter($('site-footer'), site);
+  if (site.static) {
+    showPresence(false);
+    $('refresh').hidden = true;
+    $('labels-toggle').closest('.toggle-row').querySelector('small').textContent = 'Name, rating and coordinates';
+  } else {
+    setInterval(pollMetadata, regionsPollSeconds(location.search) * 1000);
+    setInterval(pollSample, 2000);
+  }
+});
 
 // The tileset. Names inside it change with content, so the page rebuilds the whole object when the index changes:
 // a long-lived page then never asks for a file that retention has removed (ADR 0058, viewer contract).
@@ -582,7 +598,7 @@ async function loadLooks(index) {
     look.name = look.ocean = null;
     if (name) {
       try {
-        const response = await fetch(`/3d/${name}`);
+        const response = await fetch(`3d/${name}`);
         if (!response.ok) throw new Error(`the server answered ${response.status}`);
         look.parsed = parseLookFile(await response.json(), {ocean: oceanHeight});
         look.name = name;
@@ -602,7 +618,7 @@ async function loadLooks(index) {
     water.setNormal(null);
     if (normal) {
       try {
-        const texture = await new THREE.TextureLoader().loadAsync(`/3d/${normal}`);
+        const texture = await new THREE.TextureLoader().loadAsync(`3d/${normal}`);
         texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
         texture.colorSpace = THREE.NoColorSpace;
         look.normalName = normal;
@@ -920,11 +936,18 @@ window.anax3d = Object.freeze({
   get skirts() { return (current ?? building)?.walls ?? {bottom: wallBottom(look.parsed), built: 0, dropped: 0, triangles: 0}; },
 });
 
-setInterval(refreshTileset, intervalMs);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && performance.now() - lastCheck >= intervalMs) refreshTileset();
+// A snapshot's index never changes, so it is read once (a failed read is still retried).
+void siteReady.then(site => {
+  if (site.static) {
+    console.info('3D page reads the snapshot\'s tileset index once.');
+    return;
+  }
+  setInterval(refreshTileset, intervalMs);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && performance.now() - lastCheck >= intervalMs) refreshTileset();
+  });
+  console.info(`3D page reloads the tileset index every ${intervalMs / 1000} s (default ${RELOAD_SECONDS} s).`);
 });
 requestAnimationFrame(loop);
 refreshTileset();
 publishStats();
-console.info(`3D page reloads the tileset index every ${intervalMs / 1000} s (default ${RELOAD_SECONDS} s).`);

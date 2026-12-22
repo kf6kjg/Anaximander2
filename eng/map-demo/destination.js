@@ -1,4 +1,8 @@
-const viewers = [{path: '/', name: 'Leaflet'}, {path: '/classic', name: 'Classic World Map'}, {path: '/3d', name: '3D'}];
+import {viewerPaths} from './site.js';
+
+// The launcher's routes, or a static snapshot's file names (site.js, ADR 0089). `key` is how a page names itself to viewerNavigation.
+const viewers = [{key: '/', path: viewerPaths.leaflet, name: 'Leaflet'}, {key: '/classic', path: viewerPaths.classic, name: 'Classic World Map'},
+  {key: '/3d', path: viewerPaths['3d'], name: '3D'}];
 const MAX_GRID = 16777215;
 const GRID_EDGE = (MAX_GRID + 1) * 256;
 
@@ -69,7 +73,7 @@ export function viewerNavigation(nav, current) {
     const link = document.createElement('a');
     link.textContent = viewer.name;
     link.href = viewer.path;
-    if (current === viewer.path) link.setAttribute('aria-current', 'page');
+    if (current === viewer.key) link.setAttribute('aria-current', 'page');
     nav.append(link);
     links.push({link, path: viewer.path});
   }

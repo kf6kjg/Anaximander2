@@ -102,7 +102,7 @@ test('the sample poll applies the changes since its revision to the regions in p
   const answer = {sampleRevision: 6, regionChanges: [{x: 1, y: 1, online: false, users: 0}, {x: 9, y: 9, online: true, users: 5}]};
   stub(t, 'fetch', async url => { urls.push(url); return {ok: true, json: async () => answer}; });
   assert.equal(await directory.pollSample(), true);
-  assert.deepEqual(urls, ['/api/regions?since=4']);
+  assert.deepEqual(urls, ['api/regions?since=4']); // relative to the page (ADR 0089)
   assert.equal(data.sampleRevision, 6);
   assert.deepEqual([data.regions[0].online, data.regions[0].users], [false, 0]);
   answer.regionChanges = [];

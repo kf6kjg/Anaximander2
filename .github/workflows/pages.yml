@@ -1,0 +1,66 @@
+name: Publish the demo snapshot to GitHub Pages
+# Publication is an owner action (ADR 0089): the owner starts this by hand, or publishes a release. It runs on nothing else, never on a push or a
+# pull request. A release run deploys only a stable vMAJOR.MINOR.PATCH release (not a prerelease) that is the repository's highest such tag, and
+# only when a data snapshot is pinned; every other release ends with a notice and no deploy. It assembles the site from this commit's viewers and
+# the data snapshot pinned in eng/pages/demo-data.json (downloaded, checked against its SHA-256, refused on a link or an unexpected name). Tile
+# data is never committed. Releases created with GITHUB_TOKEN start no run, and `published` does not fire when a prerelease is edited into a
+# full release (that is `released`).
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+# Every job reads the repository and nothing else, except the deploy job below (ADR 0062's token posture).
+permissions:
+  contents: read
+jobs:
+  build:
+    # A coarse filter only: the gate step below decides, from the tag it receives through its environment.
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      deploy: ${{ steps.gate.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Decide whether this run deploys (release tag, highest version, pinned snapshot)
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: python3 eng/pages_snapshot.py gate --event "$EVENT" --tag "$TAG" --prerelease "$PRERELEASE" --pin eng/pages/demo-data.json --output "$GITHUB_OUTPUT"
+      - name: Fetch the pinned three.js and 3DTilesRendererJS (checked against their recorded integrity)
+        if: steps.gate.outputs.deploy == 'true'
+        run: python3 eng/vendor-three.py
+      - name: Download, verify and assemble the pinned data snapshot with this commit's viewers
+        if: steps.gate.outputs.deploy == 'true'
+        run: python3 eng/pages_snapshot.py build --pin eng/pages/demo-data.json --out _site
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        if: steps.gate.outputs.deploy == 'true'
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Only a run that will deploy enters the group, so a skipped release run cannot displace a pending real one. One deployment at a time; a
+    # running one is never cancelled half-way.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    # The only job that may write: to Pages, with an OIDC token for the deployment.
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

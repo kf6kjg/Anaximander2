@@ -16,3 +16,6 @@ refuses anything that does not match the pinned npm integrity
 Kept: the `three` and `three/plugins` entry points (`build/index.three.js`, `build/index.three-plugins.js`) and the four shared chunks they
 import. The package's own runtime dependencies (`pbf`, `pmtiles`, `@mapbox/vector-tile`) are bundled into those chunks, so nothing else is fetched.
 Not fetched: the other engines' entry points (Babylon.js, PlayCanvas, react-three-fiber), source maps and the unbuilt `src/`.
+
+The demo's static export (`eng/demo.py --export`, ADR 0089) publishes the same unmodified files with this notice and `LICENSE` beside them,
+in a public snapshot of the demo.

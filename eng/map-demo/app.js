@@ -1,12 +1,13 @@
 import {gridPosition, nativeMaxZoom, tileKey} from './coordinates.js';
-import {regionLabelLines} from './labels.js';
+import {regionLabelLines, showPresence} from './labels.js';
 import {bindLayerSettings} from './layer-settings.js';
 import {createRegionDirectory, fetchCatalog, regionBounds, regionKey} from './region-directory.js';
 import {createRegionList} from './region-list.js';
 import {handoff, readViewFragment, validLocal, viewerNavigation, worldDestination} from './destination.js';
+import {isClassicPath, loadSettings, showSiteFooter} from './site.js';
 
 const $ = id => document.getElementById(id);
-const classic = location.pathname === '/classic';
+const classic = isClassicPath(location.pathname);
 document.body.classList.toggle('classic-demo', classic);
 const updateLinks = viewerNavigation($('viewer-links'), classic ? '/classic' : '/');
 if (classic) {
@@ -21,7 +22,7 @@ if (classic) {
 }
 
 const notice = message => { $('notice').textContent = message; $('notice').hidden = !message; };
-const tileUrl = tile => `/tiles/${encodeURIComponent(tile.file)}`;
+const tileUrl = tile => `tiles/${encodeURIComponent(tile.file)}`;
 const supplied = readViewFragment(location.hash);
 let data, extent, target, classicQuery = '';
 const directory = createRegionDirectory({classic});
@@ -80,7 +81,7 @@ function viewChanged() {
   const view = viewer?.getView();
   if (!view || !data) return;
   const zoom = Math.max(1, Math.min(8, 1 - Math.round(view.zoom)));
-  $('tile-state').textContent = `${data.sample ? 'Sample' : 'Local'} tiles · Anax zoom ${zoom}`;
+  $('tile-state').textContent = `${data.sample ? 'Sample' : settings.static ? 'Snapshot' : 'Local'} tiles · Anax zoom ${zoom}`;
   const meterScale = 2 ** view.zoom;
   const meters = 100 / meterScale;
   const rounded = 10 ** Math.floor(Math.log10(meters));
@@ -118,6 +119,7 @@ function destinationDetails() {
 }
 
 function updateHandoff(region, local) {
+  if (settings.static) return; // a snapshot publishes no grid address: the hand-off controls are hidden (applyStatic)
   const result = handoff(region, local, {sample: data.sample, gridAuthority: settings.gridAuthority});
   const open = $('open-viewer');
   if (result.url) open.href = result.url;
@@ -195,8 +197,8 @@ async function load() {
     maxZoom = classic ? 4 : nativeMaxZoom(tilePixels) + 2;
     $('zoom-slider').max = maxZoom;
     $('map-shell').style.backgroundColor = oceanColor;
-    $('source').textContent = data.sample ? 'Built-in sample map' : 'Public map directory';
-    $('source-badge').textContent = data.sample ? 'SYNTHETIC' : 'READ ONLY';
+    $('source').textContent = data.sample ? 'Built-in sample map' : settings.static ? 'Static snapshot' : 'Public map directory';
+    $('source-badge').textContent = data.sample ? 'SYNTHETIC' : settings.static ? 'SNAPSHOT' : 'READ ONLY';
     $('map-title').textContent = data.title;
     $('map-subtitle').textContent = `${data.regions.length.toLocaleString()} regions · ${data.tiles.length.toLocaleString()} tiles${data.ringTiles ? ` (${data.ringTiles} ocean)` : ''} · ${tilePixels} px · north up`;
     indexRegions();
@@ -376,12 +378,10 @@ async function startFeed() {
 async function start() {
   const [module] = await Promise.all([
     classic ? import('./classic-view.js') : import('./leaflet-view.js'),
-    fetch('/api/demo', {cache: 'no-store'}).then(async response => {
-      if (response.ok) settings = await response.json();
-    }).catch(() => {}),
+    loadSettings().then(loaded => { settings = loaded; }),
     classic ? null : new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = '/vendor/leaflet/leaflet.js';
+      script.src = 'vendor/leaflet/leaflet.js';
       script.onload = resolve;
       script.onerror = reject;
       document.head.append(script);
@@ -391,9 +391,21 @@ async function start() {
   viewer = create($('map'), {onView: viewChanged, onClick: choosePoint, onPointer: pointInfo, live: Boolean(settings.live),
     onTileError() { missingImages = true; showNotice(); }});
   bindControls();
+  applyStatic();
   await load();
+  if (settings.static) return; // a snapshot never changes: no feed and no polls
   void startFeed().catch(() => { $('live-status').textContent = 'Live activity unavailable'; });
   setInterval(pollSample, 2000);
   setInterval(pollMetadata, 15000);
+}
+
+// Static mode (site.js, ADR 0089): what needs a server is turned off before the catalog is shown.
+function applyStatic() {
+  void showSiteFooter($('site-footer'), settings);
+  if (!settings.static) return;
+  showPresence(false);
+  $('refresh').hidden = true;
+  for (const id of ['open-viewer', 'copy-location', 'handoff-status']) $(id).hidden = true;
+  $('labels-toggle').closest('.toggle-row').querySelector('small').textContent = 'Name, rating and coordinates';
 }
 void start().catch(() => notice('The map viewer could not start. Reload this page to retry.'));

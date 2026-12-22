@@ -154,7 +154,7 @@ export function createClassicView(container, {onView, onClick, onPointer, onTile
       if (!entry) {
         entry = {image: null, pending: true};
         const current = catalog;
-        catalog.loadImage('/tiles/' + encodeURIComponent(tile.file)).then(image => {
+        catalog.loadImage('tiles/' + encodeURIComponent(tile.file)).then(image => {
           entry.image = image;
           entry.pending = false;
           if (current !== catalog || entries.get(tile.file) !== entry) return;

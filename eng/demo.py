@@ -27,6 +27,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import zlib
 from contextlib import nullcontext
 
+import demo_regions
+from demo_credits import CreditsError, credits_html, credits_json, load_credits
 from demo_live import grid_authority, relay_endpoint, sprite_endpoint, synthetic_feed
 from demo_sample import MAX_SAMPLE_REGIONS, SampleMap
 
@@ -59,6 +61,7 @@ STATIC.add("view3d-plants.js")  # the Linden plants' baked light grids: the load
 STATIC.update({"region-directory.js", "layer-settings.js"})  # the region directory and layer switches the Leaflet, Classic and 3D pages share
 STATIC.update({"view3d-bounds.js", "view3d-labels.js", "view3d-occlusion.js"})  # the 3D page's region bounds and labels (ADR 0073 amended; the tags' terrain line of sight)
 STATIC.add("view3d-stats.js")  # the frame-time readout behind /3d?stats, fetched only then
+STATIC.add("site.js")  # where the pages find the launcher's answers or the static snapshot's files, static mode and the footer (ADR 0089)
 STATIC.update({"view3d-page.js", "view3d-engine.js", "view3d-input.js", "view3d-tiles.js", "view3d-multicontent.js"})  # the three.js page's modules (ADR 0073)
 STATIC.update("vendor/leaflet/" + name for name in (
     "leaflet.js", "leaflet.js.map", "leaflet.css", "LICENSE",
@@ -126,16 +129,27 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 IMPORT_MAP = re.compile(rb'<script type="importmap">(.*?)</script>', re.S)
 
 
-def import_map_hash():
+def import_map_hash(page=None):
     """The CSP hash (`sha256-BASE64`, to be quoted in the policy) of the 3D page's inline import map, read from the page itself.
 
-    The import map is the page's only inline script (ADR 0073). Its hash is computed from the served file, so editing the map cannot leave the
-    policy stale; None when the page has no import map (then no inline script is allowed at all)."""
+    The import map is the page's only inline script (ADR 0073). Its hash is computed from the served file (or the given page bytes), so editing
+    the map cannot leave the policy stale; None when the page has no import map (then no inline script is allowed at all)."""
     try:
-        match = IMPORT_MAP.search((WEB / "view3d.html").read_bytes())
+        match = IMPORT_MAP.search((WEB / "view3d.html").read_bytes() if page is None else page)
     except OSError:
         return None
     return match and "sha256-" + base64.b64encode(hashlib.sha256(match[1]).digest()).decode()
+
+
+def page_policy(is_3d_page, connect_sources="'self'", meta=False, page=None):
+    """The pages' Content-Security-Policy. Every page gets `script-src 'self'`: no eval, no workers, no WebAssembly. The 3D page (ADR 0073)
+    adds the hash of its one inline script, the import map, and blob: images, because the glTF loader's img-element path reads embedded tile
+    textures through blob: URLs. `meta`: the same policy for a <meta http-equiv> tag of the static export (ADR 0089), which leaves out
+    `frame-ancestors` because a browser ignores it there (and reports it); `page` is then the page whose import map is hashed."""
+    scripts = "script-src 'self'" + (f" '{hash_}'" if is_3d_page and (hash_ := import_map_hash(page)) else "")
+    images = "img-src 'self' data: blob:" if is_3d_page else "img-src 'self' data:"
+    frames = "" if meta else "frame-ancestors 'none'; "
+    return f"default-src 'self'; {scripts}; style-src 'self' 'unsafe-inline'; {images}; connect-src {connect_sources}; {frames}base-uri 'none'"
 
 
 def tile_pattern(pattern):
@@ -235,15 +249,24 @@ def read_lookup(root, region_id):
 
 
 class MetadataReader:
-    """The HTTP server shares only a short-lived, public projection of MySQL data."""
-    WARNING = "Region details unavailable. Check database configuration and refresh."
+    """The HTTP server shares only a short-lived, public projection of MySQL data.
+
+    Two failures are told apart, in the page's warning and the console, because they are fixed differently: the helper could not run (dotnet is
+    not on the PATH, or the helper did not build) and the database could not be read. Neither says a path, a host or a driver message."""
+    HELPER_REASON = "dotnet was not found, or the .NET metadata helper could not be built"
+    DATABASE_REASON = "the database could not be read"
+    HELPER_WARNING = f"Region details unavailable: {HELPER_REASON}."
+    WARNING = f"Region details unavailable: {DATABASE_REASON}. Check database configuration and refresh."
+    HELPER_HINT = " Run the demo where dotnet is on the PATH (for example through `mise exec --`)."
+    DATABASE_HINT = " Check the database configuration and that the grid is running."
 
     def __init__(self, config):
         self.config = config
         self.dll = None
         self.lock = threading.Lock()
         self.expires = 0
-        self.snapshot = {"regions": [], "warning": self.WARNING}
+        self.failure = None  # None, "helper" or "database": why the last read gave no details
+        self.snapshot = self.unavailable("database")
         output = ROOT / "artifacts/demo-metadata"
         try:
             print("Preparing read-only MySQL region details…", flush=True)
@@ -253,7 +276,20 @@ class MetadataReader:
                            check=True, capture_output=True, timeout=120)
             self.dll = output / "bin/DemoMetadata/release/DemoMetadata.dll"
         except (OSError, subprocess.SubprocessError):
-            print("Region details unavailable: the .NET metadata helper could not be built.", flush=True)
+            self.snapshot = self.failed("helper")
+
+    @classmethod
+    def unavailable(cls, kind):
+        """The snapshot of a read that gave no details; `kind` is "helper" or "database"."""
+        return {"regions": [], "warning": cls.HELPER_WARNING if kind == "helper" else cls.WARNING, "failure": kind}
+
+    def failed(self, kind):
+        """`unavailable(kind)`, remembered; the console is told once each time the kind changes (never a path, host or driver message)."""
+        if kind != self.failure:
+            self.failure = kind
+            print(self.HELPER_WARNING + self.HELPER_HINT if kind == "helper" else
+                  f"Region details unavailable: {self.DATABASE_REASON}." + self.DATABASE_HINT, flush=True)
+        return self.unavailable(kind)
 
     def read(self):
         with self.lock:
@@ -262,10 +298,51 @@ class MetadataReader:
                     result = subprocess.run(["dotnet", str(self.dll), str(self.config)],
                                             capture_output=True, text=True, timeout=15, check=True)
                     self.snapshot = json.loads(result.stdout)
+                    self.failure = None
+                except FileNotFoundError:
+                    self.snapshot = self.failed("helper")  # dotnet itself is gone
+                except subprocess.CalledProcessError as error:
+                    # The helper exits 1 itself when the database (or its configuration) could not be read; any other status is dotnet failing to run it.
+                    self.snapshot = self.failed("database" if error.returncode == 1 else "helper")
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    self.snapshot = {"regions": [], "warning": self.WARNING}
+                    self.snapshot = self.failed("database")
                 self.expires = time.monotonic() + 5
             return self.snapshot
+
+
+class SavedDetails:
+    """Region details for a map folder: the live database read when it works, otherwise the details saved with the render (demo_regions.py).
+
+    `live` is a MetadataReader or None (no --config, or --no-database); `saved` the regions of regions.json or None. The saved details carry
+    names and ratings only: online state and user counts are null, and the catalog says (as its notice) that these are saved details."""
+    SAVED_NOTICE = "Region names and ratings are the ones saved with this render"
+    REASONS = {"helper": MetadataReader.HELPER_REASON, "database": MetadataReader.DATABASE_REASON}
+
+    def __init__(self, live, saved):
+        self.live = live
+        self.saved = saved
+
+    def read(self):
+        reason = None
+        if self.live is not None:
+            snapshot = self.live.read()
+            if not snapshot.get("warning") or self.saved is None:
+                return snapshot
+            reason = self.REASONS.get(snapshot.get("failure"), self.REASONS["database"])
+        notice = f"{self.SAVED_NOTICE}; {reason}." if reason else f"{self.SAVED_NOTICE}."
+        return {"regions": [dict(r, online=None, users=None) for r in self.saved], "warning": None, "notice": notice}
+
+
+def saved_details(maps, live, report=print):
+    """The details source of a map folder: live (a MetadataReader or None) with the folder's saved regions behind it, or None when there is
+    neither. An invalid saved file is ignored with a warning (`report`); an export, which must refuse instead, reads it with demo_regions.read."""
+    saved = None
+    if maps is not None:
+        try:
+            saved = demo_regions.read(maps)
+        except demo_regions.SavedRegionsError as error:
+            report(f"Saved region details ({demo_regions.FILE_NAME}) ignored: {error}.")
+    return SavedDetails(live, saved) if live is not None or saved is not None else None
 
 
 class MapSource:
@@ -295,11 +372,13 @@ class MapSource:
         tiles.sort(key=lambda t: (t["z"], t["x"], t["y"], t["file"]))
         base = [t for t in tiles if t["z"] == 1]
         warning = None
+        notice = None
         ring_warning = None
         details = {}
         if self.metadata is not None:
             snapshot = self.metadata.read()
             warning = snapshot.get("warning")
+            notice = snapshot.get("notice")
             details = {(r["x"], r["y"]): r for r in snapshot["regions"]}
             # Estate members with no location in the database are the grid's offline regions;
             # membership makes them regions, the renderer's lookup file places them.
@@ -328,9 +407,12 @@ class MapSource:
             for (x, y), detail in sorted(details.items()):
                 if (x, y) not in drawn:
                     regions.append(dict(z=1, x=x, y=y, file=None, **{k: detail.get(k) for k in ("name", "online", "users", "rating")}))
-        return dict(sample=False, title="Local grid",
-                    tiles=tiles, regions=regions, ocean=ocean, ringTiles=sum(1 for t in base if t.get("ring")),
-                    metadataWarning=warning, ringWarning=ring_warning)
+        catalog = dict(sample=False, title="Local grid",
+                       tiles=tiles, regions=regions, ocean=ocean, ringTiles=sum(1 for t in base if t.get("ring")),
+                       metadataWarning=warning, ringWarning=ring_warning)
+        if notice:
+            catalog["metadataNotice"] = notice  # saved details (not a failure): the launcher's pages show it as their notice; an export ignores it
+        return catalog
 
     def tiles3d(self, name):
         """Open a 3D Tiles file of the renderer's `3d/` folder read-only: its index, a content-addressed tile or the content-addressed look
@@ -387,12 +469,28 @@ def sample_tile(z, x, y):
             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
 
+def page_catalog(catalog):
+    """The launcher's catalog as its pages take it: saved details (a notice, not a failure) are shown in the pages' warning line, which a real
+    warning takes the place of."""
+    notice = catalog.pop("metadataNotice", None)
+    if notice and not catalog.get("metadataWarning"):
+        catalog["metadataWarning"] = notice
+    return catalog
+
+
 class DemoServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, source, options=None):
+    def __init__(self, address, source, options=None, credits=None):
         self.source = source
         self.options = options or {"gridAuthority": None, "live": None}
+        # A checked credits list (`--credits`, ADR 0089): served as /credits.html and /credits.json, and `credits` in /api/demo tells the pages to
+        # link it. Without one nothing changes: no route, no key.
+        self.credits = None
+        if credits is not None:
+            self.credits = {"/credits.html": (credits_html(credits, static_site=False), "text/html; charset=utf-8"),
+                            "/credits.json": (credits_json(credits), "application/json")}
+            self.options = {**self.options, "credits": True}
         live = self.options["live"]
         endpoint = urlsplit(live["url"]) if live else None
         self.connect_sources = "'self'" + (f" {endpoint.scheme}://{endpoint.netloc}" if endpoint else "")
@@ -420,7 +518,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             path = unquote(url.path, errors="strict")
             if path == "/api/map":
-                self.respond(json.dumps(self.server.source.catalog()).encode(), "application/json")
+                self.respond(json.dumps(page_catalog(self.server.source.catalog())).encode(), "application/json")
             elif path == "/api/demo":
                 self.respond(json.dumps(self.server.options).encode(), "application/json")
             elif path == "/api/regions":
@@ -429,9 +527,11 @@ class DemoHandler(BaseHTTPRequestHandler):
                 if source.sample and re.fullmatch(r"[0-9]{1,12}", since):
                     result = source.sample.changes(int(since))
                 else:
-                    catalog = source.catalog()
+                    catalog = page_catalog(source.catalog())
                     result = {"regions": catalog["regions"], "metadataWarning": catalog["metadataWarning"]}
                 self.respond(json.dumps(result, separators=(",", ":")).encode(), "application/json")
+            elif self.server.credits and path in self.server.credits:
+                self.respond(*self.server.credits[path])
             elif path.startswith("/3d/"):
                 name = path[len("/3d/"):]
                 with self.server.source.tiles3d(name) as stream:
@@ -478,14 +578,9 @@ class DemoHandler(BaseHTTPRequestHandler):
             if modified:
                 self.send_header("Last-Modified", modified)
         self.send_header("X-Content-Type-Options", "nosniff")
-        # Every page gets `script-src 'self'`: no eval, no workers, no WebAssembly. The 3D page (ADR 0073) adds the hash of its one inline
-        # script, the import map, and blob: images, because the glTF loader's img-element path reads embedded tile textures through blob: URLs.
-        # The match is the exact page path: `/3d/...` (the tiles) and the scripts get the strict policy.
+        # The policy of page_policy. The match is the exact page path: `/3d/...` (the tiles) and the scripts get the strict policy.
         is_3d_page = urlsplit(self.path).path in ("/3d", "/view3d.html")
-        scripts = "script-src 'self'" + (f" '{hash_}'" if is_3d_page and (hash_ := import_map_hash()) else "")
-        images = "img-src 'self' data: blob:" if is_3d_page else "img-src 'self' data:"
-        self.send_header("Content-Security-Policy", f"default-src 'self'; {scripts}; style-src 'self' 'unsafe-inline'; "
-                         f"{images}; connect-src {self.server.connect_sources}; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", page_policy(is_3d_page, self.server.connect_sources))
         self.end_headers()
 
     def not_modified(self, etag, modified_seconds):
@@ -548,17 +643,17 @@ class DemoHandler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
-def listen(source, port, options=None):
+def listen(source, port, options=None, credits=None):
     """Bind loopback. Without an explicit port, try 8765 upward so a second demo can run."""
     if port is not None:
-        return DemoServer(("127.0.0.1", port), source, options)
+        return DemoServer(("127.0.0.1", port), source, options, credits)
     for candidate in range(8765, 8785):
         try:
-            return DemoServer(("127.0.0.1", candidate), source, options)
+            return DemoServer(("127.0.0.1", candidate), source, options, credits)
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
                 raise
-    return DemoServer(("127.0.0.1", 0), source, options)
+    return DemoServer(("127.0.0.1", 0), source, options, credits)
 
 
 def main():
@@ -576,7 +671,34 @@ def main():
     live.add_argument("--relay-url", help="WebSocket endpoint of an existing relay, ending in /live/v1/subscriber")
     parser.add_argument("--sprites", action="store_true", help="Start the private Anax sprite renderer with --sample --live")
     parser.add_argument("--port", type=int, help="Loopback port (default 8765, or the next free one); 0 chooses a free port")
+    parser.add_argument("--credits", type=Path, help="Credits list (JSON) for the content shown; published as credits.html (ADR 0089)")
+    parser.add_argument("--save-regions", action="store_true",
+                        help="Read region names and ratings from the database (--config) and save them as regions.json in --maps, for the "
+                             "launcher and the export to use when the database is not available (ADR 0089); writes nothing else")
+    export = parser.add_argument_group("static export (ADR 0089)")
+    export.add_argument("--export", type=Path, metavar="DIR", help="Write a static snapshot of --maps to DIR (absent or empty) instead of serving")
+    export.add_argument("--render-commit", help="With --export: the Anaximander commit that rendered the map folder")
+    export.add_argument("--rendered", help="With --export: the render's date, YYYY-MM-DD (default: the newest tile's local date)")
+    export.add_argument("--title", default="Grid snapshot", help="With --export: the map title the viewers show")
+    export.add_argument("--data-only", action="store_true",
+                        help="With --export: write only the data part (api/, tiles/, 3d/, build.json, credits.json), to pack with eng/pages_snapshot.py")
+    export.add_argument("--allow-modified", action="store_true",
+                        help="With --export: allow uncommitted changes to the export's own source (local tests only; the Pages workflow refuses the result)")
     args = parser.parse_args()
+    credits = None
+    if args.credits is not None:
+        try:
+            credits = load_credits(args.credits)
+        except (CreditsError, OSError) as error:
+            parser.error(f"--credits: {error}")
+    if args.save_regions:
+        save_regions_main(parser, args)
+        return
+    if args.export is not None:
+        export_main(parser, args, credits)
+        return
+    if args.render_commit or args.rendered or args.data_only or args.allow_modified:
+        parser.error("--render-commit, --rendered, --data-only and --allow-modified go with --export.")
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("Port must be 0..65535.")
     if args.sample_regions is not None:
@@ -610,7 +732,11 @@ def main():
         config = args.config or os.environ.get("ANAX_CONFIG")
         if config is None and args.maps is None and (dev_root / "config/Anaximander.toml").is_file():
             config = dev_root / "config/Anaximander.toml"
-        metadata = MetadataReader(Path(config).expanduser().absolute()) if maps is not None and config and not args.no_database else None
+        live = MetadataReader(Path(config).expanduser().absolute()) if maps is not None and config and not args.no_database else None
+        metadata = saved_details(maps, live, lambda message: print(message, flush=True)) if maps is not None else None
+        if isinstance(metadata, SavedDetails) and metadata.saved is not None:
+            print("Region details: " + ("the database, then the details saved with the render if it cannot be read."
+                                        if live else "the details saved with the render (no database read)."), flush=True)
         source = MapSource(maps, args.tile_name, args.ocean_name, metadata, args.sample_regions or 16)
         regions = []
         if args.live:
@@ -629,7 +755,7 @@ def main():
                                 "focus": [{"x": region["x"], "y": region["y"]} for region in regions]}
                 if args.sprites:
                     live_options["sprites"] = sprite_endpoint(endpoint)
-            with listen(source, args.port, {"gridAuthority": grid, "live": live_options}) as server:
+            with listen(source, args.port, {"gridAuthority": grid, "live": live_options}, credits) as server:
                 print(f"Map demo: http://127.0.0.1:{server.server_port}", flush=True)
                 print(f"Read-only tiles: {maps}" if maps else "Built-in synthetic sample; no map output selected.", flush=True)
                 print("Press Ctrl+C to stop.", flush=True)
@@ -638,6 +764,70 @@ def main():
         sys.exit(f"Demo could not start: {error}")
     except KeyboardInterrupt:
         pass
+
+
+def save_regions_main(parser, args):
+    """`--save-regions`: read the names and ratings of the regions the render drew from the database, once, and save them as regions.json in the
+    map folder (demo_regions.py), atomically. Refuses (non-zero, an existing file untouched) when the database cannot be read."""
+    if args.maps is None or args.config is None or args.no_database:
+        parser.error("--save-regions needs --maps (the render's folder) and --config, and not --no-database.")
+    if (args.export is not None or args.sample or args.sample_regions is not None or args.live or args.relay_url or args.sprites or args.grid_url
+            or args.port is not None or args.credits is not None or args.render_commit or args.rendered or args.data_only or args.allow_modified):
+        parser.error("--save-regions only reads the database and writes regions.json: drop the other modes and options.")
+    maps = args.maps.expanduser().absolute()
+    if not maps.is_dir() or maps.is_symlink():
+        parser.error("Map directory must exist and must not be a symlink.")
+    try:
+        reader = MetadataReader(args.config.expanduser().absolute())
+        catalog = MapSource(maps, args.tile_name, args.ocean_name, reader).catalog()
+        if catalog.get("metadataWarning") or reader.failure:
+            sys.exit("Region details not saved: " + (MetadataReader.HELPER_REASON + "." + MetadataReader.HELPER_HINT if reader.failure == "helper"
+                                                      else MetadataReader.DATABASE_REASON + "." + MetadataReader.DATABASE_HINT))
+        if catalog.get("ringWarning"):
+            sys.exit("Region details not saved: " + catalog["ringWarning"])
+        drawn = [region for region in catalog["regions"] if region.get("file")]
+        regions = [dict(x=region["x"], y=region["y"], name=region.get("name") or None, rating=region.get("rating") or None)
+                   for region in drawn if region.get("name") or region.get("rating")]
+        if not regions:
+            sys.exit(f"Region details not saved: none of the {len(drawn)} drawn regions has a name or rating in the database (is --config the grid that was rendered?).")
+        demo_regions.write(maps, regions)
+    except (OSError, ValueError) as error:
+        sys.exit(f"Region details not saved: {error}")
+    print(f"Saved the names and ratings of {len(regions)} of {len(drawn)} drawn regions to {maps / demo_regions.FILE_NAME}", flush=True)
+
+
+def export_main(parser, args, credits):
+    """`--export DIR`: a static snapshot of one map folder (eng/demo_export.py). Only what a published page may carry is accepted: no sample,
+    no live feed, no grid login URL. Region names come from the database when --config is given (and a failed read refuses the export), otherwise
+    from the details saved with the render (regions.json; an invalid file refuses the export), otherwise the snapshot has positions only."""
+    if args.maps is None or args.sample or args.sample_regions is not None:
+        parser.error("--export needs --maps (a rendered map folder), not the sample.")
+    if args.live or args.relay_url or args.sprites or args.grid_url or args.port is not None:
+        parser.error("--export publishes no live feed, grid URL or server: drop --live, --relay-url, --sprites, --grid-url and --port.")
+    if not args.render_commit:
+        parser.error("--export needs --render-commit (the commit that rendered the map folder).")
+    maps = args.maps.expanduser().absolute()
+    if not maps.is_dir() or maps.is_symlink():
+        parser.error("Map directory must exist and must not be a symlink.")
+    import demo_export  # only an export needs it
+    try:
+        if args.config and not args.no_database:
+            metadata = MetadataReader(args.config.expanduser().absolute())
+            print("Region names and ratings: read from the database (--config); presence is not exported.", flush=True)
+        else:
+            try:
+                saved = demo_regions.read(maps)
+            except demo_regions.SavedRegionsError as error:
+                sys.exit(f"Export refused: the saved region details ({demo_regions.FILE_NAME} in the map folder) are not valid: {error}. "
+                         "Fix or remove the file, or pass --config to read the database.")
+            metadata = SavedDetails(None, saved) if saved is not None else None
+            print("Region names and ratings: the details saved with the render (regions.json); presence is not exported." if saved is not None
+                  else "No --config and no saved region details: the snapshot has no region names (positions and tiles only).", flush=True)
+        source = MapSource(maps, args.tile_name, args.ocean_name, metadata)
+        demo_export.export_site(args.export, source, render_commit=args.render_commit, rendered=args.rendered, title=args.title, credits=credits,
+                                data_only=args.data_only, allow_modified=args.allow_modified)
+    except (OSError, ValueError) as error:
+        sys.exit(f"Export refused: {error}")
 
 
 if __name__ == "__main__":

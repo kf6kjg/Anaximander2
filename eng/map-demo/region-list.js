@@ -77,7 +77,7 @@ export function createRegionList(container, onSelect, {classic = false} = {}) {
       if (row.swatch) {
         row.swatch.classList.toggle('unrendered', !region.file);
         if (region.file) {
-          const url = `/tiles/${encodeURIComponent(region.file)}`;
+          const url = `tiles/${encodeURIComponent(region.file)}`;
           if (row.swatch.getAttribute('src') !== url) row.swatch.src = url;
         } else row.swatch.removeAttribute('src');
       }

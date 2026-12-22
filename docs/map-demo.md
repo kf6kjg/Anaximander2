@@ -154,6 +154,54 @@ images remain usable. `/api/regions` refreshes the labels every 15 seconds while
 the page is visible, with a five-second in-memory backend cache. The map raster
 reloads on **Refresh**. See [Live activity](#live-activity) for moving entities.
 
+The read needs dotnet. `mise run demo` has it; `python3 eng/demo.py` started
+from a shell where dotnet is on the PATH only through mise does not, so start it
+as `mise exec -- python3 eng/demo.py ...` there.
+Without dotnet, or when the helper does not build, the page says "Region details
+unavailable: dotnet was not found, or the .NET metadata helper could not be
+built." and the console adds how to run it; when the helper runs but the
+database cannot be read, the page says "Region details unavailable: the
+database could not be read. Check database configuration and refresh." and the
+console says so once. Neither message names a path, a host or a driver error.
+
+### Saved region details
+
+Names and ratings live only in the database, so a render's labels would need the
+grid running, and names read later may not match the render. Save them beside
+the render, while the grid it was rendered from is up:
+
+```sh
+mise exec -- python3 eng/demo.py --save-regions --maps /path/to/render --config /path/to/Anaximander.toml
+```
+
+This reads the database once and writes `regions.json` into the map folder,
+atomically (a failed read exits non-zero and leaves an existing file as it
+was). The file is a versioned document that holds only each drawn region's
+position, name and rating, nothing about presence, identifiers or the grid:
+
+```json
+{"format":1,"regions":[{"x":1000,"y":1000,"name":"Harbor","rating":"PG"}]}
+```
+
+Offline members with no location in the database are placed by the renderer's
+`by_uuid` lookup, as on the page, and only regions the render drew are saved.
+The renderer never reads or writes this file, and the launcher serves and
+exports it nowhere (it is not a tile).
+
+Where names come from, in order:
+
+| | A live read works | `--config` given, read fails | no `--config`, or `--no-database` |
+| --- | --- | --- | --- |
+| Launcher | the database, with online state and users | the saved file, online state and users unknown (`null`), and a notice that the details are saved ones | the saved file, the same, or no details when there is no file |
+| `--export` | the database (`--config` given) | **refused**: an export never falls back silently | the saved file, or positions only when there is none |
+
+The file is checked strictly each time it is read: a regular file in the map
+folder (not a link), at most 16 MiB, exactly the keys above, whole-number
+positions with no repeat, and names and ratings with no control, format,
+separator, surrogate, private-use or unassigned character (the rule the
+publishing step uses). The launcher ignores an invalid file with a warning; an
+export that would use it is refused. An export says which source it used.
+
 ## Classic World Map
 
 Classic has Firestorm-style pan and zoom, name-based region search, offline
@@ -662,6 +710,144 @@ no renderer connection, output lease or write endpoint. Database credentials,
 raw errors, region routes and private configuration are never sent to browsers.
 This is local development tooling, outside the solution and published service.
 
+## Public snapshot
+
+The launcher stays on loopback. A public copy of the demo is a separate,
+static snapshot of one rendered map folder, written by the launcher's export
+and served by any static host at its root or under a subpath (GitHub Pages:
+`https://kf6kjg.github.io/Anaximander2/`). See
+[ADR 0089](adr/0089-a-published-static-snapshot-of-the-demo.md).
+
+```sh
+python3 eng/demo.py --export /path/to/site --maps /path/to/maps --render-commit SHA \
+  [--config /path/to/Anaximander.toml] [--credits /path/to/credits.json] [--rendered YYYY-MM-DD] [--title 'Grid snapshot']
+```
+
+With `--config` the command reads the database through dotnet, so run it as
+`mise exec -- python3 eng/demo.py ...` where dotnet is on the PATH only through
+mise. The output directory must be absent or empty and outside the map folder. The
+export writes the three viewers (`index.html`, `classic.html`, `3d.html`), the
+scripts, styles and vendored libraries with their licences, `api/demo.json`,
+`api/map.json`, `api/regions.json`, the catalog's tiles and ocean image under
+`tiles/`, `3d/tileset.json` and exactly the files it names, and `build.json`
+(the render's date and commit, and the export's commit). It refuses, writing
+nothing, on anything a public page must not carry: a link in the map folder, a
+tileset or look-file field or value the renderer does not write, a UUID (or a
+bare 32-digit hex identifier in a JSON or HTML file), a superseded or missing
+3D file, region details the database could not read, or uncommitted changes to
+the export's own source (`eng/demo.py`, `eng/demo_export.py`,
+`eng/demo_credits.py`, `eng/pages_snapshot.py`, `eng/map-demo`,
+`third-party`), because `build.json` names the commit that wrote it.
+`--allow-modified` allows those changes for a local test; the snapshot then
+says so, and the publishing step refuses it. Region names come from the
+database when `--config` is given (a failed read refuses the export, with the
+helper and the database told apart), otherwise from the `regions.json` saved
+with the render ([Saved region details](#saved-region-details); an invalid
+file refuses the export), otherwise the snapshot has positions and tiles only.
+The export prints which of the three it used. The saved file itself is never
+copied into a snapshot, and presence (users, online state) is never exported.
+The export's commit is recorded only from a checkout that is itself the top of
+a git work tree: a `git archive` snapshot with no `.git`, even inside another
+repository (the showcase keeps its renders' source that way), is refused
+rather than given that repository's commit. Run the export from a clean
+checkout of Anaximander2.
+
+In a snapshot, static mode turns off everything that needs the launcher or
+would freeze a grid's presence: no polls, no Refresh, no live activity or
+sprites, no Open in viewer, Copy location or viewer hand-off, no user counts
+or online state (a label is the name, the rating and the coordinates), and only
+rendered regions are listed. The badge reads SNAPSHOT, and the footer names
+the render's date and commit.
+
+`--credits FILE` takes a JSON list of the works the render shows, each with
+`title`, `author`, `sourceUrl`, `licence` and `licenceUrl` (https), and
+optional `authorUrl` and `changes`; anything else, including control,
+bidirectional-override and zero-width characters, is refused. The export
+publishes it as `credits.json` and `credits.html`, linked from every viewer's
+footer. The local launcher takes the same option and serves the same page at
+`/credits.html` (and the list at `/credits.json`).
+
+### Publishing and refreshing it
+
+Tile data is never committed. The Pages workflow
+(`.github/workflows/pages.yml`) runs in two cases, both owner actions:
+started by hand (`workflow_dispatch`), or when a release is published
+(`release: types: [published]`). A release run deploys only for a stable
+`vMAJOR.MINOR.PATCH` release (upper-case `V`, no suffix) that is not a
+prerelease and whose tag is the highest such tag in the repository, so
+publishing an older line's patch never deploys older viewers over newer ones.
+The `demo-data-*` prereleases that carry the snapshots, release candidates and
+any other tag never deploy. The first build step (`pages_snapshot.py gate`)
+decides this from the tag, which reaches it only through its environment. A
+release run that does not deploy ends successfully with a notice saying why,
+including a release run while no snapshot is pinned; a manual run with no
+snapshot pinned fails, and so does any run with a malformed or partly filled
+pin, or whose download does not match the pin. The deploy job runs only when
+the gate said so. The site is assembled from the viewers of the commit the
+run starts at (a release's tag, so commit the pin before tagging) and the data
+snapshot pinned in `eng/pages/demo-data.json`, refusing the archive whole if
+its SHA-256 differs, if it holds a link, a special file or a name a snapshot's
+data does not have, or if its contents disagree with each other or with what
+the export writes (including a `build.json` from uncommitted code). Only the
+deploy job has `pages: write` and `id-token: write`. To refresh the public
+demo:
+
+1. Render, and commit any change to the export or the viewers.
+2. Export the data part, then pack and check it. Pass the showcase's own
+   configuration with `--config` so the export reads region names and ratings
+   from the showcase database (presence is never exported), or, with the grid
+   down, leave `--config` out to use the `regions.json` saved with the render
+   ([Saved region details](#saved-region-details)). Write the archive outside the
+   checkout. With `--config` the command needs dotnet, so it is run through
+   `mise exec --` (a shell without dotnet on the PATH otherwise refuses the
+   export, saying that dotnet was not found):
+
+   ```sh
+   mise exec -- python3 eng/demo.py --export /tmp/demo-data --data-only --maps /path/to/maps --render-commit SHA \
+     --config /path/to/showcase/Anaximander.toml [--credits /path/to/credits.json]
+   python3 eng/pages_snapshot.py pack /tmp/demo-data /tmp/demo-data.tar.gz
+   python3 eng/pages_snapshot.py assemble --archive /tmp/demo-data.tar.gz --sha256 HEX --out /tmp/site/Anaximander2
+   python3 -m http.server 8790 --bind 127.0.0.1 --directory /tmp/site   # http://127.0.0.1:8790/Anaximander2/
+   ```
+
+   `pack` writes the same bytes for the same folder and prints the pin. It
+   refuses a catalog whose region files are not listed tiles, whose tile
+   coordinates disagree with their file names, or whose title, region names or
+   ratings hold control, format or separator characters.
+3. Attach the archive to a prerelease in the `demo-data-*` tag namespace, so
+   it is not taken for an application release:
+   `gh release create demo-data-YYYY-MM-DD --prerelease --title 'Demo data YYYY-MM-DD' --notes 'Data snapshot for the public demo (ADR 0089); not an application release.' /tmp/demo-data.tar.gz`.
+   Publishing it starts a Pages run that is skipped (a prerelease), not a
+   deployment.
+4. Put the asset's URL, its size and SHA-256 in `eng/pages/demo-data.json`
+   and commit it. The URL must be an asset of this repository.
+5. Deploy: run the workflow (`gh workflow run pages.yml`), or publish the next
+   `vMAJOR.MINOR.PATCH` release, which is then the highest one.
+
+One-time repository setup before the first deployment (owner actions in the
+repository settings):
+
+- Pages: set the source to GitHub Actions.
+- Environments, `github-pages`: restrict the deployment branches and tags to
+  `master` and `v*` tags (the release's run starts at its tag, so a `v*` tag
+  is what a release deployment needs). Without this, any branch's manual run
+  can deploy.
+- Rules, add a tag ruleset limiting who can create `v*` tags (and update or
+  delete them) to the owner. A release run deploys from whatever commit its
+  tag names, so whoever can create a `v*` tag and publish a release can
+  publish the site.
+
+Two behaviours of the release trigger to know. `types: [published]` does not
+fire when a prerelease is later edited into a full release (that is
+`released`); to deploy such a release, run the workflow by hand or publish
+a new release. And releases created by a workflow with `GITHUB_TOKEN` start no
+other workflow runs, so a release published that way does not deploy; the
+owner publishes the release (a draft is published from the repository's
+Releases page, or with `gh release edit --draft=false`).
+
+The committed pin names no snapshot until the first one is attached, so a
+manual run fails and a release run ends with a notice until then.
+
 ## Verification
 
 ```sh
@@ -686,6 +872,19 @@ superseded tile deleted; the directory and labels checks (the directory's search
 progress bar shows and its text and `aria-valuenow` are right, and that the leaves replace the parent and the bar clears and announces it. Set
 `ANAX_DEMO_CHROME` to select a different Chrome executable. The 3D check retries only the machine's own failures (a lost GPU process or WebGL context, a Chrome crash or silence, a load that ran out) on a fresh Chrome, and removes its temp folder however it ends unless `--keep-temp` or `ANAX_DEMO_KEEP_TEMP=1` asks otherwise: see [building](building.md#browser-check-retries-and-temp-folder). See
 [ADR 0052](adr/0052-linked-2d-map-demos.md) for execution evidence.
+
+`mise run test:demo` also checks the [public snapshot](#public-snapshot): the
+export's refusals and the published tree (`eng/test-demo.py`), and the
+publishing step's verification, the release gate and the workflow's shape
+(`eng/test-pages-snapshot.py`: a wrong hash, a link, a special file, an
+unexpected name, a catalog that disagrees with itself or contents the export
+would not write each stop it; the gate deploys only the highest stable
+release with a complete pin; and the workflow runs only by hand or on a
+published release, receives the tag only through the environment, pins its
+actions by commit and grants writes to the deploy job only). The browser task ends by exporting a fixture and opening
+it under `/Anaximander2/` from a plain static server
+(`eng/test-demo-static.mjs`; `--site URL [--credits]` checks any served
+snapshot instead).
 
 The database test builds its helper in a disposable workspace and runs only an
 owned MySQL container. It exercises SELECT-only grants, offline names, aggregate

@@ -3,7 +3,7 @@ import {regionLabelLines} from './labels.js';
 
 const leafletBounds = ({west, south, east, north}) => [[south, west], [north, east]];
 const regionBounds = ({x, y}) => [[y * 256, x * 256], [(y + 1) * 256, (x + 1) * 256]];
-const tileUrl = tile => `/tiles/${encodeURIComponent(tile.file)}`;
+const tileUrl = tile => `tiles/${encodeURIComponent(tile.file)}`;
 // A transparent pixel lets Leaflet anchor a CSS pattern to a geographic bounding box.
 const transparentPixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
 

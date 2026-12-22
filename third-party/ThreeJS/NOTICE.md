@@ -13,3 +13,6 @@ against the SHA-256 list in `vendored-files.json` here, and copies `LICENSE` bes
 The npm package ships no minified build, so the kept files are the package's own ES modules, unmodified: `build/three.core.js`,
 `build/three.module.js` and the add-ons the glTF loader imports (`GLTFLoader`, `BufferGeometryUtils`, `SkeletonUtils`, `Pass`). Everything else
 (WebGPU and node builds, the other add-ons, source maps, types) is not fetched.
+
+The demo's static export (`eng/demo.py --export`, ADR 0089) publishes the same unmodified files with this notice and `LICENSE` beside them,
+in a public snapshot of the demo.

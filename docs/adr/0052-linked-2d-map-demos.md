@@ -12,6 +12,7 @@
   region updates and sprites
 - Superseded in part by: [0055](0055-limit-classic-to-firestorm-world-map.md)
 - Extended by: [0059](0059-3d-demo-page-with-cesiumjs.md), a third viewer, the 3D page
+- Extended by: [0089](0089-a-published-static-snapshot-of-the-demo.md), a published static snapshot of the viewers (the launcher stays on loopback)
 
 ## Decision
 

@@ -1,13 +1,14 @@
 // The region directory the demo viewers share (docs/map-demo.md): the catalog of `/api/map`, the search index over it, the rule that turns what
 // was typed into a region, and the polling of `/api/regions` that keeps names, user counts, ratings and online state current. Leaflet, Classic
 // and the 3D page use it; none of them owns the data model. No engine and no markup, so Node can test the search and the lookup.
+import {apiUrl} from './site.js';
 
 export const regionKey = ({x, y}) => `${x},${y}`;
 export const regionBounds = ({x, y}) => ({west: x * 256, south: y * 256, east: (x + 1) * 256, north: (y + 1) * 256});
 
 /** The catalog the server describes (`/api/map`): tiles, regions with their names and states, the ocean image and the warnings. */
 export async function fetchCatalog() {
-  const response = await fetch('/api/map', {cache: 'no-store'});
+  const response = await fetch(apiUrl('map'), {cache: 'no-store'});
   if (!response.ok) throw new Error(`Map catalog returned HTTP ${response.status}`);
   return response.json();
 }
@@ -70,7 +71,7 @@ export function createRegionDirectory({classic = false} = {}) {
       if (!data || data.sample || document.hidden) return false;
       const started = generation;
       try {
-        const response = await fetch('/api/regions', {cache: 'no-store'});
+        const response = await fetch(apiUrl('regions'), {cache: 'no-store'});
         if (!response.ok) throw new Error();
         const details = await response.json();
         if (started !== generation) return false;
@@ -89,7 +90,7 @@ export function createRegionDirectory({classic = false} = {}) {
       const started = generation;
       pollingSample = true;
       try {
-        const response = await fetch(`/api/regions?since=${data.sampleRevision}`, {cache: 'no-store'});
+        const response = await fetch(`${apiUrl('regions')}?since=${data.sampleRevision}`, {cache: 'no-store'});
         if (!response.ok) return false;
         const {sampleRevision, regionChanges} = await response.json();
         if (started !== generation) return false;

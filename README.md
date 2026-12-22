@@ -14,6 +14,16 @@ whose region databases have the EEP schema, each region is lit, shadowed and haz
 by its own environment; without it the picture is the classic unlit one. Geometry
 it cannot draw with certainty is left out; see [rendering](docs/rendering.md).
 
+<!--
+Public demo (ADR 0089). Uncomment once the site is deployed (gate G2) and its 3D page has been tried on a phone (gate G3). Take the image
+(under 2 MB) from the published snapshot, so it matches what the link shows, and fill in the render's date from its build.json.
+
+[![A rendered grid in the 3D demo](docs/images/demo-snapshot.png)](https://kf6kjg.github.io/Anaximander2/)
+
+The [live demo](https://kf6kjg.github.io/Anaximander2/) is a static snapshot of a development grid rendered on YYYY-MM-DD: two 2D map
+viewers and a 3D page, with no server behind them.
+-->
+
 ## Run the application
 
 The tested platform is **Linux x64**. The framework-dependent distribution

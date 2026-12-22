@@ -6,14 +6,14 @@
   <meta name="description" content="A local, read-only map viewer for Anaximander grid tiles.">
   <title>Anaximander · Map explorer</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="/style.css">
-  <link rel="stylesheet" href="/classic.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="classic.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <header>
-    <a class="brand" href="/" aria-label="Anaximander map explorer"><span class="brand-icon" aria-hidden="true">a</span><span>Anaximander<small>MAP EXPLORER</small></span></a>
+    <a class="brand" href="./" aria-label="Anaximander map explorer"><span class="brand-icon" aria-hidden="true">a</span><span>Anaximander<small>MAP EXPLORER</small></span></a>
     <nav aria-label="Demo viewers" id="viewer-links"></nav>
   </header>
   <main>
@@ -46,6 +46,7 @@
         </div>
       </section>
       <div class="sidebar-bottom"><span class="north-small">↑ N</span><p>Local grid coordinates. North up.<br>256 meters per region.</p></div>
+      <p id="site-footer" class="site-footer" hidden></p>
     </aside>
     <section id="map-shell" class="map-shell" aria-label="Interactive map">
       <div id="map" tabindex="0" aria-label="Grid map. Use arrow keys to pan and plus or minus to zoom."></div>

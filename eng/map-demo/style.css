@@ -122,3 +122,11 @@ main{display:flex;height:calc(100dvh - 88px);min-height:460px}aside{width:320px;
 .classic-demo .layers, .classic-demo #fit, .classic-demo #refresh, .classic-demo .map-footer,
 .classic-demo .map-buttons button, .classic-demo .compass, .classic-demo .live-legend,
 .classic-demo #live-quality { display: none; }
+/* The static snapshot's footer (ADR 0089): the render's date and commit, and the credits link. */
+.site-footer { font-size: 10px; line-height: 1.6; color: var(--muted); margin: 14px 0 0; }
+.site-footer a { color: inherit; }
+/* The credits page (ADR 0089): a plain document under the viewers' header. */
+.credits-page main { display: block; height: auto; min-height: 0; padding: 32px; max-width: 900px; }
+.credits-page h1 { margin-top: 0; }
+.credit-list { padding-left: 20px; font-size: 13px; line-height: 1.7; }
+.credit-list li { margin-bottom: 12px; }

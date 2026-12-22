@@ -9,6 +9,8 @@
 - Superseded by: [0042](0042-demo-region-labels-and-mysql-reader.md) for the
   no-database limitation, and [0052](0052-linked-2d-map-demos.md) for the
   single-viewer and static-only demo scope. File serving and image-only/sample operation remain.
+- Superseded in part by: [0089](0089-a-published-static-snapshot-of-the-demo.md), "not a production static host": the launcher stays local, and a
+  separate static export of it is published
 
 ## Context
 
