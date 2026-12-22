@@ -43,6 +43,20 @@ test('the pass adopts a loaded model, makes one material per surface and shares 
   assert.equal(pass.count, 0, 'a model never adopted releases nothing');
 });
 
+// ADR 0076 amended 2026-12-21: the range a deep tile states (the water primitive's extras, which the loader keeps as the geometry's userData).
+test('the pass reads the depth range a water mesh\'s tile states into its material, and nothing that is not a depth', () => {
+  const pass = createWaterPass({haze, THREE});
+  for (const [stated, expected] of [[{anaximander: {depthRange: 251}}, 251], [{}, 0], [undefined, 0], [{anaximander: {depthRange: '251'}}, 0], [{anaximander: {depthRange: -3}}, 0],
+    [{anaximander: {depthRange: 1e9}}, 0], [{anaximander: {depthRange: null}}, 0]]) {
+    const surface = new Mesh('water');
+    surface.geometry = {userData: stated};
+    pass.adopt(new Group(surface));
+    assert.equal(surface.userData.anaxWaterShader.uniforms.u_depthRange?.value, expected, JSON.stringify(stated));
+    pass.release(surface);
+    assert.equal('anaxRange' in surface.userData, false);
+  }
+});
+
 // A renderer that follows 3DTilesRendererJS 0.5.5's order: the parse runs processTileModel and stores the scene unless aborted, and `load-model`
 // fires only for a stored scene of a tile that was not dropped.
 class Renderer {

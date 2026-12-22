@@ -90,6 +90,12 @@
   display GLSL exported and shared, the water's shader text unchanged), `view3d-water-pass.js` (`u_structureOffset`, `onCaustics`), `view3d-field.js`
   (the top pass applies the gain), `view3d-plants.js` (the sun share of a plant's light split), `view3d-page.js`. Tests: `view3d-structure-caustics.test.js`,
   `view3d-field.test.js`, `eng/test-demo-browser.mjs` (a sun-lit and a shaded plate and wall)
+  Amended 2026-12-21 (water deeper than 64 m, below): `WaterView.cs` (`DepthRangeFor`, `DepthRangeOf`, `BedDepth`, `UnknownDepth`, `BedStepsFor`,
+  `BedMaxPathFor`, `Bed.Range`), `DrapeWater.Range`, `OBBRenderer.GradeTerrain`, `RegionStructureBaker.WriteDepthRangeKey`, `Glb.WriteWater` and
+  `GlbContent.DepthRange`, `RegionTilesetOutput` (`ParentRange`, `Recoded`); `view3d-water.js` (`bedDepth`, `bedSteps`, `bedMaxPath`, the trace's
+  `unknown`), `view3d-water-glsl.js` (`u_depthRange`), `view3d-water-pass.js` (`statedRange`), `view3d-field.js` (`fieldDepth`, `reachesPlane`). Tests:
+  `WaterViewTests` (the `deep` and `unknown` bed vectors), `Tiles3DWaterTests`, `view3d-water.test.js`, `view3d-field.test.js`,
+  `view3d-water-pass.test.js`, `eng/test-demo-browser.mjs` (a bed 245 m down with a block on it; the same tile without a stated range)
 - Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
   page's skirts)
@@ -585,6 +591,44 @@ The design, the route decision and the evidence are [0087](0087-underwater-sunli
   tier (`water.onCaustics`); with `?caustics=off` or before the patterns are traced every program is the one it was. A content with no sun page and a
   dry content are never patched.
 
+## Amendment 2026-12-21: water deeper than 64 m
+
+The owner's regions with water at 255 m over ground at 4 to 16 m showed a false floor about 64 m under the surface, and black through the panes below it.
+The depth code of [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md) reaches 64 m, so every texel there was saturated, and since the refraction amendment the page traced that code as the bed itself.
+
+- **A tile states its own depth range.** A region whose deepest bed lies more than 64 m under its water codes its depths over that depth, `d = range
+  (code / 255)^2` (the code stays quadratic), and the file says so: `extras.anaximander.depthRange` on the water primitive, metres, rounded up to 1/64 m so
+  the deepest bed is the last code and the number is exact in single precision, at most 4096. The range comes from the 256 x 256 height samples
+  (`DepthRangeOf`), which the drape's codes, the file and the reuse key all read. A field of `extras` rather than the property texture's own `scale`:
+  that scale is linear, and the code is not. A tile no deeper than 64 m states nothing and keeps its bytes and its name.
+- **A deep region is drawn again.** The range is a term of the reuse key of a region deeper than 64 m, and of no other, so its old tile is not reused.
+- **A parent holds its children in one range**, the largest stated: a child's codes are recoded before they are scaled into its quadrant (the green and
+  blue channels are untouched), and a parent of children that state none is composed as before. Where a child states none and has a saturated code
+  (an old deep tile not yet drawn again) the parent states none either, and its deeper beds saturate, so nothing takes 64 m for that child's bed.
+- **A saturated code without a range is of unknown depth**, not 64 m (`UnknownDepth`, far under every bed). Where the bent ray ends over it the page
+  draws the unbent ray, exactly as with refraction off: whole, with no bend at the top plane and without asking the structure field, since half of a
+  structure bent and half not would show a seam at 64 m. A ray that meets a bed the code does hold is bent as before. So a render published before this
+  change shows the true floor and what stands on it at once, unbent, and bends once it is drawn again.
+- **The trace** takes `BED_STEPS` x sqrt(range / 64) steps (32 at 256 m, at most `BED_MOST_STEPS` 64) and runs at most `BED_MAX_PATH` x range / 64: a
+  compromise between the steps' length and their cost. To 64 m both are what they were. At 251 m a rolling bed is met within 1.6 m of its true height,
+  of which half a code at the bottom is 1 m.
+- **The structure field** reaches the deepest stated range of its plane's tiles in view plus the 16 m it always kept (`fieldDepth`), and stays 80 m where
+  none is deeper. Its heights are half floats, exact to 1/8 m between 128 and 256 m under the plane and 1/4 m to 512 m; the orthographic depth
+  buffer has 24 bits, far finer.
+- **Two of the field's rules are narrowed in a field deeper than 80 m only.** The submerged-structures amendment takes a back face seen first from above for a post cut by the plane,
+  and the whole-refraction amendment one seen first from below for a solid open at the bed. The owner's parent tiles hold open pieces (their clustering leaves some), and in a
+  267 m field each became a pole up to 200 m tall. There, a mesh that does not itself reach the plane holds no cut post (`reachesPlane`), and an
+  open underside is a column to the floor only within 80 m of it. An 80 m field keeps both rules for everything, so water of 64 m or less is drawn as it was,
+  unless deeper water in view stands at the same height and so shares its field.
+- **What is given up.** A bed between 63.75 and 64 m deep has the last code without a range and cannot be told from an old deep tile: it is drawn unbent,
+  and a parent with such a child states no range. In a parent of a shallow and a deep region the shallow bed's codes are coarser (0.4 m a step at 10 m
+  in a 250 m range, 0.2 m in 64). At 245 m a code is 1.9 m, so what stands less than about a metre over so deep a bed may be hidden by it.
+- **Evidence** (synthetic fixtures and the owner's published render, headless Chrome on SwiftShader). Four shallow regions, one of them exactly 64 m
+  deep, and their parents to zoom 3 get the same content-hashed names as from commit 3b8931a, and dry, 11 m and 64 m regions the same reuse keys; the
+  245 m region's name and key differ. The browser check's fixture shows the bed 245 m down and a block 225 m down at the reference's path lengths, and the
+  same tile without a range equal to refraction off in every pixel. The owner's reported view of the published render, on against off: no pixel differs
+  by more than 1 of 255. A re-render was not made: its look was checked on a copy of that render whose property images were worked out again from the
+  tiles' own terrain.
 
 ## Consequences
 

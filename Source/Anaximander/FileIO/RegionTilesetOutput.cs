@@ -433,7 +433,51 @@ namespace Anaximander {
 		/// <summary>A parent's composed water property image, made when a child has water; disposed with the composition.</summary>
 		private sealed class ParentWater : IDisposable {
 			internal SKBitmap Property { get; set; }
-			public void Dispose() => Property?.Dispose();
+			/// <summary>The children's property pictures, drawn into <see cref="Property"/> once every child's depth range is known.</summary>
+			internal List<ChildProperty> Children { get; } = new();
+			public void Dispose() { Property?.Dispose(); foreach (var child in Children) child.Picture.Dispose(); }
+		}
+
+		/// <param name="Range">The depth range the child's file states, or null.</param>
+		private sealed record ChildProperty(SKBitmap Picture, SKRect Target, SKSamplingOptions Sampling, double? Range);
+
+		/// <summary>
+		/// The depth range of a parent's property picture from its children's (ADR 0076 amended 2026-12-21): the largest stated, or 64 m where none is. A
+		/// child that states none and has a saturated code is 64 m deep or deeper, and nothing says how deep (a tile written before ranges were stated):
+		/// the parent then states none either, so that child's codes keep that meaning and the page never takes 64 m for its bed.
+		/// </summary>
+		internal static double ParentRange(IReadOnlyList<(SKBitmap Picture, double? Range)> children) {
+			double range = Eep.WaterView.DepthRange;
+			foreach (var child in children) range = Math.Max(range, child.Range ?? 0);
+			if (range <= Eep.WaterView.DepthRange) return range;
+			foreach (var child in children) {
+				if (child.Range != null) continue;
+				var pixels = new PixelAccess(child.Picture);
+				for (int y = 0; y < pixels.Height; ++y)
+					foreach (uint stored in pixels.Row(y)) if (pixels.Read(stored).Red == 255) return Eep.WaterView.DepthRange;
+			}
+			return range;
+		}
+
+		/// <summary>A property picture with its depth codes in another range (red alone changes), or null where they are in it already. In a smaller range a
+		/// deeper bed saturates.</summary>
+		internal static SKBitmap Recoded(SKBitmap picture, double from, double to) {
+			if (from == to) return null;
+			var codes = new byte[256];
+			for (int c = 0; c < 256; ++c) codes[c] = Eep.WaterView.DepthCode(Eep.WaterView.DepthOf(c / 255d, from), to);
+			var recoded = new SKBitmap(new SKImageInfo(picture.Width, picture.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
+			var source = new PixelAccess(picture);
+			var target = new PixelAccess(recoded, write: true);
+			for (int y = 0; y < source.Height; ++y) {
+				var read = source.Row(y);
+				var written = target.Row(y);
+				for (int x = 0; x < read.Length; ++x) {
+					var c = source.Read(read[x]);
+					written[x] = target.Write(new SKColor(codes[c.Red], c.Green, c.Blue, c.Alpha));
+				}
+			}
+			target.Changed();
+			return recoded;
 		}
 
 		/// <summary>The mean of a picture's texels, as display bytes (the colour of the flat water, ADR 0078). With <paramref name="inside"/>, only the
@@ -467,7 +511,7 @@ namespace Anaximander {
 			// Panes only where the tile has a look (as before ADR 0078, when the look coloured their ramp).
 			if (aerial != null && water.Across != null) mesh.AddRegionPanes(TileMesh.RegionHeights(terrain), terrain.WaterHeight, water.Across);
 			var colour = MeanColour(drape, water.Submerged) ?? throw new InvalidDataException("A water tile has no submerged texel.");
-			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), colour, EncodeProperty(water.Width, water.Height, water.Depth, water.Lit, water.Sun));
+			return Glb.WriteWater(mesh, EncodeDrape(water.Bed), colour, EncodeProperty(water.Width, water.Height, water.Depth, water.Lit, water.Sun), water.Range);
 		}
 
 		/// <summary>
@@ -917,15 +961,25 @@ namespace Anaximander {
 								using var oldPicture = SKBitmap.Decode(content.WaterImage) ?? throw new IOException($"3D tile {entry.Name}: its water picture cannot be decoded.");
 								if (MeanColour(oldPicture) is { } mean) waterColours.Add((mean.R, mean.G, mean.B, 1));
 							}
-							using var propertyImage = SKBitmap.Decode(content.PropertyImage) ?? throw new IOException($"3D tile {entry.Name}: its water property image cannot be decoded.");
-							using (var propertyCanvas = new SKCanvas(pictures.Property)) using (var propertySource = SKImage.FromBitmap(propertyImage))
-								propertyCanvas.DrawImage(propertySource, target, propertyImage.Width > 2 * half ? Imaging.AreaSampling : Imaging.Sampling, paint);
+							var propertyImage = SKBitmap.Decode(content.PropertyImage) ?? throw new IOException($"3D tile {entry.Name}: its water property image cannot be decoded.");
+							pictures.Children.Add(new ChildProperty(propertyImage, target, propertyImage.Width > 2 * half ? Imaging.AreaSampling : Imaging.Sampling, content.DepthRange));
 						}
 					}
 					present++;
 				}
 			}
 			if (present == 0) return null;
+			// The children's depth codes in one range (ADR 0076 amended 2026-12-21), then scaled into their quadrants.
+			double depthRange = ParentRange(pictures.Children.ConvertAll(c => (c.Picture, c.Range)));
+			if (pictures.Property != null) {
+				using var propertyCanvas = new SKCanvas(pictures.Property);
+				using var paint = new SKPaint { BlendMode = SKBlendMode.Src };
+				foreach (var child in pictures.Children) {
+					using var recoded = Recoded(child.Picture, child.Range ?? Eep.WaterView.DepthRange, depthRange);
+					using var propertySource = SKImage.FromBitmap(recoded ?? child.Picture);
+					propertyCanvas.DrawImage(propertySource, child.Target, child.Sampling, paint);
+				}
+			}
 			var presentQuadrants = parent.Children().Select(next.ContainsKey).ToArray();
 			ExtendIntoEmptyQuadrants(drape, presentQuadrants);
 			var mesh = new TileMesh(parent.Size);
@@ -938,7 +992,7 @@ namespace Anaximander {
 				var inWater = WaterTexels(waterCells, cells, _drapePixels);
 				using var property = WaterImage(pictures.Property, inWater);
 				AddParentPanes(parent, mesh, heights, waterCells, cells, next);
-				bytes = Glb.WriteWater(mesh, EncodeDrape(drape), MeanOf(waterColours), EncodePropertyBitmap(property));
+				bytes = Glb.WriteWater(mesh, EncodeDrape(drape), MeanOf(waterColours), EncodePropertyBitmap(property), depthRange);
 			}
 			else bytes = Glb.Write(mesh, EncodeDrape(drape));
 			var composedEntry = WriteContent(parent, mesh, bytes, cancellationToken);

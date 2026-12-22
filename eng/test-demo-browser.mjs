@@ -363,8 +363,9 @@ function skirtTile({color, height, checker = [0, 0, 0]}) {
 // holds it linear, blended, alpha 1) and the EXT_structural_metadata property texture (depth and sun share in a PNG). With `pane` the west edge
 // has a side pane from the bed to the water: its own primitive with the `_ANAXPANE` marker, no texture coordinates and a flat opaque colour.
 // `bed` is a colour, or a function of the 64 x 64 bed picture's texel (a pattern, so where the water's ray reads the bed shows).
-// `sun` is the bed's sun share (property blue), a byte or a function of the 4 x 4 property texel's column (x 0 at the west edge).
-function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0, pane = null}) {
+// `sun` is the bed's sun share (property blue), a byte or a function of the 4 x 4 property texel's column (x 0 at the west edge). `depthRange` is
+// the range the tile states for its depth codes, metres (ADR 0076 amended 2026-12-21); without one a code of 255 is a bed of unknown depth.
+function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0, pane = null, depthRange = null}) {
   const images = [typeof bed === 'function' ? png(64, 64, bed) : png(4, 4, () => [...bed, 255]),
     png(4, 4, x => [depthCode, lit, typeof sun === 'function' ? sun(x) : sun, 255])];
   const linear = bytes => [...bytes.map(c => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }), 1];
@@ -399,7 +400,8 @@ function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0,
       propertyTextures: [{class: 'water', properties: {depth: {index: 1, texCoord: 0, channels: [0]}, lit: {index: 1, texCoord: 0, channels: [1]}, sun: {index: 1, texCoord: 0, channels: [2]}}}]}},
     scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
     meshes: [{primitives: [{attributes: {POSITION: tp, TEXCOORD_0: tt}, indices: ti, material: 0},
-      {attributes: {POSITION: wp, TEXCOORD_0: wt, _ANAXWATER: wm}, indices: wi, material: 1, extensions: {EXT_structural_metadata: {propertyTextures: [0]}}},
+      {attributes: {POSITION: wp, TEXCOORD_0: wt, _ANAXWATER: wm}, indices: wi, material: 1, extensions: {EXT_structural_metadata: {propertyTextures: [0]}},
+        ...(depthRange ? {extras: {anaximander: {depthRange}}} : {})},
       ...(pane ? [{attributes: {POSITION: pp, _ANAXPANE: pm}, indices: pi, material: 2}] : [])]}],
     materials: [material(0, false), flat(baked, true), flat(pane ?? [0, 0, 0], false)],
     textures: [0, 1].map(source => ({sampler: 0, source})),
@@ -1626,6 +1628,102 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     for (const [tier, c] of Object.entries(closeCaustics)) {
       assert.ok(c.lit > 10000 && c.patterned > c.lit / 10, `${tier}: close over the lit bed the caustics pattern it: ${JSON.stringify(closeCaustics)}`);
     }
+    // Water deeper than 64 m (ADR 0076 amended 2026-12-21): region 1000's bed at 10 m under water at 255 m, with a block standing on it to 30 m. The tile that
+    // states its depth range (320 m here, so that slanted paths past 245 m read too) shows the bed at its own depth and the block, 225 m down, from the structure field: the path in the water of every
+    // compared pixel (the 'terms' diagnostic's red, over the range) is the JS reference's. The same tile without a stated range, as the renderer wrote
+    // it before, holds a saturated code that says only "64 m or deeper": it is drawn as with refraction off, with no floor at 64 m.
+    {
+      const deepLooks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook],
+        regions: [{x: 1000, y: 1000, floor: 10 * 256, water: 255 * 256, cells: [0, 4096]}, {x: 1001, y: 1000, floor: 40 * 256, water: 20 * 256, cells: [0, 4096]}]}));
+      const deepLookName = `environment-${createHash('sha256').update(deepLooks).digest('hex').slice(0, 16)}.json`;
+      await writeFile(join(folder, deepLookName), deepLooks);
+      const standing = box({east: [110, 150], north: [70, 110], z: [10, 30], color: [0.9, 0.2, 0.7]});
+      const standingName = `1-1000-1000-structure-${createHash('sha256').update(standing).digest('hex').slice(0, 16)}.glb`;
+      await writeFile(join(folder, standingName), standing);
+      const openDeep = async depthRange => {
+        const bytes = waterTile({bed: bedPattern, baked: [0, 0, 255], bedHeight: 10, waterHeight: 255, depthCode: depthRange ? Math.round(255 * Math.sqrt(245 / depthRange)) : 255,
+          lit: 255, pane: [5, 30, 50], depthRange});
+        const name = `1-1000-1000-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+        await writeFile(join(folder, name), bytes);
+        const index = JSON.parse(JSON.stringify(waterIndex));
+        const node = index.root.children[0];
+        delete node.content;
+        node.contents = [{uri: name}, {uri: standingName}];
+        node.boundingVolume = {box: [128, 128, 128, 128, 0, 0, 0, 128, 0, 0, 0, 128]};
+        index.root.boundingVolume.box = [...index.root.boundingVolume.box.slice(0, 2), 128, ...index.root.boundingVolume.box.slice(3, 11), 128];
+        index.root.extras = {anaximander: {environment: deepLookName, waterNormal: normalName}};
+        await writeIndex(index);
+        await goto(base + '/3d?reload=600&caustics=off&reflections=off&camera=1000,1000,128,40,330,0,75', "document.body?.dataset.preset === 'custom'");
+        await until(async () => await field('allTilesLoaded') === 'true', 'the deep water loaded');
+        await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.normalMap === normalName && state; }, 'the deep water drawn by the pass');
+      };
+      await openDeep(320);
+      const deep = JSON.parse(await evaluate(`(async () => {
+        const [water, aerial] = await Promise.all([import('/view3d-water.js'), import('/view3d-aerial.js')]);
+        const look = aerial.parseLookFile(await (await fetch('/3d/${deepLookName}')).json()).looks[0];
+        const {renderer, camera} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, data = new Uint8Array(w * h * 4);
+        anax3d.setAerial(false);
+        anax3d.setWater('terms');
+        anax3d.bench(2);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        const field = anax3d.readStructureField(255);
+        anax3d.setWater(true);
+        anax3d.setAerial(true);
+        camera.updateMatrixWorld();
+        const shift = anax3d.gridToWorld(0, 0, 0), m = camera.matrixWorld.elements, eye = [m[12] - shift.x, m[13] - shift.y, m[14] - shift.z];
+        const unit = a => { const l = Math.hypot(...a); return a.map(c => c / l); };
+        const right = unit([m[0], m[1], m[2]]), up = unit([m[4], m[5], m[6]]), forward = unit([-m[8], -m[9], -m[10]]);
+        const tanY = Math.tan(camera.fov * Math.PI / 360), tanX = tanY * camera.aspect, wave = [${tilted.join(', ')}].map(c => c / 255 * 2 - 1);
+        const normal = water.refractionNormal(wave, wave, wave, look.water);
+        const bed = {x0: 256000, y0: 256000, size: 256, range: 320, heightAt: () => 255 - water.bedDepth(Math.round(255 * Math.sqrt(245 / 320)) / 255, 320)};
+        const out = {bed: {n: 0, worst: 0}, structure: {n: 0, worst: 0}, box: field?.box ?? null, floor: field ? field.bottom(0, 0, 0) : null};
+        for (let j = 0; j < 40; j++) for (let i = 0; i < 40; i++) {
+          const px = Math.round((i + 0.5) / 40 * (w - 1)), py = Math.round((j + 0.5) / 40 * (h - 1));
+          const x = (2 * (px + 0.5) / w - 1) * tanX, y = (2 * (py + 0.5) / h - 1) * tanY, view = unit([0, 1, 2].map(k => right[k] * x + up[k] * y + forward[k]));
+          if (!(view[2] < 0)) continue;
+          const distance = (255 - eye[2]) / view[2], p = [0, 1].map(k => eye[k] + view[k] * distance);
+          if (p.some(c => c < 256001 || c > 256255)) continue;
+          const r = water.bedRay({view, distance, forward, normal, pane: false, sceneZ: Infinity, eye, top: 255}, () => Infinity, bed, field);
+          if (r.reason !== 'bed' && r.reason !== 'structure') continue;
+          // A pixel beside the block's outline may take either side in single precision.
+          const near = [[0.4, 0], [-0.4, 0], [0, 0.4], [0, -0.4]].some(([a, b]) => { const e = [eye[0] + a, eye[1] + b, eye[2]];
+            return water.bedRay({view, distance, forward, normal, pane: false, sceneZ: Infinity, eye: e, top: 255}, () => Infinity, bed, field).reason !== r.reason; });
+          if (near) continue;
+          const drawn = data[(py * w + px) * 4] / 255 * 320, k = out[r.reason], d = Math.abs(drawn - Math.min(r.scene, 320));
+          k.n++;
+          if (d > k.worst) { k.worst = d; k.at = {drawn, expected: r.scene, px, py}; }
+          k.least = Math.min(k.least ?? Infinity, drawn);
+          k.most = Math.max(k.most ?? 0, drawn);
+        }
+        return JSON.stringify(out);
+      })()`));
+      console.log(`[3d] water 245 m deep: ${JSON.stringify(deep)}`);
+      assert.ok(deep.bed.n > 200 && deep.bed.worst < 1.5 && deep.bed.least > 240 && deep.bed.most < 319, `the bed 245 m down is drawn at its depth, not at 64 m: ${JSON.stringify(deep)}`);
+      assert.ok(deep.structure.n > 5 && deep.structure.worst < 2, `the block on the deep bed is found by the structure field: ${JSON.stringify(deep)}`);
+      assert.ok(Math.abs(deep.floor - (255 - 320 - 16)) < 0.2, `the field reaches the deepest bed and its margin: ${JSON.stringify(deep)}`);
+      await openDeep(null);
+      const old = JSON.parse(await evaluate(`(() => {
+        const {renderer} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+        const grab = () => { anax3d.bench(2); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+        anax3d.setAerial(false);
+        const out = {};
+        for (const mode of ['terms', true]) {
+          anax3d.setWater(mode);
+          anax3d.setRefraction(true);
+          const on = grab();
+          anax3d.setRefraction(false);
+          const off = grab();
+          let worst = 0, changed = 0;
+          for (let o = 0; o < on.length; o += 4) { const d = Math.max(...[0, 1, 2].map(k => Math.abs(on[o + k] - off[o + k]))); worst = Math.max(worst, d); if (d > 1) changed++; }
+          out[String(mode)] = {worst, changed};
+        }
+        anax3d.setRefraction(true);
+        anax3d.setAerial(true);
+        return JSON.stringify(out);
+      })()`));
+      console.log(`[3d] the same water without a stated range: ${JSON.stringify(old)}`);
+      for (const [mode, r] of Object.entries(old)) assert.equal(r.changed, 0, `without a stated range the saturated bed shows the unbent ray (${mode}): ${JSON.stringify(old)}`);
+    }
     // ADR 0087: caustics on structures. In the rippled water tile (bed 10 m, water 20 m) stand four submerged textured contents
     // each with a sun page (the property texture the bake writes): a plate 4 m by 3 m with a sun share of 1 (its top 7.8 m under the surface) and one of 0
     // beside it, a wall 8 m wide and 9 m tall with a share of 1 (its top 1 m under the surface) and one of 0 beside it. From above the plates show their
@@ -2168,7 +2266,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       const oceanLookName = `environment-${createHash('sha256').update(oceanLooks).digest('hex').slice(0, 16)}.json`;
       await writeFile(join(folder, oceanLookName), oceanLooks);
       await writeTileset(folder, [{x: 1000, y: 1000, color: green, height: 20}, {x: 1001, y: 1000, color: green, height: 40}]);
-      const deepGlb = waterTile({bed: [40, 60, 50], baked: [0, 0, 255], bedHeight: 0, waterHeight: 20, depthCode: 255, lit: 255});
+      const deepGlb = waterTile({bed: [40, 60, 50], baked: [0, 0, 255], bedHeight: 0, waterHeight: 20, depthCode: 255, lit: 255, depthRange: 64});
       const deepName = `1-1000-1000-${createHash('sha256').update(deepGlb).digest('hex').slice(0, 16)}.glb`;
       await writeFile(join(folder, deepName), deepGlb);
       const oceanBytes = ramp([0.1, 0.2, 0.9], 0, 256);

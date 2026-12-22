@@ -202,7 +202,9 @@ see **Structures** below). Linden plants are a third content, instanced species 
   with its own material (`alphaMode` `BLEND`, alpha 1) whose picture is **one flat colour**, `baseColorFactor`, the mean of the drape over the region's submerged
   texels (a plain glTF viewer shows flat water, not the 2D map's water; ADR 0078), the `_ANAXWATER` marker attribute, and `EXT_structural_metadata` (used, not required)
   with a lossless property texture (PNG: `depth` code and `lit` sunlit fraction; the unmipmapped linear sampler is its own; the page reads the bed from the terrain's drape
-  and the schema has no `bed`). Depth codes are `round(255 sqrt(min(d, 64) / 64))` metres. Where the water stands more than 0.25 m above what lies across a region edge
+  and the schema has no `bed`). Depth codes are `round(255 sqrt(min(d, r) / r))` metres, with the range `r` 64 m, or the region's
+  deepest bed where that is deeper, which the water primitive then states as `extras.anaximander.depthRange` (ADR 0076, amended 2026-12-21; a parent takes its children's
+  largest range and recodes the others). Where the water stands more than 0.25 m above what lies across a region edge
   (the neighbour's terrain or water, or 20 m, the default water height, over the void), a third primitive, the **side panes** (`_ANAXPANE`), closes the side from the
   water down to that level: opaque, unlit, no texture and no texture coordinates, the flat colour of the water (no baked depth ramp). Where the levels are about the
   same nothing is added; the ocean (below) covers the void side of such an edge. Environments disabled and dry regions keep the single-material tile. A parent's water

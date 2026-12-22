@@ -1,5 +1,5 @@
 // The structure fields (ADR 0076 amended). For each water plane in view (nearest first, at most FIELD_PLANES a frame) the page draws the
-// submerged structures (the tiles' structure meshes, on their own camera layer) straight down from the plane and straight up from FIELD_DEPTH under it,
+// submerged structures (the tiles' structure meshes, on their own camera layer) straight down from the plane and straight up from the field's depth under it,
 // orthographically, over the plane's water in view: a square of FIELD_SIZE texels a side holding, per texel, the colour seen from above and the top and
 // bottom heights of what stands there under the plane (relative to it). Where the first surface seen from above is a back face, the column is cut by
 // the plane (a post standing out of the water), and its top is the plane. The water's shader traces its bent ray through the field (`traceField` of
@@ -9,7 +9,7 @@
 // The square's texel is a power of two of metres, its corner a whole number of texels: a texel always covers the same piece of the grid, so the field
 // does not shimmer as the camera moves. The logic (`footprint`, `fieldFrame`, `structureBox`) is engine-free for Node tests; `createFieldPasses` draws.
 import {planeKey} from './view3d-planes.js';
-import {FIELD_COARSE} from './view3d-water.js';
+import {DEPTH_RANGE, FIELD_COARSE, MAX_DEPTH_RANGE} from './view3d-water.js';
 import {AMBIENT_ATTRIBUTE, GRID_ATTRIBUTE, MODE_GRID, MODE_INSTANCE, MODE_NONE, PLANT_LIGHT_GLSL, SAMPLE_ATTRIBUTE, WATER_ATTRIBUTE, plantLightUniforms} from './view3d-plants.js';
 import {STRUCTURE_CAUSTIC_GLSL} from './view3d-structure-caustics.js';
 
@@ -21,8 +21,12 @@ export const FIELD_MIN_TEXEL = 1 / 32;
 export const FIELD_REACH = 256;
 /** The most planes given a field in a frame (nearest first). */
 export const FIELD_PLANES = 3;
-/** How far under its plane a field sees (metres): the deepest bed the depth code holds (64 m) and a margin. */
+/** How far under its plane a field sees (metres) where no tile of the plane states a depth range: the deepest bed such a tile's code holds (64 m) and a margin. */
 export const FIELD_DEPTH = 80;
+/** The margin under the deepest bed, and the deepest a field sees (its half floats hold metres, and EMPTY_TOP marks an empty texel far under that). */
+export const FIELD_MARGIN = FIELD_DEPTH - DEPTH_RANGE, FIELD_MAX_DEPTH = MAX_DEPTH_RANGE + FIELD_MARGIN;
+/** How far under its plane a field sees, from the deepest depth range of the plane's tiles in view (`range`, metres; ADR 0076 amended 2026-12-21). */
+export const fieldDepth = range => Math.min(Math.max(FIELD_DEPTH, (range > 0 ? range : 0) + FIELD_MARGIN), FIELD_MAX_DEPTH);
 /** The camera layer the tiles' structure meshes are on as well as the opaque pass's (view3d-tiles.js). */
 export const STRUCTURE_LAYER = 2;
 /** Whether a mesh is one of the Linden plants (ADR 0080): an instanced mesh (only the plant contents use instancing), or under a node the server marks
@@ -32,6 +36,14 @@ export function isPlant(mesh) {
   for (let o = mesh; o; o = o.parent) if (o.userData?.anaximander?.plant) return true;
   return false;
 }
+
+/**
+ * Whether a back face seen first from above can be a solid the plane cuts (a post standing out of the water: its column reaches the plane). In a field
+ * deeper than FIELD_DEPTH only a mesh that itself reaches the plane (`top`, its highest point) holds one; in any other the face is an open or inside-out
+ * piece (a parent tile's clustering leaves some), and taking it for a cut post drew a pole from it up through 200 m of water. A field of FIELD_DEPTH
+ * keeps the old rule for every mesh.
+ */
+export const reachesPlane = (top, height, depth) => !(depth > FIELD_DEPTH) || top >= height;
 
 /**
  * The heights an empty texel holds (relative to the plane): its top under anything; its bottom the field's floor (a texel with a top but
@@ -94,17 +106,17 @@ export function nearFrame(eye, forward, height, pixel, far, previous = null, siz
 /**
  * The bounds {x0, y0, z0, x1, y1, z1} (grid metres) of the structures under a plane at `height` within a field's squares (`frames`, one or two):
  * `boxes` are the structure meshes' boxes {x0, y0, z0, x1, y1, z1}; those that reach under the plane and into a square count, clipped to the squares
- * and to [height - FIELD_DEPTH, height]. Null where none does: the plane needs no field.
+ * and to [height - depth, height] (`depth` the field's, `fieldDepth`). Null where none does: the plane needs no field.
  */
-export function structureBox(boxes, frames, height) {
+export function structureBox(boxes, frames, height, depth = FIELD_DEPTH) {
   const squares = [].concat(frames).map(f => ({x0: f.x0, y0: f.y0, x1: f.x0 + f.n * f.texel, y1: f.y0 + f.n * f.texel}));
   let out = null;
   for (const b of boxes) {
-    if (!(b.z0 < height) || !(b.z1 > height - FIELD_DEPTH)) continue;
+    if (!(b.z0 < height) || !(b.z1 > height - depth)) continue;
     for (const square of squares) {
       const o = overlap(b, square);
       if (!o) continue;
-      const z0 = Math.max(b.z0, height - FIELD_DEPTH), z1 = Math.min(b.z1, height);
+      const z0 = Math.max(b.z0, height - depth), z1 = Math.min(b.z1, height);
       out = out ? {x0: Math.min(out.x0, o.x0), y0: Math.min(out.y0, o.y0), z0: Math.min(out.z0, z0), x1: Math.max(out.x1, o.x1), y1: Math.max(out.y1, o.y1),
         z1: Math.max(out.z1, z1)} : {...o, z0, z1};
     }
@@ -156,7 +168,7 @@ void main() {
 
 // From above: the colour the opaque pass draws (the material's colour, its picture and its vertex colours, display values as they are, with a
 // plant's baked light as its own material applies it) and the top's height under the plane; a back face seen first means the camera, at the plane,
-// is inside the solid: the column reaches the plane. A masked material (a plant's leaves) is a sheet, not a solid's skin: either face is its surface.
+// is inside the solid: the column reaches the plane (`reachesPlane`: u_reaches). A masked material (a plant's leaves) is a sheet, not a solid's skin: either face is its surface.
 // ADR 0087: while a caustic tier is drawn (CAUSTICS) a top under its region's water takes the caustic gain by the same chunk the structure and
 // plant materials do (view3d-structure-caustics.js), at the texel's own footprint: the sun share from the content's sun page (`u_sunMap`) or a submerged
 // plant's light split; the water shader is not touched, and a sampler-less field is as it was.
@@ -167,6 +179,7 @@ uniform vec3 diffuse;
 uniform float u_hasMap;
 uniform float u_hasColors;
 uniform float u_plane;
+uniform float u_reaches;
 uniform float u_alphaTest;
 uniform float u_plantLight;
 uniform sampler2D u_sunMap;
@@ -212,18 +225,20 @@ void main() {
   if (u_hasSun > 0.5) share = texture(u_sunMap, vUv).r;
   c = anaxCaustic(c, vWorld, share, max(length(dFdx(vWorld)), length(dFdy(vWorld))));
 #endif
-  fragColor = vec4(c, gl_FrontFacing || u_alphaTest > 0.0 ? min(vZ - u_plane, 0.0) : 0.0);
+  fragColor = vec4(c, gl_FrontFacing || u_alphaTest > 0.0 || u_reaches < 0.5 ? min(vZ - u_plane, 0.0) : 0.0);
 }`;
 
 // From below: the bottom's height under the plane (a masked material's clear texels are not there either). A back face seen first means the solid is
 // open underneath: the server cuts what lies under the terrain away (a box standing in the bed keeps no bottom where the ground
 // covers it), so from below the camera looks into the solid and sees its top's underside; the column then reaches down to the field's floor (the bed
 // ends the trace first). An earlier version took that underside for the bottom: a column as thin as a sheet, which the trace passed through (the hollow box).
+// Only within FIELD_DEPTH of the floor (all of a field that deep; ADR 0076 amended 2026-12-21): an open piece that floats higher over a deep bed is a sheet.
 const BOTTOM_FRAGMENT = `
 precision highp float;
 uniform sampler2D map;
 uniform float u_hasMap;
 uniform float u_plane;
+uniform float u_floor;
 uniform float u_alphaTest;
 in float vZ;
 in vec2 vUv;
@@ -231,7 +246,7 @@ in vec4 vColor;
 out vec4 fragColor;
 void main() {
   if (u_hasMap > 0.5 && u_alphaTest > 0.0 && texture(map, vUv).a < u_alphaTest) discard;
-  fragColor = vec4(gl_FrontFacing || u_alphaTest > 0.0 ? vZ - u_plane : -${FIELD_DEPTH}.0, 0.0, 0.0, 1.0);
+  fragColor = vec4(gl_FrontFacing || u_alphaTest > 0.0 || vZ - u_plane + u_floor > ${FIELD_DEPTH}.0 ? vZ - u_plane : -u_floor, 0.0, 0.0, 1.0);
 }`;
 
 // The coarse cells: per FIELD_COARSE x FIELD_COARSE texels of a square, the highest top (red) and the lowest bottom (green) of the
@@ -268,8 +283,8 @@ void main() {
 
 /**
  * The passes' controller. `engine` is view3d-engine.js's. `adopt(root)` and `release(root)` follow the tiles' models (the structure meshes, for their
- * bounds); `frame(planes, eye, corners)` draws the fields for this frame: `planes` [{key, height, distance, water}] the water planes in view (`water`
- * the box of their water in view, grid metres), `eye` the camera (grid metres), `corners` its frustum's corner rays (grid axes). `sourceFor(height)`
+ * bounds); `frame(planes, eye, corners)` draws the fields for this frame: `planes` [{key, height, distance, water, range}] the water planes in view (`water`
+ * the box of their water in view, grid metres; `range` the deepest depth range of its tiles), `eye` the camera (grid metres), `corners` its frustum's corner rays (grid axes). `sourceFor(height)`
  * gives {top, bottom, frame, box, height} for a plane drawn this frame, else null. `release()` frees the targets.
  */
 export function createFieldPasses({THREE, engine, caustics = null}) {
@@ -277,9 +292,12 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
   const structures = new Set();
   const U = value => ({value});
   const white = new THREE.Color(1, 1, 1);
-  const shared = {u_plane: U(0)};
+  // The plane's height and how far under it the field's floor lies.
+  const shared = {u_plane: U(0), u_floor: U(FIELD_DEPTH)};
+  // Each structure mesh's highest point (grid height), from `boxes`.
+  const tops = new WeakMap();
   const topMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: TOP_FRAGMENT, side: THREE.DoubleSide,
-    uniforms: {...shared, map: U(null), diffuse: U(new THREE.Color()), u_hasMap: U(0), u_hasColors: U(0), u_alphaTest: U(0), u_instanced: U(0),
+    uniforms: {...shared, map: U(null), diffuse: U(new THREE.Color()), u_hasMap: U(0), u_hasColors: U(0), u_alphaTest: U(0), u_reaches: U(1), u_instanced: U(0),
       u_plantLight: U(MODE_NONE), u_plantWater: U(0), anaxLightGrid: U(null), anaxBoxMin: U(new THREE.Vector3()), anaxBoxSize: U(new THREE.Vector3(1, 1, 1)),
       anaxGridLayout: U(new THREE.Vector3(1, 1, 1)), anaxLocalRange: U(0), anaxPlantLightOn: plantLightUniforms.anaxPlantLightOn,
       u_sunMap: U(null), u_hasSun: U(0), ...(caustics?.uniforms ?? {})}});
@@ -296,6 +314,7 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
     u.u_hasMap.value = own?.map ? 1 : 0;
     u.u_alphaTest.value = own?.alphaTest ?? 0;
     u.u_instanced.value = object.isInstancedMesh ? 1 : 0;
+    if (u.u_reaches) u.u_reaches.value = reachesPlane(tops.get(object) ?? Infinity, shared.u_plane.value, shared.u_floor.value) ? 1 : 0;
     if (u.diffuse) u.diffuse.value.copy(own?.color ?? white);
     if (u.u_hasColors) u.u_hasColors.value = own?.vertexColors && geometry.getAttribute('color') ? 1 : 0;
     // A plant's baked light (ADR 0082): its own material's uniforms, read as its own shader reads them.
@@ -374,6 +393,7 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
         if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
         box3.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
       }
+      tops.set(mesh, box3.max.z);
       out.push({x0: box3.min.x + origin.x, y0: box3.min.y + origin.y, z0: box3.min.z, x1: box3.max.x + origin.x, y1: box3.max.y + origin.y, z1: box3.max.z});
     }
     return out;
@@ -387,13 +407,13 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
     renderer.clear(true, true, true);
   }
   // One square into its half of the target (level 0 left, 1 right).
-  function draw(target, camera, material, frame, height, level) {
+  function draw(target, camera, material, frame, height, level, depth) {
     const half = frame.n * frame.texel / 2, origin = engine.origin;
     camera.left = -half; camera.right = half; camera.top = half; camera.bottom = -half;
-    camera.near = 0; camera.far = FIELD_DEPTH;
+    camera.near = 0; camera.far = depth;
     camera.updateProjectionMatrix();
     const cx = frame.x0 + half - origin.x, cy = frame.y0 + half - origin.y;
-    camera.position.set(cx, cy, camera === topCamera ? height : height - FIELD_DEPTH);
+    camera.position.set(cx, cy, camera === topCamera ? height : height - depth);
     camera.updateMatrixWorld(true);
     target.viewport.set(level * FIELD_SIZE, 0, FIELD_SIZE, FIELD_SIZE);
     target.scissor.set(level * FIELD_SIZE, 0, FIELD_SIZE, FIELD_SIZE);
@@ -427,17 +447,18 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
         const far = fieldFrame(area, texels.get(plane.key) ?? null);
         const near = nearFrame(eye, forward, plane.height, pixel, far, nearTexels.get(plane.key) ?? null);
         const levels = near ? [near, far] : [far];
-        const box = structureBox(all, levels, plane.height);
+        const depth = fieldDepth(plane.range), box = structureBox(all, levels, plane.height, depth);
         if (!box) continue;
         nextTexels.set(plane.key, far.texel);
         if (near) nextNear.set(plane.key, near.texel);
         const target = slot(k++);
         shared.u_plane.value = plane.height;
+        shared.u_floor.value = depth;
         clearTarget(target.top, EMPTY_TOP);
-        clearTarget(target.bottom, -FIELD_DEPTH);
+        clearTarget(target.bottom, -depth);
         levels.forEach((frame, level) => {
-          draw(target.top, topCamera, topMaterial, frame, plane.height, level);
-          draw(target.bottom, bottomCamera, bottomMaterial, frame, plane.height, level);
+          draw(target.top, topCamera, topMaterial, frame, plane.height, level, depth);
+          draw(target.bottom, bottomCamera, bottomMaterial, frame, plane.height, level, depth);
         });
         drawCoarse(target);
         next.set(planeKey(plane.height), {height: plane.height, levels, box, top: target.top.texture, bottom: target.bottom.texture, coarse: target.coarse.texture});

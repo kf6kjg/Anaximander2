@@ -38,7 +38,13 @@ export function flatten(w, ripple) {
 const smoothstep = (lo, hi, x) => { const t = clamp((x - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t); };
 
 /** The depth a property code (0..1) stands for: 64 (code)^2 metres. */
-export const depthOf = code01 => DEPTH_RANGE * code01 * code01;
+export const depthOf = (code01, range = DEPTH_RANGE) => range * code01 * code01;
+// A tile whose bed lies deeper than DEPTH_RANGE states the range its codes are in (`extras.anaximander.depthRange` of its water primitive; ADR 0076
+// amended 2026-12-21), at most MAX_DEPTH_RANGE. One that states none codes to DEPTH_RANGE, and its saturated code (UNKNOWN_CODE and up) means "64 m or
+// deeper, unknown": a tile written before ranges were stated. UNKNOWN_DEPTH stands for that depth, far under every bed, so the trace never meets it.
+export const MAX_DEPTH_RANGE = 4096, UNKNOWN_CODE = 254.5 / 255, UNKNOWN_DEPTH = 1e4;
+/** The bed's depth a tile's code gives the trace; `range` is the tile's stated range, or null (0) where it states none. */
+export const bedDepth = (code01, range = null) => range > 0 ? depthOf(code01, range) : code01 >= UNKNOWN_CODE ? UNKNOWN_DEPTH : depthOf(code01);
 
 /** The reflectance root at a view-normal cosine, linear between the table's 9 points. */
 export function reflectAt(water, cosine) {
@@ -254,6 +260,11 @@ export const IOR = 1.333, REFRACTION_ON = 1;
 // level is traced at most BED_MAX_PATH metres. A structure hit (the clipped source's march) is taken over the bed's only where it is nearer and
 // stands more than STRUCTURE_LIFT metres above the bed there (else it is the bed as the opaque pass drew it, which the trace already has).
 export const BED_STEPS = 16, BED_REFINE = 5, BED_MAX_PATH = 512, STRUCTURE_LIFT = 0.3;
+// Over a tile with a deeper range the steps grow with its square root (32 at 256 m, at most BED_MOST_STEPS), so neither their length nor their number
+// grows with the whole depth, and the longest path in proportion (a parent tile's bed 250 m down is met by a ray 30 degrees under the level).
+export const BED_MOST_STEPS = 64;
+export const bedSteps = range => clamp(Math.ceil(BED_STEPS * Math.sqrt(range / DEPTH_RANGE)), BED_STEPS, BED_MOST_STEPS);
+export const bedMaxPath = range => BED_MAX_PATH * Math.max(range / DEPTH_RANGE, 1);
 // The structure march's own steps and bisections (fewer than the march's: the bed needs none of it, and on software WebGL the bend's cost is per
 // fragment; the pre-agreed fallback of the bed trace reduces these until refraction costs at most a quarter of a frame).
 export const STRUCTURE_STEPS = 4, STRUCTURE_REFINE = 2;
@@ -413,18 +424,18 @@ export function refractedRay(input, sceneAlong) {
 
 /**
  * The bed trace: a ray in the water from `start` (grid metres) along the unit `dir`, against the bed of one tile. `bed` {x0, y0, size,
- * heightAt(x, y)}: the tile's south-west corner and side (grid metres) and the bed's grid height at a point of it (the page: the water's top less the
- * property texture's depth; a point outside the square is read at the square's nearest point). `limit` is how far the ray may run in the water (to
- * the deepest bed under the top for a descending ray, to the top plane for a climbing one). BED_STEPS steps at limit x (k / BED_STEPS)^2 (and never
- * past where the ray leaves the tile's square, nor BED_MAX_PATH); the first under the bed is refined by BED_REFINE bisections and the crossing
- * interpolated between the bracket's two gaps. Returns {kind: 'hit' | 'exit' | 'none', s, point}: the hit (s metres along, the grid point), the ray
- * leaving the tile's square first ('exit', s there), or running its limit ('none'). With `bounded` false the square does not stop the ray: the bed
+ * heightAt(x, y), range}: the tile's south-west corner and side (grid metres), the bed's grid height at a point of it (the page: the water's top less the
+ * property texture's depth, `bedDepth`; a point outside the square is read at the square's nearest point) and the tile's depth range (DEPTH_RANGE when
+ * absent). `limit` is how far the ray may run in the water (to the deepest bed under the top for a descending ray, to the top plane for a climbing
+ * one). n = `bedSteps` steps at limit x (k / n)^2 (and never past where the ray leaves the tile's square, nor `bedMaxPath`); the first under the bed is refined by BED_REFINE bisections and the crossing
+ * interpolated between the bracket's two gaps. Returns {kind: 'hit' | 'exit' | 'none' | 'unknown', s, point}: the hit (s metres along, the grid point),
+ * the ray leaving the tile's square first ('exit', s there), or running its limit ('none'; 'unknown' where the bed there is of UNKNOWN_DEPTH). With `bounded` false the square does not stop the ray: the bed
  * beyond it is read at its edge (the edge fade of `bedRay`).
  */
 export function traceBed(start, dir, bed, limit, bounded = true) {
   const leave = (o, d, lo, hi) => d > 0 ? (hi - o) / d : d < 0 ? (lo - o) / d : Infinity;
   const out = bounded ? Math.max(0, Math.min(leave(start[0], dir[0], bed.x0, bed.x0 + bed.size), leave(start[1], dir[1], bed.y0, bed.y0 + bed.size))) : Infinity;
-  const reach = Math.min(Number.isFinite(limit) ? Math.max(limit, 0) : Infinity, BED_MAX_PATH);
+  const reach = Math.min(Number.isFinite(limit) ? Math.max(limit, 0) : Infinity, bedMaxPath(bed.range ?? DEPTH_RANGE));
   const end = Math.min(reach, out);
   const point = s => add(start, scale(dir, s));
   const gap = s => {
@@ -432,8 +443,9 @@ export function traceBed(start, dir, bed, limit, bounded = true) {
     return q[2] - bed.heightAt(clamp(q[0], bed.x0, bed.x0 + bed.size), clamp(q[1], bed.y0, bed.y0 + bed.size));
   };
   let lo = 0, gLo = gap(0);
-  for (let k = 1; k <= BED_STEPS; k++) {
-    const s = end * (k / BED_STEPS) * (k / BED_STEPS), g = gap(s);
+  const steps = bedSteps(bed.range ?? DEPTH_RANGE);
+  for (let k = 1; k <= steps; k++) {
+    const s = end * (k / steps) * (k / steps), g = gap(s);
     if (g > 0) { lo = s; gLo = g; continue; }
     let hi = s, gHi = g;
     for (let j = 0; j < BED_REFINE; j++) {
@@ -443,12 +455,12 @@ export function traceBed(start, dir, bed, limit, bounded = true) {
     const cross = gLo > 0 && gLo - gHi > 0 ? lo + (hi - lo) * gLo / (gLo - gHi) : hi;
     return {kind: 'hit', s: cross, point: point(cross)};
   }
-  return {kind: out < reach ? 'exit' : 'none', s: end, point: point(end)};
+  return {kind: out < reach ? 'exit' : gLo > UNKNOWN_DEPTH / 2 ? 'unknown' : 'none', s: end, point: point(end)};
 }
 
-/** How far a ray from `start` (grid metres) along the unit `dir` may run in water whose top plane is at `top`: to DEPTH_RANGE under the top going down
- * (the deepest bed the depth code holds, with a centimetre to spare), to the top plane going up, unbounded when level. */
-export const bedLimit = (start, dir, top) => dir[2] < 0 ? (start[2] - (top - DEPTH_RANGE) + 0.01) / -dir[2] : dir[2] > 0 ? Math.max((top - start[2]) / dir[2], 0) : Infinity;
+/** How far a ray from `start` (grid metres) along the unit `dir` may run in water whose top plane is at `top`: to the tile's depth range under the top
+ * going down (the deepest bed its depth code holds, with a centimetre to spare), to the top plane going up, unbounded when level. */
+export const bedLimit = (start, dir, top, range = DEPTH_RANGE) => dir[2] < 0 ? (start[2] - (top - range) + 0.01) / -dir[2] : dir[2] > 0 ? Math.max((top - start[2]) / dir[2], 0) : Infinity;
 
 /** The bend's share at a bed hit `point` past the tile's edge (the edge fade): 1 at the edge, 0 from EXIT_FADE metres beyond it (the larger of the
  * distances outside the square along x and y). */
@@ -723,7 +735,9 @@ export function sideSeen(hitZ, sceneZ, coverage, size, cosine) {
  * all). Where the bed trace leaves the tile's square before it meets the bed (`traced` 'exit'), the edge fade: the reason 'edge', the bent ray to
  * the bed read on past the edge at its height, mixed with the unbent ray by `share` (`exitShare`): `dir` and `scene` mixed, `sample` the unbent
  * camera ray (its pixel) and `bed` the hit's nearest point of the tile, whose colours the shown colour mixes by the share; a share of 0 is the
- * unbent ray alone.
+ * unbent ray alone. Where the bent ray ends over a bed of unknown depth (UNKNOWN_DEPTH: a tile written before depth ranges were stated), the reason
+ * 'unknown': the unbent ray, as with refraction off, whatever the structure field holds (what stands on such a bed is then drawn whole, with no seam
+ * where the known depth ends).
  */
 export function bedRay(input, sceneAlong, bed, field = null) {
   field = fieldFor(field, input.top);
@@ -735,12 +749,14 @@ export function bedRay(input, sceneAlong, bed, field = null) {
   let n = input.normal;
   if (!n || !(dot(v, n) < -1e-3)) n = input.pane ? scale(v, -1) : UP;
   const t = refract(v, n), p = scale(v, d), start = add(eye, p);
-  const b = traceBed(start, t, bed, bedLimit(start, t, input.top));
-  const far = b.kind === 'exit' ? traceBed(start, t, bed, bedLimit(start, t, input.top), false) : null;
+  const limit = bedLimit(start, t, input.top, bed.range);
+  const b = traceBed(start, t, bed, limit);
+  const far = b.kind === 'exit' ? traceBed(start, t, bed, limit, false) : null;
+  if (b.kind === 'unknown' || far?.kind === 'unknown') return {dir: v, scene: scene0, sample: v, refracted: false, reason: 'unknown', traced: 'unknown', share: 0};
   if (field) {
     // The structure field, traced to the bed's hit (read on past the tile's edge where the trace leaves it), the nearer hit winning. The
     // field spans the plane's tiles in view, so a structure beyond the tile's edge is met as it is (no edge fade).
-    const end = b.kind === 'hit' ? b.s : far?.kind === 'hit' ? far.s : bedLimit(start, t, input.top);
+    const end = b.kind === 'hit' ? b.s : far?.kind === 'hit' ? far.s : limit;
     const f = traceField(start, t, field, end);
     if (f.kind === 'hit') return {dir: t, scene: f.s, sample: unit(add(f.point, scale(eye, -1))), structure: f, refracted: true, reason: 'structure', traced: b.kind};
   }
@@ -841,7 +857,8 @@ export function followWater(input, scene) {
   // The edge fade (bedRay's 'edge'): the bed's colour mixed with the unbent ray's pixel by the share.
   const edgeOr = what => ray.reason === 'edge' ? {...what, sample: ray.sample, share: ray.share} : what;
   const walk = waterPath(start, ray.dir, input.top, ray.scene, waterIn);
-  const off = input.on === false || input.on === 0;
+  // Over a bed of unknown depth the ray is the one drawn with refraction off, its exit from the water included.
+  const off = input.on === false || input.on === 0 || ray.reason === 'unknown';
   if (walk.exit !== 'top') {
     const shown = beyond(start, input.distance, ray.dir, walk, ray.scene, ray.structure ? {structure: ray.structure} : ray.bed ? edgeOr({bed: ray.bed}) : {sample: ray.sample});
     return {path: shown.seen ? walk.path : Infinity, ...shown, ray, bend: null};
@@ -867,16 +884,17 @@ export function followWater(input, scene) {
   const hit = q && !(q[2] > er[2] + planeTolerance(m.z));
   let along = hit ? m.cross : Infinity, what = {sample: hit ? m.crossSample : null};
   // With the bed, the reflected ray is traced against it too: the bed's hit unless a structure stands nearer; the march alone where the
-  // trace leaves the tile.
-  const b2 = bed ? traceBed(e, bend.dir, bed, bedLimit(e, bend.dir, input.top)) : null;
-  const f2 = field ? traceField(e, bend.dir, field, b2?.kind === 'hit' ? b2.s : bedLimit(e, bend.dir, input.top)) : null;
+  // trace leaves the tile, or ends over a bed of unknown depth.
+  const limit2 = bed ? bedLimit(e, bend.dir, input.top, bed.range) : 0;
+  const b2 = bed ? traceBed(e, bend.dir, bed, limit2) : null, known = b2 && b2.kind !== 'exit' && b2.kind !== 'unknown';
+  const f2 = field ? traceField(e, bend.dir, field, b2?.kind === 'hit' ? b2.s : limit2) : null;
   if (f2?.kind === 'hit') {
     along = f2.s;
     what = {structure: f2};
-  } else if (b2 && b2.kind !== 'exit' && field) {
+  } else if (known && field) {
     along = b2.kind === 'hit' ? b2.s : Infinity;
     what = b2.kind === 'hit' ? {bed: b2.point} : {sample: null};
-  } else if (b2 && b2.kind !== 'exit') {
+  } else if (known) {
     if (!(hit && structureFirst(m.cross, add(eye, q), b2, bed))) {
       along = b2.kind === 'hit' ? b2.s : Infinity;
       what = b2.kind === 'hit' ? {bed: b2.point} : {sample: null};

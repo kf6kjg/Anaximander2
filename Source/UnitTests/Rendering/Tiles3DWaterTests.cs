@@ -422,6 +422,123 @@ namespace UnitTests.Rendering {
 			Assert.That(strangers, Is.LessThan(16 * 16 / 4));
 		}
 
+		// ADR 0076 amended 2026-12-21: water deeper than 64 m. The fixture is the owner's reported case: water at 255 m over ground from 4 m.
+		private const double DeepWater = 255;
+		private static double DeepFloor(int x, int y) => 4 + 0.02 * (x + y);
+
+		[Test]
+		public async Task ADeepRegionsTileStatesItsDepthRangeAndItsCodesHoldTheTrueFloor() {
+			var terrain = Fixtures.Terrain(DeepFloor, water: DeepWater);
+			using var drape = await RenderDrape(terrain);
+			Assert.That(drape.Water.Range, Is.EqualTo(251));
+			var output = new RegionTilesetOutput(_folder.FullName, 1, 16) { LookSalt = UnitTests.Eep.TestSalt.Value };
+			output.StageRegion(1000, 1000, terrain, drape.Bitmap, null, CancellationToken.None, EnvironmentField.Uniform(EnvironmentFrame.Default), drape.Water);
+			Assert.That(output.Commit(Set((1000, 1000)), true, true, null, CancellationToken.None).Failed, Is.False);
+			byte[] bytes = File.ReadAllBytes(Path.Combine(Folder3D, output.Current.Values.Single().Name));
+			var content = Glb.Read(bytes);
+			Assert.That(content.DepthRange, Is.EqualTo(251));
+			using var property = SKBitmap.Decode(content.PropertyImage);
+			for (int y = 0; y < 64; y += 7)
+				for (int x = 0; x < 64; x += 7) {
+					double ground = terrain.GetBlendedHeight(255 * x / 63d, 255 * (63 - y) / 63d);
+					Assert.That(DeepWater - WaterView.BedDepth(property.GetPixel(x, y).Red / 255d, content.DepthRange), Is.EqualTo(ground).Within(2), $"({x}, {y})");
+				}
+			var root = Json(bytes, out var document);
+			using (document) {
+				var primitives = root.GetProperty("meshes")[0].GetProperty("primitives");
+				Assert.That(primitives[1].GetProperty("extras").GetRawText(), Is.EqualTo("{\"anaximander\":{\"depthRange\":251}}"), "the water primitive's one field");
+				Assert.That(primitives[0].TryGetProperty("extras", out _), Is.False);
+			}
+		}
+
+		[Test]
+		public async Task ATileNoDeeperThan64MetresStatesNothingAndKeepsItsBytes() {
+			foreach (double depth in new[] { 11.0, 64.0 }) {
+				// The bed's south-west corner (10 m) lies `depth` under the water; elsewhere it rises.
+				var terrain = Fixtures.Terrain(Shore, water: 10 + depth);
+				using var drape = await RenderDrape(terrain);
+				Assert.That(drape.Water.Range, Is.EqualTo(64));
+				for (int i = 0; i < 64 * 64; i += 13) {
+					double ground = terrain.GetBlendedHeight(255 * (i % 64) / 63d, 255 * (63 - i / 64) / 63d);
+					if (drape.Water.Submerged[i]) Assert.That(drape.Water.Depth[i], Is.EqualTo((byte)Math.Round(255 * Math.Sqrt((10 + depth - ground) / 64), MidpointRounding.AwayFromZero)));
+				}
+				var mesh = new TileMesh(256);
+				mesh.AddSurface(TileMesh.RegionHeights(terrain), 1, 0.5);
+				mesh.AddWater(terrain.WaterHeight);
+				byte[] property = RegionTilesetOutput.EncodeProperty(64, 64, drape.Water.Depth, drape.Water.Lit, drape.Water.Sun);
+				using var bed = SKImage.FromBitmap(drape.Water.Bed);
+				using var png = bed.Encode(SKEncodedImageFormat.Png, 100);
+				byte[] own = Glb.WriteWater(mesh, png.ToArray(), (1, 2, 3), property, drape.Water.Range);
+				Assert.That(own, Is.EqualTo(Glb.WriteWater(mesh, png.ToArray(), (1, 2, 3), property)));
+				Assert.That(System.Text.Encoding.Latin1.GetString(own), Does.Not.Contain("extras").And.Not.Contain("depthRange"));
+				Assert.That(Glb.Read(own).DepthRange, Is.Null);
+			}
+		}
+
+		private async Task<string[]> CommitNames(params (Func<int, int, double> Ground, double Water)[] regions) {
+			var output = new RegionTilesetOutput(_folder.FullName, 2, 32) { LookSalt = UnitTests.Eep.TestSalt.Value };
+			var field = EnvironmentField.Uniform(EnvironmentFrame.Default);
+			for (int i = 0; i < regions.Length; ++i) {
+				var terrain = Fixtures.Terrain(regions[i].Ground, water: regions[i].Water);
+				using var drape = await RenderDrape(terrain, 32);
+				output.StageRegion(1000 + i, 1000, terrain, drape.Bitmap, null, CancellationToken.None, field, drape.Water);
+			}
+			Assert.That(output.Commit(Enumerable.Range(0, regions.Length).Select(i => (1000 + i, 1000)).ToHashSet(), true, true, null, CancellationToken.None).Failed, Is.False);
+			return output.Current.OrderBy(p => p.Key.Zoom).ThenBy(p => p.Key.X).Select(p => p.Value.Name).ToArray();
+		}
+
+		[Test]
+		public async Task AParentOfAShallowAndADeepRegionHoldsBothBedsInTheDeepOnesRange() {
+			var names = await CommitNames((Shore, 21), (DeepFloor, DeepWater));
+			var parent = Glb.Read(File.ReadAllBytes(Path.Combine(Folder3D, names[2])));
+			Assert.That(parent.DepthRange, Is.EqualTo(251));
+			using var property = SKBitmap.Decode(parent.PropertyImage);
+			// The south half: the shallow region west, the deep one east (16 texels each).
+			double DepthAt(int x, int y) => WaterView.BedDepth(property.GetPixel(x, y).Red / 255d, parent.DepthRange);
+			Assert.That(DepthAt(1, 30), Is.EqualTo(21 - 10 - 0.1 * 48).Within(1), "the shallow bed keeps its depth, 24 m in from the corner");
+			Assert.That(DepthAt(17, 30), Is.EqualTo(DeepWater - 4 - 0.02 * 48).Within(2), "the deep bed has its own");
+			Assert.That(DepthAt(30, 18), Is.EqualTo(DeepWater - 4 - 0.02 * 448).Within(2));
+		}
+
+		[Test]
+		public void AParentWithAChildOfUnknownDepthStatesNoRange() {
+			SKBitmap Picture(byte code) {
+				var bitmap = new SKBitmap(new SKImageInfo(4, 4, SKColorType.Bgra8888, SKAlphaType.Premul));
+				bitmap.Erase(new SKColor(code, 200, 90, 255));
+				return bitmap;
+			}
+			using var shallow = Picture(100);
+			using var deep = Picture(255);
+			using var middle = Picture(80);
+			Assert.That(RegionTilesetOutput.ParentRange(new[] { (shallow, (double?)null), (middle, null) }), Is.EqualTo(64));
+			Assert.That(RegionTilesetOutput.ParentRange(new[] { (shallow, (double?)null), (deep, 251.0), (middle, 100.0) }), Is.EqualTo(251));
+			// An old deep tile (saturated, no range) beside a stated one: 64 m is never taken for its bed, so the parent's saturated codes stay unknown.
+			Assert.That(RegionTilesetOutput.ParentRange(new[] { (deep, (double?)null), (middle, 251.0) }), Is.EqualTo(64));
+			Assert.That(RegionTilesetOutput.Recoded(shallow, 64, 64), Is.Null, "already in the range: the picture itself, byte for byte");
+			using var wider = RegionTilesetOutput.Recoded(shallow, 64, 251);
+			var c = wider.GetPixel(1, 1);
+			Assert.That(WaterView.DepthOf(c.Red / 255d, 251), Is.EqualTo(WaterView.DepthOf(100 / 255d)).Within(0.4));
+			Assert.That((c.Green, c.Blue, c.Alpha), Is.EqualTo(((byte)200, (byte)90, (byte)255)), "the depth code alone changes");
+			using var narrower = RegionTilesetOutput.Recoded(deep, 251, 64);
+			Assert.That(narrower.GetPixel(0, 0).Red, Is.EqualTo(255), "deeper than the range: saturated, so unknown");
+		}
+
+		/// <summary>The reuse key: a region deeper than 64 m has a term of its own, so its tile written before (saturated at 64 m) is drawn again; a shallower
+		/// region writes nothing more, so its key is what it was.</summary>
+		[Test]
+		public void OnlyARegionDeeperThan64MetresHasItsDepthRangeInItsReuseKey() {
+			static string Hex(double range) {
+				using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+				Anaximander.Tiles3D.Structures.RegionStructureBaker.WriteDepthRangeKey(new Anaximander.Tiles3D.Structures.StructureInputKey.Writer(hash), range);
+				return Convert.ToHexString(hash.GetHashAndReset());
+			}
+			string nothing = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Array.Empty<byte>()));
+			Assert.That(Hex(WaterView.DepthRangeFor(12)), Is.EqualTo(nothing));
+			Assert.That(Hex(WaterView.DepthRangeFor(64)), Is.EqualTo(nothing));
+			Assert.That(Hex(WaterView.DepthRangeFor(245)), Is.Not.EqualTo(nothing));
+			Assert.That(Hex(WaterView.DepthRangeFor(245)), Is.Not.EqualTo(Hex(WaterView.DepthRangeFor(251))));
+		}
+
 		private sealed class ManualClock : TimeProvider {
 			private long _ticks = TimeSpan.FromDays(1000).Ticks;
 			public override long TimestampFrequency => TimeSpan.TicksPerSecond;

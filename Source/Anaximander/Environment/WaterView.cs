@@ -38,8 +38,14 @@ internal static class WaterView {
     internal const double MinThickness = WaterFog.MinThickness, MinDown = 0.02;
     /// <summary>The longest view path in the water, metres.</summary>
     internal const double MaxPath = 4096;
-    /// <summary>The depth a property texture code can hold: <c>d = 64 (code / 255)^2</c> metres (finer near the surface).</summary>
+    /// <summary>The depth a property texture code can hold in a tile that states no range: <c>d = 64 (code / 255)^2</c> metres (finer near the surface). A tile
+    /// with a deeper bed states its own range (<see cref="DepthRangeFor"/>, <c>depthRange</c> in the file; ADR 0076 amended 2026-12-21).</summary>
     internal const double DepthRange = 64;
+    /// <summary>The largest range a tile states, metres: deeper beds hold its last code.</summary>
+    internal const double MaxDepthRange = 4096;
+    /// <summary>From this code (0..1) a tile that states no range says "64 m or deeper, unknown": it was written before ranges were stated, or is a parent
+    /// with such a child. <see cref="UnknownDepth"/> stands for that depth: far under every bed, so the trace never meets it.</summary>
+    internal const double UnknownCode = 254.5 / 255, UnknownDepth = 1e4;
     /// <summary>The half step of the blend's central difference, in displayed units.</summary>
     internal const double SlopeStep = 1d / 32;
     /// <summary>Below this alpha the colour is the target itself (nothing of the water to blend).</summary>
@@ -63,9 +69,31 @@ internal static class WaterView {
         Shade(input with { Depth = OceanDepth, Bed = new Vec3(0, 0, 0), W1 = Flatten(input.W1, ripple), W2 = Flatten(input.W2, ripple), W3 = Flatten(input.W3, ripple) },
             look, water, voidLook, sky).Target;
 
-    internal static double DepthOf(double code01) => DepthRange * code01 * code01;
-    internal static byte DepthCode(double depth) =>
-        (byte)Math.Round(255 * Math.Sqrt(Math.Clamp(double.IsFinite(depth) ? depth : 0, 0, DepthRange) / DepthRange), MidpointRounding.AwayFromZero);
+    internal static double DepthOf(double code01, double range = DepthRange) => range * code01 * code01;
+    internal static byte DepthCode(double depth, double range = DepthRange) =>
+        (byte)Math.Round(255 * Math.Sqrt(Math.Clamp(double.IsFinite(depth) ? depth : 0, 0, range) / range), MidpointRounding.AwayFromZero);
+
+    /// <summary>The bed's depth a tile's code gives the trace: with a stated <paramref name="range"/> the depth; without one (null) the depth to 64 m, and
+    /// <see cref="UnknownDepth"/> where the code is saturated.</summary>
+    internal static double BedDepth(double code01, double? range) =>
+        range is double stated ? DepthOf(code01, stated) : code01 >= UnknownCode ? UnknownDepth : DepthOf(code01);
+
+    /// <summary>The range of a tile whose deepest bed lies <paramref name="deepest"/> metres under its water: 64 where that holds it, else the depth rounded
+    /// up to 1/64 m (so the deepest bed is the last code, and the value is exact in single precision), at most <see cref="MaxDepthRange"/>.</summary>
+    internal static double DepthRangeFor(double deepest) =>
+        double.IsFinite(deepest) && deepest > DepthRange ? Math.Min(Math.Ceiling(deepest * 64) / 64, MaxDepthRange) : DepthRange;
+
+    /// <summary>The range of a region's tile, from its 256 x 256 height samples (the bilinear bed is never under the lowest). The drape's codes, the file's
+    /// stated range and the region's reuse key all read this one value.</summary>
+    internal static double DepthRangeOf(Func<double, double, double> terrainAt, double waterHeight) {
+        double deepest = 0;
+        for (int y = 0; y < 256; ++y)
+            for (int x = 0; x < 256; ++x) {
+                double h = terrainAt(x, y);
+                deepest = Math.Max(deepest, waterHeight - (double.IsFinite(h) ? h : 0));
+            }
+        return DepthRangeFor(deepest);
+    }
 
     /// <param name="View">Unit, from the eye to the surface point, grid axes (x east, y north, z up).</param>
     /// <param name="Distance">Metres from the eye.</param>
@@ -219,7 +247,7 @@ internal static class WaterView {
     /// <param name="Scene">Metres along it from the fragment to what the opaque pass drew; infinite for nothing within the water.</param>
     /// <param name="Sample">The camera ray (unit) whose pixel shows behind the water.</param>
     /// <param name="Refracted">False where the unbent ray is followed.</param>
-    /// <param name="Reason">Why: <c>hit</c>, <c>nothing</c> or <c>top</c> (bent); <c>above</c>, <c>offscreen</c>, <c>lost</c> or <c>off</c> (unbent).</param>
+    /// <param name="Reason">Why: <c>hit</c>, <c>nothing</c> or <c>top</c> (bent); <c>above</c>, <c>offscreen</c>, <c>lost</c>, <c>unknown</c> or <c>off</c> (unbent).</param>
     /// <param name="Share">With <see cref="Reason"/> <c>edge</c> (the edge fade): the bend's share, by which the bed's colour is mixed with the
     /// pixel of <see cref="Sample"/> (the unbent camera ray).</param>
     internal readonly record struct Followed(Vec3 Dir, double Scene, Vec3 Sample, bool Refracted, string Reason = "hit", double Share = 1);
@@ -349,6 +377,13 @@ internal static class WaterView {
     /// bisections, the longest a ray close to level is traced, and how far above the bed a structure hit must stand to be taken over the bed's.</summary>
     internal const int BedSteps = 16, BedRefine = 5;
     internal const double BedMaxPath = 512, StructureLift = 0.3;
+    /// <summary>The most linear steps, in a tile with a stated range: <see cref="BedStepsFor"/>.</summary>
+    internal const int BedMostSteps = 64;
+    /// <summary>The trace's linear steps over a bed of a tile's depth range: <see cref="BedSteps"/> to 64 m, growing with its square root (32 at 256 m), so
+    /// neither the steps' length nor their number grows with the whole depth.</summary>
+    internal static int BedStepsFor(double range) => (int)Math.Clamp(Math.Ceiling(BedSteps * Math.Sqrt(range / DepthRange)), BedSteps, BedMostSteps);
+    /// <summary>The longest a ray close to level is traced: <see cref="BedMaxPath"/> to 64 m, in proportion to a deeper range.</summary>
+    internal static double BedMaxPathFor(double range) => BedMaxPath * Math.Max(range / DepthRange, 1);
     /// <summary>The structure march beside the bed trace: its linear steps and bisections (<see cref="March"/>'s <c>steps</c> and
     /// <c>refine</c>). Fewer than the march alone needs: the bed trace answers where it is lost.</summary>
     internal const int StructureSteps = 4, StructureRefine = 2;
@@ -362,23 +397,25 @@ internal static class WaterView {
         1 - Smoothstep(0, ExitFade, Math.Max(Math.Max(Math.Max(bed.X0 - point.X, point.X - bed.X0 - bed.Size), Math.Max(bed.Y0 - point.Y, point.Y - bed.Y0 - bed.Size)), 0));
 
     /// <summary>One tile's bed: its south-west corner and side (grid metres) and the bed's grid height at a point of it (the page: the water's
-    /// top less the property texture's depth). A point outside the square is read at the square's nearest point.</summary>
-    internal sealed record Bed(double X0, double Y0, double Size, Func<double, double, double> HeightAt) {
+    /// top less the property texture's depth, <see cref="BedDepth"/>). A point outside the square is read at the square's nearest point. <paramref name="Range"/>
+    /// is the tile's depth range.</summary>
+    internal sealed record Bed(double X0, double Y0, double Size, Func<double, double, double> HeightAt, double Range = DepthRange) {
         internal bool Inside(Vec3 q) => q.X >= X0 && q.X <= X0 + Size && q.Y >= Y0 && q.Y <= Y0 + Size;
         internal double At(double x, double y) => HeightAt(Math.Clamp(x, X0, X0 + Size), Math.Clamp(y, Y0, Y0 + Size));
     }
 
-    /// <param name="Kind"><c>hit</c>, <c>exit</c> (the ray left the tile's square first) or <c>none</c> (it ran its limit).</param>
+    /// <param name="Kind"><c>hit</c>, <c>exit</c> (the ray left the tile's square first), <c>none</c> (it ran its limit) or <c>unknown</c> (it ran its limit
+    /// and the bed there is of unknown depth, <see cref="UnknownDepth"/>).</param>
     internal readonly record struct BedHit(string Kind, double S, Vec3 Point);
 
-    /// <summary>How far a ray may run in water whose top plane is at <paramref name="top"/>: to <see cref="DepthRange"/> under the top going down (a
-    /// centimetre to spare), to the top plane going up, unbounded when level.</summary>
-    internal static double BedLimit(Vec3 start, Vec3 dir, double top) =>
-        dir.Z < 0 ? (start.Z - (top - DepthRange) + 0.01) / -dir.Z : dir.Z > 0 ? Math.Max((top - start.Z) / dir.Z, 0) : double.PositiveInfinity;
+    /// <summary>How far a ray may run in water whose top plane is at <paramref name="top"/>: to the tile's depth <paramref name="range"/> under the top going
+    /// down (a centimetre to spare), to the top plane going up, unbounded when level.</summary>
+    internal static double BedLimit(Vec3 start, Vec3 dir, double top, double range = DepthRange) =>
+        dir.Z < 0 ? (start.Z - (top - range) + 0.01) / -dir.Z : dir.Z > 0 ? Math.Max((top - start.Z) / dir.Z, 0) : double.PositiveInfinity;
 
     /// <summary>
     /// The bed trace: a ray in the water from <paramref name="start"/> (grid metres) along the unit <paramref name="dir"/> against the tile's
-    /// bed. <see cref="BedSteps"/> steps at <c>end (k / BedSteps)^2</c>, where <c>end</c> is the least of <paramref name="limit"/>, <see cref="BedMaxPath"/>
+    /// bed. n = <see cref="BedStepsFor"/> steps at <c>end (k / n)^2</c>, where <c>end</c> is the least of <paramref name="limit"/>, <see cref="BedMaxPathFor"/>
     /// and where the ray leaves the tile's square; the first step under the bed is refined by <see cref="BedRefine"/> bisections and the crossing
     /// interpolated between the bracket's two gaps. With <paramref name="bounded"/> false the square does not stop the ray: the bed beyond it is read at
     /// its edge (the edge fade).
@@ -387,13 +424,14 @@ internal static class WaterView {
         static double Leave(double o, double d, double lo, double hi) => d > 0 ? (hi - o) / d : d < 0 ? (lo - o) / d : double.PositiveInfinity;
         double outside = bounded ? Math.Max(0, Math.Min(Leave(start.X, dir.X, bed.X0, bed.X0 + bed.Size), Leave(start.Y, dir.Y, bed.Y0, bed.Y0 + bed.Size)))
             : double.PositiveInfinity;
-        double reach = Math.Min(double.IsFinite(limit) ? Math.Max(limit, 0) : double.PositiveInfinity, BedMaxPath);
+        double reach = Math.Min(double.IsFinite(limit) ? Math.Max(limit, 0) : double.PositiveInfinity, BedMaxPathFor(bed.Range));
         double end = Math.Min(reach, outside);
         Vec3 Point(double s) => start + dir * s;
         double Gap(double s) { var q = Point(s); return q.Z - bed.At(q.X, q.Y); }
         double lo = 0, gLo = Gap(0);
-        for (int k = 1; k <= BedSteps; ++k) {
-            double s = end * ((double)k / BedSteps) * ((double)k / BedSteps), g = Gap(s);
+        int steps = BedStepsFor(bed.Range);
+        for (int k = 1; k <= steps; ++k) {
+            double s = end * ((double)k / steps) * ((double)k / steps), g = Gap(s);
             if (g > 0) { lo = s; gLo = g; continue; }
             double hi = s, gHi = g;
             for (int j = 0; j < BedRefine; ++j) {
@@ -403,7 +441,7 @@ internal static class WaterView {
             double cross = gLo > 0 && gLo - gHi > 0 ? lo + (hi - lo) * gLo / (gLo - gHi) : hi;
             return new BedHit("hit", cross, Point(cross));
         }
-        return new BedHit(outside < reach ? "exit" : "none", end, Point(end));
+        return new BedHit(outside < reach ? "exit" : gLo > UnknownDepth / 2 ? "unknown" : "none", end, Point(end));
     }
 
     /// <summary>Whether a structure hit at grid point <paramref name="q"/>, <paramref name="cross"/> metres along the ray, is taken over the bed trace: it is
@@ -419,7 +457,8 @@ internal static class WaterView {
     /// the nearer is taken (<see cref="StructureFirst"/>). A march lost behind an occluder the camera cannot see past leaves the bed's hit standing.
     /// Where the trace leaves the tile's square before it meets the bed, the edge fade: reason <c>edge</c>, the bent ray to the bed read on past the edge
     /// (<see cref="ExitShare"/>) mixed with the unbent ray by its share, with <paramref name="bedPoint"/> the hit's nearest point of the tile and the
-    /// unbent camera ray as the sample (a share of 0: the unbent ray alone). <paramref name="eye"/> and <paramref name="top"/> are grid metres. Other
+    /// unbent camera ray as the sample (a share of 0: the unbent ray alone). Where the bent ray ends over a bed of unknown depth (<see cref="UnknownDepth"/>):
+    /// reason <c>unknown</c>, the unbent ray, as with <paramref name="on"/> false. <paramref name="eye"/> and <paramref name="top"/> are grid metres. Other
     /// reasons: <c>bed</c> (with <paramref name="bedPoint"/> the grid point of the hit), <c>structure</c>, <c>top</c> / <c>nothing</c> (no bed within the
     /// ray's limit); <paramref name="traced"/> is the trace's kind.
     /// </summary>
@@ -435,10 +474,12 @@ internal static class WaterView {
         var t = Refract(view, n);
         var p = view * distance;
         var start = eye + p;
-        var b = TraceBed(start, t, bed, BedLimit(start, t, top));
+        var b = TraceBed(start, t, bed, BedLimit(start, t, top, bed.Range));
         traced = b.Kind;
+        if (b.Kind == "unknown") return new Followed(view, scene0, view, false, "unknown", 0);
         if (b.Kind == "exit") {
-            var far = TraceBed(start, t, bed, BedLimit(start, t, top), false);
+            var far = TraceBed(start, t, bed, BedLimit(start, t, top, bed.Range), false);
+            if (far.Kind == "unknown") { traced = far.Kind; return new Followed(view, scene0, view, false, "unknown", 0); }
             double share = far.Kind == "hit" ? ExitShare(far.Point, bed) : 0;
             if (!(share > 0)) return new Followed(view, scene0, view, false, "edge", 0);
             var mixed = share >= 1 ? t : Unit(view * (1 - share) + t * share);
@@ -542,6 +583,8 @@ internal static class WaterView {
             }
             return new Traced(double.PositiveInfinity, false, "none", sample, dir, 0, ray, bent, reflected);
         }
+        // Over a bed of unknown depth the ray is the one drawn with refraction off, its exit from the water included.
+        if (ray.Reason == "unknown") on = false;
         var walk = WaterPath(start, ray.Dir, top, ray.Scene, waterIn);
         if (walk.Exit != "top") return Beyond(start, distance, ray.Dir, walk, ray.Scene, ray.Sample, walk.Path, false, false, firstBed, ray.Reason == "edge" ? ray.Share : 1);
         if (!on) return new Traced(walk.Path, true, double.IsFinite(ray.Scene) ? "sample" : "sky", ray.Sample, ray.Dir, 0, ray, false, false);
@@ -563,8 +606,9 @@ internal static class WaterView {
         Vec3? reflectedBed = null;
         // With the bed the reflected ray is traced against it too: the bed's hit unless a structure stands nearer.
         if (bed != null) {
-            var b2 = TraceBed(e, dir, bed, BedLimit(e, dir, top));
-            if (b2.Kind != "exit" && !(hit && StructureFirst(m.Cross, eye + q.Value, b2, bed))) {
+            var b2 = TraceBed(e, dir, bed, BedLimit(e, dir, top, bed.Range));
+            // The march alone where the trace leaves the tile, or ends over a bed of unknown depth.
+            if (b2.Kind is not ("exit" or "unknown") && !(hit && StructureFirst(m.Cross, eye + q.Value, b2, bed))) {
                 along = b2.Kind == "hit" ? b2.S : double.PositiveInfinity;
                 sample = default;
                 if (b2.Kind == "hit") reflectedBed = b2.Point;

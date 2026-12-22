@@ -1054,6 +1054,8 @@ namespace Anaximander {
 		private void GradeTerrain(Terrain terrain, DirectBitmap mapbmp, PixelEnvironment environment, SKColor[] terrainColors, WaterSurfaceMask surface,
 				CancellationToken cancellationToken, bool drape = false, Tiles3D.DrapeWater water = null, ViewerTerrain.PbrTerrainField pbr = null, bool wet = false) {
 			int width = mapbmp.Width, height = mapbmp.Height;
+			// The depth codes' range is the region's own (ADR 0076 amended 2026-12-21), found before the first texel is coded.
+			if (water != null) water.Range = WaterView.DepthRangeOf(terrain.GetBlendedHeight, terrain.WaterHeight);
 			// Rows in parallel (ADR 0085): the looks, shadows and lights are built before this pass and only read (LightGrade's PBR shading is
 			// built once, thread-safely, on first use); each pixel writes only its own bitmap pixel and its own index of the masks.
 			var pixels = new PixelAccess(mapbmp.Bitmap, write: true);
@@ -1109,7 +1111,7 @@ namespace Anaximander {
 						int index = yr * width + x;
 						water.Submerged[index] = true;
 						water.LitBed[index] = WaterFog.Encode(litBed, alpha);
-						water.Depth[index] = WaterView.DepthCode(terrain.WaterHeight - ground);
+						water.Depth[index] = WaterView.DepthCode(terrain.WaterHeight - ground, water.Range);
 						double lit = shadow == null ? 1 : 1 - shadow.Occlusion(x, yr, terrain.WaterHeight);
 						water.Lit[index] = (byte)Math.Clamp((int)Math.Round(lit * 255, MidpointRounding.AwayFromZero), 0, 255);
 						// ADR 0087: the bed's sun share, the same texel graded again with the sun fully blocked (every light path's direct

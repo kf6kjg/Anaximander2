@@ -196,7 +196,18 @@ namespace Anaximander.Tiles3D.Structures {
 			// files and bytes stay as they were and a stage that changes submerged light re-bakes the wet regions alone.
 			if (drape.Environment != null && Eep.Underwater.IsWet((x, y) => terrain.GetBlendedHeight(x, y), terrain.WaterHeight)) {
 				WriteUnderwaterKey(w, Eep.WaveSlopes.CodeMadeFingerprint);
+				WriteDepthRangeKey(w, Eep.WaterView.DepthRangeOf(terrain.GetBlendedHeight, terrain.WaterHeight));
 			}
+		}
+
+		/// <summary>
+		/// The key's term of a region with water deeper than 64 m, whose tile states its depth <paramref name="range"/> (ADR 0076 amended 2026-12-21). Only such
+		/// a region writes it, so its tile written before (its codes saturated at 64 m) is drawn again, and no shallower region's key, file or name changes.
+		/// </summary>
+		internal static void WriteDepthRangeKey(StructureInputKey.Writer w, double range) {
+			if (!(range > Eep.WaterView.DepthRange)) return;
+			w.Text("depth-range");
+			w.Double(range);
 		}
 
 		/// <summary>

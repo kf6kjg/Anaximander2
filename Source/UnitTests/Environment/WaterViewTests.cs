@@ -287,6 +287,30 @@ public class WaterViewTests {
         Assert.That(WaterView.DepthCode(-3), Is.EqualTo(0));
     }
 
+    /// <summary>ADR 0076 amended 2026-12-21: a tile deeper than 64 m codes over its own range, and says so; one that says nothing has a last code of unknown depth.</summary>
+    [Test]
+    public void DepthCodesRoundTripOverATilesOwnRangeAndAnUnstatedSaturatedCodeIsUnknown() {
+        foreach (double range in new[] { 65.0, 251.0, 4096.0 }) {
+            for (double d = 0; d <= range; d += range / 173) {
+                double step = range * (2 * Math.Sqrt(d / range) + 1d / 255) / 255; // the code's width at d
+                Assert.That(WaterView.DepthOf(WaterView.DepthCode(d, range) / 255d, range), Is.EqualTo(d).Within(step), $"{d} of {range}");
+            }
+            Assert.That(WaterView.DepthOf(WaterView.DepthCode(range, range) / 255d, range), Is.EqualTo(range), "the deepest bed is exact");
+            Assert.That(WaterView.BedDepth(1, range), Is.EqualTo(range), "a stated range's last code is its deepest bed");
+        }
+        Assert.That(WaterView.BedDepth(1, null), Is.EqualTo(WaterView.UnknownDepth));
+        Assert.That(WaterView.BedDepth(254 / 255d, null), Is.EqualTo(64 * (254 / 255d) * (254 / 255d)).Within(1e-12));
+        // 64 m where that holds the bed, else the deepest bed rounded up to 1/64 m.
+        Assert.That(new[] { 0, 12.5, 64, double.NaN }.Select(d => WaterView.DepthRangeFor(d)), Is.All.EqualTo(64));
+        Assert.That(WaterView.DepthRangeFor(64.001), Is.EqualTo(64 + 1 / 64d));
+        Assert.That(WaterView.DepthRangeFor(251), Is.EqualTo(251));
+        Assert.That(WaterView.DepthRangeFor(1e6), Is.EqualTo(WaterView.MaxDepthRange));
+        Assert.That(WaterView.DepthRangeOf((x, y) => x == 7 && y == 200 ? 4 : 300, 255), Is.EqualTo(251), "one sample is enough");
+        // The trace's steps and reach are what they were to 64 m.
+        Assert.That((WaterView.BedStepsFor(64), WaterView.BedMaxPathFor(64)), Is.EqualTo((WaterView.BedSteps, WaterView.BedMaxPath)));
+        Assert.That((WaterView.BedStepsFor(256), WaterView.BedMaxPathFor(256), WaterView.BedStepsFor(4096)), Is.EqualTo((32, 2048.0, WaterView.BedMostSteps)));
+    }
+
     // Owner 2026-12-16: Snell's law at the surface and the panes, the followed ray and the pane's surface ----------------------------
 
     /// <summary>A rectangle of the analytic scene the followed ray is found in, in eye-relative grid metres: the points <c>x</c> with
@@ -778,7 +802,7 @@ public class WaterViewTests {
                 Vec("eye", f.Eye); w.WriteNumber("top", f.Top);
                 Rects(f.Rects);
                 w.WriteStartObject("bed");
-                w.WriteNumber("x0", c.X0); w.WriteNumber("y0", c.Y0); w.WriteNumber("size", c.Size); w.WriteNumber("base", c.Base);
+                w.WriteNumber("x0", c.X0); w.WriteNumber("y0", c.Y0); w.WriteNumber("size", c.Size); w.WriteNumber("base", c.Base); w.WriteNumber("range", c.Range);
                 w.WriteStartArray("boxes");
                 foreach (var (bx0, by0, bx1, by1, height) in c.Boxes) {
                     w.WriteStartObject(); w.WriteNumber("x0", bx0); w.WriteNumber("y0", by0); w.WriteNumber("x1", bx1); w.WriteNumber("y1", by1); w.WriteNumber("height", height);
@@ -922,14 +946,14 @@ public class WaterViewTests {
 
     /// <summary>A case of the bed trace: a followed-path case and its tile's analytic bed: the square's south-west corner and side, the base
     /// height and raised boxes (grid metres; the highest box holding a point wins).</summary>
-    internal readonly record struct BedCase(FollowCase Follow, double X0, double Y0, double Size, double Base, (double X0, double Y0, double X1, double Y1, double Height)[] Boxes) {
+    internal readonly record struct BedCase(FollowCase Follow, double X0, double Y0, double Size, double Base, (double X0, double Y0, double X1, double Y1, double Height)[] Boxes, double Range = WaterView.DepthRange) {
         internal WaterView.Bed Bed() {
             var (bottom, boxes) = (Base, Boxes);
             return new WaterView.Bed(X0, Y0, Size, (x, y) => {
                 double h = bottom;
                 foreach (var b in boxes) if (x >= b.X0 && x <= b.X1 && y >= b.Y0 && y <= b.Y1) h = Math.Max(h, b.Height);
                 return h;
-            });
+            }, Range);
         }
     }
 
@@ -990,6 +1014,25 @@ public class WaterViewTests {
             yield return ("tir", new BedCase(new FollowCase(v, Math.Round((x0 - eye.X) / v.X, 9), forward, new Vec3(-1, 0, 0), true, eye, 20, double.NaN,
                 new[] { Plane(eye, 10) }, region, WaterSurface.Up), x0, y0, 256, 10, none));
         }
+        // Water deeper than 64 m (ADR 0076 amended 2026-12-21): a bed 245 m under the water with a ledge 40 m high, in a tile that states that range, from
+        // above and through the west pane; then the same views over a bed of unknown depth (a tile that states none and whose code is saturated).
+        foreach (var (kind, bottom, range) in new[] { ("deep", 20 - 245.0, 245.0), ("unknown", 20 - WaterView.UnknownDepth, WaterView.DepthRange) }) {
+            var ledge = kind == "deep" ? new[] { (x0 + 60, y0 + 150, x0 + 256, y0 + 256, -185.0) } : none;
+            foreach (var (dx, tilt, pitch) in new[] { (0.0, 0.05, 1.1), (0.2, -0.05, 1.3), (-0.1, 0.0, 0.95) }) {
+                var eye = new Vec3(x0 + 100, y0 + 40, 50);
+                var forward = Round9(new Vec3(0, Math.Cos(pitch), -Math.Sin(pitch)));
+                var v = Round9(new Vec3(dx, Math.Cos(pitch), -Math.Sin(pitch)).Normalized());
+                yield return (kind, new BedCase(new FollowCase(v, Math.Round((20 - eye.Z) / v.Z, 9), forward, Round9(new Vec3(tilt, 0.03, 1).Normalized()), false, eye, 20,
+                    double.NaN, new[] { Plane(eye, -225) }, region, WaterSurface.Up), x0, y0, 256, bottom, ledge, range));
+            }
+            // Through the pane, down onto the bed from 80 and 150 m under the water; and, over the unknown bed, climbing to the top.
+            foreach (var (z, down) in kind == "deep" ? new[] { (-60.0, 1.0), (-130.0, 0.7) } : new[] { (-60.0, 1.0), (-130.0, 0.7), (-10.0, -0.3) }) {
+                var eye = new Vec3(x0 - 20, y0 + 60, z);
+                var v = Round9(new Vec3(1, 0.1, -down).Normalized());
+                yield return (kind, new BedCase(new FollowCase(v, Math.Round((x0 - eye.X) / v.X, 9), v, new Vec3(-1, 0, 0), true, eye, 20, double.NaN,
+                    new[] { Plane(eye, -225) }, region, WaterSurface.Up), x0, y0, 256, bottom, ledge, range));
+            }
+        }
     }
 
     /// <summary>The bed trace: a bed hit, a structure standing nearer, a structure lost behind an occluder above the water (the bed stands where
@@ -1028,6 +1071,18 @@ public class WaterViewTests {
                     var t = WaterView.FollowWater(f.View, f.Distance, f.Forward, f.Normal, f.Pane, f.Eye, f.Top, f.Ocean, scene, f.WaterIn, _ => f.ExitNormal, f.VoidAt, bed: bed);
                     Assert.That((t.Reflected, t.Behind), Is.EqualTo((true, "bed")));
                     Assert.That(t.BedPoint.Z, Is.EqualTo(10).Within(1e-6));
+                    break;
+                case "deep":
+                    Assert.That((ray.Reason, traced), Is.EqualTo(("bed", "hit")));
+                    Assert.That(bedPoint.Value.Z, Is.EqualTo(bed.HeightAt(bedPoint.Value.X, bedPoint.Value.Y)).Within(0.6), "the true floor or its ledge, not 64 m down");
+                    Assert.That(bedPoint.Value.Z, Is.LessThan(20 - 64 - 100));
+                    break;
+                case "unknown":
+                    Assert.That((ray.Reason, traced, ray.Refracted, ray.Dir, bedPoint.HasValue), Is.EqualTo(("unknown", "unknown", false, f.View, false)));
+                    // The whole path is refraction off's: the same length, exit and pixel.
+                    var on = WaterView.FollowWater(f.View, f.Distance, f.Forward, f.Normal, f.Pane, f.Eye, f.Top, f.Ocean, scene, f.WaterIn, _ => f.ExitNormal, f.VoidAt, bed: bed);
+                    var off = WaterView.FollowWater(f.View, f.Distance, f.Forward, f.Normal, f.Pane, f.Eye, f.Top, f.Ocean, scene, f.WaterIn, _ => f.ExitNormal, f.VoidAt, false, bed: bed);
+                    Assert.That((on.Length, on.Seen, on.Behind, on.Sample, on.Dir, on.Bent), Is.EqualTo((off.Length, off.Seen, off.Behind, off.Sample, off.Dir, false)));
                     break;
             }
         }

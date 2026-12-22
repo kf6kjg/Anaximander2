@@ -18,9 +18,9 @@ import {COAST_METRES, OCEAN_BEND_FAR, OCEAN_BEND_NEAR, OCCUPANCY_SIDE} from './v
 import {MIRROR_REACH, MIRROR_WAVE, PANE_SLOTS} from './view3d-reflect.js';
 import {CAUSTIC_BIAS, CAUSTIC_BIAS_FEET, CAUSTIC_BRACKETS, CAUSTIC_SLICES, CAUSTIC_SPREAD, FINEST, PROCEDURAL, PROCEDURAL_MEAN, PROCEDURAL_RAMP, PROCEDURAL_WAVELENGTHS,
   causticArrayLayer} from './view3d-caustics.js';
-import {BED_MAX_PATH, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, SIDE_AMBIENT, GLINT_LEVELS, GLINT_SLOPE, IOR, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
+import {BED_MAX_PATH, BED_MOST_STEPS, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, SIDE_AMBIENT, GLINT_LEVELS, GLINT_SLOPE, IOR, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
   MENISCUS_WIDTH, MIN_FORWARD, MIN_THICKNESS, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, WALK_COLUMNS,
-  WARP, SIDE_SEEN_TEXELS, SIDE_SEEN_SLANT} from './view3d-water.js';
+  UNKNOWN_CODE, UNKNOWN_DEPTH, WARP, SIDE_SEEN_TEXELS, SIDE_SEEN_SLANT} from './view3d-water.js';
 
 const f = value => Number.isInteger(value) ? `${value}.0` : String(value);
 
@@ -238,7 +238,8 @@ uniform vec2 u_occOrigin;      // the absolute region index of the texture's tex
 uniform float u_oceanHeight;   // the ocean's height (grid metres)
 uniform float u_oceanMode;     // 0 the ocean; 1 its coast diagnostic (red the ripple strength, green the distance to the coast / ${COAST_METRES} m, blue 1 where a region is near)` : `uniform sampler2D u_propTex;
 uniform sampler2D u_bedTex;    // the tile's drape (its bed picture: the bed's colour under the water)
-uniform vec3 u_tile;           // the tile's south-west corner (camera-region-local grid metres) and side; side 0: no bed to trace (the bent ray marches the scene)`}
+uniform vec3 u_tile;           // the tile's south-west corner (camera-region-local grid metres) and side; side 0: no bed to trace (the bent ray marches the scene)
+uniform float u_depthRange;    // the depth range the tile states for its depth codes (m), 0: none stated (ADR 0076 amended 2026-12-21)`}
 uniform vec2 u_nearFar;   // this frame's near and far planes (m)
 uniform float u_reversed; // 1 with reversed floating-point depth
 uniform vec2 u_res;       // the drawing buffer's size (pixels)
@@ -289,7 +290,10 @@ const float MENISCUS = ${f(MENISCUS)};
 const float MENISCUS_WIDTH = ${f(MENISCUS_WIDTH)};
 const float MENISCUS_PIXELS = ${f(MENISCUS_PIXELS)};
 const float DEPTH_RANGE = ${f(DEPTH_RANGE)};
+const float UNKNOWN_CODE = ${f(UNKNOWN_CODE)};
+const float UNKNOWN_DEPTH = ${f(UNKNOWN_DEPTH)};
 const int BED_STEPS = ${BED_STEPS};
+const int BED_MOST_STEPS = ${BED_MOST_STEPS};
 const int BED_REFINE = ${BED_REFINE};
 const float BED_MAX_PATH = ${f(BED_MAX_PATH)};
 const float EXIT_FADE = ${f(EXIT_FADE)};
@@ -811,22 +815,27 @@ vec3 w_linearOf(int s, vec3 shown) {
 }
 `}
 ${ocean ? '' : `// The bed trace: traceBed of view3d-water.js. The tile's drape coordinate of a grid point (the square's nearest point outside it), and the
-// bed's height there: the water's top less the property texture's depth.
+// bed's height there: the water's top less the property texture's depth (bedDepth: in the range the tile states, u_depthRange; 0: it states none, its codes
+// reach DEPTH_RANGE and a saturated one is of unknown depth).
 vec2 bedUv(vec2 xy) { return clamp(vec2((xy.x - u_tile.x) / u_tile.z, 1.0 - (xy.y - u_tile.y) / u_tile.z), 0.0, 1.0); }
-float bedHeight(vec2 xy, float top) { float c = textureLod(u_propTex, bedUv(xy), 0.0).r; return top - DEPTH_RANGE * c * c; }
+float bedRange() { return u_depthRange > 0.0 ? u_depthRange : DEPTH_RANGE; }
+float bedDepthOf(float c) { return u_depthRange > 0.0 || c < UNKNOWN_CODE ? bedRange() * c * c : UNKNOWN_DEPTH; }
+float bedHeight(vec2 xy, float top) { return top - bedDepthOf(textureLod(u_propTex, bedUv(xy), 0.0).r); }
 ${CAUSTIC_GAIN_GLSL}float bedLimit(vec3 start, vec3 dir, float top) {
-  return dir.z < 0.0 ? (start.z - (top - DEPTH_RANGE) + 0.01) / -dir.z : dir.z > 0.0 ? max((top - start.z) / dir.z, 0.0) : NODEPTH;
+  return dir.z < 0.0 ? (start.z - (top - bedRange()) + 0.01) / -dir.z : dir.z > 0.0 ? max((top - start.z) / dir.z, 0.0) : NODEPTH;
 }
 float leaveAt(float o, float d, float lo, float hi) { return d > 0.0 ? (hi - o) / d : d < 0.0 ? (lo - o) / d : NODEPTH; }
-const int B_HIT = 0, B_EXIT = 1, B_NONE = 2;
+const int B_HIT = 0, B_EXIT = 1, B_NONE = 2, B_UNKNOWN = 3;
 int traceBed(vec3 start, vec3 dir, float top, float limit, bool bounded, out float s, out vec3 point) {
   float leaves = bounded ? max(0.0, min(leaveAt(start.x, dir.x, u_tile.x, u_tile.x + u_tile.z), leaveAt(start.y, dir.y, u_tile.y, u_tile.y + u_tile.z)))
     : NODEPTH;
-  float reach = min(max(limit, 0.0), BED_MAX_PATH);
+  float ratio = max(bedRange() / DEPTH_RANGE, 1.0);
+  int steps = clamp(int(ceil(float(BED_STEPS) * sqrt(ratio))), BED_STEPS, BED_MOST_STEPS);
+  float reach = min(max(limit, 0.0), BED_MAX_PATH * ratio);
   float end = min(reach, leaves);
   float lo = 0.0, gLo = start.z - bedHeight(start.xy, top);
-  for (int k = 1; k <= BED_STEPS; k++) {
-    float f = float(k) / float(BED_STEPS), sk = end * f * f;
+  for (int k = 1; k <= steps; k++) {
+    float f = float(k) / float(steps), sk = end * f * f;
     vec3 q = start + dir * sk;
     float g = q.z - bedHeight(q.xy, top);
     if (g > 0.0) { lo = sk; gLo = g; continue; }
@@ -843,7 +852,7 @@ int traceBed(vec3 start, vec3 dir, float top, float limit, bool bounded, out flo
   }
   s = end;
   point = start + dir * end;
-  return leaves < reach ? B_EXIT : B_NONE;
+  return leaves < reach ? B_EXIT : gLo > UNKNOWN_DEPTH * 0.5 ? B_UNKNOWN : B_NONE;
 }
 // exitShare of view3d-water.js: the edge fade's share of the bend at a bed hit past the tile's edge.
 float exitShare(vec3 q) {
@@ -1137,7 +1146,7 @@ ${ocean ? `  // The ripple strength falls from 1 at a region's edge to 0 at ${CO
   vec3 w1 = flatten(r1, keep), w2 = flatten(r2, keep), w3 = flatten(r3, keep);
   float top = u_oceanHeight;
 ` : `  vec4 prop = texture(u_propTex, vUv);
-  float depth = ${f(DEPTH_RANGE)} * prop.r * prop.r, lit = clamp(prop.g, 0.0, 1.0);
+  float depth = bedRange() * prop.r * prop.r, lit = clamp(prop.g, 0.0, 1.0);
   vec3 w1 = w_wave(p.xy, u_layer0, vec2(${LAYERS[0][0]}, ${LAYERS[0][1]}));
   vec3 w2 = w_wave(p.xy, u_layer1, vec2(${LAYERS[1][0]}, ${LAYERS[1][1]}));
   vec3 w3 = w_wave(p.xy, u_layer2, vec2(${LAYERS[2][0]}, ${LAYERS[2][1]}));
@@ -1188,6 +1197,7 @@ ${ocean ? `  const float refrShare = 0.0; // the bent branch below names it, so 
   bool fromBed = false;
   vec2 bedXY = p.xy;
   float bedShare = 1.0;
+  bool bedUnknown = false;
   // Where a structure shows: the field's colour at fieldAt, shaded by the face's normal fieldN, at the grid point fieldQ.
   bool fromField = false;
   ivec3 fieldAt = ivec3(0);
@@ -1213,8 +1223,10 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
       float limit = bedLimit(p, t, top);
       int bKind = traceBed(p, t, top, limit, true, bS, bQ);
       int fKind = bKind == B_EXIT ? traceBed(p, t, top, limit, false, fS, fQ) : B_NONE;
+      // A bed of unknown depth (a tile written before depth ranges were stated): the unbent ray, as with refraction off, its exit from the water included.
+      if (bKind == B_UNKNOWN || fKind == B_UNKNOWN) { traced = true; bedUnknown = true; }
       // The plane's structure field, traced to the bed's hit (read on past the tile's edge where the trace leaves it), the nearer winning.
-      if (traceField(p, t, top, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT) {
+      else if (traceField(p, t, top, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT) {
         traced = true;
         dir = t;
         scene = sS;
@@ -1279,7 +1291,7 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
       airLeg = shows == SHOW_SEA ? shownAt - dist - l : shows == SHOW_SAMPLE ? scene - l : NODEPTH;
     }
   }
-  else if (!on) {
+  else if (!on || bedUnknown) {
     shows = scene < NODEPTH * 0.5 ? SHOW_SAMPLE : SHOW_SKY;
     airSample = true;
     airFrom = p + dir * l;
@@ -1340,7 +1352,7 @@ ${ocean ? '' : `      // With the bed the reflected ray is traced against it too
           fieldAt = t2;
           fieldN = n2;
           fieldQ = e + b * s2;
-        } else if (b2 != B_EXIT) {
+        } else if (b2 != B_EXIT && b2 != B_UNKNOWN) {
           hit = false;
           along = b2 == B_HIT ? b2S : NODEPTH;
           fromBed = b2 == B_HIT;
@@ -1397,7 +1409,7 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   float causticK = 1.0, causticFade = 0.0, sunShare = 0.0;
   if (causticHit) {
     vec4 bedProp = textureLod(u_propTex, bedUv(bedXY), 0.0);
-    float bedDepth = DEPTH_RANGE * bedProp.r * bedProp.r, sunPath;
+    float bedDepth = bedRange() * bedProp.r * bedProp.r, sunPath;
     sunShare = clamp(bedProp.b, 0.0, 1.0);
     int bedLook = w_lookAt(vec3(bedXY, top - bedDepth));
     float causticFoot = max(length(gx), length(gy)) * (dist + path) / max(dist, 1.0e-3);
@@ -1509,7 +1521,12 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   float through = transmittance * (1.0 - k);
   float fogShare = 1.0 - k;
 #endif
-  if (u_mode > 1.5) { fragColor = vec4(seen ? min(lw / 64.0, 1.0) : 1.0, depth / 64.0, lit, 1.0); return; }
+  if (u_mode > 1.5) {
+    // Mode 2 ('terms'): red the path and green the depth, over the tile's depth range (64 m where it states none, and for the ocean), blue the lit share.
+    float whole = ${ocean ? '64.0' : 'bedRange()'};
+    fragColor = vec4(seen ? min(lw / whole, 1.0) : 1.0, depth / whole, lit, 1.0);
+    return;
+  }
 ${ocean ? '' : `#ifdef CAUSTICS
   through *= caustic;
 #endif

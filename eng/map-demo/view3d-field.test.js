@@ -1,6 +1,7 @@
 // ADR 0076 amended: the structure field's squares and the trace of the bent ray through it, against analytic scenes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as fieldModule from './view3d-field.js';
 import {FIELD_DEPTH, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SIZE, createFieldPasses, fieldFrame, footprint, isPlant, nearFrame, overlap, structureBox} from './view3d-field.js';
 import {FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, IOR, SIDE_AMBIENT, bedRay, coarseCell, fieldFor, fieldNormal, fieldSpan, fieldTexel,
   followWater, gridWalk, inColumn, shadedColour, SIDE_SEEN_SLANT, SIDE_SEEN_TEXELS, sideSeen, sideTolerance, structureShade, traceField} from './view3d-water.js';
@@ -61,6 +62,54 @@ test('the structures\' box keeps what reaches under the plane within the squares
   const boxes = [{x0: 5, y0: 5, z0: -100, x1: 8, y1: 8, z1: 30}, {x0: 20, y0: 20, z0: 25, x1: 21, y1: 21, z1: 26}, {x0: 500, y0: 5, z0: 0, x1: 501, y1: 6, z1: 1}];
   assert.deepEqual(structureBox(boxes, [coarse], 20), {x0: 5, y0: 5, z0: 20 - FIELD_DEPTH, x1: 8, y1: 8, z1: 20});
   assert.equal(structureBox(boxes.slice(1), [coarse], 20), null);
+});
+
+// ADR 0076 amended 2026-12-21: a structure on a bed deeper than the 80 m the field saw was left out of it, so refraction lost it.
+test('the field reaches the deepest bed of its plane\'s tiles and the margin, and 80 m where none is deeper: a build 230 m down is found', () => {
+  const {fieldDepth} = fieldModule;
+  assert.deepEqual([fieldDepth(undefined), fieldDepth(0), fieldDepth(64), fieldDepth(65), fieldDepth(251), fieldDepth(1e9)], [80, 80, 80, 81, 267, 4112]);
+  const top = 255, depth = fieldDepth(251), build = {x0: 10, y0: 8, x1: 14, y1: 14, bottom: 4, top: 25, colour: [0.8, 0.2, 0.4]};
+  const boxes = [{x0: 10, y0: 8, z0: 4, x1: 14, y1: 14, z1: 25}];
+  assert.equal(structureBox(boxes, [coarse], top), null, 'out of an 80 m field\'s reach');
+  const box = structureBox(boxes, [coarse], top, depth);
+  assert.deepEqual(box, {x0: 10, y0: 8, z0: 4, x1: 14, y1: 14, z1: 25});
+  // The field's half floats hold heights under the plane: to an eighth of a metre between 128 and 256 m down.
+  const eighth = z => top + Math.round((z - top) * 8) / 8;
+  const field = {...fieldOf([build], [coarse], top), box, top: (l, i, j) => i >= 20 && i < 28 && j >= 16 && j < 28 ? eighth(25.05) : -Infinity};
+  const bed = {x0: 0, y0: 0, size: 256, range: 251, heightAt: () => 4};
+  const input = {view: [0, 0, -1], distance: 20, forward: [0, 0, -1], normal: [0, 0, 1], pane: false, sceneZ: Infinity, eye: [12, 11, top + 20], top, ocean: null};
+  const ray = bedRay(input, () => Infinity, bed, field);
+  assert.equal(ray.reason, 'structure');
+  assert.ok(near(ray.scene, 230, 0.13), `${ray.scene}`);
+  const beside = bedRay({...input, eye: [30, 11, top + 20]}, () => Infinity, bed, field);
+  assert.deepEqual([beside.reason, near(beside.scene, 251, 1e-6)], ['bed', true]);
+});
+
+test('the field passes draw each plane to its own depth: the cameras\' reach, the cleared floor and the open box\'s', () => {
+  class V { constructor() { this.x = this.y = this.z = 0; } set(x, y, z) { Object.assign(this, {x, y, z}); return this; } copy() { return this; } setRGB(r) { this.r = r; return this; } setScalar() { return this; } }
+  const cameras = [], floors = [], clears = [], reaches = [];
+  class Camera { constructor(l, r, t, b, near, far) { Object.assign(this, {near, far, position: new V(), quaternion: {setFromAxisAngle() {}}, layers: {set() {}}}); cameras.push(this); } updateProjectionMatrix() {} updateMatrixWorld() {} }
+  class Material { constructor(o) { Object.assign(this, o); } dispose() {} }
+  class Target { constructor() { this.texture = {}; this.viewport = this.scissor = new V(); } dispose() {} }
+  class Box3 { constructor() { this.min = {x: 0, y: 0, z: 4}; this.max = {x: 8, y: 8, z: 250}; } copy() { return this; } applyMatrix4() { return this; } }
+  const THREE = {RawShaderMaterial: Material, GLSL3: '', Color: V, Vector3: V, OrthographicCamera: Camera, Box3, WebGLRenderTarget: Target, BufferGeometry: class { setAttribute() {} dispose() {} },
+    Float32BufferAttribute: class {}, Mesh: class { constructor() { this.layers = {set() {}}; } }, Scene: class { add() {} }};
+  const scene = {overrideMaterial: null};
+  const renderer = {setRenderTarget() {}, setClearColor: c => clears.push(c.r), clear() {}, render(what, camera) {
+    if (what === scene) { floors.push(scene.overrideMaterial.uniforms.u_floor.value); reaches.push([camera.far, camera.position.z]); } }};
+  const fields = createFieldPasses({THREE, engine: {renderer, scene, origin: {x: 0, y: 0}}});
+  const mesh = {isMesh: true, visible: true, parent: null, userData: {anaxStructure: true}, geometry: {boundingBox: {}}, matrixWorld: {}};
+  fields.adopt({traverse: f => f(mesh)});
+  const corners = [unit([-1, 1, -1]), unit([1, 1, -1]), unit([-1, -1, -1]), unit([1, -1, -1])], area = {x0: 0, y0: 0, x1: 256, y1: 256};
+  for (const [range, depth] of [[64, 80], [251, 267]]) {
+    floors.length = clears.length = reaches.length = 0;
+    fields.frame([{key: 1, height: 255, distance: 5, water: area, range}], [4, 4, 260], corners, 0.001);
+    assert.equal(fields.count, 1);
+    assert.ok(floors.length >= 2 && floors.every(f => f === depth), `${range}: ${floors}`);
+    assert.ok(clears.includes(-depth), `${range}: ${clears}`);
+    assert.ok(reaches.every(([far, z]) => far === depth && (z === 255 || z === 255 - depth)), `${range}: ${JSON.stringify(reaches)}`);
+    assert.equal(fields.fields[0].box.z0, Math.max(4, 255 - depth));
+  }
 });
 
 test('the field trace meets a column\'s top, side and bottom, the nearer face first, with the face\'s outward normal', () => {
@@ -385,7 +434,11 @@ test('the field passes draw a box open underneath as a column down to the floor,
     OrthographicCamera: class { constructor() { this.quaternion = {setFromAxisAngle() {}}; this.layers = {set() {}}; } }, Box3: V};
   createFieldPasses({THREE, engine: {renderer: {}, scene: {}}});
   const [top, bottom] = made;
-  assert.match(bottom.fragmentShader, new RegExp(`gl_FrontFacing \\|\\| u_alphaTest > 0\\.0 \\? vZ - u_plane : -${FIELD_DEPTH}\\.0`));
-  assert.match(top.fragmentShader, /gl_FrontFacing \|\| u_alphaTest > 0\.0 \? min\(vZ - u_plane, 0\.0\) : 0\.0/);
+  assert.match(bottom.fragmentShader, /gl_FrontFacing \|\| u_alphaTest > 0\.0 \|\| vZ - u_plane \+ u_floor > 80\.0 \? vZ - u_plane : -u_floor,/);
+  // In an 80 m field nothing lies more than 80 m over the floor and every mesh may be cut by the plane: the rules are what they were. In a deeper one a
+  // mesh that stays under the plane has no post cut by it.
+  const {reachesPlane} = fieldModule;
+  assert.deepEqual([reachesPlane(10, 20, FIELD_DEPTH), reachesPlane(212, 255, 267), reachesPlane(255, 255, 267), reachesPlane(300, 255, 267)], [true, false, true, true]);
+  assert.match(top.fragmentShader, /gl_FrontFacing \|\| u_alphaTest > 0\.0 \|\| u_reaches < 0\.5 \? min\(vZ - u_plane, 0\.0\) : 0\.0/);
   assert.ok(FIELD_SIZE % FIELD_COARSE === 0 && FIELD_CELLS * FIELD_COARSE >= 2 * FIELD_SIZE / 8, 'whole coarse cells; the walk reaches far enough');
 });

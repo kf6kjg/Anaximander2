@@ -25,6 +25,9 @@ namespace Anaximander.Tiles3D {
 		internal int[] WaterIndices { get; init; }
 		internal byte[] WaterImage { get; init; }
 		internal byte[] PropertyImage { get; init; }
+		/// <summary>The depth range the property image's codes are in, as the file states it (ADR 0076 amended 2026-12-21); null where it states none:
+		/// 64 m, and a saturated code then means "64 m or deeper, unknown".</summary>
+		internal double? DepthRange { get; init; }
 		/// <summary>The water's side panes, their own vertices; null when the tile has none.</summary>
 		internal float[] PanePositions { get; init; }
 		internal int[] PaneIndices { get; init; }
@@ -185,6 +188,8 @@ namespace Anaximander.Tiles3D {
 		internal const string PaneAttribute = "_ANAXPANE";
 		/// <summary>The water property texture's class (EXT_structural_metadata).</summary>
 		internal const string WaterClass = "water";
+		/// <summary>The water primitive's stated depth range (<c>extras.anaximander</c>, metres; ADR 0076 amended 2026-12-21).</summary>
+		internal const string DepthRangeField = "depthRange";
 
 		/// <summary>A colour's glTF <c>baseColorFactor</c> (linear, alpha 1) from display bytes: the page and a generic client then show the display colour.</summary>
 		internal static double[] ColourFactor((byte R, byte G, byte B) colour) {
@@ -223,10 +228,14 @@ namespace Anaximander.Tiles3D {
 		/// (<see cref="TileMesh.Panes"/>), when there are any, are a third primitive with their own vertices (positions only) and the marker
 		/// <see cref="PaneAttribute"/>, unlit, double-sided and opaque in the same flat colour. The property texture has its own linear, unmipmapped,
 		/// clamped sampler (EXT_structural_metadata allows only nearest or linear filtering). No skirts: the page builds its own (ADR 0077).
+		/// A <paramref name="depthRange"/> over 64 m, the range the depth codes are in, is stated as the water primitive's
+		/// <c>extras.anaximander.depthRange</c> (ADR 0076 amended 2026-12-21); a tile no deeper states nothing and keeps the bytes it had.
 		/// Deterministic, as <see cref="Write(TileMesh, byte[])"/> is.
 		/// </summary>
-		internal static byte[] WriteWater(TileMesh mesh, byte[] bed, (byte R, byte G, byte B) water, byte[] property) {
+		internal static byte[] WriteWater(TileMesh mesh, byte[] bed, (byte R, byte G, byte B) water, byte[] property,
+				double depthRange = Eep.WaterView.DepthRange) {
 			if (mesh == null) throw new ArgumentNullException(nameof(mesh));
+			if (!(depthRange >= Eep.WaterView.DepthRange && depthRange <= Eep.WaterView.MaxDepthRange)) throw new ArgumentOutOfRangeException(nameof(depthRange));
 			if (mesh.Terrain.Count == 0 || mesh.Water.Count == 0) throw new ArgumentException("A water tile needs terrain and water triangles.", nameof(mesh));
 			string bedMime = DrapeMime(bed);
 			if (DrapeMime(property) != "image/png") throw new ArgumentException("The water property image is a PNG.", nameof(property));
@@ -331,6 +340,9 @@ namespace Anaximander.Tiles3D {
 				w.WriteStartObject("extensions"); w.WriteStartObject("EXT_structural_metadata");
 				w.WriteStartArray("propertyTextures"); w.WriteNumberValue(0); w.WriteEndArray();
 				w.WriteEndObject(); w.WriteEndObject();
+				if (depthRange > Eep.WaterView.DepthRange) {
+					w.WriteStartObject("extras"); w.WriteStartObject("anaximander"); w.WriteNumber(DepthRangeField, depthRange); w.WriteEndObject(); w.WriteEndObject();
+				}
 				w.WriteEndObject();
 				if (panes) {
 					w.WriteStartObject();
@@ -1055,6 +1067,13 @@ namespace Anaximander.Tiles3D {
 			else throw new InvalidDataException("The water has neither a picture nor a colour.");
 			var propertyTexture = root.GetProperty("extensions").GetProperty("EXT_structural_metadata").GetProperty("propertyTextures")[0].GetProperty("properties");
 			int propertyImage = root.GetProperty("textures")[propertyTexture.GetProperty("depth").GetProperty("index").GetInt32()].GetProperty("source").GetInt32();
+			double? depthRange = null;
+			if (wp.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object && extras.TryGetProperty("anaximander", out var own)
+					&& own.ValueKind == JsonValueKind.Object && own.TryGetProperty(DepthRangeField, out var stated)) {
+				if (stated.ValueKind != JsonValueKind.Number || !stated.TryGetDouble(out double range) || !(range > 0 && range <= Eep.WaterView.MaxDepthRange))
+					throw new InvalidDataException("The water's depth range is not a depth.");
+				depthRange = range;
+			}
 			float[] panePositions = null;
 			int[] paneIndices = null;
 			if (panePrimitive is { } pp) {
@@ -1065,7 +1084,7 @@ namespace Anaximander.Tiles3D {
 				PanePositions = panePositions, PaneIndices = paneIndices, WaterColour = waterColour,
 				Positions = positions, TexCoords = tex, Primitives = lists, Image = drape, Unlit = unlit,
 				WaterPositions = waterPositions, WaterTexCoords = waterTex, WaterIndices = Indices(wp, waterPositions.Length / 3),
-				WaterImage = waterImage, PropertyImage = Image(propertyImage),
+				WaterImage = waterImage, PropertyImage = Image(propertyImage), DepthRange = depthRange,
 			};
 		}
 	}

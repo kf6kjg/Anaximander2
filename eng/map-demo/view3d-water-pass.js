@@ -9,7 +9,7 @@
 // baked water and pane materials and their pictures, and those go with the tile whether or not the pass ever drew them. What the pass makes is its
 // own: a surface's material (one per mesh, disposed when its tile's model is) and the one pane material all panes share, which the renderer never sees
 // and which lives as long as the pass, so it is compiled once. `THREE` is passed in, so Node can test the bookkeeping with stand-ins.
-import {GLINT_LEVELS, REFRACTION_ON, lostVariance, waterTable, wavePhases} from './view3d-water.js';
+import {DEPTH_RANGE, GLINT_LEVELS, MAX_DEPTH_RANGE, REFRACTION_ON, lostVariance, waterTable, wavePhases} from './view3d-water.js';
 import {OCEAN_VERTEX_SHADER, VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
 import {CAUSTIC_ARRAY_LAYERS, CAUSTIC_BRACKETS, CAUSTIC_CODES, CAUSTIC_TIERS, causticArrayLayer, causticUniforms, ladderCaustics} from './view3d-caustics.js';
 import {planeKey} from './view3d-planes.js';
@@ -39,6 +39,15 @@ function propertyTexture(mesh) {
     if (Number.isInteger(index) && metadata.textures[index]) return metadata.textures[index];
   }
   return null;
+}
+
+/**
+ * The depth range a water mesh's tile states (metres: `extras.anaximander.depthRange` of its water primitive, which the loader keeps as the geometry's
+ * `userData`; ADR 0076 amended 2026-12-21), or 0 where it states none, or no depth: its codes then reach DEPTH_RANGE.
+ */
+export function statedRange(mesh) {
+  const range = mesh.geometry?.userData?.anaximander?.depthRange;
+  return Number.isFinite(range) && range > 0 && range <= MAX_DEPTH_RANGE ? range : 0;
 }
 
 /**
@@ -282,7 +291,7 @@ export function createWaterPass({haze, THREE}) {
   const make = (pane, propTex = null) => {
     const material = bends(new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX_SHADER, fragmentShader: fragmentShader(pane),
       side: THREE.DoubleSide, depthTest: true, depthWrite: true, transparent: false,
-      uniforms: {...shared, u_propTex: U(propTex), u_bedTex: U(null), u_tile: U(new THREE.Vector3()), ...fieldUniforms(), ...mirrorUniforms(),
+      uniforms: {...shared, u_propTex: U(propTex), u_bedTex: U(null), u_tile: U(new THREE.Vector3()), u_depthRange: U(0), ...fieldUniforms(), ...mirrorUniforms(),
         // The panes' own mirrors (bindPaneMirrors), side by side in mirrorColor and mirrorDepth while u_paneMirror is 1.
         ...(pane ? {u_paneMirror: U(0), u_panePlane: U(Array.from({length: PANE_SLOTS}, () => new THREE.Vector4()))} : {})}}));
     material.name = pane ? 'anax-water-pane' : 'anax-water';
@@ -299,6 +308,7 @@ export function createWaterPass({haze, THREE}) {
     u.u_propTex.value = tile ? water.userData.anaxBed.depth : null;
     u.u_bedTex.value = tile ? water.userData.anaxBed.drape : null;
     u.u_tile.value.copy(tile ? water.userData.anaxTileLocal : zero);
+    u.u_depthRange.value = tile ? water.userData.anaxRange : 0;
     // Its water's plane's structure field.
     setField(u, water?.userData.anaxField ?? null);
     // The panes' own mirrors while any is drawn, else its water's mirror, if that plane has one this frame.
@@ -402,6 +412,8 @@ export function createWaterPass({haze, THREE}) {
         if (kind === 'water') {
           mesh.userData.anaxBed = bedOf(mesh);
           mesh.userData.anaxWaterShader.uniforms.u_bedTex.value = mesh.userData.anaxBed?.drape ?? null;
+          mesh.userData.anaxRange = statedRange(mesh);
+          mesh.userData.anaxWaterShader.uniforms.u_depthRange.value = mesh.userData.anaxRange;
         } else {
           // A pane's bed is its tile's: the water mesh beside it in the glb.
           mesh.userData.anaxWaterOf = (mesh.parent?.children ?? []).find(m => m.isMesh && m.userData.anaxKind === 'water') ?? null;
@@ -420,7 +432,7 @@ export function createWaterPass({haze, THREE}) {
         if (shader && shader !== paneMaterial) shader.dispose();
         if (mesh.userData.anaxBaked) mesh.material = mesh.userData.anaxBaked;
         if (mesh.userData.anaxPaneHook) mesh.onBeforeRender = mesh.userData.anaxPaneHook;
-        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxPlanes', 'anaxShare', 'anaxPanePlanes', 'anaxField']) delete mesh.userData[key];
+        for (const key of ['anaxWaterShader', 'anaxBed', 'anaxRange', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxPlanes', 'anaxShare', 'anaxPanePlanes', 'anaxField']) delete mesh.userData[key];
       });
     },
     /** The materials the pass made that are alive: the shared pane material and one per adopted surface (for the leak check). */
@@ -568,8 +580,8 @@ export function createWaterPass({haze, THREE}) {
       shared.sceneDepth.value = target.depthTexture;
     },
     /**
-     * The planes of the region water surfaces in view: [{key, height, distance, area, water}], one per plane key, at the nearest distance from the
-     * camera to a surface at that height (`area` its share of the view; `water` the box of its surfaces, grid metres). A surface is in view when it and its ancestors are visible and its bounds meet the camera's frustum.
+     * The planes of the region water surfaces in view: [{key, height, distance, area, water, range}], one per plane key, at the nearest distance from the
+     * camera to a surface at that height (`area` its share of the view; `water` the box of its surfaces, grid metres; `range` the deepest depth range of its tiles, which the structure field reaches to). A surface is in view when it and its ancestors are visible and its bounds meet the camera's frustum.
      */
     candidates(camera) {
       if (!frustum) { frustum = new THREE.Frustum(); matrix = new THREE.Matrix4(); box = new THREE.Box3(); sphere = new THREE.Sphere(); }
@@ -606,7 +618,8 @@ export function createWaterPass({haze, THREE}) {
         const key = planeKey(height), was = byKey.get(key);
         const water = was?.water ? {x0: Math.min(was.water.x0, own.x0), y0: Math.min(was.water.y0, own.y0), x1: Math.max(was.water.x1, own.x1),
           y1: Math.max(was.water.y1, own.y1)} : own;
-        byKey.set(key, {key, height, distance: Math.min(distance, was?.distance ?? Infinity), area: area + (was?.area ?? 0), water});
+        byKey.set(key, {key, height, distance: Math.min(distance, was?.distance ?? Infinity), area: area + (was?.area ?? 0), water,
+          range: Math.max(was?.range ?? DEPTH_RANGE, mesh.userData.anaxRange ?? 0)});
       }
       return [...byKey.values()];
     },

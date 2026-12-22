@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {decodeLook, decodeWater, parseLookFile} from './view3d-aerial.js';
+import * as water from './view3d-water.js';
 import {BED_MAX_PATH, BED_REFINE, BED_STEPS, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, IOR, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_WIDTH, MIN_FORWARD,
   OCEAN_DEPTH, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, REFRACTION_ON, STRUCTURE_LIFT, STRUCTURE_REFINE, STRUCTURE_STEPS, WALK_COLUMNS, bedLimit, bedRay,
   GLINT_LEVELS, GLINT_SLOPE, depthOf, edgeFade, exitShare, flatten, followWater, fresnel, glintAlpha, glintGain, glintVariance, glitter, keptWavef, punctual, layerLod, leaveWater, lostAt, lostVariance, meniscusWeight, oceanSeen, refract, refractedRay, refractionNormal, shade, shadeOcean, shadeOverScene,
@@ -394,8 +395,20 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
     assert.match(text, new RegExp(`const int BED_REFINE = ${BED_REFINE};`));
     assert.match(text, new RegExp(`const float BED_MAX_PATH = ${BED_MAX_PATH}\\.0;`));
     assert.doesNotMatch(text, /STRUCTURE_(LIFT|STEPS|REFINE)/, "the screen-space structure march is gone");
-    assert.ok(/for \(int k = 1; k <= BED_STEPS; k\+\+\)/.test(text) && /for \(int j = 0; j < BED_REFINE; j\+\+\)/.test(text), 'the bed trace and its bisections');
-    assert.ok(text.includes('return top - DEPTH_RANGE * c * c;') && text.includes('textureLod(u_propTex, bedUv(xy), 0.0).r'), 'the bed from the depth code');
+    assert.ok(/for \(int k = 1; k <= steps; k\+\+\) \{\n    float f = float\(k\) \/ float\(steps\), sk/.test(text) && /for \(int j = 0; j < BED_REFINE; j\+\+\)/.test(text), 'the bed trace and its bisections');
+    // The tile's own depth range (ADR 0076 amended 2026-12-21): the bed, the ray's limit, the steps, the caustics' depth and the diagnostic all read it.
+    assert.ok(text.includes('float bedRange() { return u_depthRange > 0.0 ? u_depthRange : DEPTH_RANGE; }')
+      && text.includes('return u_depthRange > 0.0 || c < UNKNOWN_CODE ? bedRange() * c * c : UNKNOWN_DEPTH;')
+      && text.includes('return top - bedDepthOf(textureLod(u_propTex, bedUv(xy), 0.0).r);') && text.includes('(start.z - (top - bedRange()) + 0.01)'), 'the bed from the depth code');
+    assert.equal(text.replace(/\/\/.*/g, '').match(/DEPTH_RANGE/g).length, 3, 'nothing else assumes 64 m: the constant, the default range and the steps\' ratio');
+    for (const [name, value] of Object.entries({UNKNOWN_CODE: water.UNKNOWN_CODE, UNKNOWN_DEPTH: `${water.UNKNOWN_DEPTH}.0`, BED_MOST_STEPS: water.BED_MOST_STEPS})) {
+      assert.ok(text.includes(` ${name} = ${value};`), name);
+    }
+    assert.ok(text.includes('int steps = clamp(int(ceil(float(BED_STEPS) * sqrt(ratio))), BED_STEPS, BED_MOST_STEPS);') && text.includes('BED_MAX_PATH * ratio'), 'the steps');
+    // A bed of unknown depth: the unbent ray, before the field is asked, and refraction off's own exit from the water.
+    assert.ok(text.includes('if (bKind == B_UNKNOWN || fKind == B_UNKNOWN) { traced = true; bedUnknown = true; }') && text.includes('else if (!on || bedUnknown) {')
+      && text.includes('b2 != B_EXIT && b2 != B_UNKNOWN'), 'the unknown bed');
+    assert.match(text, /uniform float u_depthRange;/);
     assert.match(text, new RegExp(`const float EXIT_FADE = ${EXIT_FADE}\\.0;`));
     assert.ok(text.includes('int bKind = traceBed(p, t, top, limit, true, bS, bQ);') && text.includes('traceBed(e, b, top, bedLimit(e, b, top), true, b2S, b2Q)'), 'both rays traced');
     // The edge fade: the bed read on past the tile's edge, mixed with the unbent ray's pixel by its share (after the field's trace).
@@ -529,7 +542,7 @@ test('the bed trace matches the C# reference: the bed, a nearer structure, a hid
   const close = (a, b) => { for (let i = 0; i < 3; i++) worst = Math.max(worst, Math.abs(a[i] - b[i])); };
   for (const c of golden.bed) {
     const along = sceneOf(c.rects, c.forward);
-    const bed = {x0: c.bed.x0, y0: c.bed.y0, size: c.bed.size, heightAt: (x, y) => c.bed.boxes.reduce((h, b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 ? Math.max(h, b.height) : h, c.bed.base)};
+    const bed = {x0: c.bed.x0, y0: c.bed.y0, size: c.bed.size, range: c.bed.range, heightAt: (x, y) => c.bed.boxes.reduce((h, b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 ? Math.max(h, b.height) : h, c.bed.base)};
     const input = {view: c.view, distance: c.distance, forward: c.forward, normal: c.normal, pane: c.pane, sceneZ: along(c.view), eye: c.eye, top: c.top, ocean: null};
     const r = bedRay(input, along, bed);
     assert.deepEqual([r.reason, r.traced, r.refracted], [c.reason, c.traced, c.refracted], JSON.stringify(c));
@@ -556,6 +569,7 @@ test('the bed trace matches the C# reference: the bed, a nearer structure, a hid
     kinds[c.kind] = (kinds[c.kind] ?? 0) + 1;
   }
   assert.ok(worst <= 1e-9, `worst difference ${worst}`);
+  assert.ok(kinds.deep >= 5 && kinds.unknown >= 6, JSON.stringify(kinds));
   assert.ok(kinds.bed >= 3 && kinds.structure >= 3 && kinds.hidden >= 3 && kinds.exit >= 3 && kinds.tir >= 2, JSON.stringify(kinds));
   assert.ok(golden.bed.filter(c => c.kind === 'hidden').every(c => c.reason === 'bed'), 'a hidden structure leaves the bed standing');
   const shares = golden.bed.filter(c => c.kind === 'exit').map(c => c.share);
@@ -573,6 +587,70 @@ test('the bed trace matches the C# reference: the bed, a nearer structure, a hid
   assert.ok(!structureFirst(5, [50, 50, STRUCTURE_LIFT / 2], down, flat) && structureFirst(5, [50, 50, 1], down, flat) && !structureFirst(20, [50, 50, 1], down, flat));
   assert.ok(exitShare([100, 50, 0], flat) === 1 && exitShare([100 + EXIT_FADE, 50, 0], flat) === 0);
   assert.ok(STRUCTURE_STEPS >= 2 && STRUCTURE_STEPS <= MARCH_STEPS && STRUCTURE_REFINE >= 1 && BED_STEPS >= 8 && BED_REFINE >= 3 && BED_MAX_PATH >= 256);
+});
+
+// ADR 0076 amended 2026-12-21: water deeper than 64 m. The tile states the range its depth codes are in; the page traced every bed as if 64 m were the most.
+const codeOf = (depth, range) => Math.round(255 * Math.sqrt(Math.min(Math.max(depth, 0), range) / range)) / 255;
+test('a bed about 245 m under the water is met at its true floor, by rays from above and through a pane', () => {
+  const top = 255, range = 251, floor = (x, y) => 9 + 5 * Math.sin(x / 9) * Math.cos(y / 13);
+  // As the shader reads it: the code of a 1024 x 1024 property texture's texel, in the tile's range.
+  const texel = c => (Math.floor(c * 4) + 0.5) / 4;
+  const bed = {x0: 0, y0: 0, size: 256, range, heightAt: (x, y) => top - water.bedDepth(codeOf(top - floor(texel(x), texel(y)), range), range)};
+  const unitOf = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
+  let rays = 0, worst = 0;
+  for (let a = 0; a < 24; a++) {
+    for (const down of [0.75, 1, 2, 6]) {
+      const dir = unitOf([Math.cos(a), Math.sin(a), -down]), start = [128, 128, top], hit = traceBed(start, dir, bed, bedLimit(start, dir, top, range), false);
+      assert.equal(hit.kind, 'hit');
+      const [x, y, z] = hit.point, clampTo = c => Math.min(Math.max(c, 0), 256);
+      worst = Math.max(worst, Math.abs(z - floor(clampTo(x), clampTo(y))));
+      rays++;
+    }
+  }
+  // Half a code at the bottom of a 251 m range is about 1 m.
+  assert.ok(rays === 96 && worst < 1.6, `worst ${worst} m from the floor over ${rays} rays`);
+  // A pane's ray 120 m down, level enough to run the tile, still finds the floor or leaves the tile; in a parent tile it is met past 512 m.
+  const flat = {x0: 0, y0: 0, size: 2048, range, heightAt: () => 4}, slope = unitOf([1, 0, -0.35]), from = [0, 700, 250];
+  const far = traceBed(from, slope, flat, bedLimit(from, slope, top, range));
+  assert.equal(far.kind, 'hit');
+  assert.ok(far.s > BED_MAX_PATH && Math.abs(far.point[2] - 4) < 1e-6, JSON.stringify(far));
+  // To 64 m the trace is what it was.
+  assert.deepEqual([water.bedSteps(64), water.bedMaxPath(64), water.bedSteps(256), water.bedSteps(4096)], [BED_STEPS, BED_MAX_PATH, 2 * BED_STEPS, water.BED_MOST_STEPS]);
+});
+
+test('depth codes round trip over a tile\'s own range, and an unstated saturated code is of unknown depth', () => {
+  for (const range of [64, 65, 251, 4096]) {
+    for (let d = 0; d <= range; d += range / 97) {
+      const step = range * (2 * Math.sqrt(d / range) + 1 / 255) / 255;
+      assert.ok(Math.abs(water.depthOf(codeOf(d, range), range) - d) <= step, `${d} of ${range}`);
+    }
+    assert.equal(water.bedDepth(1, range), range);
+  }
+  assert.equal(water.bedDepth(1), water.UNKNOWN_DEPTH);
+  assert.equal(water.bedDepth(254 / 255), water.depthOf(254 / 255));
+});
+
+test('an old tile\'s saturated bed is never a floor at 64 m: the ray is refraction off\'s, also where a structure field holds something', () => {
+  const top = 255, unitOf = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
+  // West of x = 128 the bed is 20 m down, east of it saturated (245 m, written by the old renderer).
+  const bed = {x0: 0, y0: 0, size: 256, heightAt: x => top - water.bedDepth(x < 128 ? codeOf(20, 64) : 1)};
+  const view = unitOf([0.2, 0.1, -1]), input = {view, distance: 10 / -view[2], forward: view, normal: [0, 0, 1], pane: false, sceneZ: 400, eye: [180, 100, top + 10], top, ocean: null};
+  const field = {height: top, levels: [{x0: 0, y0: 0, texel: 1, n: 256}], box: {x0: 170, y0: 90, z0: 200, x1: 200, y1: 120, z1: 230},
+    top: (level, i, j) => i >= 170 && i < 200 && j >= 90 && j < 120 ? 230 : -Infinity, bottom: () => 200};
+  for (const f of [null, field]) {
+    const ray = bedRay(input, () => 400, bed, f);
+    assert.deepEqual([ray.reason, ray.refracted, ray.dir], ['unknown', false, view]);
+    const scene = {sceneAlong: () => 400, bed, field: f, waterIn: () => top, exitNormal: () => [0, 0, 1], voidAt: () => false};
+    const on = followWater(input, scene), off = followWater({...input, on: false}, scene);
+    assert.deepEqual([on.path, on.seen, on.behind, on.bend], [off.path, off.seen, off.behind, off.bend]);
+    assert.ok(on.path > 100, `the path runs to what was drawn, not to 64 m: ${on.path}`);
+  }
+  // A bed the code does hold is still met, bent; also by a ray that starts over the unknown part and runs onto it.
+  const shallow = bedRay({...input, eye: [60, 100, top + 10]}, () => 400, bed);
+  assert.equal(shallow.reason, 'bed');
+  assert.ok(Math.abs(shallow.bed[2] - (top - 20)) < 0.3);
+  const start = [130, 100, top], onto = unitOf([-1, 0, -0.5]);
+  assert.equal(traceBed(start, onto, bed, bedLimit(start, onto, top)).kind, 'hit');
 });
 
 test('the pane\'s surface matches the C# reference for every golden case (Fresnel, faint specular, meniscus)', () => {
