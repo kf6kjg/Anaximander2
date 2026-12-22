@@ -51,14 +51,18 @@ namespace Anaximander {
 			}, density * 256, density * 256, regionBounded: false) {
 				AssetTriangleShare = SpriteMaxTriangles,
 				Placed = vertices => { foreach (var v in vertices) floor = Math.Min(floor, v.Z); },
-				ChargeRead = id => {
-					cancellationToken.ThrowIfCancellationRequested();
-					// Without an asset source (the simulator-free demonstration) only the built-in blank texture can be drawn.
-					if (_textures == null || (reads.Add(id) && reads.Count > SpriteMaxAssetReads)) throw new InvalidDataException();
-				},
+				ChargeRead = Charge,
 			};
+			void Charge(Guid id) {
+				cancellationToken.ThrowIfCancellationRequested();
+				// Without an asset source (the simulator-free demonstration) only the built-in blank texture can be drawn.
+				if (_textures == null || (reads.Add(id) && reads.Count > SpriteMaxAssetReads)) throw new InvalidDataException();
+			}
+			// An animated object's sprite is its rest pose, by the tile's own path (ADR 0092): a snapshot says nothing about animations.
+			await PoseAnimeshAsync(prims, cancellationToken, Charge, smallest: 0, everywhere: true).ConfigureAwait(false);
 			foreach (var prim in prims) {
 				cancellationToken.ThrowIfCancellationRequested();
+				if (prim?.Pose is AnimeshPose { Omitted: true }) continue; // omitted alone, as a mesh that cannot be read is
 				// A Linden plant is never part of a linkset; a prim the tile would not place is not drawn here either.
 				if (prim == null || prim.IsPlant || prim.IsNeverDrawn || !TryPlace(prim, out var pos, out var rot)) throw new InvalidDataException();
 				await pass.AddAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);

@@ -8,6 +8,7 @@
 - Implementation: the geometry query in `Source/DataReader/Entities/Prim.cs`; Docker MySQL read tests; a before/after count and render of the development grid; not compared with a live Halcyon database or an operator grid
 - Supersedes: None; replaces only the geometry query's "scale above 1 m on every axis" test for non-plant prims, as stated in [0034](0034-environment-light-and-haze.md) ("excludes prims with any scale axis of 1 m or less") and carried by [0039](0039-linden-plants-as-top-down-templates.md) ("every other PCode still passes those tests exactly as before"); the 2017 rule itself was never recorded as a decision
 - Superseded by: None
+- Extended by: [0092](0092-animated-objects-as-a-still-frame.md): for a mesh posed on a skeleton the rule holds for what is drawn, not for its prim's box
 
 ## Context
 

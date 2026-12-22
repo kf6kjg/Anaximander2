@@ -234,16 +234,9 @@ public class MeshRenderTests {
 
     // ---- Omissions: never a box, never cached, retried each render ---------------------------------------------
 
-    private static byte[] RiggedWeights() {
-        var points = new (int, int, int)[] { (0, 0, 0), (65535, 0, 0), (0, 65535, 0) };
-        return MeshTestAssets.Asset([MeshTestAssets.Face(points, [0, 1, 2], [-0.5, -0.5, 0], [0.5, 0.5, 0]).With("Weights", new byte[] { 1, 0xff, 0xff, 0xff })]);
-    }
-
     public static IEnumerable<TestCaseData> OmittedMeshes() {
         foreach (var name in new[] { "invalid-index", "nan-domain", "huge-bounds-truncated-position", "oversized-descriptor", "negative-offset", "truncated-zlib", "unrecognized-encoding", "low-only", "decompression-bomb" })
             yield return new TestCaseData(name, MeshTestAssets.FixtureBytes(name + ".llmesh"), MeshAssetType).SetName("Omitted_" + name);
-        yield return new TestCaseData("rigged-weights", RiggedWeights(), MeshAssetType).SetName("Omitted_rigged_weights");
-        yield return new TestCaseData("rigged-skin-block", MeshTestAssets.Asset([MeshTestAssets.Quad()], new LlsdMap().With("skin", new LlsdMap().With("offset", 9).With("size", 9))), MeshAssetType).SetName("Omitted_rigged_skin");
         yield return new TestCaseData("future-version", MeshTestAssets.Asset([MeshTestAssets.Quad()], new LlsdMap().With("version", 1000)), MeshAssetType).SetName("Omitted_future_version");
         yield return new TestCaseData("wrong-asset-type-texture", MeshTestAssets.FixtureBytes("high-only.llmesh"), (sbyte)0).SetName("Omitted_wrong_asset_type_0");
         yield return new TestCaseData("wrong-asset-type-sculpt-number", MeshTestAssets.FixtureBytes("high-only.llmesh"), (sbyte)5).SetName("Omitted_wrong_asset_type_5");
@@ -885,18 +878,11 @@ public class MeshBudgetRenderTests {
         finally { root.RemoveAppender(appender); root.Level = rootLevel; logger.Level = level; repository.Configured = configured; }
     }
 
-    private static byte[] RiggedWeights() {
-        var points = new (int, int, int)[] { (0, 0, 0), (65535, 0, 0), (0, 65535, 0) };
-        return MeshTestAssets.Asset([MeshTestAssets.Face(points, [0, 1, 2], [-0.5, -0.5, 0], [0.5, 0.5, 0]).With("Weights", new byte[] { 1, 0xff, 0xff, 0xff })]);
-    }
-
-    [TestCase("rigged", 1)]
     [TestCase("over-the-triangle-cap", 2)]
     [TestCase("unsupported-domain", 3)]
     public async Task FiftyIdenticalValidButOmittedMeshesCostOneReadOneParseAndOneWarningPerRenderAndNothingCarriesOver(string kind, int which) {
         var assets = new SculptRenderTests.Assets();
         byte[] data = which switch {
-            1 => RiggedWeights(),
             2 => MeshTestAssets.Asset([Saddle(100)]),                                  // 20,000 triangles of curved geometry: cannot be bounded
             _ => MeshTestAssets.Asset([MeshTestAssets.Face(new (int, int, int)[] { (0, 0, 0), (65535, 0, 0), (0, 65535, 0) }, [0, 1, 2], [-0.9, -0.5, 0], [0.5, 0.5, 0])]),
         };

@@ -35,7 +35,8 @@ internal sealed record SpriteSnapshot(SpritePart[] Parts) {
             var scale = Values(p.Scale, 3);
             if (p.Shape == null || p.TextureEntry is not { Length: > 0 }) throw new InvalidDataException();
             return Prim.FromSnapshot(Guid.Empty, Vector3.Zero, new Vector3(position[0], position[1], position[2]), Rotation(p.Rotation),
-                p.LinkNumber == 1 ? null : Quaternion.Identity, new Vector3(scale[0], scale[1], scale[2]), p.Shape, p.TextureEntry, p.ExtraParams, p.Materials);
+                p.LinkNumber == 1 ? null : Quaternion.Identity, new Vector3(scale[0], scale[1], scale[2]), p.Shape, p.TextureEntry, p.ExtraParams, p.Materials,
+                root.ExtraParams);
         }).ToArray();
     }
 }

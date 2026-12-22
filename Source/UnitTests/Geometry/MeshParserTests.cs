@@ -542,14 +542,14 @@ public class MeshParserTests {
     }
 
     [Test]
-    public void RiggedMeshesAreOmittedWhetherWeightsOrASkinBlockIsPresent() {
+    public void ARiggedMeshReadsAsAnOrdinaryOneWhateverItsWeightsAndSkinHold() {
         var points = new (int, int, int)[] { (0, 0, 0), (65535, 0, 0), (0, 65535, 0) };
         var weighted = MeshTestAssets.Face(points, [0, 1, 2], [-0.5, -0.5, 0], [0.5, 0.5, 0]).With("Weights", new byte[] { 1, 0xff, 0xff, 0xff });
-        AssertOmitted(Parse(MeshTestAssets.Asset([weighted])), MeshStatus.Unsupported, "nonempty Weights");
+        Assert.That(Parse(MeshTestAssets.Asset([weighted])).Ok, Is.True, "the viewer ignores the weights of a mesh that is not in an animated object (ADR 0092), damaged ones too");
         var emptyWeights = MeshTestAssets.Face(points, [0, 1, 2], [-0.5, -0.5, 0], [0.5, 0.5, 0]).With("Weights", new byte[0]);
         Assert.That(Parse(MeshTestAssets.Asset([emptyWeights])).Ok, Is.True, "empty Weights carry no skinning");
         var skin = new LlsdMap().With("skin", new LlsdMap().With("offset", 100).With("size", 40));
-        AssertOmitted(Parse(MeshTestAssets.Asset([MeshTestAssets.Quad()], skin)), MeshStatus.Unsupported, "skin block descriptor");
+        Assert.That(Parse(MeshTestAssets.Asset([MeshTestAssets.Quad()], skin)).Ok, Is.True, "a skin block outside the asset is not even looked at");
         var emptySkin = new LlsdMap().With("skin", new LlsdMap().With("offset", 100).With("size", 0));
         Assert.That(Parse(MeshTestAssets.Asset([MeshTestAssets.Quad()], emptySkin)).Ok, Is.True, "a zero-size skin block is no skin");
         var version = new LlsdMap().With("version", 1000);

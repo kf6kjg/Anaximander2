@@ -15,6 +15,8 @@ terrain, ADR 0083), with no rows; `provenance.json` records the reference file's
 environment read (ADR 0036); `provenance.json` records the Halcyon sources cited for the bitmap layout and the
 parcel override gate.
 
+`primitems.sql` is the base dump's object inventory table, unchanged and without rows, for the read of animated objects' animations (ADR 0092).
+
 Tests insert entirely synthetic rows into two disposable MySQL containers, with
 separate core/local-region schemas and an independently routed remote-region
 server. The pinned official image digest is in provenance.json. Existing containers

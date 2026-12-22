@@ -62,6 +62,10 @@ namespace DataReader {
         /// is drawn and only a prim no larger than 1 m on every axis is dropped; until ADR 0044 every axis had to exceed 1 m. A NULL scale
         /// column makes GREATEST NULL, which excludes the row as the earlier comparison did.
         /// Moving prims, GroupPositionZ and the region bounds apply to plants as to everything else. A NULL PCode stays excluded, as it was by NOT IN.
+        /// A rigged mesh of an animated linkset is drawn as large as its skeleton makes it, whatever its prim's scale (ADR 0092), so a mesh prim that the size rule drops is
+        /// still selected when its linkset's root carries the animated mark: the byte pattern 70 00 04 00 00 00 (extra parameter 0x0070, length 4) in the root's own row, and
+        /// 30 00 11 00 00 00 (0x0030, length 17) in the prim's. Such a prim (<see cref="OnlyWhenPosed"/>) is drawn only if the renderer poses it. A pattern can match by
+        /// chance but never miss; the true parse is in C#. The root's blob comes with each row of such a linkset, and is NULL for every other.
         /// </summary>
         internal const string Query = @"SELECT pr.UUID, pr.SceneGroupID, pr.LinkNumber, pr.Name, pr.ObjectFlags, ps.State,
             pr.PositionX,pr.PositionY,pr.PositionZ,pr.GroupPositionX,pr.GroupPositionY,pr.GroupPositionZ,
@@ -69,13 +73,17 @@ namespace DataReader {
             root.RotationX AS RootX,root.RotationY AS RootY,root.RotationZ AS RootZ,root.RotationW AS RootW,
             ps.PCode,ps.PathCurve,ps.PathBegin,ps.PathEnd,ps.PathScaleX,ps.PathScaleY,ps.PathShearX,ps.PathShearY,
             ps.PathSkew,ps.PathRadiusOffset,ps.PathRevolutions,ps.PathTaperX,ps.PathTaperY,ps.PathTwist,ps.PathTwistBegin,
-            ps.ProfileCurve,ps.ProfileBegin,ps.ProfileEnd,ps.ProfileHollow,ps.ExtraParams,ps.Materials
+            ps.ProfileCurve,ps.ProfileBegin,ps.ProfileEnd,ps.ProfileHollow,ps.ExtraParams,ps.Materials,
+            CASE WHEN LOCATE(0x700004000000, rootshape.ExtraParams) > 0 AND OCTET_LENGTH(rootshape.ExtraParams) <= 65536 THEN rootshape.ExtraParams END AS RootExtraParams
             FROM prims pr INNER JOIN primshapes ps USING(UUID)
             LEFT JOIN prims root ON root.UUID=pr.SceneGroupID AND root.RegionUUID=pr.RegionUUID
+            LEFT JOIN primshapes rootshape ON rootshape.UUID=root.UUID
             WHERE pr.GroupPositionZ < 766
             AND (pr.ObjectFlags & 1610612737) = 0 AND (COALESCE(root.ObjectFlags,0) & 1610612737) = 0
             AND ps.PCode IS NOT NULL AND ps.PCode <> 111
-            AND (ps.PCode IN (255,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0))
+            AND (ps.PCode IN (255,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0)
+                OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) <= 1.0 AND ps.PCode = 9
+                    AND LOCATE(0x700004000000, rootshape.ExtraParams) > 0 AND LOCATE(0x300011000000, ps.ExtraParams) > 0))
             AND pr.RegionUUID=@region_id
             ORDER BY pr.GroupPositionZ,pr.PositionZ,pr.UUID";
 
@@ -168,13 +176,14 @@ namespace DataReader {
         }
 
         internal static Prim FromRecord(IDataRecord reader, Guid regionId) {
-            if (DBHelpers.Id(reader,"SceneGroupID") == Guid.Empty) throw new DatabaseException("Missing prim group UUID.");
+            var linkset = DBHelpers.Id(reader, "SceneGroupID");
+            if (linkset == Guid.Empty) throw new DatabaseException("Missing prim group UUID.");
             // The PCode is read on its own: a Linden plant's shape columns are not meaningful and a shape that does not parse (Shape is null)
             // must not hide that the row is a plant, and a plant's texture entry, which the viewer ignores, may legitimately be empty.
             int? pcode = DBHelpers.Optional<int>(reader, "PCode");
             bool plant = IsPlantPCode(pcode);
             var prim = new Prim {
-                Id = DBHelpers.Id(reader, "UUID"), RegionId = regionId, PCode = pcode,
+                Id = DBHelpers.Id(reader, "UUID"), LinksetId = linkset, RegionId = regionId, PCode = pcode,
                 Name = DBHelpers.Text(reader, "Name"), ObjectFlags = DBHelpers.Required<int>(reader, "ObjectFlags"),
                 State = DBHelpers.Optional<int>(reader, "State"),
                 GroupPosition = new Vector3(DBHelpers.Single(reader,"GroupPositionX"),DBHelpers.Single(reader,"GroupPositionY"),DBHelpers.Single(reader,"GroupPositionZ")),
@@ -184,8 +193,10 @@ namespace DataReader {
                 Texture = reader["Texture"] is byte[] bytes && bytes.Length > 0 ? bytes
                     : plant && (reader["Texture"] is DBNull || reader["Texture"] is byte[]) ? Array.Empty<byte>() : throw new InvalidDataException("Missing prim texture entry."),
                 Shape = PrimShape.FromRecord(reader),
-                ExtraParams = ReadBlob(reader, "ExtraParams"), Materials = ReadBlob(reader, "Materials")
+                ExtraParams = ReadBlob(reader, "ExtraParams"), Materials = ReadBlob(reader, "Materials"), RootExtraParams = ReadBlob(reader, "RootExtraParams")
             };
+            // The query's own size rule (ADR 0044): a smaller row is here only because a skeleton may draw it larger (ADR 0092).
+            prim.OnlyWhenPosed = !plant && Math.Max(prim.Scale.X, Math.Max(prim.Scale.Y, prim.Scale.Z)) <= 1f;
             if (DBHelpers.Required<int>(reader, "LinkNumber") > 1) {
                 // Root transforms are fetched independently of render filters (e.g. a tiny root).
                 prim.RootRotation = new Quaternion(DBHelpers.Single(reader,"RootX"),DBHelpers.Single(reader,"RootY"),
@@ -199,10 +210,12 @@ namespace DataReader {
         /// The fields mean what the database columns mean: a root (no <paramref name="rootRotation"/>) sits at <paramref name="groupPosition"/>,
         /// a child at the group position plus <paramref name="position"/> rotated by the root's rotation.
         /// </summary>
+        /// <param name="rootExtraParams">The extra parameters of the linkset's root, which may mark it an animated object (ADR 0092).</param>
         public static Prim FromSnapshot(Guid id, Vector3 groupPosition, Vector3 position, Quaternion rotation, Quaternion? rootRotation,
-                Vector3 scale, PrimShape shape, byte[] texture, byte[] extraParams, byte[] materials) => new Prim {
+                Vector3 scale, PrimShape shape, byte[] texture, byte[] extraParams, byte[] materials, byte[] rootExtraParams = null) => new Prim {
             Id = id, PCode = shape?.PCode, ObjectFlags = 0, GroupPosition = groupPosition, Position = position, Rotation = rotation,
             RootRotation = rootRotation, Scale = scale, Shape = shape, Texture = texture, ExtraParams = extraParams, Materials = materials,
+            RootExtraParams = rootExtraParams,
         };
 
         private static byte[] ReadBlob(IDataRecord reader, string name) => reader[name] switch {
@@ -211,6 +224,9 @@ namespace DataReader {
 		#region Public Properties and Accessors
 
 		public Guid Id { get; private set; }
+
+		/// <summary><c>prims.SceneGroupID</c>: the linkset's root prim, which is the prim itself for a root or an unlinked prim.</summary>
+		public Guid LinksetId { get; private set; }
 
 		public string Name { get; private set; }
 
@@ -257,6 +273,21 @@ namespace DataReader {
         public byte[] ExtraParams { get; private set; }
 
         public byte[] Materials { get; private set; }
+
+		/// <summary>The extra parameters of the linkset's root when they may hold the animated mark (ADR 0092); null otherwise.</summary>
+		public byte[] RootExtraParams { get; private set; }
+
+		/// <summary>True for a prim of a linkset whose root is marked an animated object: its rigged meshes are drawn on a skeleton (ADR 0092).</summary>
+		public bool InAnimatedLinkset => RootExtraParams != null && LinksetAnimation.IsMarked(RootExtraParams);
+
+		/// <summary>True for a mesh the size rule (ADR 0044) drops, read because a skeleton may draw it larger: without a pose it is not drawn.</summary>
+		public bool OnlyWhenPosed { get; private set; }
+
+		/// <summary>What the linkset's inventories say about its animation; null when nobody asked.</summary>
+		public LinksetAnimation Animation { get; internal set; }
+
+		/// <summary>How the renderer draws this prim on its linkset's skeleton, set once after the read (ADR 0092); null for a prim drawn in its stored place.</summary>
+		public IPrimPose Pose { get; set; }
 
 		#endregion
 

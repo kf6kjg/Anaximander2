@@ -106,6 +106,32 @@ holds the light parameter beside the light-image parameter (`0x40`), so the byte
 returned and is no light. Halcyon's `PrimitiveBaseShape.ReadProjectionData` stores a `0x40` entry only as exactly 28 bytes, once per prim, with the
 FOV clamped to 0-3 and the ambiance to at least 0; the map reads any length the way the viewer does.
 
+## Animated objects
+
+The geometry query ([ADR 0092](adr/0092-animated-objects-as-a-still-frame.md)) also joins each prim's root row in `primshapes` (by its primary key) for the animated mark, extra
+parameter `0x70` of four bytes, bit 0, which counts on the root only. When the root's `ExtraParams` hold the bytes `70 00 04 00 00 00` they come with each prim of the linkset
+(`RootExtraParams`, NULL for every other linkset, and for a blob over 64 KiB), and mesh prims of that linkset (PCode 9, with a sculpt parameter) are returned even when
+they are 1 m or less on every axis, because a skeleton can draw them larger. The renderer drops them unless it poses them. The bytes can match by chance and never miss; the parse in C# decides.
+A region without a marked linkset gets the rows it got before.
+
+If a marked linkset was read, and only then, one more SELECT asks that region database for the linksets' animations, on a connection of its own after the prims are read:
+
+```sql
+SELECT pr.SceneGroupID AS linkset, MIN(item.assetID) AS first_asset, MAX(item.assetID) AS last_asset
+FROM prims pr INNER JOIN primitems item ON item.primID=pr.UUID
+WHERE pr.RegionUUID=@region_id AND pr.SceneGroupID IN (@linkset_0, ...) AND item.assetType=20
+AND item.assetID IS NOT NULL AND item.assetID NOT IN ('','00000000-0000-0000-0000-000000000000')
+GROUP BY pr.SceneGroupID
+```
+
+It returns at most one row a linkset, however full the inventories are, and no name, owner or item id; 200 linksets go into one statement. Equal ids mean one distinct animation. It needs SELECT
+on `primitems`, which no other read of this application does. **An account without that grant still renders**: a missing table (1146), a refused grant (1142, 1143), any other
+database error and the read's deadline (`Database.CommandTimeoutSeconds`) mean rest poses and one warning with the sanitized cause, never a failed render or revoked cleanup
+authority. Only the caller's cancellation throws.
+
+The container-free tests cover the texts, the rows and refusals through the real driver against a stand-in server; `DatabaseTests.AnAnimatedLinksetIsReadWithItsRootsMarkItsSmallMeshesAndItsAnimations`
+runs both statements against MySQL with the fixture `primitems.sql` (the base dump's table). It passed with the container suite (`mise run test:integration`, 62 tests) on 2026-12-22.
+
 ## Parcel environments
 
 With `[Environment] Enabled`, and only when the region allows parcel overrides (no `region_environment` row, or `allow_parcel_override` = 1, Halcyon's

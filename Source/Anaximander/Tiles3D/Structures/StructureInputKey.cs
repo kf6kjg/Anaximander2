@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Threading;
+using Anaximander.Geometry;
 using DataReader;
 using LibreMetaverse;
 
@@ -96,6 +97,8 @@ namespace Anaximander.Tiles3D.Structures {
 			else w.Int(0);
 			w.Bytes(prim.Texture); w.Bytes(prim.ExtraParams); w.Bytes(prim.Materials);
 			if (foreign.HasValue) w.Int(foreign.Value ? 1 : 0);
+			// ADR 0092: a mesh posed on a skeleton adds its pose. Nothing is written for any other prim, so no other region's key changes.
+			if (prim.Pose is AnimeshPose { Omitted: false } pose) pose.WriteKey(w.Text, w.Int);
 		}
 	}
 }

@@ -379,6 +379,7 @@ namespace Anaximander {
 		internal async Task<DirectBitmap> RenderAsync(Terrain terrain, Vector2 location, IEnumerable<Prim> prims,
 				DirectBitmap bitmap, CancellationToken cancellationToken, EnvironmentField environment, IEnumerable<PrimLight> lights = null,
 				ViewerTerrain.TerrainMaterialSet terrainMaterials = null) {
+			prims = await PoseAnimeshAsync(prims, cancellationToken).ConfigureAwait(false);
 			var pixels = environment == null ? null : new PixelEnvironment(environment, bitmap.Width, bitmap.Height);
 			// E2 grades the terrain's own colour before the water fog, so an environment keeps each pixel's unfogged colour until
 			// the prims (and so the lights) are known. Only a render without environments allocates nothing.

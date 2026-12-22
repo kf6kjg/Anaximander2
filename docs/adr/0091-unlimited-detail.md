@@ -18,6 +18,7 @@
   default and are lifted by one setting
 - Supersedes: None
 - Superseded by: None
+- Extended by: [0092](0092-animated-objects-as-a-still-frame.md): a mesh of an animated object is drawn up to the parser's bound in both modes; the share of 33,554,432 posed vertices a read is a budget, lifted in unlimited; the deadline of the reads before a 3D bake does not count the posing between them
 
 ## Context
 

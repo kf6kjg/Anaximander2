@@ -20,6 +20,7 @@ public class PlantRowTests {
         foreach (string name in new[] { "PositionX", "PositionY", "PositionZ", "GroupPositionX", "GroupPositionY", "GroupPositionZ", "RotationX", "RotationY", "RotationZ", "RotationW",
             "ScaleX", "ScaleY", "ScaleZ", "RootX", "RootY", "RootZ", "RootW" }) table.Columns.Add(name, typeof(double));
         table.Columns.Add("Texture", typeof(object)); table.Columns.Add("ExtraParams", typeof(object)); table.Columns.Add("Materials", typeof(object));
+        table.Columns.Add("RootExtraParams", typeof(object));
         foreach (string name in ShapeColumns) table.Columns.Add(name, typeof(object));
         var row = table.NewRow();
         string id = Guid.NewGuid().ToString();
@@ -30,6 +31,7 @@ public class PlantRowTests {
         foreach (string name in new[] { "RotationW", "RootW" }) row[name] = 1d;
         foreach (string name in new[] { "ScaleX", "ScaleY", "ScaleZ" }) row[name] = 4d;
         row["Texture"] = texture ?? DBNull.Value; row["ExtraParams"] = DBNull.Value; row["Materials"] = DBNull.Value;
+        row["RootExtraParams"] = DBNull.Value;
         foreach (string name in ShapeColumns) row[name] = 0;
         row["PathBegin"] = pathBegin ?? 0;
         table.Rows.Add(row);
@@ -43,6 +45,8 @@ public class PlantRowTests {
         string query = Prim.Query;
         Assert.That(query, Does.Not.Contain("NOT IN (255,111,95)"));
         Assert.That(query, Does.Contain("ps.PCode IN (255,95) OR (LENGTH(ps.Texture) > 0 AND GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) > 1.0)"));
+        // A smaller prim comes only as a mesh of a linkset whose root may be marked animated (ADR 0092), and is drawn only if it is posed.
+        Assert.That(query, Does.Contain("GREATEST(ps.ScaleX,ps.ScaleY,ps.ScaleZ) <= 1.0 AND ps.PCode = 9"));
         // PCode 111 (NewTree) is no object in any viewer (ADR 0081): never selected, not even as an ordinary textured prim.
         Assert.That(query, Does.Contain("ps.PCode IS NOT NULL AND ps.PCode <> 111"));
         Assert.That(query, Does.Contain("pr.GroupPositionZ < 766"));
@@ -63,6 +67,7 @@ public class PlantRowTests {
         var prim = Prim.FromRecord(Row(pcode, state, new byte[] { 1, 2, 3 }), Guid.NewGuid());
         Assert.That(prim, Has.Property("PCode").EqualTo(pcode).And.Property("State").EqualTo(state));
         Assert.That((prim.IsTree, prim.IsGrass, prim.IsPlant), Is.EqualTo((tree, grass, tree || grass)));
+        Assert.That((prim.OnlyWhenPosed, prim.InAnimatedLinkset, prim.LinksetId), Is.EqualTo((false, false, prim.Id)));
         Assert.That(prim.IsNeverDrawn, Is.EqualTo(pcode == 111), "only PCode 111 is no object in any viewer (ADR 0081)");
     }
 

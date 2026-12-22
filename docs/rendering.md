@@ -11,7 +11,7 @@ The sections below give the detail and the evidence; the linked ADRs are the aut
 - **Ocean.** The void ocean is bottomless water under the grid's default environment (Halcyon's built-in day), not a flat colour: the `OceanTileName` tile is a seamlessly repeating **far tile**; each empty position next to a region (diagonals included, one tile) is a real **ring tile** whose waves continue from the neighbouring water and crossfade into the far tile; zoom tiles fill other empty space with the far tile. No new keys; above 2048 ring positions the ring is not drawn ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)).
 - **Lights, shadows, projectors.** Sun (else moon) shadows come from a per-render height field of the picture's own top surface, swept along the light direction ([ADR 0035](adr/0035-environment-shadows-from-a-height-field.md)); they remove the direct term only. Prim lights (PCode 9 only, at most 128 per render, not plants) have their own query. A light with a non-null light image is a **projector**: a textured frustum light with its own 256 x 256 depth-map shadow over the visible opaque triangles, never the height field ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)).
 - **Plants.** Trees (PCode 255) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)). PCode 111 (NewTree) is not drawn: no viewer creates an object for it ([ADR 0081](adr/0081-pcode-111-is-not-drawn.md)).
-- **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
+- **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. A rigged mesh of an animated object is measured as its skeleton draws it ([animated objects](#animated-objects-animesh)). Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
 - **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step, at 0.25 m per texel as a JPEG ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), [0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file, and with environments enabled the page draws view-dependent water over the bed while plain glTF viewers see flat water and a flat ocean, with no skirts ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md), [0078](adr/0078-3d-output-trimmed-for-the-reference-page.md)). 2D output is unchanged.
 - **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts. These and the 3D bake's are the default; `[MapTileInfo] DetailLimits = "unlimited"` lifts them, see [unlimited detail](#unlimited-detail).
 
@@ -31,6 +31,30 @@ Which prims are drawn is decided first by the geometry query (see [database comp
 adds no size test of its own for ordinary prims (it omits non-positive scales and prims wholly off the tile); a prim's top-down footprint only
 chooses sculpt and mesh detail, never whether it is drawn. A thin face that covers no pixel centre of a coarse tile can still draw nothing: the
 rasterizer samples pixel centres, so a 0.1 m pole at 2 px per metre is hit only by chance.
+
+## Animated objects (animesh)
+
+A rigged mesh is drawn as the viewer draws it ([ADR 0092](adr/0092-animated-objects-as-a-still-frame.md)). In a linkset whose root is not marked an animated object it is an
+ordinary mesh in its prim's box. In a marked one it stands on the viewers' standard skeleton at the root prim, whatever its own prim's place and scale, in one still frame:
+
+| The linkset's inventories hold | Pose |
+| --- | --- |
+| One distinct animation (in one prim or several) | The start of its loop; its first frame if it does not loop |
+| None, or several distinct ones | At rest: the skeleton with the mesh's own joint positions |
+| One that is missing, damaged or too large, or the inventories cannot be read | At rest, with one warning |
+
+Which animation really runs is stored nowhere, so an object with several shows none of them. The frame depends on stored data alone and is the same at every render.
+
+- **Reach.** A creature is culled, shadowed and handed to neighbouring regions by where its pose reaches, not by its prim's box. The viewer's limits apply: at most 64 m on its
+  longest side, and within 3 m of its root prim.
+- **Detail.** It is drawn unsimplified, up to 131,072 triangles, in both detail modes. It counts against the tile's share of sculpt and mesh triangles like any other mesh.
+- **Height.** The skeleton's pelvis is at the root prim, as in the viewer, not at a standing avatar's 1.067 m.
+- **Left out, with a warning:** a rigged mesh whose skin makes no sense. An unknown joint is taken for the pelvis, as in the viewer.
+- **Too many.** A region draws animated objects up to 33,554,432 vertices together (256 of the largest meshes, more than Halcyon's 100 running objects can have), its own first; the rest are left out with
+  one warning. Without detail limits there is no such share.
+- **3D reuse.** Swapping the animation in the object's inventory bakes its region again at the next render. A region baked by a build that left rigged meshes out is baked once more.
+
+The skeleton is `linden/character/avatar_skeleton.xml` beside the application, part of every build and release; without it such meshes are omitted.
 
 ## Ownership, failures and deadlines
 
@@ -310,7 +334,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   made it, and the bake reads its adjacent regions' terrains for the ground there, the shadows they cast and the altitude rule), and
   parents keep their shared edges identical too; over the void a region's own prims are drawn whole and closed however far
   they reach (the void has no ground or sea floor), and every node's bounding box is fitted to its content and its children's boxes. Meshes above the 2D 8,192-triangle cap are used in 3D under their own
-  budget and cache, and a bake takes at most half the texture decoders; 2D is unchanged byte for byte. Bounded per tile by stop lines
+  budget and cache (an [animated object's](#animated-objects-animesh) in 2D as well), and a bake takes at most half the texture decoders; 2D is unchanged byte for byte. Bounded per tile by stop lines
   derived from a 1.5 GiB memory budget per bake (two bakes at once) and the render deadline (neither with [unlimited detail](#unlimited-detail)); a prim past the input bound is omitted
   with a warning, a tile past a memory bound is baked again with larger voxels or cells (with a warning, and the larger geometric error
   that implies published on its node; such a tile does not meet its neighbours at the seam), and a failed region bake keeps the region's published

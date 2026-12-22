@@ -329,7 +329,8 @@ namespace Anaximander.Tiles3D.Structures {
 		/// The prims a region's bake reads, in query order: the non-plant prims the shared prim loop would draw (placed, not omitted
 		/// by the altitude policy) that can reach the region square grown by <see cref="RegionMargin"/>, the reach being <see cref="ReachFactor"/>
 		/// times the scale diagonal. The region's prim list also holds the eight neighbours' prims, offset into its frame; only those near the
-		/// shared edges are inputs, so an edit elsewhere in a neighbour changes neither this region's key nor its bake.
+		/// shared edges are inputs, so an edit elsewhere in a neighbour changes neither this region's key nor its bake. A mesh posed on a skeleton (ADR 0092)
+		/// is an input where the extents of its pose reach the grown square.
 		/// </summary>
 		/// <param name="whole">The region whose own prims are all inputs, however far they reach (a region with a void edge draws them whole
 		/// there, ADR 0063); null for none.</param>
@@ -341,6 +342,10 @@ namespace Anaximander.Tiles3D.Structures {
 				if (prim.IsPlant || prim.IsNeverDrawn || !OBBRenderer.TryPlace(prim, out var pos, out _) || OBBRenderer.AboveAltitude(pos, maxPrimHeight)
 					|| hood != null && hood.AboveAltitude(pos)) continue;
 				if (whole.HasValue && prim.RegionId == whole) { inputs.Add(prim); continue; }
+				if (prim.Pose is AnimeshPose posed) { // it reaches where its pose says, whatever its prim's scale (ADR 0092)
+					if (posed.Max.X > -RegionMargin && posed.Min.X < 256 + RegionMargin && posed.Max.Y > -RegionMargin && posed.Min.Y < 256 + RegionMargin) inputs.Add(prim);
+					continue;
+				}
 				double reach = ReachFactor * prim.Scale.Length();
 				if (pos.X + reach <= -RegionMargin || pos.X - reach >= 256 + RegionMargin || pos.Y + reach <= -RegionMargin || pos.Y - reach >= 256 + RegionMargin)
 					continue;

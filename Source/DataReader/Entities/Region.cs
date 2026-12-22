@@ -56,14 +56,26 @@ namespace DataReader {
             try {
                 if (!Location.HasValue) throw new DatabaseException("Region has no known coordinates.");
                 var prims = (await Prim.LoadPrimsAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false)).ToList();
+                await ReadAnimationsAsync(_rdbConnectionString, Id, prims, cancellationToken).ConfigureAwait(false);
                 foreach (var adjacent in _adjacentRegions ?? Array.Empty<Region>()) {
                     if (!adjacent.Location.HasValue) continue;
                     var neighboring = await Prim.LoadPrimsAsync(adjacent._rdbConnectionString, adjacent.Id, cancellationToken, _timeout).ConfigureAwait(false);
+                    await ReadAnimationsAsync(adjacent._rdbConnectionString, adjacent.Id, neighboring, cancellationToken).ConfigureAwait(false);
                     foreach (var prim in neighboring) { prim.Offset((adjacent.Location.Value - Location.Value) * Size); prims.Add(prim); }
                 }
                 return prims;
             }
             catch { ReadFailed?.Invoke(); throw; }
+        }
+        /// <summary>
+        /// Gives each prim of an animated linkset what the linkset's inventories say about its animation (ADR 0092). A region without such a linkset asks nothing. The read
+        /// comes after the prims' and is apart from it: all it can cost is poses, so its failure is an answer (<see cref="LinksetAnimationStatus.Unreadable"/>).
+        /// </summary>
+        private async Task ReadAnimationsAsync(string route, Guid region, IReadOnlyList<Prim> prims, CancellationToken cancellationToken) {
+            var marked = prims.Where(prim => prim.InAnimatedLinkset).ToList();
+            if (marked.Count == 0) return;
+            var animations = await LinksetAnimation.LoadAsync(route, region, marked.Select(prim => prim.LinksetId).Distinct().ToList(), cancellationToken, _timeout).ConfigureAwait(false);
+            foreach (var prim in marked) prim.Animation = animations[prim.LinksetId];
         }
         /// <summary>
         /// The light-bearing prims of this region and its adjacent regions (shifted like <see cref="GetPrimsAsync"/>): read-only, independent of

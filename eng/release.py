@@ -88,6 +88,8 @@ def main():
         if 'StratusAsset-BSD-3-Clause-header.txt' not in expected or 'Halcyon.Whip.Client-LICENSE' not in expected:raise RuntimeError('third-party/Halcyon is incomplete')
         shutil.copytree(src/'third-party/Halcyon',pub/'dependency-notices/Halcyon')
         if sorted(f.name for f in (pub/'third-party-notices/Halcyon').iterdir())!=expected:raise RuntimeError('The publish lacks the Halcyon notices')
+        # Animated objects are posed on the viewers' skeleton, a content file of the LibreMetaverse package (ADR 0092). The container image is built from this archive.
+        if not (pub/'linden/character/avatar_skeleton.xml').is_file():raise RuntimeError('The publish lacks the avatar skeleton')
         # The live map relay (ADR 0045) ships beside the application as its own framework-dependent executable, with its own notices
         # and provenance; nothing in the application's own files changes.
         publish_relay(src,build,pub/'live-map-relay',a.version,identity)

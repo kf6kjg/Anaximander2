@@ -24,9 +24,16 @@ namespace Anaximander {
 		/// <summary>
 		/// A prim's render position and rotation: a usable rotation (and root rotation), a finite position and a scale the prim kind allows,
 		/// a child composed with its root. False omits the prim. Region-only filters (the altitude bound) are the caller's.
+		/// A posed prim (ADR 0092) stands where its linkset's root does; a mesh read only for its skeleton is nowhere without a pose.
 		/// </summary>
 		internal static bool TryPlace(Prim prim, out Vector3 pos, out Quaternion rot) {
 			pos = default; rot = default;
+			if (prim.Pose is AnimeshPose pose) {
+				if (pose.Omitted) return false;
+				(pos, rot) = (pose.Position, pose.Rotation);
+				return true;
+			}
+			if (prim.OnlyWhenPosed) return false;
 			if (prim.Rotation is not Quaternion localRotation || !IsUsable(localRotation)
 				|| prim.RootRotation is Quaternion rootRotation && !IsUsable(rootRotation)) return false;
 			// A Linden plant (ADR 0039) is drawn from its species and |scale| alone, so an axis of zero does not make it unusable.
@@ -157,6 +164,7 @@ namespace Anaximander {
 				// Once the share is spent no further asset prim can fit: do not even read its asset.
 				if (assetShape != null && AssetTriangles >= AssetTriangleShare) { ++ShareOmitted; return; }
 				GeometryMesh mesh;
+				Vector3[] placed = null; // a posed mesh's vertices, already in the region (its texture coordinates stay those of the stored mesh, as in the viewer)
 				Primitive.TextureEntry entry = null;
 				// Legacy materials apply to every prim kind through the one per-face sampler function below.
 				// The blob is parsed at most once, and only if some face of this prim references a material.
@@ -171,17 +179,29 @@ namespace Anaximander {
 					// drawn with certainty (an uncertain or undrawable PBR material, malformed blob, unknown id, default mode)
 					// are omitted too.
 					if (prim.Shape == null || prim.Shape.PCode != 9) return;
+					var posed = prim.Pose as AnimeshPose;
 					float meshReach = prim.Scale.Length() * 0.5f;
-					if (_regionBounded && !Unbounded && (pos.X + meshReach <= -RegionMargin || pos.X - meshReach >= 256 + RegionMargin || pos.Y + meshReach <= -RegionMargin || pos.Y - meshReach >= 256 + RegionMargin)) return;
+					// A posed mesh reaches where its pose says, which its prim's scale does not (ADR 0092).
+					if (_regionBounded && !Unbounded && (posed != null
+						? posed.Max.X <= -RegionMargin || posed.Min.X >= 256 + RegionMargin || posed.Max.Y <= -RegionMargin || posed.Min.Y >= 256 + RegionMargin
+						: pos.X + meshReach <= -RegionMargin || pos.X - meshReach >= 256 + RegionMargin || pos.Y + meshReach <= -RegionMargin || pos.Y - meshReach >= 256 + RegionMargin)) return;
 					if (!HasValidTextureEntry(prim.Texture)) return;
 					entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
 					// Face 0 may legitimately be an empty slot, so only a mesh whose every possible face is invisible skips the read.
 					if (AllMeshFacesInvisible(entry, materials)) return;
-					var meshKey = (meshReference.Asset, MeshDetail ?? MeshSimplifier.DetailForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)));
-					if (_omittedMeshes.Contains(meshKey)) return;
-					ChargeRead?.Invoke(meshKey.Asset);
-					mesh = await _owner._assetGeometry.GetMeshAsync(meshKey.Asset, meshKey.Item2, cancellationToken).ConfigureAwait(false);
-					if (mesh == null) { _omittedMeshes.Add(meshKey); return; }
+					if (posed != null) {
+						ChargeRead?.Invoke(meshReference.Asset);
+						if (await _owner._textures.GetRiggedMeshAsync(meshReference.Asset, cancellationToken).ConfigureAwait(false) is not { Mesh: { } rigged }) return;
+						mesh = rigged.Mesh;
+						placed = posed.Place(rigged, cancellationToken);
+					}
+					else {
+						var meshKey = (meshReference.Asset, MeshDetail ?? MeshSimplifier.DetailForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)));
+						if (_omittedMeshes.Contains(meshKey)) return;
+						ChargeRead?.Invoke(meshKey.Asset);
+						mesh = await _owner._assetGeometry.GetMeshAsync(meshKey.Asset, meshKey.Item2, cancellationToken).ConfigureAwait(false);
+						if (mesh == null) { _omittedMeshes.Add(meshKey); return; }
+					}
 					mesh = MeshGeometryBuilder.ApplyModifiers(mesh, meshReference.Mirror, meshReference.Invert);
 					meshPlanarFilter = true;
 				}
@@ -211,7 +231,7 @@ namespace Anaximander {
 				}
 				else mesh = _owner._mesher.GetMesh(prim.Shape, cancellationToken);
 				if (mesh == null) return;
-				var vertices = mesh.Vertices.Select(vertex => {
+				var vertices = placed ?? mesh.Vertices.Select(vertex => {
 					var p = vertex.Position;
 					return new Vector3(p.X * prim.Scale.X, p.Y * prim.Scale.Y, p.Z * prim.Scale.Z) * rot + pos;
 				}).ToArray();

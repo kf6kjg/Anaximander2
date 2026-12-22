@@ -299,6 +299,7 @@ namespace Anaximander.Tiles3D.Structures {
 		private async Task<RegionBake> BakeCoreAsync(Guid regionId, int x, int y, Terrain terrain, IReadOnlyList<Prim> prims, int neighbours, DrapeInputs drape,
 				Func<string, bool> publishedTerrain, Func<string, bool> published, BakeMeasurement measurement, CancellationToken cancellationToken,
 				Neighbourhood hood = null, Func<string, bool> publishedPlants = null) {
+			await PoseAsync(regionId, prims, neighbours != StructureBake.AllNeighbours, cancellationToken).ConfigureAwait(false);
 			// Only the prims that can reach the region and its margin are inputs: the key and the bake both use this list.
 			var inputs = InputsOf(regionId, terrain, prims, neighbours, hood);
 			bool ownWhole = neighbours != StructureBake.AllNeighbours;
@@ -477,6 +478,21 @@ namespace Anaximander.Tiles3D.Structures {
 				record == null ? null : (terrainName, name, ct) => record(terrainName, name, null, ct)) {
 				RecordWithPlants = record, Plants = plantBytes, PlantsBounds = plantBounds },
 				drape?.Environment);
+		}
+
+		/// <summary>
+		/// Poses the prims' animated objects (ADR 0092) before anything asks how far they reach, so the inputs, the key and the bake see one pose. Its reads are bake reads, in
+		/// the bake's share of the decoders and together under a render deadline, which the work between them does not use up (ADR 0091). What they miss needs no record: it
+		/// changes the pose, and so the key.
+		/// </summary>
+		/// <param name="ownWhole">The region has a void edge, so its own prims are inputs however far they reach.</param>
+		private async Task PoseAsync(Guid regionId, IReadOnlyList<Prim> prims, bool ownWhole, CancellationToken cancellationToken) {
+			AssetMisses.Current = new AssetMisses(); // this method's own flow, as in StillMissingAsync
+			try { await _renderer.PoseAnimeshAsync(prims, cancellationToken, whole: ownWhole ? regionId : null, readDeadline: _deadline).ConfigureAwait(false); }
+			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+				throw new TimeoutException($"The reads for the animated objects of region {regionId} passed the render deadline of {_deadline.TotalSeconds:0} s.");
+			}
+			finally { AssetMisses.Current = null; }
 		}
 
 		/// <summary>

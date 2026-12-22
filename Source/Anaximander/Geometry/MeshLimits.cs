@@ -20,14 +20,16 @@ internal enum MeshStatus {
     BadBlock,
     /// <summary>A configured processing limit was exceeded (nesting, counts, vertices, operation budget).</summary>
     LimitExceeded,
-    /// <summary>Valid but unsupported content (rigged/skinned, unusable domain, unsupported version).</summary>
+    /// <summary>Valid but unsupported content (unusable domain, unsupported version).</summary>
     Unsupported,
     /// <summary>Geometry buffers, domains or indices are inconsistent.</summary>
     Invalid,
+    /// <summary>A face's skin weights do not cover its vertices. Only a parse that asks for weights meets it.</summary>
+    BadWeights,
 }
 
 /// <summary>Stage names reported to <see cref="MeshLimits.Checkpoint"/> at every cancellation check.</summary>
-internal enum MeshStage { Header, Inflate, Llsd, Decode, Index, Cleanup, Simplify }
+internal enum MeshStage { Header, Inflate, Llsd, Decode, Index, Cleanup, Simplify, Skin, Weights, Animation }
 
 /// <summary>Rejection of a mesh asset by the parser or simplifier. Carries the status only; never a partial result.</summary>
 internal sealed class MeshRejectedException(MeshStatus status, string message) : Exception(message) {
@@ -69,6 +71,23 @@ internal sealed record MeshLimits {
     // Geometry output (one simplified mesh).
     public int MaxOutputVertices { get; init; } = 16384;
     public int MaxOutputTriangles { get; init; } = 8192;
+
+    // An animated object's mesh, drawn on its skeleton (ADR 0092). A collapse that is exact at rest is not once the mesh bends, so it is drawn as it is stored, and its
+    // output budget is the input bound in both detail modes; a tile's share of asset triangles still applies.
+    public int MaxPosedVertices { get; init; } = 131072;
+    public int MaxPosedTriangles { get; init; } = 131072;
+
+    // Skin block. A joint is one byte of a weight and 0xFF ends the list, so a mesh names at most 255; each has a name and at most two matrices of 16 numbers.
+    public int MaxSkinCompressedBytes { get; init; } = 1 * MiB;
+    public int MaxSkinInflatedBytes { get; init; } = 1 * MiB;
+    public int MaxSkinLlsdValues { get; init; } = 16384;
+    public int MaxSkinJoints { get; init; } = 255;
+    public int MaxJointNameBytes { get; init; } = 128;
+
+    // Keyframe animation: the viewer's own bound on joints, and sizes no uploader passes.
+    public int MaxAnimationBytes { get; init; } = 4 * MiB;
+    public int MaxAnimationJoints { get; init; } = 216;
+    public int MaxAnimationStringBytes { get; init; } = 256;
 
     // Simplifier work.
     public int MaxCandidatePops { get; init; } = 524288;
@@ -124,6 +143,16 @@ internal sealed record MeshLimits {
         Check(nameof(MaxTotalIndices), MaxTotalIndices, max.MaxTotalIndices);
         Check(nameof(MaxOutputVertices), MaxOutputVertices, max.MaxTotalVertices);
         Check(nameof(MaxOutputTriangles), MaxOutputTriangles, max.MaxTotalTriangles);
+        Check(nameof(MaxPosedVertices), MaxPosedVertices, max.MaxPosedVertices);
+        Check(nameof(MaxPosedTriangles), MaxPosedTriangles, max.MaxPosedTriangles);
+        Check(nameof(MaxSkinCompressedBytes), MaxSkinCompressedBytes, max.MaxSkinCompressedBytes);
+        Check(nameof(MaxSkinInflatedBytes), MaxSkinInflatedBytes, max.MaxSkinInflatedBytes);
+        Check(nameof(MaxSkinLlsdValues), MaxSkinLlsdValues, max.MaxSkinLlsdValues);
+        Check(nameof(MaxSkinJoints), MaxSkinJoints, max.MaxSkinJoints);
+        Check(nameof(MaxJointNameBytes), MaxJointNameBytes, max.MaxJointNameBytes);
+        Check(nameof(MaxAnimationBytes), MaxAnimationBytes, max.MaxAnimationBytes);
+        Check(nameof(MaxAnimationJoints), MaxAnimationJoints, max.MaxAnimationJoints);
+        Check(nameof(MaxAnimationStringBytes), MaxAnimationStringBytes, max.MaxAnimationStringBytes);
         Check(nameof(MaxCandidatePops), MaxCandidatePops, max.MaxCandidatePops);
         Check(nameof(MaxPredicateSteps), MaxPredicateSteps, max.MaxPredicateSteps);
         Check(nameof(MaxLocalFan), MaxLocalFan, max.MaxLocalFan);

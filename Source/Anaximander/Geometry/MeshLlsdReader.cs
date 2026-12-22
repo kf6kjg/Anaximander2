@@ -189,6 +189,19 @@ internal sealed class MeshLlsdReader {
         return value;
     }
 
+    /// <summary>Reads a string of at most <paramref name="maxBytes"/> bytes of UTF-8.</summary>
+    internal string ReadString(int maxBytes) {
+        Count();
+        if (Take() != (byte)'s') throw Reject(MeshStatus.BadBlock, "Expected a string.");
+        int length = TakeInt32();
+        if (length < 0 || length > maxBytes) throw Reject(length < 0 ? MeshStatus.BadBlock : MeshStatus.LimitExceeded, "Invalid string length.");
+        Need(length);
+        var bytes = new ReadOnlySpan<byte>(_data, _pos, length);
+        if (!IsValidUtf8(bytes)) throw Reject(MeshStatus.BadBlock, "Invalid UTF-8 string.");
+        _pos += length;
+        return StrictUtf8.GetString(bytes);
+    }
+
     /// <summary>Reads a binary value and returns its offset and length inside the underlying array.</summary>
     internal (int Offset, int Length) ReadBinary() {
         Count();

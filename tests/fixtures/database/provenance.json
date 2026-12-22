@@ -22,7 +22,15 @@
     },
     "notes": "Synthesized CREATE TABLE equivalent to Halcyon region upgrade 4 (region_id char(36) primary key, material_1..4 char(36) defaulting to the null id, overrides blob NULL as a protobuf list in field 1 with the slot as the face, updated int unsigned). No rows."
   },
-  "mysql_image":"mysql@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902",
+  "primitems": {
+  "fixture": "primitems.sql",
+  "head": "289bd660fc577a89f0301afbd55bc3962d5a6a01",
+  "source_files": {
+   "database/halcyon-rdb-base.sql": "fc81ac61f0cb855564670681c24a7cec89eb8e2f75d83d794c70b8d8aa3cb7cb"
+  },
+  "notes": "An object's inventory: primID = prims.UUID, assetType 20 = an animation, assetID = its asset. The table is extracted unchanged; no rows."
+ },
+ "mysql_image":"mysql@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902",
   "legacy_texture_entry": {
     "package": "LibreMetaverse 1.2.5.188 (and matching Types/StructuredData)",
     "namespace": "OpenMetaverse",
