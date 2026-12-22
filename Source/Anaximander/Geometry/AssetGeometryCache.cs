@@ -108,8 +108,8 @@ internal sealed class AssetGeometryCache {
 
     private async Task<GeometryMesh> GetAsync(Key key, CancellationToken cancellationToken) {
         // Read on the caller's context: shared flights below run without any ambient render scope. The 3D bake's mesh tier is never stored
-        // with the region (ADR 0060): it may exceed the stored payload's bounds, and 2D never reads it. Neither is the sculpt grid of unlimited
-        // detail, which the stored format does not know (ADR 0091).
+        // with the region (ADR 0060): it may exceed the stored payload's bounds, and 2D never reads it. Neither is the finest sculpt grid,
+        // which the stored format does not know (ADR 0093).
         bool unstored = key.Reference.Type == MeshType ? key.Sides == MeshSimplifier.BakeDetail : key.Sides == SculptMesher.FinestSides;
         var scope = unstored ? null : _scope?.Invoke();
         if (scope != null && scope.TryGet(key, out var stored)) {

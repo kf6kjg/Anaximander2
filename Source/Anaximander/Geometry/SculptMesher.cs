@@ -26,10 +26,15 @@ internal static class SculptMesher {
     /// <summary>Quantized grid details (sides per axis). Every detail is at or below the viewer-derived grid for its map.</summary>
     internal static readonly int[] DetailSides = { 4, 8, 16 };
     /// <summary>
-    /// The grid of unlimited detail (ADR 0091): the viewer's finest (SCULPT_REZ_4), whatever the footprint. Never stored with a region, whose
-    /// format knows <see cref="DetailSides"/> alone.
+    /// The viewer's finest grid (SCULPT_REZ_4), taken when a cell size is asked for (ADR 0093). Never stored with a region, whose format knows
+    /// <see cref="DetailSides"/> alone.
     /// </summary>
     internal const int FinestSides = 32;
+    /// <summary>
+    /// The grid of a sculpt at a cell size (ADR 0093): the finest, as one point of a map can be a feature of any size, unless the whole sculpt fits in a
+    /// cell, where nothing a coarser grid leaves out is larger than one.
+    /// </summary>
+    internal static int SidesForCell(Vector3 scale, double cell) => Math.Max(scale.X, Math.Max(scale.Y, scale.Z)) <= cell ? DetailSides[1] : FinestSides;
     /// <summary>Whether this mesher builds a grid of at most <paramref name="sides"/> sides.</summary>
     internal static bool IsDetail(int sides) => sides == FinestSides || Array.IndexOf(DetailSides, sides) >= 0;
     /// <summary>Projected top-down footprints (render pixels, larger horizontal extent) below which fewer sides are used.</summary>

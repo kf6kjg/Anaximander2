@@ -36,7 +36,7 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | MapTileInfo | OceanOverlay | string | `""` |
 | MapTileInfo | WaterOverlay | string | `""` |
 | MapTileInfo | RenderTimeoutSeconds | int | `120` |
-| MapTileInfo | DetailLimits | `"standard"` or `"unlimited"` | `"standard"` |
+| MapTileInfo | DetailCellSize | `"auto"`, or `0.25`, `0.5`, `1`, `2`, `4` or `8` (metres) | `"auto"` |
 | TileZooming | HighestZoomLevel | int | `8` |
 | DefaultTiles | OfflineRegion | string | `"ignore"` |
 | DefaultTiles | OfflineRegionImage | string | `"./images/offline.jpg"` |
@@ -67,24 +67,39 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Upstreams.NAME | DefaultRegion | string | `""` |
 | Upstreams.NAME | ContainerPrefix | string | `""` |
 
-`MapTileInfo.DetailLimits` ([ADR 0091](adr/0091-unlimited-detail.md)) says whether a render may leave out or coarsen detail to stay inside fixed
-budgets, in the 2D tiles and the 3D tiles alike. It takes `standard` or `unlimited` in any case (`ANAX__MapTileInfo__DetailLimits=unlimited`,
-`--MapTileInfo.DetailLimits=unlimited`); other values are rejected, and the value is logged at start.
+`MapTileInfo.DetailCellSize` ([ADR 0093](adr/0093-a-cell-size-instead-of-unlimited-detail.md)) is the size of the smallest cells of the 3D structures, in metres. It takes `auto` in any
+case, or one of the sizes, as a number or as text in TOML (`DetailCellSize = 0.5`), `ANAX__MapTileInfo__DetailCellSize=0.5` in the environment or
+`--MapTileInfo.DetailCellSize=0.5` on the command line. The decimal sign is a point whatever the system's language is. Other values are rejected, and the value is logged at start.
 
-- `standard` (the default): a crowded region's 2D tile leaves out sculpts and meshes past its triangle share, very large meshes are never drawn, and a
-  crowded region's 3D structures are made with 0.5 m or coarser voxels, which do not meet their neighbours exactly. The log names each case.
-- `unlimited`: none of that happens. Every region's 3D structures have 0.25 m voxels and texels. **It costs:**
-  - **memory**: a crowded region's 3D bake can need many GiB (about 4 GiB for a region that standard bakes in 1.3 GiB). Work waits until its estimated
-    memory fits in three quarters of what is available, a container's limit included, so large bakes run one at a time; a single bake that needs more
-    than there is runs anyway, with a warning, and may fail or be killed. Published tiles are kept;
-  - **time**: several times as long for a crowded region. `RenderTimeoutSeconds` then stops no drawing and no bake; it still bounds the reads before a
-    3D bake, and stopping the program still works at once;
-  - **output**: larger 3D files, and a 3D page that loads and draws more.
+- `auto` (the default): 0.25 m, inside fixed budgets. A crowded region's 3D structures are made with 0.5 m or coarser voxels, which meet only neighbours made
+  with the same voxels exactly; its 2D tile leaves out sculpts and meshes past its triangle share, and very large meshes are never drawn. The log names each case.
+- a size: every region's 3D structures have exactly that voxel and texel, however crowded or empty the region is, and each coarser map level twice the one below. No budget leaves
+  anything out or makes it coarser, in 2D or 3D. Round prims get the viewer's finest 24 sides where 12 would show, and pictures on large faces are read as sharp as the size needs, at
+  most at their own resolution. Whatever cannot be drawn at the size is named in the log.
 
-  2D detail also follows `PixelScale`: 1024 is 0.25 m a pixel. Limits that guard against damaged or hostile assets stay.
+What to expect of the sizes:
 
-Changing the value draws the 2D tiles and the 3D parents again and bakes the regions a limit touches; the other regions' 3D tiles are reused, except
-those last baked by a build from before this setting, which `unlimited` bakes once.
+| Size | For |
+| --- | --- |
+| `0.25` | The finest there is. It costs the most, see below |
+| `0.5`, `1` | A quarter and a sixteenth of the texels; what is thinner than a cell, such as a railing, is thickened to about one or merges with its neighbours |
+| `2`, `4`, `8` | Massing only: a prim smaller than a cell is drawn about a cell large |
+
+**`0.25` costs:**
+
+- **memory**: a crowded region's 3D bake can need many GiB (4.5 GiB for a region that `auto` bakes in 1.5 GiB). Work waits until its estimated memory fits in three quarters
+  of what is available, a container's limit included, so large bakes run one at a time. A region whose 3D bake needs more than three quarters of all the memory of the machine (56 percent of a
+  container's limit) is skipped with a warning that names the region, the need and the limit: it keeps its published 3D tile, or shows its ground and water without structures when it has none
+  with structures, and is tried again at its next update and at the next start. A coarser size, or more memory, brings it back;
+- **time**: several times as long for a crowded region. With any size `RenderTimeoutSeconds` stops no drawing and no bake; it still bounds the reads before a 3D bake, and stopping the
+  program still works at once;
+- **output**: larger 3D files, and a 3D page that loads and draws more.
+
+The 2D tile's own resolution is `PixelScale`, whatever this setting is: 1024 is 0.25 m a pixel. With any size the 2D budgets are lifted, and its round prims and textures are drawn as finely as
+its pixels need. The ground of the 3D map stays at 0.25 m a texel. Limits that guard against damaged or hostile assets stay.
+
+Changing the value draws the 2D tiles and the 3D parents again and bakes **almost every region with objects** again: only regions without any, and between `auto` and `0.25` uncrowded ones
+of plain untextured shapes, keep their 3D tiles.
 
 `Environment.Enabled` controls region environments (EEP); see
 [region environments](configuration-and-lifecycle.md#region-environments). With it on every region, the default

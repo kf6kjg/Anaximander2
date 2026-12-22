@@ -8,7 +8,7 @@
 - Implementation: owner direction 2026-11-29: `ExtraParams.TryRead`/`TryReadLight` (0x40), `Projector` and `ProjectorTexture`, `SceneLight`/`SceneLights`, `OBBRenderer.SceneLightsOf` and its texture binding, `TextureCache.GetIfPresentAsync`, the light query in `Prim`; the shadow amendment below: `ProjectorShadowMap`, `ProjectorCasters`, `ProjectorShadowBudget`, `TerrainCaster` and the caster collection in `OBBRenderer`, amended after a review; container-free unit and render tests with reviewed synthetic scenes and real-MySQL light-query tests on the disposable fixtures; one read-only before/after render of the 13-region development grid at 512 px (below); not compared with a viewer, its database counts not taken, not run on an operator grid; the constants named below are provisional
 - Supersedes: [0034](0034-environment-light-and-haze.md), only (a) that every prim light is summed as a point light, now not for a light whose prim also has a light-image parameter with a non-null texture, and (b) the amendment's list of what the light query selects, which now also includes the prim's own rotation and scale. Extends [0035](0035-environment-shadows-from-a-height-field.md): projectors are shadowed by a depth map of their own (the amendment below), not by its height field. Everything else in both records stands
 - Superseded by: None
-- Extended by: [0091](0091-unlimited-detail.md): with `[MapTileInfo] DetailLimits = "unlimited"`, the projector shadow budget does not apply. The default is this record as written
+- Extended by: [0091](0091-unlimited-detail.md): with a size in `[MapTileInfo] DetailCellSize` ([0093](0093-a-cell-size-instead-of-unlimited-detail.md)), the projector shadow budget does not apply. The default is this record as written
 
 ## Context
 

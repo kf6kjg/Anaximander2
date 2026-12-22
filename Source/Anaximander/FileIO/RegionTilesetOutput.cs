@@ -123,13 +123,15 @@ namespace Anaximander {
 		internal TimeSpan StructureDeadline { get; init; } = Timeout.InfiniteTimeSpan;
 		/// <summary>The stop lines of a parent's structure bake; tests force a small budget.</summary>
 		internal StructureLimits ParentLimits { get; init; } = StructureLimits.Production;
-		/// <summary>Where the parents of unlimited detail (<see cref="ParentLimits"/> <see cref="StructureLimits.Unlimited"/>, ADR 0091) ask for their memory;
-		/// null asks nowhere.</summary>
+		/// <summary>The cell size asked for (ADR 0093): the parents' cells are its size doubled per zoom, and the index's version names it.</summary>
+		internal DetailCell Detail { get; init; }
+		/// <summary>Where parents without budgets (<see cref="ParentLimits"/> <see cref="StructureLimits.Unlimited"/>, ADR 0091) ask for their memory; null asks
+		/// nowhere.</summary>
 		internal MemoryGate Memory { get; init; }
-		/// <summary>The version this output writes in its index, its parents' detail mode included.</summary>
-		private string IndexVersion => ParentLimits.IsUnlimited ? Tileset.UnlimitedVersion : Tileset.Version;
+		/// <summary>The version this output writes in its index, its parents' cell size included.</summary>
+		private string IndexVersion => Tileset.VersionFor(Detail);
 		/// <summary>
-		/// Whether the published parents' structures were baked by this bake version in this detail mode (the index's <c>asset.tilesetVersion</c>), so a
+		/// Whether the published parents' structures were baked by this bake version for this cell size (the index's <c>asset.tilesetVersion</c>), so a
 		/// parent whose children are unchanged may keep its structure.
 		/// </summary>
 		private bool ParentStructuresCurrent => _publishedVersion == IndexVersion;
@@ -337,6 +339,14 @@ namespace Anaximander {
 		/// <summary>Whether <paramref name="name"/> is one of our terrain content names with a regular file in the folder whose content matches it.</summary>
 		internal bool IsPublishedTerrain(string name) => Tileset.ParseName(name) != null && IsPublished(name);
 
+		/// <summary>
+		/// Whether the region tile at a position has structures and all of its files are in place: what a region whose 3D bake is skipped for want of memory keeps
+		/// (ADR 0091 amended 2026-12-22). It is the tile the next commit publishes with nothing staged there.
+		/// </summary>
+		internal bool HasStructures(int x, int y) =>
+			(_unpublished.TryGetValue((x, y), out var entry) || _current.TryGetValue(new NodeKey(1, x, y), out entry)) && entry.Structure != null
+			&& IsPublishedTerrain(entry.Name) && IsPublishedStructure(entry.Structure) && (entry.Plants == null || IsPublishedPlants(entry.Plants));
+
 		// Files verified in this process, by name, with the length and write time they were verified at: a file is hashed once,
 		// and again only when it has changed.
 		private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written)> _verified = new(StringComparer.Ordinal);
@@ -362,7 +372,7 @@ namespace Anaximander {
 		/// Renders a region's drape with <paramref name="render"/> and stages its tile, isolated from the 2D update (ADR 0058).
 		/// Nothing is rendered when 3D output cannot be written. A failure other than the caller's cancellation (a database read, the drape's own
 		/// deadline, a file error) is logged as a warning naming the region and leaves its published 3D tile as it is; the caller's cancellation
-		/// propagates. Returns whether the region was staged.
+		/// propagates. A bake skipped for want of memory (<see cref="BakeMemoryException"/>) leaves the published tile too; it has logged its own warning. Returns whether the region was staged.
 		/// </summary>
 		internal System.Threading.Tasks.Task<bool> StageRegionAsync(int x, int y, string region,
 				Func<CancellationToken, System.Threading.Tasks.Task<(DirectBitmap Drape, DataReader.Terrain Terrain)>> render, CancellationToken cancellationToken) =>
@@ -392,6 +402,7 @@ namespace Anaximander {
 				using (drape) StageRegion(x, y, terrain, drape?.Bitmap, structure, cancellationToken, environment, drape?.Water);
 				return true;
 			}
+			catch (BakeMemoryException) { return false; }
 			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
 				LOG.Warn($"3D tile of region {region} at {x},{y} not updated; its published 3D tile is kept: {e.Message}", e);
 				return false;
@@ -887,7 +898,7 @@ namespace Anaximander {
 		private TileEntry Compose(NodeKey parent, IReadOnlyDictionary<NodeKey, TileEntry> old, Dictionary<NodeKey, TileEntry> next, HashSet<NodeKey> dirty,
 				HashSet<NodeKey> fresh, ref int composed, CancellationToken cancellationToken, bool ahead = false, List<NodeKey> removed = null, MemoryGate.Lease within = null) {
 			BeforeParentCompose?.Invoke(parent, cancellationToken);
-			// Unlimited detail (ADR 0091): the children's meshes and then the bake are asked for as they become known. A child rebuilt inside this
+			// Without budgets (ADR 0091): the children's meshes and then the bake are asked for as they become known. A child rebuilt inside this
 			// composition raises this one's lease (taking one of its own while this one holds memory could wait for ever).
 			using var opened = within == null && ParentLimits.IsUnlimited ? Memory?.Open($"The 3D node {parent.Zoom}-{parent.X}-{parent.Y}") : null;
 			var lease = within ?? opened;
@@ -1035,14 +1046,14 @@ namespace Anaximander {
 			string node = $"{parent.Zoom}-{parent.X}-{parent.Y}";
 			try {
 				StructureBake.ParentBake bake;
-				// Unlimited detail counts memory instead of slots: a composition holding a lease must not wait for a slot a lease's waiter may hold.
+				// A bake without budgets counts memory instead of slots: a composition holding a lease must not wait for a slot a lease's waiter may hold.
 				if (ParentLimits.IsUnlimited) Reserve(StructureBake.EstimateParentBytes(structures));
 				else RegionStructureBaker.Slots.Wait(cancellationToken);
 				try {
 					using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 					deadline.CancelAfter(StructureDeadline);
 					BeforeParentBake?.Invoke(parent, deadline.Token);
-					bake = StructureBake.BakeParent(structures, parent.Zoom, ParentLimits, deadline.Token);
+					bake = StructureBake.BakeParent(structures, parent.Zoom, ParentLimits, deadline.Token, leaf: Detail.Metres);
 				}
 				finally { if (!ParentLimits.IsUnlimited) RegionStructureBaker.Slots.Release(); }
 				var parentStructure = bake.Mesh;

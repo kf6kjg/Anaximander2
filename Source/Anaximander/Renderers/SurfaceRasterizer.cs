@@ -198,7 +198,7 @@ namespace Anaximander {
 			internal readonly Fragment[] BaseDepth = new Fragment[width];
 			internal readonly int[] LayerCounts = new int[width];
 			internal readonly Fragment[] Layers = new Fragment[checked(width * MaxTranslucentLayers)];
-			/// <summary>Unlimited detail (ADR 0091): each pixel's translucent fragments past <see cref="MaxTranslucentLayers"/>, in no order; else null.</summary>
+			/// <summary>Without budgets (ADR 0091): each pixel's translucent fragments past <see cref="MaxTranslucentLayers"/>, in no order; else null.</summary>
 			internal readonly List<Fragment>[] Further = unlimited ? new List<Fragment>[width] : null;
 		}
 

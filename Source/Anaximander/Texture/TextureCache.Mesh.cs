@@ -29,7 +29,7 @@ public sealed partial class TextureCache {
     private readonly Dictionary<(Guid Id, int Detail), MeshFlight> _meshFlights = new();
     private readonly HashSet<MeshFlight> _runningMeshFlights = new();
 
-    /// <summary>Limits for mesh parsing and simplification: the ones without an output budget with unlimited detail (ADR 0091), set once before the
+    /// <summary>Limits for mesh parsing and simplification: the ones without an output budget with a cell size asked for (ADR 0091), set once before the
     /// first read. Tests may lower them (never above the contract maxima).</summary>
     internal MeshLimits MeshLimits { get; set; } = MeshLimits.Default;
 

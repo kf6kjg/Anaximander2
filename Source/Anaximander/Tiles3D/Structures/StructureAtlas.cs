@@ -107,14 +107,17 @@ namespace Anaximander.Tiles3D.Structures {
 		/// coloured by <paramref name="colour"/>. Throws <see cref="StructureLimitException"/> when the pages would hold more than
 		/// <paramref name="maxTexels"/> texels (the caller builds it again with larger texels).
 		/// </summary>
-		internal static StructureMesh Bake(double[] positions, int[] indices, double texel, long maxTexels, Colour colour, CancellationToken cancellationToken) {
+		/// <param name="holding">Called with the texels the atlas is known to need, as its charts grow and before a page is made; it may throw. Null for none.</param>
+		internal static StructureMesh Bake(double[] positions, int[] indices, double texel, long maxTexels, Colour colour, CancellationToken cancellationToken,
+				Action<long> holding = null) {
 			if (!(texel > 0)) throw new ArgumentOutOfRangeException(nameof(texel));
 			(positions, indices) = Split(positions, indices, (MaxChartTexels - 1) * texel, cancellationToken);
 			int triangles = indices.Length / 3;
 			var normals = new Vec3[triangles];
 			for (int t = 0; t < triangles; ++t) normals[t] = Normal(positions, indices, t);
-			var charts = BuildCharts(positions, indices, normals, texel, cancellationToken);
+			var charts = BuildCharts(positions, indices, normals, texel, cancellationToken, holding);
 			var pages = Pack(charts, maxTexels);
+			holding?.Invoke(pages.Sum(page => (long)page.Width * page.Height));
 			cancellationToken.ThrowIfCancellationRequested();
 
 			// Colour the owned texels, then the gutters and gaps, page by page.
@@ -256,8 +259,10 @@ namespace Anaximander.Tiles3D.Structures {
 			return q + chart.N * (double.IsFinite(lambda) ? lambda : 0);
 		}
 
-		private static List<Chart> BuildCharts(double[] positions, int[] indices, Vec3[] normals, double texel, CancellationToken cancellationToken) {
+		private static List<Chart> BuildCharts(double[] positions, int[] indices, Vec3[] normals, double texel, CancellationToken cancellationToken,
+				Action<long> holding = null) {
 			int triangles = normals.Length;
+			long owned = 0; // Every owned texel has one of its own in a page, so the pages hold at least these.
 			// Edge adjacency: each undirected edge's triangles, in triangle order.
 			var edges = new Dictionary<long, List<int>>(Decimator.MixedKey.Instance);
 			long EdgeKey(int a, int b) => (long)Math.Min(a, b) << 32 | (uint)Math.Max(a, b);
@@ -322,6 +327,8 @@ namespace Anaximander.Tiles3D.Structures {
 					chart.I0 = Math.Min(chart.I0, i); chart.I1 = Math.Max(chart.I1, i); chart.J0 = Math.Min(chart.J0, j); chart.J1 = Math.Max(chart.J1, j);
 				}
 				charts.Add(chart);
+				owned += chart.Texels.Count;
+				holding?.Invoke(owned);
 			}
 			return charts;
 		}

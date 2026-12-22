@@ -40,6 +40,15 @@ internal sealed class PbrDataSampler {
         _cos[i] = Math.Cos(transform.Rotation); _sin[i] = Math.Sin(transform.Rotation);
     }
 
+    /// <summary>The asset of each kind's texture (empty for none), so that finer chains of them can be asked for (ADR 0093).</summary>
+    internal Guid[] TextureIds { get; init; } = new Guid[3];
+    private bool _sharp; // set only on a new copy (Sharpened)
+
+    /// <summary>The same data textures read at a cell size (ADR 0093), as <see cref="FaceTextureSampler.Sharpened"/>: <paramref name="textures"/> by kind, null for none.</summary>
+    internal PbrDataSampler Sharpened(Texture[] textures) =>
+        new(textures[0], _transforms[0], textures[1], _transforms[1], textures[2], _transforms[2]) { TextureIds = TextureIds, _sharp = true };
+
+    internal Texture TextureOf(PbrDataKind kind) => _textures[(int)kind];
     internal bool Has(PbrDataKind kind) => _textures[(int)kind] != null;
     internal PbrTransform TransformOf(PbrDataKind kind) => _transforms[(int)kind];
 
@@ -57,6 +66,7 @@ internal sealed class PbrDataSampler {
     /// <see cref="FaceTextureSampler.SelectLevel"/> selects the base colour's.</summary>
     internal TextureMip SelectLevel(PbrDataKind kind, double duDx, double duDy, double dvDx, double dvDy) {
         var levels = _textures[(int)kind].Levels;
+        if (_sharp) return TextureFootprint.Select(levels, duDx, duDy, dvDx, dvDy);
         for (int i = levels.Length - 1; i > 0; --i) {
             var level = levels[i];
             double a = level.Width * duDx, b = level.Width * duDy;
@@ -72,16 +82,13 @@ internal sealed class PbrDataSampler {
     /// <summary>The texel's red, green and blue bytes at image-row coordinates (wrapping, nearest), or white when the coordinate is not finite.</summary>
     internal static (byte R, byte G, byte B) Texel(TextureMip level, double u, double v) {
         if (!double.IsFinite(u) || !double.IsFinite(v)) return (255, 255, 255);
-        int x = Wrapped(u, level.Width), y = Wrapped(v, level.Height);
-        int offset = (y * level.Width + x) * 4;
+        if (level.Footprint is { } footprint) {
+            var (r, g, b, _) = footprint.Average(level, u, v);
+            return (r, g, b);
+        }
+        int offset = TextureFootprint.Offset(level, u, v);
         var pixels = level.Pixels;
         return (pixels[offset], pixels[offset + 1], pixels[offset + 2]);
-    }
-
-    private static int Wrapped(double coordinate, int size) {
-        if (size == 1) return 0;
-        int index = (int)Math.Floor((coordinate - Math.Floor(coordinate)) * size);
-        return Math.Clamp(index, 0, size - 1);
     }
 
     internal static double Linear(byte srgb) => SrgbToLinearTable[srgb];

@@ -86,7 +86,7 @@ Shutdown immediately cancels rendering and closes update admission, cancels queu
 and active work, and awaits the owning worker before releasing resources and the
 lease. The listener has an explicit **30-second stop deadline after worker drain**.
 DB reads, texture waits and render scopes receive cancellation immediately; their
-ordinary defaults are respectively 30, 60 and 120 seconds (with `DetailLimits = "unlimited"` a
+ordinary defaults are respectively 30, 60 and 120 seconds (with a size in `DetailCellSize` a
 drawing or 3D bake has no deadline and ends on cancellation alone). Region probes share
 four slots and a five-second timeout, and include queue-wait cancellation.
 The process tests prove active locked-DB cancellation and exit in under 20 seconds.

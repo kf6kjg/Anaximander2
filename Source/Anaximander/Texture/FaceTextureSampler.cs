@@ -13,7 +13,9 @@ internal readonly record struct TextureCoordinate(double U, double V) {
 
 /// <summary>Immutable face state; geometry UVs and decoded image rows both have V downwards.</summary>
 internal sealed class FaceTextureSampler {
-    private readonly Texture _texture;
+    // The texture, the sharp rule and a PBR face's shading are changed only on a new copy (Sharpened).
+    private Texture _texture;
+    private bool _sharp;
     private readonly Color4 _tint;
     private readonly double _repeatU, _repeatV, _offsetU, _offsetV, _cos, _sin;
     private readonly bool _planar;
@@ -28,7 +30,9 @@ internal sealed class FaceTextureSampler {
     private readonly byte[] _pbrRed, _pbrGreen, _pbrBlue;
     /// <summary>The per-face part of a PBR fragment's material sample (the light stage's side table), or null for a legacy face.</summary>
     internal PbrFaceShading Pbr => _pbrShading;
-    private readonly PbrFaceShading _pbrShading;
+    private PbrFaceShading _pbrShading;
+    /// <summary>The stored picture <see cref="Texture"/> was made from, so that a finer chain of it can be asked for (ADR 0093); null for a built-in one.</summary>
+    internal TextureSource? Source { get; init; }
 
     /// <param name="hardCutoff">A sampled alpha (after the face colour's alpha) at or above this is 255 and below it is 0; null leaves the alpha as sampled.</param>
     internal FaceTextureSampler(Texture texture, Primitive.TextureEntryFace face, byte? hardCutoff = null) {
@@ -92,6 +96,17 @@ internal sealed class FaceTextureSampler {
         return new TextureCoordinate(su / _repeatU, sv / _repeatV);
     }
 
+    /// <summary>
+    /// The same face read at a cell size (ADR 0093): each cell takes the mean of the picture over it (<see cref="TextureFootprint"/>), from
+    /// <paramref name="texture"/>, which may hold finer levels of the same picture. A face with data textures takes <paramref name="data"/> for them.
+    /// </summary>
+    internal FaceTextureSampler Sharpened(Texture texture, PbrDataSampler data) {
+        var copy = (FaceTextureSampler)MemberwiseClone();
+        copy._texture = texture; copy._sharp = true;
+        if (data != null) copy._pbrShading = _pbrShading with { Data = data };
+        return copy;
+    }
+
     private static readonly double[] SrgbToLinear = BuildSrgbToLinear();
 
     private static double[] BuildSrgbToLinear() {
@@ -146,6 +161,7 @@ internal sealed class FaceTextureSampler {
     }
 
     internal TextureMip SelectLevel(double duDx, double duDy, double dvDx, double dvDy) {
+        if (_sharp) return TextureFootprint.Select(_texture.Levels, duDx, duDy, dvDx, dvDy);
         // Use the largest singular value in texels per output pixel. This is
         // conservative for oblique/anisotropic repeats, including centered rotation.
         for (int i = _texture.Levels.Length - 1; i > 0; --i) {
@@ -163,23 +179,15 @@ internal sealed class FaceTextureSampler {
     internal SKColor Sample(TextureMip level, double u, double v) {
         // Nonfinite interpolants have uncertain visibility and contribute nothing.
         if (!double.IsFinite(u) || !double.IsFinite(v)) return default;
-        int x = WrappedIndex(u, level.Width);
-        int y = WrappedIndex(v, level.Height);
-        int offset = (y*level.Width + x)*4;
-        var pixels = level.Pixels;
-        if (_pbr != null)
-            return new SKColor(_pbrRed[pixels[offset]], _pbrGreen[pixels[offset+1]], _pbrBlue[pixels[offset+2]], PbrAlpha(pixels[offset+3]));
-        return new SKColor((byte)((int)(_tint.R*255f)*pixels[offset]/255),
-            (byte)((int)(_tint.G*255f)*pixels[offset+1]/255),
-            (byte)((int)(_tint.B*255f)*pixels[offset+2]/255), CutAlpha((byte)(_tint.A*pixels[offset+3])));
-    }
-
-    private static int WrappedIndex(double coordinate, int size) {
-        if (size == 1) return 0;
-        // For values immediately below zero, coordinate-floor(coordinate) can
-        // round to exactly one. Preserve that side of the seam as the last
-        // texel, while exact integer coordinates wrap to the first texel.
-        int index = (int)Math.Floor((coordinate - Math.Floor(coordinate)) * size);
-        return Math.Clamp(index, 0, size - 1);
+        byte r, g, b, a;
+        if (level.Footprint is { } footprint) (r, g, b, a) = footprint.Average(level, u, v);
+        else {
+            int offset = TextureFootprint.Offset(level, u, v);
+            var pixels = level.Pixels;
+            (r, g, b, a) = (pixels[offset], pixels[offset+1], pixels[offset+2], pixels[offset+3]);
+        }
+        if (_pbr != null) return new SKColor(_pbrRed[r], _pbrGreen[g], _pbrBlue[b], PbrAlpha(a));
+        return new SKColor((byte)((int)(_tint.R*255f)*r/255), (byte)((int)(_tint.G*255f)*g/255),
+            (byte)((int)(_tint.B*255f)*b/255), CutAlpha((byte)(_tint.A*a)));
     }
 }

@@ -63,7 +63,7 @@ namespace Anaximander {
 		/// <c>GrassBladesOmitted</c> counts blades of drawn grass left out for lying off the region or over terrain with no height.</summary>
 		internal readonly record struct PlantRenderStats(int Drawn, long Triangles, int OmittedForScale, int OmittedForTexture, int OmittedForBudget,
 			int OmittedOffTile, int OmittedForTemplate, int GrassDrawn, int TemplateBuilds, int GrassBladesOmitted = 0, long GrassTriangles = 0) {
-			/// <summary>The plants reached a standard share, so the set depends on the detail mode (ADR 0091).</summary>
+			/// <summary>The plants reached a standard share, so the set depends on whether a cell size is asked for (ADR 0091).</summary>
 			internal bool ReachedShare { get; init; }
 		}
 

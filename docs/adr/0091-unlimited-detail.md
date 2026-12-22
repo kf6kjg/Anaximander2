@@ -9,7 +9,8 @@
   `SculptMesher.FinestSides`, the lifted budgets in `SurfaceRasterizer`, `SceneLights`, `EnvironmentField`, `OBBRenderer` (with its plants and drape) and
   `TileGenerator`, `StructureLimits.Unlimited`, `BakeCounts`, `RegionStructureBaker`, `VoxelGrid`, `RegionTilesetOutput`, `PlantContent.Compose`, the
   reuse record in `ProcessedRegionStore`, the reader's bound in `Glb`, and the wiring in `Program`. Synthetic regions only: not run on a grid, not
-  loaded in the 3D page
+  loaded in the 3D page. Amended 2026-12-22 (a region too large for the machine): `Detail/BakeMemoryException.cs` (new), `MemoryGate.Limit`,
+  `BakeCounts.Require`, `RegionStructureBaker`, `RegionTilesetOutput.HasStructures`
 - Extends: [0024](0024-top-down-visibility.md), [0026](0026-coarse-prim-meshes-and-depth.md), [0029](0029-viewer-faithful-sculpt-geometry.md),
   [0030](0030-meshes-materials-and-processed-geometry.md), [0034](0034-environment-light-and-haze.md),
   [0036](0036-parcel-environments-as-a-per-pixel-frame-field.md), [0039](0039-linden-plants-as-top-down-templates.md),
@@ -17,8 +18,10 @@
   [0063](0063-textured-lit-structures-and-traced-shadows.md) and [0080](0080-linden-plants-as-instanced-species-models.md): their budgets stay the
   default and are lifted by one setting
 - Supersedes: None
-- Superseded by: None
-- Extended by: [0092](0092-animated-objects-as-a-still-frame.md): a mesh of an animated object is drawn up to the parser's bound in both modes; the share of 33,554,432 posed vertices a read is a budget, lifted in unlimited; the deadline of the reads before a 3D bake does not count the posing between them
+- Superseded by: [0093](0093-a-cell-size-instead-of-unlimited-detail.md) in part: the setting `DetailLimits` with its values `standard` and `unlimited`, now `auto` and a cell size in metres in
+  `DetailCellSize`; the reuse rule; and the rows of the table for the voxel, the prim shapes, the texture chains, the sculpt grid and the margin. The budgets, what lifting them means and
+  the memory gate stand
+- Extended by: [0092](0092-animated-objects-as-a-still-frame.md): a mesh of an animated object is drawn up to the parser's bound in both modes; the share of 33,554,432 posed vertices a read is a budget, lifted with a cell size; the deadline of the reads before a 3D bake does not count the posing between them
 
 ## Context
 
@@ -96,7 +99,40 @@ already holds (`MemAvailable` on Linux), at most the runtime's limit, which a co
 - A 2D render raises one only past the standard triangle budget, a doubling ahead of its lists. A parent raises one from 256 MiB, for its children's
   meshes and then its bake; it takes no bake slot, since holding memory while waiting for a slot could wait for ever.
 
-A lone bake that needs more memory than the machine has is announced in a warning and tried. It can fail or be killed; the published tiles stay.
+Until the amendment below, a lone bake that needed more memory than the machine has was announced in a warning and tried. It could fail or be killed.
+
+### A region too large for the machine is skipped (amended 2026-12-22)
+
+One enormous or hostile region could get the process killed, and again at every start. Owner, 2026-12-22: "S to region skipping for now yes. Later we might explore subdividing."
+
+**The limit** is 75 percent (`MemoryGate.Share`) of the memory the process could have with everything else idle: the runtime's own limit, which is the physical memory, or in a container
+with a memory limit the 75 percent of it that the runtime gives the managed heap, so 56 percent of the container's limit. The rest is for what the counts leave out: the process itself and
+its caches, the collector, and other programs. With 125.7 GiB of physical memory the limit is 94 GiB, in a container of 8 GiB 4.5 GiB. What is free at the moment plays no part: work that fits in the limit waits
+for its turn, and runs alone if other programs leave less.
+
+**By counts, never by the estimate**, which runs 1.2 to 1.7 times too high and, for a small region, several times. A bake whose estimate passes the limit asks the gate for the limit, waits
+until it is alone, and counts as it goes. Before it takes memory it adds up, by the figures of the stop lines, what that phase needs with what is counted until then: the list of
+source triangles and their textures before each growth, the grid's arrays, each 256 mixed bricks, the flood's stack and the samples before each growth, the marching-cubes triangles, the
+sources read again with their index, the atlas's texels before a page is made. Past the limit it stops. The counts only grow, so a bake that is stopped would have passed the limit
+by its finished counts too, and one that is not is the same to the byte.
+
+**What the region gets**
+
+| Published 3D tile of the region | Result |
+| --- | --- |
+| With structures, its files in place | Kept as it is, with the look and plants it was made with. Later edits of the region do not show in 3D |
+| None, or without structures, or damaged, or the region was at another place at its last bake | A new tile of its terrain, water and plants, as for a region whose structures are omitted. It follows the region's edits |
+
+- One warning names the region, what it needs at least, the limit and which of the two it got.
+- Its parents are made from what is published: the kept structures, or its ground alone. The tileset is complete either way.
+- **No record.** The reuse record of a kept tile stays, and still names that tile and its inputs: the region changed back is reused without a bake. The next update of the region, the next
+  start, and so a machine with more memory, tries again. A region that is skipped costs each start its bake up to where it stops.
+- The 2D tile is drawn as before. `auto` has no such limit: its budgets are far below.
+- **Not covered:** a parent's bake and a 2D tile without budgets still run alone whatever they need. A region past the limit is drawn in 2D before its 3D bake.
+
+**Subdivision could follow**: the same region as squares of 128 or 64 m, each with a grid, a surface and an atlas of its own, so the need of one bake falls with the
+square and only the sources are read for each. The seam bands of 0063 would then run along the squares' edges, and the children would replace the region's one structure content. The limit
+and its counts would decide per square, and skipping stays for a square that is still too large.
 
 ### Reuse when the setting changes
 
@@ -150,4 +186,7 @@ off); redrawing everything at every change of mode (the touched regions are know
 - A structure file of 312 MiB, over the earlier reader's bound, is published, read back and composed into its parent.
 - [UnlimitedDetailTests](../../Source/UnitTests/Rendering/UnlimitedDetailTests.cs), [MemoryGateTests](../../Source/UnitTests/Rendering/MemoryGateTests.cs) and
   [DetailLimitsSettingTests](../../Source/UnitTests/Configuration/DetailLimitsSettingTests.cs).
-- Not run: a real grid, the 3D page on unlimited output, a container with a memory limit, a region that needs more memory than the machine has.
+- Amendment of 2026-12-22: [BakeMemoryTests](../../Source/UnitTests/Rendering/BakeMemoryTests.cs), with an injected memory figure. A region of eight sheets estimated at 306 MiB and counted at
+  71 bakes at a limit of 71 MiB to the same bytes, and is stopped at every lower limit tried where a phase passes it: before the grid, in the flood, in the surface; the atlas is asked
+  apart. The runtime was seen to report 1,536 MiB in a scope limited to 2 GiB.
+- Not run: a real grid, the 3D page on unlimited output, a container with a memory limit, a real region that needs more memory than the machine has.

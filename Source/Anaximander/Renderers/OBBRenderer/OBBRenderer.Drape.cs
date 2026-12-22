@@ -37,7 +37,7 @@ namespace Anaximander {
 
 		/// <summary>
 		/// The region's lights as its 2D tile and drape use them (ADR 0034, 0047): the light query's rows placed and ranked by the same code (the 128
-		/// cap, none with unlimited detail, the reach, the canonical order) with each kept projector's image bound. The 3D structure bake (ADR 0063) grades its texels with
+		/// cap, none with a cell size asked for, the reach, the canonical order) with each kept projector's image bound. The 3D structure bake (ADR 0063) grades its texels with
 		/// these and binds its own traced projector shadows; nothing here is 3D-specific.
 		/// </summary>
 		internal async Task<SceneLights> SceneLightsForAsync(Terrain terrain, IEnumerable<PrimLight> lights, CancellationToken cancellationToken) {

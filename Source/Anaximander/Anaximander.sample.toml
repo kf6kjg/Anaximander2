@@ -53,12 +53,14 @@ BeachColorBlue = 255
 OceanOverlay = ""
 WaterOverlay = ""
 RenderTimeoutSeconds = 120
-# "standard" keeps fixed budgets: a crowded region's tile leaves out some sculpts and meshes, and its 3D structures are
-# made with coarser voxels. "unlimited" leaves nothing out and coarsens nothing, in 2D and 3D, and RenderTimeoutSeconds
-# then stops no drawing. It costs more time (several times as long for a crowded region), many GiB of memory for the
-# largest ones (they wait for each other instead of running side by side), larger files and a heavier 3D page.
-# 2D detail also follows PixelScale: 1024 is 0.25 m a pixel.
-DetailLimits = "standard"
+# The cell size of the 3D structures: "auto", or metres out of 0.25, 0.5, 1, 2, 4 and 8.
+# "auto" bakes them at 0.25 m inside fixed budgets: a crowded region's are made coarser, and its 2D tile leaves out some
+# sculpts and meshes. A size is exact for every region, and nothing is left out to stay inside a budget, in 2D or 3D;
+# RenderTimeoutSeconds then stops no drawing. Round prims and textures are drawn as finely as the size needs. At 0.25 that
+# costs more time (several times as long for a crowded region), many GiB of memory for the largest ones (they wait for
+# each other instead of running side by side), larger files and a heavier 3D page.
+# The 2D tile's own resolution stays PixelScale: 1024 is 0.25 m a pixel.
+DetailCellSize = "auto"
 
 # Zoom 1 is the region tile; supported maximum is 24.
 [TileZooming]

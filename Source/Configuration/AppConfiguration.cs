@@ -46,6 +46,10 @@ public sealed class FoldersOptions {
     public string ProcessedDataPath { get; set; } = "";
 }
 
+/// <summary>Marks a text setting that a TOML file may also give as a number; it is kept as the number's culture-independent text.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+internal sealed class NumberOrTextAttribute : Attribute;
+
 public sealed class MapTileInfoOptions {
     public int PixelScale { get; set; } = 256;
     public string ImageFormat { get; set; } = "JPEG";
@@ -61,10 +65,12 @@ public sealed class MapTileInfoOptions {
     public string WaterOverlay { get; set; } = "";
     public int RenderTimeoutSeconds { get; set; } = 120;
     /// <summary>
-    /// <c>standard</c> (the default) keeps the fixed detail budgets of the 2D tiles and the 3D bakes; <c>unlimited</c> lifts them, so nothing is
-    /// omitted or coarsened to save memory, time or size (ADR 0091).
+    /// <c>auto</c> (the default) bakes 3D structures at 0.25 m and keeps the fixed detail budgets, which coarsen or thin out a crowded region. A cell
+    /// size in metres (0.25, 0.5, 1, 2, 4 or 8) bakes every region at exactly that size and lifts the budgets, in 2D too (ADR 0093). A TOML file may
+    /// give it as text or as a number.
     /// </summary>
-    public string DetailLimits { get; set; } = "standard";
+    [NumberOrText]
+    public string DetailCellSize { get; set; } = "auto";
 }
 
 public sealed class TileZoomingOptions {

@@ -14,7 +14,7 @@ namespace UnitTests.Geometry;
 
 /// <summary>
 /// ADR 0092: the two readers of what an animated object is posed from, on hostile and damaged input as well as good, and the skeleton file. Both keep their bounds with
-/// unlimited detail, which changes no input limit.
+/// the limits of a cell size asked for (ADR 0093), which change no input limit.
 /// </summary>
 [TestFixture]
 public class RigParserTests {

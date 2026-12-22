@@ -60,7 +60,7 @@ internal readonly record struct SceneLight(double X, double Y, double Z, Vec3 Co
 /// The bounded, canonically ordered set of lights of one region render, with a coarse grid so a pixel only visits lights that can
 /// reach it. At most <see cref="MaxLights"/> lights are kept: those with the greatest <see cref="SceneLight.Power"/> (ties broken by
 /// the canonical position/colour order), so which lights survive and the order they are summed in never depend on the order the
-/// prims were read; with unlimited detail (ADR 0091) every one is kept. Each light reaches at most <c>1.5 * 20 = 30</c> m, so a tile's light work is bounded by the cap and that radius.
+/// prims were read; with a cell size asked for (ADR 0091) every one is kept. Each light reaches at most <c>1.5 * 20 = 30</c> m, so a tile's light work is bounded by the cap and that radius.
 /// Immutable, hence safe to share across threads.
 /// </summary>
 internal sealed class SceneLights {
@@ -79,7 +79,7 @@ internal sealed class SceneLights {
     internal int Count => _lights.Length;
     /// <summary>Lights offered that were unusable, out of reach of the region or beyond the cap.</summary>
     internal int Dropped { get; }
-    /// <summary>More lights reached the region than <see cref="MaxLights"/>, so what is kept depends on the detail mode (ADR 0091).</summary>
+    /// <summary>More lights reached the region than <see cref="MaxLights"/>, so what is kept depends on whether a cell size is asked for (ADR 0091).</summary>
     internal bool PassedCap { get; private init; }
 
     /// <summary>The distinct texture ids of the kept projectors, in order.</summary>

@@ -119,8 +119,10 @@ namespace Anaximander {
 		}
 
 		/// <summary>Whether the pose may reach the region's square grown by the 3D bake's margin, the farthest any picture of the region looks for a prim that is not its own.</summary>
-		private static bool Near(AnimeshPose pose) {
-			const float margin = (float)Tiles3D.Structures.StructureBake.RegionMargin;
+		private bool Near(AnimeshPose pose) {
+			// The margin the bake itself reads with (StructureLimits.MarginFor): a large cell size reads farther than 8 m (ADR 0093).
+			var limits = Unlimited ? Tiles3D.Structures.StructureLimits.Unlimited : Tiles3D.Structures.StructureLimits.Production;
+			float margin = (float)limits.MarginFor(Detail.Metres);
 			return pose.Max.X > -margin && pose.Min.X < 256 + margin && pose.Max.Y > -margin && pose.Min.Y < 256 + margin;
 		}
 

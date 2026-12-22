@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Anaximander.Eep;
 using Anaximander.Geometry;
+using Anaximander.Tiles3D.Structures;
 using DataReader;
 using LibreMetaverse;
 
@@ -147,10 +148,20 @@ namespace Anaximander {
 			internal bool Unbounded { get; set; }
 			/// <summary>The mesh detail tier to read (the 3D bake's own tier, ADR 0060); null follows the prim's footprint at this density.</summary>
 			internal int? MeshDetail { get; init; }
-			/// <summary>Read every sculpt on the viewer's finest grid (unlimited detail, ADR 0091), not one that follows its footprint.</summary>
-			internal bool FinestSculpts { get; init; }
-			/// <summary>A sculpt was read, so what this pass submitted depends on <see cref="FinestSculpts"/>.</summary>
-			internal bool AnySculpt { get; private set; }
+			/// <summary>
+			/// The cell the prims are drawn for when a cell size is asked for (ADR 0093), metres: the bake's voxel, or a pixel of the 2D tile. Round prims get
+			/// the sides, sculpts the grid and faces the texels it needs, up to the viewer's finest and the picture's own. 0 (auto) keeps ADR 0026's 12
+			/// sides, ADR 0027's texels and a sculpt grid that follows the footprint.
+			/// </summary>
+			internal double Cell { get; init; }
+			/// <summary>
+			/// Whether <see cref="Cell"/> 0.25 m and 0 can submit different things: a sculpt, a round prim whose 12 sides show, or a face with a picture of
+			/// more than one colour. Known in either case, so that a region without any is not baked again when the setting changes.
+			/// </summary>
+			internal bool DependsOnCell { get; private set; }
+			/// <summary>The bytes of the finer texture levels this pass holds (<see cref="TextureCache.GetSharpAsync"/>).</summary>
+			internal long TextureBytes { get; private set; }
+			private readonly Dictionary<TextureSource, SharpTexture> _sharp = new();
 			internal long AssetTriangles { get; private set; }
 			internal int ShareOmitted { get; private set; }
 
@@ -225,11 +236,17 @@ namespace Anaximander {
 					// small sculpts cost few triangles (the rasterizer aborts a tile over its triangle budget).
 					ChargeRead?.Invoke(sculpt.Asset);
 					mesh = await _owner._assetGeometry.GetSculptAsync(sculpt,
-						FinestSculpts ? SculptMesher.FinestSides : SculptMesher.SidesForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)),
+						Cell > 0 ? SculptMesher.SidesForCell(prim.Scale, Cell) : SculptMesher.SidesForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)),
 						cancellationToken).ConfigureAwait(false);
-					AnySculpt |= mesh != null;
+					DependsOnCell = true;
 				}
-				else mesh = _owner._mesher.GetMesh(prim.Shape, cancellationToken);
+				else {
+					bool finest = ParametricMesher.NeedsFinest(prim.Shape, prim.Scale, Cell > 0 ? Cell : StructureBake.RegionVoxel);
+					DependsOnCell |= finest;
+					mesh = _owner._mesher.GetMesh(prim.Shape, finest && Cell > 0, cancellationToken);
+					if (mesh == null && finest && Cell > 0 && (mesh = _owner._mesher.GetMesh(prim.Shape, cancellationToken)) != null)
+						LOG.Warn($"Prim {prim.Id} is drawn with 12 sides to a circle: its finer mesh cannot be made.");
+				}
 				if (mesh == null) return;
 				var vertices = placed ?? mesh.Vertices.Select(vertex => {
 					var p = vertex.Position;
@@ -250,6 +267,7 @@ namespace Anaximander {
 				}
 				Placed?.Invoke(vertices);
 				var faceEmissive = ReadEmissive ? new Dictionary<int, bool>() : null;
+				var sharpened = new HashSet<int>();
 				// P2: the projectors this prim may shadow (its every drawn face can block one, not only those facing up), or null.
 				var casters = Casters;
 				var shadowing = casters?.Reaching(new Vec3(minX, minY, vertices.Min(v => v.Z)), new Vec3(maxX, maxY, vertices.Max(v => v.Z)));
@@ -267,6 +285,7 @@ namespace Anaximander {
 						sampler = await FaceTextureAsync(prim, (uint)face, entry.GetFace((uint)face), materials, cancellationToken).ConfigureAwait(false);
 						faceTextures.Add(face, sampler);
 					}
+					if (sampler != null && sharpened.Add(face)) faceTextures[face] = sampler = await SharpenAsync(sampler, face, mesh, drawn, vertices, prim, cancellationToken).ConfigureAwait(false);
 					cancellationToken.ThrowIfCancellationRequested();
 					if (sampler == null) continue;
 					if (seeing != null)
@@ -284,6 +303,63 @@ namespace Anaximander {
 						sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale),
 						sampler.Transform(mesh.Vertices[c], prim.Scale), sampler, emissive);
 				}
+			}
+
+			/// <summary>
+			/// A face's sampler for <see cref="Cell"/> (ADR 0093): its picture read as the mean over each cell, with levels fine enough that a texel is no
+			/// larger than a cell on the face, or all the picture has. The sampler as it is without a cell.
+			/// </summary>
+			private async Task<FaceTextureSampler> SharpenAsync(FaceTextureSampler sampler, int face, GeometryMesh mesh, IReadOnlyList<MeshTriangle> drawn, Vector3[] vertices,
+					Prim prim, CancellationToken cancellationToken) {
+				var data = sampler.Pbr?.Data;
+				bool picture = sampler.Texture.Levels.Length > 1;
+				if (!picture && data == null) return sampler; // one colour
+				DependsOnCell = true;
+				if (!(Cell > 0)) return sampler;
+				async Task<Texture> Finer(Texture texture, TextureSource source, Func<TextureCoordinate, TextureCoordinate> coordinate) {
+					// A chain below its cap holds all the picture has.
+					var top = texture.Levels[^1];
+					int cap = source.Chain == TextureChain.Opaque ? ViewerTerrain.TerrainDetail.MaximumAxis : TextureMipBuilder.MaximumAxis;
+					if (Math.Max(top.Width, top.Height) < cap) return texture;
+					var stretches = new List<TextureFootprint.Stretch>();
+					foreach (var (a, b, c, of) in drawn) {
+						if (of != face || !AllFacings && MathUtilities.ZOfCrossDiff(ref vertices[a], ref vertices[b], ref vertices[c]) <= 0) continue;
+						TextureCoordinate At(int vertex) => coordinate(sampler.Transform(mesh.Vertices[vertex], prim.Scale));
+						if (TextureFootprint.StretchOf(ToVec3(vertices[a]), ToVec3(vertices[b]), ToVec3(vertices[c]), At(a), At(b), At(c)) is { } stretch) stretches.Add(stretch);
+					}
+					var (width, height) = TextureFootprint.TexelsFor(stretches, Cell);
+					if (width <= top.Width && height <= top.Height) return texture;
+					// What this pass read stays alive with its samplers, so it is never read twice, whatever the cache has let go.
+					if (_sharp.TryGetValue(source, out var held) && held.For(width, height) is { } known) return known;
+					SharpTexture read;
+					try { read = await _owner._textures.GetSharpAsync(source, width, height, cancellationToken).ConfigureAwait(false); }
+					catch (TextureDecodeException error) {
+						LOG.Warn($"Texture {source.Id} on face {face} of prim {prim.Id} is drawn from {top.Width} x {top.Height} texels: it cannot be decoded again.", error);
+						return texture;
+					}
+					if (read == null) {
+						AssetMisses.Note(AssetMissKind.Texture, source.Id); // so a 3D bake is made again once it is back
+						LOG.Warn($"Texture {source.Id} on face {face} of prim {prim.Id} is drawn from {top.Width} x {top.Height} texels: it is no longer there to read in full.");
+						return texture;
+					}
+					_sharp[source] = read;
+					TextureBytes += read.Bytes;
+					return read.For(width, height);
+				}
+				var finer = picture && sampler.Source is { } own ? await Finer(sampler.Texture, own, at => at).ConfigureAwait(false) : sampler.Texture;
+				if (data != null) {
+					var textures = new Texture[3];
+					for (int i = 0; i < 3; ++i) {
+						var kind = (PbrDataKind)i;
+						if (!data.Has(kind)) continue;
+						textures[i] = await Finer(data.TextureOf(kind), new TextureSource(data.TextureIds[i], TextureChain.Opaque), at => {
+							var native = sampler.NativeOf(at);
+							return data.Transform(kind, native.U, native.V);
+						}).ConfigureAwait(false);
+					}
+					data = data.Sharpened(textures);
+				}
+				return sampler.Sharpened(finer, data);
 			}
 		}
 	}

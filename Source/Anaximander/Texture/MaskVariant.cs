@@ -35,10 +35,7 @@ internal static class MaskVariantBuilder {
         if (threshold < 1) throw new ArgumentOutOfRangeException(nameof(threshold), "Alpha 0 can never pass a mask.");
         ct.ThrowIfCancellationRequested();
         TextureMipBuilder.ValidateSource(width, height, rgba.Length);
-        int largest = Math.Max(width, height);
-        int cap = PowerOfTwoAtMost(Math.Min(maximumAxis, largest));
-        int w = Math.Max(1, PowerOfTwoAtMost((int)((long)width * cap / largest)));
-        int h = Math.Max(1, PowerOfTwoAtMost((int)((long)height * cap / largest)));
+        var (w, h) = TextureMipBuilder.FinestLevel(width, height, maximumAxis);
         // Per cell: sum(R*area), sum(G*area), sum(B*area) over passing texels, passing area, covered area.
         // Weights are integers (overlap lengths in a common grid), so every sum and ratio is exact.
         var sums = new long[checked(w * h * 5)];
@@ -107,11 +104,4 @@ internal static class MaskVariantBuilder {
     }
 
     private static byte Round(long sum, long divisor) => (byte)Math.Clamp((2 * sum + divisor) / (2 * divisor), 0, 255);
-
-    private static int PowerOfTwoAtMost(int value) {
-        if (value < 1) return 1;
-        int power = 1;
-        while (power <= value / 2) power *= 2;
-        return power;
-    }
 }

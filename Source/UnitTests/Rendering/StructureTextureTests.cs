@@ -807,7 +807,7 @@ namespace UnitTests.Rendering {
 
 		/// <summary>The open rim of a mesh on the plane x = <paramref name="x"/>: its edges used once (welded by position) lying on it, as (y, z)
 		/// pairs in a fixed order.</summary>
-		private static List<((double, double), (double, double))> OpenRim(StructureMesh mesh, double x) =>
+		internal static List<((double, double), (double, double))> OpenRim(StructureMesh mesh, double x) =>
 			[.. UnpairedEdges(mesh).Where(e => e.A.X == x && e.B.X == x)
 				.Select(e => { var p = (e.A.Y, e.A.Z); var q = (e.B.Y, e.B.Z); return p.CompareTo(q) < 0 ? (p, q) : (q, p); })
 				.Order()];

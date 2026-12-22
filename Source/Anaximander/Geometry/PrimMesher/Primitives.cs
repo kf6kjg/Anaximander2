@@ -588,8 +588,11 @@ namespace Anaximander.Geometry.PrimMesher
             faceNumbers = new List<int>(8);
         }
 
+        // Anaximander: byMiddle merges the two contours of a cap by the middles of their next edges instead of the edges'
+        // ends, so a long edge of one faces the short ones round its own middle. With 24 sides against 4 or 3 the ends'
+        // order draws triangles across a large hole.
         public Profile(int sides, float profileStart, float profileEnd, float hollow, int hollowSides, bool createFaces,
-            bool calcVertexNormals)
+            bool calcVertexNormals, bool byMiddle = false)
         {
             this.calcVertexNormals = calcVertexNormals;
 
@@ -796,6 +799,11 @@ namespace Anaximander.Geometry.PrimMesher
                     {
                         var nextOuter = outer < numOuterVerts - 1 ? angles.angles[outer + 1].angle : float.PositiveInfinity;
                         var nextInner = inner < numHollowVerts - 1 ? hollowAngles.angles[inner + 1].angle : float.PositiveInfinity;
+                        if (byMiddle)
+                        {
+                            nextOuter += angles.angles[outer].angle;
+                            nextInner += hollowAngles.angles[inner].angle;
+                        }
                         if (nextOuter <= nextInner)
                         {
                             faces.Add(new Face(outer, outer + 1, total - inner - 1));

@@ -20,8 +20,10 @@ namespace Anaximander.Tiles3D.Structures {
 		internal double OccupancyPoints { get; set; }
 		/// <summary>The triangles counted against the 3D asset share.</summary>
 		internal long AssetTriangles { get; set; }
-		/// <summary>A sculpt was submitted, so the sources depend on the detail mode's sculpt grid (ADR 0091).</summary>
-		internal bool AnySculpt { get; set; }
+		/// <summary>Whether the sources of a bake at exactly 0.25 m and of an automatic one can differ (<see cref="OBBRenderer.PrimPass.DependsOnCell"/>, ADR 0093).</summary>
+		internal bool DependsOnCell { get; set; }
+		/// <summary>The bytes of the finer texture levels the sources' samplers hold (ADR 0093).</summary>
+		internal long TextureBytes { get; set; }
 	}
 
 	/// <summary>
@@ -37,10 +39,14 @@ namespace Anaximander.Tiles3D.Structures {
 		internal long KeptSamples { get; set; }
 		internal long SurfaceTriangles { get; set; }
 		internal long AtlasTexels { get; set; }
+		/// <summary>The bytes of the finer texture levels the sources hold (ADR 0093), in every phase that has the sources.</summary>
+		internal long TextureBytes { get; set; }
 		/// <summary>The farthest content reached above or below the lowest ground, metres (<see cref="StructureLimits.HeightAboveGround"/>).</summary>
 		internal double HeightReach { get; set; }
 		/// <summary>The atlas was made with texels larger than the voxel.</summary>
 		internal bool CoarserTexels { get; set; }
+		/// <summary>The most memory this bake may come to need, bytes (<see cref="MemoryGate.Limit"/>); no limit for a budgeted bake.</summary>
+		internal long MemoryLimit { get; init; } = long.MaxValue;
 
 		/// <summary>Whether a bake with these counts would have left something out or been coarsened under <paramref name="limits"/>.</summary>
 		internal bool Passes(StructureLimits limits) =>
@@ -51,16 +57,42 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>
 		/// The memory a bake with these counts takes at its largest phase, by the figures the stop lines are derived from (<see cref="StructureLimits"/>).
 		/// </summary>
-		internal long PeakBytes() {
-			// A list that grows by doubling holds up to twice its items, and half as much again while it is copied.
-			static long Doubled(long items) => items <= 0 ? 0 : (long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)items);
-			long grid = GridBytes + MixedBricks * StructureLimits.BytesPerMixedBrick, sources = Doubled(Sources) * StructureLimits.BytesPerSourceTriangle;
-			long emission = EmissionBytes(Sources);
-			long flood = sources + grid + Doubled(FloodStack) * StructureLimits.BytesPerFloodEntry * 3 / 2;
-			long sampling = sources + grid + Doubled(KeptSamples) * StructureLimits.BytesPerKeptSample * 3 / 2;
-			long surface = grid + KeptSamples * StructureLimits.BytesPerKeptSample + SurfaceTriangles * StructureLimits.BytesPerSurfaceTriangle;
-			long texture = sources + Sources * SourceIndex.BytesPerSource + grid + KeptSamples * StructureLimits.BytesPerColourSample + AtlasTexels * StructureAtlas.BytesPerTexel;
-			return Math.Max(Math.Max(Math.Max(emission, flood), Math.Max(sampling, surface)), texture);
+		internal long PeakBytes() =>
+			Math.Max(Math.Max(Math.Max(EmissionBytes(Sources) + TextureBytes, FloodBytes(MixedBricks, FloodStack)), Math.Max(SamplingBytes(KeptSamples), SurfaceBytes(SurfaceTriangles))),
+				AtlasBytes(AtlasTexels));
+
+		// The phases of a bake: what each takes with these counts and, of the one thing that grows in it, as many as its argument says.
+		// A list that grows by doubling holds up to twice its items, and half as much again while it is copied.
+		private static long Doubled(long items) => items <= 0 ? 0 : (long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)items);
+		private long SourceBytes => Doubled(Sources) * StructureLimits.BytesPerSourceTriangle + TextureBytes;
+		private long SolidBytes => GridBytes + MixedBricks * StructureLimits.BytesPerMixedBrick;
+		private long FloodBytes(long bricks, long stack) =>
+			SourceBytes + GridBytes + bricks * StructureLimits.BytesPerMixedBrick + Doubled(stack) * StructureLimits.BytesPerFloodEntry * 3 / 2;
+		private long SamplingBytes(long samples) => SourceBytes + SolidBytes + Doubled(samples) * StructureLimits.BytesPerKeptSample * 3 / 2;
+		private long SurfaceBytes(long triangles) => SolidBytes + KeptSamples * StructureLimits.BytesPerKeptSample + triangles * StructureLimits.BytesPerSurfaceTriangle;
+		private long AtlasBytes(long texels) =>
+			SourceBytes + Sources * SourceIndex.BytesPerSource + SolidBytes + KeptSamples * StructureLimits.BytesPerColourSample + texels * StructureAtlas.BytesPerTexel;
+
+		// What a bake asks before it takes memory (ADR 0091 amended 2026-12-22): each throws BakeMemoryException where the phase it is in, by what is counted
+		// until now, passes MemoryLimit. Every count only grows, so what is refused here would be refused by the finished counts too.
+		internal void Require(long bytes) { if (bytes > MemoryLimit) throw new BakeMemoryException(bytes, MemoryLimit); }
+		/// <summary>For a grid of this many bytes beside the sources.</summary>
+		internal void RequireGrid(long bytes) => Require(SourceBytes + bytes);
+		/// <summary>For this many mixed bricks, those of <see cref="MixedBricks"/> among them, and a flood stack of this many entries.</summary>
+		internal void RequireFlood(long bricks, long stack) => Require(FloodBytes(bricks, stack));
+		internal void RequireSamples(long samples) => Require(SamplingBytes(samples));
+		/// <summary>For the source triangles read again and their index, and this many atlas texels.</summary>
+		internal void RequireAtlas(long texels) => Require(AtlasBytes(texels));
+
+		/// <summary>
+		/// Runs a step of the surface with as many triangles as <paramref name="line"/> and the memory allow; past the memory's it throws
+		/// <see cref="BakeMemoryException"/>, past the line what the step throws.
+		/// </summary>
+		internal T WithSurfaceLine<T>(int line, Func<int, T> step) {
+			long room = MemoryLimit == long.MaxValue ? line : Math.Max(0, (MemoryLimit - SurfaceBytes(0)) / StructureLimits.BytesPerSurfaceTriangle);
+			if (room >= line) return step(line);
+			try { return step((int)room); }
+			catch (StructureLimitException) { throw new BakeMemoryException(Math.Max(SurfaceBytes(room + 1), MemoryLimit + 1), MemoryLimit); }
 		}
 
 		/// <summary>The memory a list of <paramref name="sources"/> source triangles takes up to its next growth.</summary>
@@ -69,7 +101,7 @@ namespace Anaximander.Tiles3D.Structures {
 
 		/// <summary>An upper estimate of the voxel grid's arrays over <paramref name="sources"/> at <paramref name="voxel"/> metres, its strips included.</summary>
 		internal static long EstimateGridBytes(List<SourceTriangle> sources, double lowestGround, double voxel, StructureLimits limits) {
-			double minX = -StructureBake.RegionMargin, minY = minX, maxX = 256 + StructureBake.RegionMargin, maxY = maxX, low = lowestGround, high = lowestGround;
+			double margin = limits.MarginFor(voxel), minX = -margin, minY = minX, maxX = 256 + margin, maxY = maxX, low = lowestGround, high = lowestGround;
 			foreach (var t in sources) {
 				if (!double.IsFinite(t.Ax + t.Bx + t.Cx + t.Ay + t.By + t.Cy + t.Az + t.Bz + t.Cz)) continue;
 				minX = Math.Min(minX, Math.Min(t.Ax, Math.Min(t.Bx, t.Cx))); maxX = Math.Max(maxX, Math.Max(t.Ax, Math.Max(t.Bx, t.Cx)));
@@ -89,10 +121,11 @@ namespace Anaximander.Tiles3D.Structures {
 		/// texel a point beside two whole pages of gutters and gaps. Hidden surfaces count as well, so a crowded region is overestimated: 1.2 to 1.7 times
 		/// the peak by its counts on ADR 0091's scenes.
 		/// </summary>
-		internal static BakeCounts Estimate(long sources, double occupancyPoints, long gridBytes) {
+		/// <param name="textureBytes">The finer texture levels the sources hold.</param>
+		internal static BakeCounts Estimate(long sources, double occupancyPoints, long gridBytes, long textureBytes = 0) {
 			long points = (long)Math.Min(occupancyPoints, 1e15), bricks = Math.Min(points / 256, gridBytes / StructureLimits.BytesPerGridBrick) + 3 * 72 * 72;
 			return new BakeCounts {
-				Sources = sources, OccupancyPoints = occupancyPoints, GridBytes = gridBytes, MixedBricks = bricks, FloodStack = bricks * 512, KeptSamples = points / 4,
+				Sources = sources, OccupancyPoints = occupancyPoints, GridBytes = gridBytes, TextureBytes = textureBytes, MixedBricks = bricks, FloodStack = bricks * 512, KeptSamples = points / 4,
 				SurfaceTriangles = points, AtlasTexels = points + 2L * StructureAtlas.MaxPage * StructureAtlas.MaxPage,
 			};
 		}
@@ -115,7 +148,7 @@ namespace Anaximander.Tiles3D.Structures {
 	/// texture (ADR 0063: the sources emitted again with their index, bricks, samples with their index and the atlas). The voxel grid's
 	/// column and brick arrays (<see cref="GridBytes"/>) are alive in every phase. The sources are freed after sampling and the flood stack
 	/// after the flood. Lists grow by doubling to a power-of-two line, so a growing list costs at most 1.5 times its items. These are defensive
-	/// bounds, not output caps: a tile that passes one is baked again coarser. Unlimited detail has none of them (<see cref="Unlimited"/>).
+	/// bounds, not output caps: a tile that passes one is baked again coarser. A bake at a cell size asked for has none of them (<see cref="Unlimited"/>).
 	/// </summary>
 	internal sealed record StructureLimits {
 		/// <summary>An emitted source triangle (the struct is 144 bytes).</summary>
@@ -162,7 +195,7 @@ namespace Anaximander.Tiles3D.Structures {
 
 		internal long BudgetBytes { get; private init; }
 		/// <summary>Source triangles per tile (a prim that would pass it is omitted whole); all of them may come from sculpts and meshes.</summary>
-		internal int EmittedTriangles { get; private init; }
+		internal int EmittedTriangles { get; init; }
 		internal int MixedBricks { get; private init; }
 		internal int FloodStack { get; private init; }
 		internal int KeptSamples { get; private init; }
@@ -171,7 +204,7 @@ namespace Anaximander.Tiles3D.Structures {
 		/// The voxel grid's column and brick arrays, bytes (<see cref="BytesPerGridColumn"/> per column and <see cref="BytesPerGridBrick"/> per
 		/// brick, padded to whole bricks): a grid grown over the void past it (ADR 0063) is baked again coarser.
 		/// </summary>
-		internal long GridBytes { get; private init; }
+		internal long GridBytes { get; init; }
 		/// <summary>
 		/// Atlas texels per content (ADR 0063): what the texture phase leaves (the sources emitted again and their index,
 		/// <see cref="BytesPerSourceTriangle"/> + <see cref="SourceIndex.BytesPerSource"/> each at their line, the bricks, the kept samples with
@@ -190,7 +223,17 @@ namespace Anaximander.Tiles3D.Structures {
 		internal bool IsUnlimited { get; private init; }
 
 		/// <summary>
-		/// The lines of unlimited detail (ADR 0091): no memory budget, so a bake is coarsened or loses a prim only where an array cannot be longer. Those
+		/// How far past a region's square a bake at <paramref name="voxel"/> metres reads and meshes: <see cref="StructureBake.RegionMargin"/>, and with a cell size
+		/// asked for at least <see cref="StructureBake.MarginVoxels"/> voxels, so that the band two neighbours bake alike (ADR 0063) lies inside what both of
+		/// them read at every size. The solid of the band comes from a strip as wide as the margin on each side of the edge, so a narrower margin loses what
+		/// stands in the rest of the band. A budgeted bake takes the wide margin only where it is coarsened so far that the band passes 8 m, at 4 and 8 m
+		/// voxels (ADR 0093 amended 2026-12-22), and is the same as ever up to 2 m.
+		/// </summary>
+		internal double MarginFor(double voxel) => IsUnlimited || StructureBake.SeamBandVoxels * voxel > StructureBake.RegionMargin
+			? Math.Max(StructureBake.RegionMargin, StructureBake.MarginVoxels * voxel) : StructureBake.RegionMargin;
+
+		/// <summary>
+		/// The lines of a bake at a cell size asked for (ADR 0091): no memory budget, so a bake fails or loses a prim only where an array cannot be longer. Those
 		/// are the source triangles' hierarchy (nine coordinates each in one array), the decimator's quadrics (ten numbers a vertex, and a surface has
 		/// fewer vertices than triangles) and the lists of samples and waiting voxels. The height line is where a single-precision coordinate becomes
 		/// coarser than the lattice quantum the seams rest on (<see cref="VoxelGrid.Quantum"/>).
@@ -226,9 +269,12 @@ namespace Anaximander.Tiles3D.Structures {
 		}
 
 		/// <summary>Raises <paramref name="list"/>'s capacity for <paramref name="needed"/> items in powers of two, never past <paramref name="line"/>.</summary>
-		internal static void Reserve<T>(List<T> list, int needed, int line) {
+		/// <param name="growing">Called with the new capacity before it is taken; it may throw. Null for none.</param>
+		internal static void Reserve<T>(List<T> list, int needed, int line, Action<int> growing = null) {
 			if (needed <= list.Capacity) return;
-			list.Capacity = (int)Math.Min(line, Math.Max(2L * list.Capacity, (long)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)needed)));
+			int capacity = (int)Math.Min(line, Math.Max(2L * list.Capacity, (long)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)needed)));
+			growing?.Invoke(capacity);
+			list.Capacity = capacity;
 		}
 	}
 
@@ -279,6 +325,8 @@ namespace Anaximander.Tiles3D.Structures {
 		internal const double RegionVoxel = 0.25;
 		/// <summary>Columns of margin round a region's square, metres.</summary>
 		internal const double RegionMargin = 8;
+		/// <summary>The least margin of a bake at a cell size asked for, or coarsened to 4 or 8 m, in voxels (<see cref="StructureLimits.MarginFor"/>): twice <see cref="SeamBandVoxels"/>, within a brick.</summary>
+		internal const int MarginVoxels = 8;
 		/// <summary>The 3D consumer's pixels across 256 m, for sculpt detail (one pixel per voxel).</summary>
 		internal const int DetailPixels = 1024;
 
@@ -304,13 +352,13 @@ namespace Anaximander.Tiles3D.Structures {
 		private const int ColourReach = 16;
 		private const int FallbackGrey = 0x808080;
 
-		/// <summary>The voxel at zoom <paramref name="zoom"/>: 0.25 m x 2^(z-1).</summary>
-		internal static double VoxelAt(int zoom) => RegionVoxel * (1L << (zoom - 1));
+		/// <summary>The voxel at zoom <paramref name="zoom"/>: 0.25 m x 2^(z-1), or as many times the region tiles' own <paramref name="leaf"/> (ADR 0093).</summary>
+		internal static double VoxelAt(int zoom, double leaf = RegionVoxel) => leaf * (1L << (zoom - 1));
 		/// <summary>The decimation tolerance T at zoom <paramref name="zoom"/>: half a voxel.</summary>
 		internal static double ToleranceAt(int zoom) => VoxelAt(zoom) / 2;
 
 		/// <summary>
-		/// The geometric error a content made at a coarser voxel or cell than its zoom's own carries, metres: three times it. A
+		/// The geometric error a content made at a coarser voxel or cell than its zoom's own (0.25 m doubled per zoom, whatever size was asked for) carries, metres: three times it. A
 		/// clustered vertex moves up to a cell diagonal (1.73 cells) to its cluster's mean and the decimator's light pass up to about one cell
 		/// more; a voxel bake places the surface within a voxel and decimates within half of one.
 		/// </summary>
@@ -336,18 +384,19 @@ namespace Anaximander.Tiles3D.Structures {
 		/// there, ADR 0063); null for none.</param>
 		/// <param name="hood">The region's neighbourhood: a prim over a neighbour's square above that region's altitude line is
 		/// left out too, as its own region leaves it out; null for the region's own line only.</param>
-		internal static List<Prim> Inputs(IEnumerable<Prim> prims, double maxPrimHeight, Guid? whole = null, Neighbourhood hood = null) {
+		/// <param name="margin">The bake's margin (<see cref="StructureLimits.MarginFor"/>), metres.</param>
+		internal static List<Prim> Inputs(IEnumerable<Prim> prims, double maxPrimHeight, Guid? whole = null, Neighbourhood hood = null, double margin = RegionMargin) {
 			var inputs = new List<Prim>();
 			foreach (var prim in prims) {
 				if (prim.IsPlant || prim.IsNeverDrawn || !OBBRenderer.TryPlace(prim, out var pos, out _) || OBBRenderer.AboveAltitude(pos, maxPrimHeight)
 					|| hood != null && hood.AboveAltitude(pos)) continue;
 				if (whole.HasValue && prim.RegionId == whole) { inputs.Add(prim); continue; }
 				if (prim.Pose is AnimeshPose posed) { // it reaches where its pose says, whatever its prim's scale (ADR 0092)
-					if (posed.Max.X > -RegionMargin && posed.Min.X < 256 + RegionMargin && posed.Max.Y > -RegionMargin && posed.Min.Y < 256 + RegionMargin) inputs.Add(prim);
+					if (posed.Max.X > -margin && posed.Min.X < 256 + margin && posed.Max.Y > -margin && posed.Min.Y < 256 + margin) inputs.Add(prim);
 					continue;
 				}
 				double reach = ReachFactor * prim.Scale.Length();
-				if (pos.X + reach <= -RegionMargin || pos.X - reach >= 256 + RegionMargin || pos.Y + reach <= -RegionMargin || pos.Y - reach >= 256 + RegionMargin)
+				if (pos.X + reach <= -margin || pos.X - reach >= 256 + margin || pos.Y + reach <= -margin || pos.Y - reach >= 256 + margin)
 					continue;
 				inputs.Add(prim);
 			}
@@ -390,9 +439,13 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <param name="ownWhole">The region's own prims are emitted however far they reach (a void edge, ADR 0063).</param>
 		/// <param name="hood">The region's neighbourhood: the altitude rule over its neighbours' squares and the owner of each prim);
 		/// null for the region's own line, and the owner by the block holding a prim's centre.</param>
-		/// <param name="growing">Awaited with the triangles so far after each prim, so unlimited detail can ask for their memory (ADR 0091); null for none.</param>
+		/// <param name="growing">Awaited with the sources so far (their triangles and texture bytes) after each prim, so a bake without budgets can ask for their
+		/// memory (ADR 0093); null for none.</param>
+		/// <param name="holding">Called with the bytes of the sources before their list grows (the old list and the new) and after each prim (the list and its
+		/// textures): it may throw to end the bake (<see cref="BakeCounts.Require"/>); null for none.</param>
 		internal static async Task<StructureSources> EmitAsync(OBBRenderer renderer, Terrain terrain, IEnumerable<Prim> prims, double voxel, StructureLimits limits,
-				CancellationToken cancellationToken, Guid? own = null, bool ownWhole = false, Neighbourhood hood = null, Func<long, Task> growing = null) {
+				CancellationToken cancellationToken, Guid? own = null, bool ownWhole = false, Neighbourhood hood = null, Func<long, long, Task> growing = null,
+				Action<long> holding = null) {
 			var sources = new StructureSources();
 			var triangles = sources.Triangles;
 			// One prim's triangles wait here until they are known to fit, so the tile's list never grows past its line.
@@ -405,8 +458,8 @@ namespace Anaximander.Tiles3D.Structures {
 				AllFacings = true,
 				MeshDetail = MeshSimplifier.BakeDetail,
 				AssetTriangleShare = limits.IsUnlimited ? int.MaxValue : limits.EmittedTriangles,
-				FinestSculpts = limits.IsUnlimited,
-				RegionMargin = (float)RegionMargin,
+				Cell = limits.IsUnlimited ? voxel : 0,
+				RegionMargin = (float)limits.MarginFor(voxel),
 				ReadEmissive = true,
 			};
 			double occupancy = 0, spacing = voxel / 2;
@@ -422,17 +475,21 @@ namespace Anaximander.Tiles3D.Structures {
 					if (t.Normal(out _, out _, out _, out double area)) points += SurfaceLattice.Estimate(area, spacing);
 				if (triangles.Count + pending.Count > limits.EmittedTriangles || occupancy + points > limits.OccupancyPoints) ++sources.BudgetOmitted;
 				else {
-					StructureLimits.Reserve(triangles, triangles.Count + pending.Count, limits.EmittedTriangles);
+					int before = triangles.Capacity;
+					StructureLimits.Reserve(triangles, triangles.Count + pending.Count, limits.EmittedTriangles,
+						holding == null ? null : capacity => holding(((long)before + capacity) * StructureLimits.BytesPerSourceTriangle + pass.TextureBytes));
 					if (pending.Count > 0) sources.Prims.Add((triangles.Count, prim.Id));
 					triangles.AddRange(pending);
 					occupancy += points;
 				}
-				if (growing != null) await growing(triangles.Count).ConfigureAwait(false);
+				holding?.Invoke((long)triangles.Capacity * StructureLimits.BytesPerSourceTriangle + pass.TextureBytes);
+				if (growing != null) await growing(triangles.Count, pass.TextureBytes).ConfigureAwait(false);
 			}, cancellationToken).ConfigureAwait(false);
 			sources.ShareOmitted = pass.ShareOmitted;
 			sources.OccupancyPoints = occupancy;
 			sources.AssetTriangles = pass.AssetTriangles;
-			sources.AnySculpt = pass.AnySculpt;
+			sources.DependsOnCell = pass.DependsOnCell;
+			sources.TextureBytes = pass.TextureBytes;
 			return sources;
 		}
 
@@ -512,8 +569,9 @@ namespace Anaximander.Tiles3D.Structures {
 				Neighbourhood hood = null, BakeCounts counts = null) {
 			if (level is < 0 or > MaxRegionCoarsening) throw new ArgumentOutOfRangeException(nameof(level));
 			if (sources.Count == 0) return null;
-			double v = RegionVoxel * (1 << level);
-			int marginColumns = (int)Math.Round(RegionMargin / v), inner = (int)Math.Round(256 / v);
+			counts ??= new BakeCounts();
+			double v = RegionVoxel * (1 << level), margin = limits.MarginFor(v);
+			int marginColumns = (int)Math.Round(margin / v), inner = (int)Math.Round(256 / v);
 			double band = SeamBandVoxels * v;
 			bool IsMember(int bx, int by) => Member(neighbours, bx, by);
 			bool IsDrawn(int bx, int by) => Draws(neighbours, bx, by);
@@ -536,17 +594,17 @@ namespace Anaximander.Tiles3D.Structures {
 				// Content over the band or the void, where there is no ground, sets how deep the grid goes.
 				if (Math.Abs(minX) < band || Math.Abs(maxX) < band || minX < 0 && maxX > 0 || Math.Abs(minX - 256) < band || Math.Abs(maxX - 256) < band || minX < 256 && maxX > 256
 					|| Math.Abs(minY) < band || Math.Abs(maxY) < band || minY < 0 && maxY > 0 || Math.Abs(minY - 256) < band || Math.Abs(maxY - 256) < band || minY < 256 && maxY > 256)
-					if (minX < 256 + RegionMargin && maxX > -RegionMargin && minY < 256 + RegionMargin && maxY > -RegionMargin) lowestOpen = Math.Min(lowestOpen, minZ);
+					if (minX < 256 + margin && maxX > -margin && minY < 256 + margin && maxY > -margin) lowestOpen = Math.Min(lowestOpen, minZ);
 				if (t.Foreign) continue;
 				bool overVoid = false;
 				for (int by = 0; by < 3 && !overVoid; ++by)
 					for (int bx = 0; bx < 3 && !overVoid; ++bx) overVoid = !IsMember(bx, by) && Overlaps(minX, maxX, bx) && Overlaps(minY, maxY, by);
 				if (!overVoid) continue;
 				lowestOpen = Math.Min(lowestOpen, minZ);
-				if (minX < -RegionMargin) west = Math.Max(west, (int)Math.Min(inner, Math.Ceiling(-minX / v) + 1));
-				if (maxX > 256 + RegionMargin) east = Math.Max(east, (int)Math.Min(inner, Math.Ceiling((maxX - 256) / v) + 1));
-				if (minY < -RegionMargin) south = Math.Max(south, (int)Math.Min(inner, Math.Ceiling(-minY / v) + 1));
-				if (maxY > 256 + RegionMargin) north = Math.Max(north, (int)Math.Min(inner, Math.Ceiling((maxY - 256) / v) + 1));
+				if (minX < -margin) west = Math.Max(west, (int)Math.Min(inner, Math.Ceiling(-minX / v) + 1));
+				if (maxX > 256 + margin) east = Math.Max(east, (int)Math.Min(inner, Math.Ceiling((maxX - 256) / v) + 1));
+				if (minY < -margin) south = Math.Max(south, (int)Math.Min(inner, Math.Ceiling(-minY / v) + 1));
+				if (maxY > 256 + margin) north = Math.Max(north, (int)Math.Min(inner, Math.Ceiling((maxY - 256) / v) + 1));
 			}
 			// Whole bricks past the square on every side, so brick boundaries fall on a grid-wide lattice (16 voxels divide 256 m at every level)
 			// and neighbours sort the same voxels into the same bricks.
@@ -557,6 +615,8 @@ namespace Anaximander.Tiles3D.Structures {
 			long Padded(int n) => (n + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide * (long)VoxelGrid.BrickSide;
 			if (Padded(columnsX) * Padded(columnsY) * StructureLimits.BytesPerGridColumn > limits.GridBytes)
 				throw new StructureLimitException($"the voxel grid's {columnsX} x {columnsY} columns pass its line of {limits.GridBytes} bytes");
+
+			counts.RequireGrid(Padded(columnsX) * Padded(columnsY) * StructureLimits.BytesPerGridColumn);
 
 			// The strips both neighbours flood alike: along each edge shared with a member, the margin's width on each side
 			// and the edge's own length; within the band, away from the corners, the solid is the strip's.
@@ -634,11 +694,11 @@ namespace Anaximander.Tiles3D.Structures {
 			// Heights on whole bricks of a grid-wide lattice, so neighbours' cubes share their corners and their bricks; no deeper than the height
 			// line under the ground.
 			double lowest = Math.Max(Math.Min(lowestGround, lowestOpen), lowestGround - limits.HeightAboveGround);
-			if (counts != null && double.IsFinite(lowestOpen)) counts.HeightReach = Math.Max(0, lowestGround - lowestOpen);
+			if (double.IsFinite(lowestOpen)) counts.HeightReach = Math.Max(0, lowestGround - lowestOpen);
 			double brick = VoxelGrid.BrickSide * v;
 			double z0 = (Math.Floor((lowest - v) / brick)) * brick;
 			return Surface(sources, v, level, originX, originY, columnsX, columnsY, ground, bandColumn, strips, xLines, yLines, z0, lowestGround + limits.HeightAboveGround,
-				Visible, Occupies, SolidColumn, Cube, (x, y) => IsDrawn(Block(x), Block(y)), world, limits, cancellationToken, measurement, counts ?? new BakeCounts());
+				Visible, Occupies, SolidColumn, Cube, (x, y) => IsDrawn(Block(x), Block(y)), world, limits, cancellationToken, measurement, counts);
 		}
 
 		/// <summary>A child's published structure in its parent's frame: the child's mesh and its offset east and north (metres).</summary>
@@ -664,8 +724,9 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static StructureMesh BakeParent(IReadOnlyList<ParentPart> children, int zoom, CancellationToken cancellationToken, BakeMeasurement measurement = null) =>
 			BakeParent(children, zoom, StructureLimits.Production, cancellationToken, measurement).Mesh;
 
+		/// <param name="leaf">The voxel of the region tiles, metres (ADR 0093): the cell is this doubled per zoom.</param>
 		internal static ParentBake BakeParent(IReadOnlyList<ParentPart> children, int zoom, StructureLimits limits, CancellationToken cancellationToken,
-				BakeMeasurement measurement = null) {
+				BakeMeasurement measurement = null, double leaf = RegionVoxel) {
 			double size = 256d * (1L << (zoom - 1));
 			long childBytes = 0, childTriangles = 0;
 			double childError = 0;
@@ -675,7 +736,7 @@ namespace Anaximander.Tiles3D.Structures {
 				childError = Math.Max(childError, child.Mesh.Error);
 			}
 			string passed = null;
-			for (double cell = VoxelAt(zoom); ; cell *= 2) {
+			for (double cell = VoxelAt(zoom, leaf); ; cell *= 2) {
 				StructureMesh mesh;
 				try {
 					var clustered = Cluster(children, cell, size, limits.BudgetBytes - childBytes, limits.ParentClusters, limits.PackedClusters, cancellationToken, measurement);
@@ -729,7 +790,7 @@ namespace Anaximander.Tiles3D.Structures {
 			var indices = new List<int>();
 			// Each kept triangle's slot by its key, and how far up its child face points; both are dropped before decimation.
 			var seen = new Dictionary<long, int>(Decimator.MixedKey.Instance);
-			// Past 2^21 clusters (unlimited detail alone gets there, ADR 0091) a triangle does not fit the 63-bit key and has a table of its own.
+			// Past 2^21 clusters (only without budgets, ADR 0091) a triangle does not fit the 63-bit key and has a table of its own.
 			Dictionary<(int, int, int), int> seenWide = null;
 			var up = new List<float>();
 			long border = 0;
@@ -987,7 +1048,10 @@ namespace Anaximander.Tiles3D.Structures {
 					+ Padded(ni) / VoxelGrid.BrickSide * (Padded(nj) / VoxelGrid.BrickSide) * (paddedLayers / VoxelGrid.BrickSide) * StructureLimits.BytesPerGridBrick;
 			counts.GridBytes = gridBytes;
 			if (gridBytes > limits.GridBytes) throw new StructureLimitException($"the voxel grid's arrays ({gridBytes} bytes) pass their line of {limits.GridBytes} bytes");
-			var grid = new VoxelGrid(v, originX, originY, columnsX, columnsY, z0, layers, ground, limits.MixedBricks, cancellationToken, limits.FloodStack);
+			counts.RequireGrid(gridBytes);
+			// The grid says what it holds as it grows; counts.MixedBricks are the bricks of the strips flooded until then.
+			var grid = new VoxelGrid(v, originX, originY, columnsX, columnsY, z0, layers, ground, limits.MixedBricks, cancellationToken, limits.FloodStack,
+				(bricks, stack) => counts.RequireFlood(counts.MixedBricks + bricks, stack));
 			if (xLines.Count + yLines.Count > 0) grid.KeepOwners(xLines, yLines);
 
 			// Occupancy at half a voxel, each point also marking the voxel half a voxel inward.
@@ -1019,7 +1083,7 @@ namespace Anaximander.Tiles3D.Structures {
 					for (int j = 0; j < nj; ++j)
 						for (int i = 0; i < ni; ++i) stripGround[j * ni + i] = ground[(j0 + j) * columnsX + i0 + i];
 					var strip = new VoxelGrid(v, originX + i0 * v, originY + j0 * v, ni, nj, z0, layers, stripGround, Math.Max(0, bricksLeft), cancellationToken,
-						limits.FloodStack);
+						limits.FloodStack, (bricks, stack) => counts.RequireFlood(counts.MixedBricks + grid.MixedBricks + bricks, stack));
 					grid.CopyOccupiedInto(strip, i0, j0, cancellationToken);
 					strip.Flood(cancellationToken);
 					bricksLeft -= strip.MixedBricks;
@@ -1058,6 +1122,7 @@ namespace Anaximander.Tiles3D.Structures {
 					var (sx, sy, sz) = grid.VoxelOf(x, y, z);
 					if (!grid.Inside(sx, sy, sz)) return;
 					if (samples.Count >= limits.KeptSamples) throw new StructureLimitException($"more than {limits.KeptSamples} kept surface samples");
+					if (samples.Count == samples.Capacity) counts.RequireSamples(samples.Count + 1L);
 					grid.MarkSample(sx, sy, sz);
 					samples.Add(new Sample((float)x, (float)y, (float)z, rgb, emissive, pbr));
 				}, cancellationToken, world.East, world.North);
@@ -1075,7 +1140,7 @@ namespace Anaximander.Tiles3D.Structures {
 			}
 			if (samples.Count == 0) return null;
 
-			var (positions, indices) = MarchingCubes.Extract(grid, solidColumn, limits.SurfaceTriangles, cancellationToken, cube);
+			var (positions, indices) = counts.WithSurfaceLine(limits.SurfaceTriangles, line => MarchingCubes.Extract(grid, solidColumn, line, cancellationToken, cube));
 			// The support filter: a triangle stays only with a kept sample in the 3 x 3 x 3 voxels round its centroid's voxel. It runs on the
 			// cubes as meshed, before the cut at the edges, so two neighbours decide a cube they share alike.
 			var supported = new List<int>(indices.Count);
@@ -1103,7 +1168,7 @@ namespace Anaximander.Tiles3D.Structures {
 				}
 				return least == byte.MaxValue ? -1 : least;
 			}
-			var cut = EdgeCut.Cut(positions, supported, drawn, limits.SurfaceTriangles, cancellationToken, PlaneOwner);
+			var cut = counts.WithSurfaceLine(limits.SurfaceTriangles, line => EdgeCut.Cut(positions, supported, drawn, line, cancellationToken, PlaneOwner));
 			supported = null;
 			counts.SurfaceTriangles = Math.Max(meshed, cut.Count / 3);
 			Done($"surface ({meshed} triangles, {cut.Count / 3} supported and cut at the edges, {grid.MixedBricks} mixed bricks)");
@@ -1171,7 +1236,7 @@ namespace Anaximander.Tiles3D.Structures {
 					return shade == null ? rgb : shade(rgb, emissive, point, normal, pbr);
 				}
 				try {
-					var mesh = StructureAtlas.Bake(geometry.Positions, geometry.Indices, texel, limits.AtlasTexels, Colour, cancellationToken);
+					var mesh = StructureAtlas.Bake(geometry.Positions, geometry.Indices, texel, limits.AtlasTexels, Colour, cancellationToken, counts == null ? null : counts.RequireAtlas);
 					Done($"texture ({texel} m texels, {mesh.Pages.Count} page(s))");
 					if (counts != null) {
 						counts.AtlasTexels = 0;

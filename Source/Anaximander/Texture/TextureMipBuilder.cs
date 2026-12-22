@@ -24,10 +24,7 @@ internal static class TextureMipBuilder {
         ct.ThrowIfCancellationRequested();
         ValidateCap(maximumAxis);
         ValidateSource(width, height, rgba.Length);
-        int largest = Math.Max(width, height);
-        int cap = PowerOfTwoAtMost(Math.Min(maximumAxis, largest));
-        int w = Math.Max(1, PowerOfTwoAtMost((int)((long)width * cap / largest)));
-        int h = Math.Max(1, PowerOfTwoAtMost((int)((long)height * cap / largest)));
+        var (w, h) = FinestLevel(width, height, maximumAxis);
         // Per-cell sums: R*A, G*A, B*A, A and covered source area.
         var sums = new double[w * h * 5];
         long opaque = 0;
@@ -87,6 +84,13 @@ internal static class TextureMipBuilder {
         return (levels.ToImmutableArray(), (double)opaque / ((long)width * height));
     }
 
+    /// <summary>The size of the finest level of a chain capped at <paramref name="maximumAxis"/>: powers of two, never more than the source.</summary>
+    internal static (int Width, int Height) FinestLevel(int width, int height, int maximumAxis) {
+        int largest = Math.Max(width, height);
+        int cap = PowerOfTwoAtMost(Math.Min(maximumAxis, largest));
+        return (Math.Max(1, PowerOfTwoAtMost((int)((long)width * cap / largest))), Math.Max(1, PowerOfTwoAtMost((int)((long)height * cap / largest))));
+    }
+
     internal static void ValidateSource(int width, int height, int byteLength) {
         if (width < 1 || height < 1 || width > MaximumSourceAxis || height > MaximumSourceAxis
             || (long)width * height > MaximumSourcePixels || (long)width * height * 4 != byteLength)
@@ -96,8 +100,9 @@ internal static class TextureMipBuilder {
     /// <summary>The most levels a chain capped at <paramref name="maximumAxis"/> can have: 6 at 32, 7 at 64.</summary>
     internal static int LevelsFor(int maximumAxis) => System.Numerics.BitOperations.Log2((uint)maximumAxis) + 1;
 
+    // 32, 64 for the terrain slots, 256 for a plant's picture; any power of two up to the largest source for a cell size (TextureCache.Sharp.cs, ADR 0093).
     private static void ValidateCap(int maximumAxis) {
-        if (maximumAxis != MaximumAxis && maximumAxis != ViewerTerrain.TerrainDetail.MaximumAxis && maximumAxis != PlantPictureAxis)
+        if (maximumAxis is < MaximumAxis or > MaximumSourceAxis || !System.Numerics.BitOperations.IsPow2(maximumAxis))
             throw new ArgumentOutOfRangeException(nameof(maximumAxis));
     }
 

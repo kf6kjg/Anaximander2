@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 namespace Anaximander;
 
 /// <summary>
-/// Admission by memory for unlimited detail (ADR 0091). Work without a detail budget asks here before it takes memory, and waits while other work
+/// Admission by memory when a cell size is asked for (ADR 0091). Work without a detail budget asks here before it takes memory, and waits while other work
 /// holds what it needs, so a large render costs concurrency and never quality.
 /// <list type="bullet">
 /// <item>Each piece of work holds one <see cref="Lease"/> and raises it as it learns what it needs. A raise that fits in <see cref="Share"/> of the
@@ -17,8 +17,10 @@ namespace Anaximander;
 /// <item>Work that already holds memory is served before work that holds none, oldest first, and while any of it waits nothing new starts. New work is
 /// served in the order it asked.</item>
 /// <item>When every lease that holds memory is itself waiting, the oldest is granted whatever it asks: a lone piece of work always runs, and the
-/// waits can never form a circle. Work that needs more than the memory available is named in a warning.</item>
+/// waits can never form a circle. Work that needs more than the memory available is named in a warning, unless it says so itself.</item>
 /// </list>
+/// What is available now decides who waits. What a piece of work could ever have is <see cref="Limit"/>, which does not depend on the moment: a region's 3D bake that
+/// needs more gives up (<see cref="BakeMemoryException"/>). The gate itself refuses nothing.
 /// Thread-safe. While it holds a lease, work must not wait for anything that another lease's holder has, except through this gate.
 /// </summary>
 internal sealed class MemoryGate {
@@ -28,16 +30,24 @@ internal sealed class MemoryGate {
     private sealed record Waiter(Lease Lease, long Total, TaskCompletionSource Granted);
 
     private readonly object _sync = new();
-    private readonly Func<long> _available;
+    private readonly Func<long> _available, _total;
     private readonly Action<string> _info, _warn;
     private readonly List<Lease> _open = new();
     private readonly List<Waiter> _waiting = new();
 
     /// <param name="available">The memory this process may use in all, what it already uses included; <see cref="MeasureAvailable"/> when null.</param>
-    internal MemoryGate(Func<long> available = null, Action<string> info = null, Action<string> warn = null) {
+    /// <param name="total">The memory this process could have with everything else idle; <see cref="MeasureTotal"/> when null.</param>
+    internal MemoryGate(Func<long> available = null, Action<string> info = null, Action<string> warn = null, Func<long> total = null) {
         _available = available ?? MeasureAvailable;
+        _total = total ?? MeasureTotal;
         _info = info; _warn = warn;
     }
+
+    /// <summary>
+    /// The most one piece of work could ever be promised: <see cref="Share"/> of the memory the machine or the container has, whatever is in use now. No limit when
+    /// that is not known.
+    /// </summary>
+    internal long Limit => _total() is > 0 and var total ? (long)(Share * total) : long.MaxValue;
 
     /// <summary>Tests: the memory promised now, and how many requests wait.</summary>
     internal (long Held, int Waiting) State { get { lock (_sync) return (Held(), _waiting.Count); } }
@@ -65,16 +75,18 @@ internal sealed class MemoryGate {
         /// Raises the lease to <paramref name="bytes"/> in all, waiting until the gate grants it; asking for no more than it holds returns at once.
         /// One raise of a lease may wait at a time.
         /// </summary>
-        internal Task ReserveAsync(long bytes, CancellationToken cancellationToken) => _gate.ReserveAsync(this, bytes, cancellationToken);
+        /// <param name="announced">The holder says itself that there may not be enough: the gate does not warn when it lets it run alone.</param>
+        internal Task ReserveAsync(long bytes, CancellationToken cancellationToken, bool announced = false) => _gate.ReserveAsync(this, bytes, announced, cancellationToken);
 
         public void Dispose() => _gate.Close(this);
     }
 
-    private Task ReserveAsync(Lease lease, long bytes, CancellationToken cancellationToken) {
+    private Task ReserveAsync(Lease lease, long bytes, bool announced, CancellationToken cancellationToken) {
         cancellationToken.ThrowIfCancellationRequested();
         Waiter waiter;
         lock (_sync) {
             ObjectDisposedException.ThrowIf(lease.Closed, lease);
+            lease.Reported |= announced;
             if (bytes <= lease.Held) return Task.CompletedTask;
             if (_waiting.Exists(w => w.Lease == lease)) throw new InvalidOperationException("The lease is already waiting.");
             waiter = new Waiter(lease, bytes, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -152,6 +164,10 @@ internal sealed class MemoryGate {
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         return limit;
     }
+
+    /// <summary>The memory this process could have with nothing else running: the runtime's own limit, which is the physical memory or, in a container with a memory
+    /// limit, what the runtime takes of it for the managed heap (75 percent unless configured). Swap does not count.</summary>
+    internal static long MeasureTotal() => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
 
     /// <summary>The bytes of a <c>/proc/meminfo</c> <c>MemAvailable</c> line, or null for any other line.</summary>
     internal static long? ParseAvailable(string line) {

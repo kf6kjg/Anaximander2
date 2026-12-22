@@ -151,10 +151,10 @@ namespace Anaximander {
             LOG.Info($"Configured for max degree of parallelism of {startupConfig.MaxParallelism}");
             // ADR 0085: the same bound limits the rows of one render's passes and the 3D ancestors composed at once.
             RenderParallelism.Configure(startupConfig.MaxParallelism);
-            // ADR 0091: with unlimited detail, renders and bakes wait for memory at one gate instead of keeping to fixed budgets.
-            var detail = DetailModes.Of(configSource);
-            LOG.Info(DetailModes.Describe(detail));
-            bool unlimited = detail == DetailMode.Unlimited;
+            // ADR 0091: with a cell size asked for, renders and bakes wait for memory at one gate instead of keeping to fixed budgets.
+            var detail = DetailCell.Of(configSource);
+            LOG.Info(detail.Describe());
+            bool unlimited = detail.IsExact;
             var memory = unlimited ? new MemoryGate(info: message => LOG.Info(message), warn: message => LOG.Warn(message)) : null;
 
             _processedStore = ProcessedRegionStore.TryOpen(configSource.Folders.ProcessedDataPath, message => LOG.Warn(message));
@@ -221,7 +221,7 @@ namespace Anaximander {
                         TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) {
                         StructureDeadline = unlimited ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds),
                         ParentLimits = unlimited ? Tiles3D.Structures.StructureLimits.Unlimited : Tiles3D.Structures.StructureLimits.Production,
-                        Memory = memory,
+                        Detail = detail, Memory = memory,
                         // The look file's void look is the grid's default (ADR 0066), as most recently resolved by a render.
                         GridDefault = () => _tileGenerator.RegionRenderer.CurrentDefaultFrame,
                         LookSalt = lookSalt,
@@ -405,7 +405,7 @@ namespace Anaximander {
                     int neighbours = Tiles3D.Structures.StructureBake.NeighbourMask((dx, dy) => _rdbMap.GetRegionByLocation(rx + dx, ry + dy) != null);
                     await _tileset.StageRegionAsync(rx, ry, regionId.ToString(), async token => {
                         var bake = await _structures.BakeRegionAsync(region, rx, ry, neighbours, _tileset.IsPublishedStructure, _tileset.IsPublishedTerrain, token,
-                            _tileset.IsPublishedPlants).ConfigureAwait(false);
+                            _tileset.IsPublishedPlants, () => _tileset.HasStructures(rx, ry)).ConfigureAwait(false);
                         return (bake.Drape, bake.Terrain, bake.Structure, bake.Environment);
                     }, ct).ConfigureAwait(false);
                 }

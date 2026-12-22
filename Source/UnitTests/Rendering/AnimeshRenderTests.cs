@@ -52,9 +52,9 @@ public class AnimeshRenderTests {
         internal readonly OBBRenderer Renderer;
         internal readonly List<string> Warnings = new();
         internal readonly Guid Creature;
-        internal Scene(bool unlimited = false) {
+        internal Scene(bool unlimited = false, string cell = "0.25") {
             var config = Fixtures.Config(".");
-            if (unlimited) config.MapTileInfo.DetailLimits = "unlimited";
+            if (unlimited) config.MapTileInfo.DetailCellSize = cell;
             Cache = new TextureCache(Assets.Read) { MeshLimits = unlimited ? MeshLimits.Unlimited : MeshLimits.Default };
             Renderer = new OBBRenderer(config, Cache) { AnimeshWarning = Warnings.Add };
             Creature = Assets.Add(CreatureAsset(), MeshAssetType).Id;
@@ -213,6 +213,20 @@ public class AnimeshRenderTests {
         Assert.That(await Inputs(new Vector3(266, 128, 40)), Is.Empty);
         var plain = West(new Vector3(-14, 128, 40)); // the same prim unposed reaches less than 6 m
         Assert.That(StructureBake.Inputs([plain], 1000), Is.Empty);
+    }
+
+    // A large cell size reads farther round a region than 8 m (ADR 0093): what is posed must reach as far as what is read, or a creature is missing from a neighbour's bake.
+    [TestCase("0.25", 8)] [TestCase("4", 32)] [TestCase("8", 64)]
+    public async Task ACreatureIsPosedAsFarFromARegionAsItsCellSizeReads(string cell, double margin) {
+        await using var scene = new Scene(unlimited: true, cell: cell);
+        Assert.That(StructureLimits.Unlimited.MarginFor(scene.Renderer.Detail.Metres), Is.EqualTo(margin));
+        async Task<int> Inputs(double armEnd) { // the arm ends 7 m east of the root
+            var prim = Row(scene.Creature, new Vector3((float)armEnd - 7, 128, 40), new Vector3(1.5f, 1.5f, 1.5f));
+            await scene.Renderer.PoseAnimeshAsync([prim], CancellationToken.None);
+            return StructureBake.Inputs([prim], 1000, margin: margin).Count;
+        }
+        Assert.That(await Inputs(1 - margin), Is.EqualTo(1));
+        Assert.That(await Inputs(-1 - margin), Is.Zero);
     }
 
     [Test]

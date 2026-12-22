@@ -18,7 +18,7 @@
   [0035](0035-environment-shadows-from-a-height-field.md) to Linden plants
 - Superseded by: [0044](0044-keep-prims-with-any-large-axis.md), only the "scale > 1 on each axis" test that every non-plant PCode still passed in the geometry query (now: largest axis above 1 m); the plant rules, including the renderer's all-axes scale filter for plants, stand; [0080](0080-linden-plants-as-instanced-species-models.md), only for the 3D map: a future 3D bake's plant decision (below) is that the plants leave the voxel bake and are instanced copies of their species models in a content of their own, with this record's plant set, templates and budgets; the 2D rules stand; [0081](0081-pcode-111-is-not-drawn.md), only PCode 111 (NewTree): no viewer
   creates an object for it, so the geometry query no longer selects it and it is drawn in neither 2D nor 3D; 255 and 95 stand
-- Extended by: [0091](0091-unlimited-detail.md): with `[MapTileInfo] DetailLimits = "unlimited"`, the plants' and the grass's triangle and pixel-test shares do not apply. The default is this record as written
+- Extended by: [0091](0091-unlimited-detail.md): with a size in `[MapTileInfo] DetailCellSize` ([0093](0093-a-cell-size-instead-of-unlimited-detail.md)), the plants' and the grass's triangle and pixel-test shares do not apply. The default is this record as written
 
 ## Context
 

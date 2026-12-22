@@ -161,7 +161,11 @@ public static class ConfigurationLoader {
         }
         try {
             object converted;
-            if (target.PropertyType == typeof(string)) converted = value is string s ? s : throw new FormatException();
+            if (target.PropertyType == typeof(string)) converted = value switch {
+                string s => s,
+                long or double when target.IsDefined(typeof(NumberOrTextAttribute)) => ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture),
+                _ => throw new FormatException()
+            };
             else if (target.PropertyType == typeof(bool)) converted = value is bool b ? b : !strict ? ParseBoolean((string)value) : throw new FormatException();
             else if (target.PropertyType == typeof(AutoBool)) {
                 // A TOML file takes the native booleans or the string "auto" in any case; the environment and the command line take

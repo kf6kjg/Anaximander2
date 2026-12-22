@@ -121,13 +121,17 @@ namespace Anaximander {
 		/// <summary>Per-render triangle share of all asset-derived (sculpt and mesh) prims: half of the raster triangle budget.</summary>
 		internal static readonly int DefaultAssetTriangleShare = RasterTriangleBudget / 2;
 		/// <summary>
-		/// <c>[MapTileInfo] DetailLimits</c> (ADR 0091). With unlimited detail this renderer has no triangle, pixel, layer, light, plant or shadow budget
-		/// and samples sculpts on the viewer's finest grid; <see cref="Memory"/> then bounds what runs at once.
+		/// <c>[MapTileInfo] DetailCellSize</c> (ADR 0093, 0091). With a size this renderer has no triangle, pixel, layer, light, plant or shadow budget, and draws
+		/// round prims, sculpts and textures as finely as its pixels need (<see cref="PrimPass.Cell"/>); <see cref="Memory"/> then bounds what runs at once.
 		/// </summary>
-		internal DetailMode Detail { get; }
-		internal bool Unlimited => Detail == DetailMode.Unlimited;
-		/// <summary>Where unlimited 2D renders ask for the memory of a large triangle list; null asks nowhere (tests, standard detail).</summary>
+		internal DetailCell Detail { get; }
+		/// <summary>A cell size is asked for, so the detail budgets are lifted.</summary>
+		internal bool Unlimited => Detail.IsExact;
+		/// <summary>Where 2D renders without budgets ask for the memory of a large triangle list; null asks nowhere (tests, auto).</summary>
 		internal MemoryGate Memory { get; set; }
+
+		/// <summary>The finer texture levels a 2D render may hold before it asks for memory: about what the standard triangle budget takes.</summary>
+		private const long LargeTextureBytes = 64L << 20;
 
 		/// <summary>Test seam: the share applied by this renderer.</summary>
 		internal int AssetTriangleShare { get; set; } = DefaultAssetTriangleShare;
@@ -159,7 +163,7 @@ namespace Anaximander {
 			TerrainDetailSource = (id, fallback, ct) => _textures.GetTerrainDetailAsync(id, fallback, ct);
 			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct),
 				(id, detail, ct) => _textures.GetMeshAsync(id, detail, ct), scope: () => _textures.CurrentScope);
-			Detail = DetailModes.Of(config);
+			Detail = DetailCell.Of(config);
 			if (Unlimited) {
 				AssetTriangleShare = PlantTriangleShare = GrassTriangleShare = int.MaxValue;
 				PlantPixelShare = GrassPixelShare = ProjectorShadowTriangles = ProjectorShadowTexelTests = long.MaxValue;
@@ -658,7 +662,7 @@ namespace Anaximander {
 				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location, bool overheadHaze = true,
 				IDrapeShadows traced = null, ViewerTerrain.PbrTerrainField pbrTerrain = null) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height, Unlimited);
-			// Unlimited detail (ADR 0091): past the triangles the standard budget allows, the render asks for the memory its lists take before they grow.
+			// Without budgets (ADR 0091): past the triangles the standard budget allows, the render asks for the memory its lists take before they grow.
 			using var lease = Unlimited ? Memory?.Open($"The 2D tile of the region at {(int)location.X},{(int)location.Y}") : null;
 			// The tile's prims (ADR 0056): the region square, the asset share counted as the rasterizer will count it, emissive faces under an environment.
 			PrimPass objects = null;
@@ -667,7 +671,7 @@ namespace Anaximander {
 				CountAssetTriangles = (drawn, vertices) => CountRasterized(drawn, vertices, mapbmp.Width, mapbmp.Height),
 				ShareChanged = () => LastAssetShare = (objects.AssetTriangles, objects.ShareOmitted),
 				ReadEmissive = environment != null,
-				FinestSculpts = Unlimited,
+				Cell = Unlimited ? 256d / mapbmp.Width : 0, // the 2D tile's own cell is its pixel, whatever the 3D one is
 			};
 			var plants = new PlantPass(this, rasterizer, mapbmp, terrain);
 
@@ -693,8 +697,8 @@ namespace Anaximander {
 			// own and not what the viewer draws, so none of them is looked at.
 			Task Fits() {
 				long shadowing = casters?.Budget.Triangles ?? 0;
-				return lease == null || rasterizer.TriangleCount + shadowing <= SurfaceRasterizer.MaxTriangles ? Task.CompletedTask
-					: lease.ReserveAsync(rasterizer.MemoryBytes + ProjectorCasters.MemoryFor(shadowing), cancellationToken);
+				return lease == null || rasterizer.TriangleCount + shadowing <= SurfaceRasterizer.MaxTriangles && objects.TextureBytes < LargeTextureBytes ? Task.CompletedTask
+					: lease.ReserveAsync(rasterizer.MemoryBytes + ProjectorCasters.MemoryFor(shadowing) + objects.TextureBytes, cancellationToken);
 			}
 			await ForEachRegionPrimAsync(prims, maxPrimHeight,
 				async (prim, pos, rot) => {
@@ -1434,7 +1438,10 @@ namespace Anaximander {
 
 			// A plant's forced alpha mask is cut at the sampled alpha (ADR 0039); every other face keeps the alpha it samples.
 			var sampler = new FaceTextureSampler(texture, faceTexture,
-				forcedMaterial is { Kind: FaceMaterialKind.Mask } forced ? PrimMaterials.EffectiveThreshold(forced.Cutoff) : null);
+				forcedMaterial is { Kind: FaceMaterialKind.Mask } forced ? PrimMaterials.EffectiveThreshold(forced.Cutoff) : null) {
+				Source = id == BlankTextureId ? null
+					: material.Kind == FaceMaterialKind.Mask ? new TextureSource(id, TextureChain.Mask, PrimMaterials.EffectiveThreshold(material.Cutoff)) : new TextureSource(id, TextureChain.Color),
+			};
 			return sampler.IsInvisible ? null : sampler;
 		}
 
@@ -1527,9 +1534,16 @@ namespace Anaximander {
 				if (!okEmissive) return default;
 				var (okNormal, normal) = await LoadData(drawable.NormalTexture, "normal").ConfigureAwait(false);
 				if (!okNormal) return default;
-				data = new PbrDataSampler(mr, drawable.MetallicRoughnessTransform, emissive, drawable.EmissiveTransform, normal, drawable.NormalTransform);
+				data = new PbrDataSampler(mr, drawable.MetallicRoughnessTransform, emissive, drawable.EmissiveTransform, normal, drawable.NormalTransform) {
+					TextureIds = [drawable.MetallicRoughnessTexture, drawable.EmissiveTexture, drawable.NormalTexture] };
 			}
-			var sampler = new FaceTextureSampler(texture, drawable, faceTexture.TexMapType == MappingType.Planar, data);
+			var sampler = new FaceTextureSampler(texture, drawable, faceTexture.TexMapType == MappingType.Planar, data) {
+				Source = id == Guid.Empty ? null : drawable.AlphaMode switch {
+					PbrMaterialValues.AlphaOpaque => new TextureSource(id, TextureChain.Opaque),
+					PbrMaterialValues.AlphaMask => new TextureSource(id, TextureChain.Mask, drawable.Threshold),
+					_ => new TextureSource(id, TextureChain.Color),
+				},
+			};
 			return sampler.IsInvisible ? null : sampler;
 		}
 

@@ -338,9 +338,9 @@ namespace Anaximander.Tiles3D {
 		/// index's base path, so every content request carries it: harmless, as content names are content-addressed.
 		/// </summary>
 		internal static string Version => $"anaximander-structures-{Structures.StructureBake.BakeVersion}";
-		/// <summary>As <see cref="Version"/>, of an index whose parents were made with unlimited detail (ADR 0091): each mode makes its parents again after
-		/// the other, since a parent does not say whether a limit coarsened it.</summary>
-		internal static string UnlimitedVersion => Version + "-unlimited";
+		/// <summary>The version of an index whose parents were made for <paramref name="cell"/> (ADR 0093): <see cref="Version"/> for auto, and another for each size,
+		/// so a change of the setting makes the parents again (a parent does not say what coarsened it).</summary>
+		internal static string VersionFor(DetailCell cell) => cell.IsAuto ? Version : $"{Version}-cell-{cell.Name}";
 
 		/// <summary>The look file an index names (the root's <c>extras.anaximander.environment</c>), or null when none, not ours or unreadable.</summary>
 		internal static string ReadEnvironmentName(ReadOnlySpan<byte> json) => ReadRootName(json, "environment", IsEnvironmentName);

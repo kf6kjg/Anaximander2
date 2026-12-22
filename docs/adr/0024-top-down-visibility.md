@@ -7,7 +7,7 @@
 - Implementation: top-down visibility
 - Supersedes: None; refines the visibility behavior of 0003 and 0017
 - Superseded by: None
-- Extended by: [0091](0091-unlimited-detail.md): with `[MapTileInfo] DetailLimits = "unlimited"`, the 16-layer capacity of a pixel and the abort when a tile's raster work is exhausted do not apply. The default is this record as written
+- Extended by: [0091](0091-unlimited-detail.md): with a size in `[MapTileInfo] DetailCellSize` ([0093](0093-a-cell-size-instead-of-unlimited-detail.md)), the 16-layer capacity of a pixel and the abort when a tile's raster work is exhausted do not apply. The default is this record as written
 
 ## Context
 

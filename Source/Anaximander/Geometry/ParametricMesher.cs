@@ -17,28 +17,66 @@ namespace Anaximander.Geometry {
         private const int MaximumNodes = 128;
         private const int MaximumProfileVertices = 64;
         private const int CircularSteps = 12;
+        /// <summary>
+        /// The sides of a circle, and the steps of a circular path round, of the finest mesh (ADR 0093): the viewer's own at its highest detail, its smoothest
+        /// drawing of a prim (Firestorm f73fec741f, <c>llvolume.h</c> <c>MIN_DETAIL_FACES</c> 6 times <c>llvolumemgr.cpp</c> <c>mDetailScales</c> 4;
+        /// <c>llvolume.cpp</c> <c>LLProfile::generate</c>, <c>LLPath::generate</c>).
+        /// </summary>
+        internal const int FinestSteps = 24;
+        /// <summary>The bounds of the finest mesh: 4 revolutions of 48 steps (a fully twisted path) of a hollow circle.</summary>
+        internal const int FinestMaximumTriangles = 24576;
+        private const int FinestMaximumNodes = 200;
         private static readonly object CacheLock = new();
-        private static readonly Dictionary<PrimShape, LinkedListNode<(PrimShape Shape, GeometryMesh Mesh)>> Cache = new();
-        private static readonly LinkedList<(PrimShape Shape, GeometryMesh Mesh)> Lru = new();
+        private static readonly Dictionary<(PrimShape Shape, bool Finest), LinkedListNode<((PrimShape Shape, bool Finest) Key, GeometryMesh Mesh)>> Cache = new();
+        private static readonly LinkedList<((PrimShape Shape, bool Finest) Key, GeometryMesh Mesh)> Lru = new();
 
-        public GeometryMesh GetMesh(PrimShape shape, CancellationToken cancellationToken) {
+        public GeometryMesh GetMesh(PrimShape shape, CancellationToken cancellationToken) => GetMesh(shape, false, cancellationToken);
+
+        /// <summary>
+        /// Whether the ordinary mesh of a round or curved shape at <paramref name="scale"/> can lie more than half of <paramref name="cell"/> metres inside
+        /// the curve it stands for, so that a cell size asks for the finest one (ADR 0093). Half a cell is what the bake's simplification may move a surface.
+        /// A chord of a circle of radius r over the angle a lies r (1 - cos a/2) inside it. A circular path adds its own, at the radius of half the prim's
+        /// largest side and with the twist between two steps added to the angle. A straight path is no curve; its twist already has more steps than the
+        /// viewer's.
+        /// </summary>
+        internal static bool NeedsFinest(PrimShape shape, Vector3 scale, double cell) {
+            if (shape == null || !Supported(shape)) return false;
+            bool circular = shape.PathCurve == 32;
+            bool round = (shape.ProfileCurve & 15) is 0 or 5 || shape.ProfileHollow > 0 && (shape.ProfileCurve & 240) == 16;
+            if (!circular && !round) return false;
+            static double Sag(double diameter, double angle) => diameter / 2 * (1 - Math.Cos(Math.Min(angle, Math.PI) / 2));
+            const double step = 2 * Math.PI / CircularSteps;
+            if (!circular) return Sag(Math.Max(scale.X, scale.Y), step) > cell / 2;
+            double across = Math.Max(scale.Y, scale.Z), profile = Math.Max((200 - shape.PathScaleX) * 0.01 * scale.X, (200 - shape.PathScaleY) * 0.01 * across);
+            return Sag(Math.Max(scale.X, across), step * (1 + TwistTurns(shape) / Revolutions(shape))) + (round ? Sag(profile, step) : 0) > cell / 2;
+        }
+
+        private static double Revolutions(PrimShape s) => 1 + s.PathRevolutions * 0.015;
+        /// <summary>The whole turns a circular path's twist makes from its begin to its end, 0 to 2 (the viewer's twist difference).</summary>
+        private static double TwistTurns(PrimShape s) => Math.Abs(s.PathTwist - s.PathTwistBegin) * 0.01;
+
+        /// <param name="finest">The viewer's finest mesh of the shape (<see cref="FinestSteps"/>), not the coarse one of ADR 0026.</param>
+        internal GeometryMesh GetMesh(PrimShape shape, bool finest, CancellationToken cancellationToken) {
             cancellationToken.ThrowIfCancellationRequested();
             if (shape == null || !Supported(shape)) return null;
             // Serialize bounded synchronous generation as well as cache access. A process
             // therefore cannot fan out an unbounded number of duplicate shape generators.
             lock (CacheLock) {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (Cache.TryGetValue(shape, out var hit)) {
+                var key = (shape, finest);
+                if (Cache.TryGetValue(key, out var hit)) {
                     Lru.Remove(hit); Lru.AddFirst(hit);
                     return hit.Value.Mesh;
                 }
-                GeometryMesh mesh = Generate(shape, cancellationToken);
+                GeometryMesh mesh = Generate(shape, finest, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (mesh == null) return null;
-                var node = Lru.AddFirst((shape, mesh));
-                Cache.Add(shape, node);
+                // The largest finest meshes are made again each time, so the cache holds no more than it could without them.
+                if (mesh.Triangles.Length > MaximumTriangles) return mesh;
+                var node = Lru.AddFirst((key, mesh));
+                Cache.Add(key, node);
                 if (Cache.Count > MaximumCachedShapes) {
-                    Cache.Remove(Lru.Last.Value.Shape); Lru.RemoveLast();
+                    Cache.Remove(Lru.Last.Value.Key); Lru.RemoveLast();
                 }
                 return mesh;
             }
@@ -60,10 +98,12 @@ namespace Anaximander.Geometry {
             return true;
         }
 
-        private static GeometryMesh Generate(PrimShape s, CancellationToken token) {
-            int kind = s.ProfileCurve & 15;
-            int sides = kind switch { 0 or 5 => CircularSteps, 1 => 4, 2 => 3, _ => throw new InvalidOperationException() };
-            int hollowSides = (s.ProfileCurve & 240) switch { 0 => sides, 16 => CircularSteps, 32 => 4, 48 => 3, _ => throw new InvalidOperationException() };
+        private static GeometryMesh Generate(PrimShape s, bool finest, CancellationToken token) {
+            int kind = s.ProfileCurve & 15, circle = finest ? FinestSteps : CircularSteps;
+            // The viewer's steps of a circular path round, more where it twists: floor(6 x 4 + 3.5 x (4 - 0.5) x twist), LLPath::generate.
+            int round = finest ? (int)Math.Floor(FinestSteps + 12.25 * TwistTurns(s)) : CircularSteps;
+            int sides = kind switch { 0 or 5 => circle, 1 => 4, 2 => 3, _ => throw new InvalidOperationException() };
+            int hollowSides = (s.ProfileCurve & 240) switch { 0 => sides, 16 => circle, 32 => 4, 48 => 3, _ => throw new InvalidOperationException() };
             bool circular = s.PathCurve == 32, sphere = kind == 5;
             float begin = s.ProfileBegin * 0.00002f, end = 1 - s.ProfileEnd * 0.00002f;
             if (sphere) { begin = 0.5f + 0.5f * begin; end = 0.5f + 0.5f * end; }
@@ -75,7 +115,7 @@ namespace Anaximander.Geometry {
             float outerRadius = sides == 4 ? 0.707107f : 0.5f;
             float innerRadius = hollowSides == 4 ? 0.707107f : 0.5f;
             hollow *= innerRadius / outerRadius * (sides == 3 ? 0.5f : 1);
-            var profile = new Profile(sides, begin, end, hollow, hollowSides, true, true);
+            var profile = new Profile(sides, begin, end, hollow, hollowSides, true, true, byMiddle: finest);
             if (!string.IsNullOrEmpty(profile.errorMessage) || profile.coords.Count is < 3 or > MaximumProfileVertices ||
                 profile.us.Count != profile.coords.Count || profile.faceUVs.Count != profile.coords.Count || profile.faces.Count > 128) return null;
             float rotation = circular ? sides switch { 3 => MathF.PI, 4 => MathF.PI / 4, _ => MathF.PI } : sides == 4 ? 1.25f * MathF.PI : 0;
@@ -91,14 +131,14 @@ namespace Anaximander.Geometry {
                 taperY = circular ? s.PathTaperY * 0.01f : (s.PathScaleY - 100) * 0.01f,
                 twistBegin = s.PathTwistBegin * 0.01f * twistFactor, twistEnd = s.PathTwist * 0.01f * twistFactor,
                 skew = s.PathSkew * 0.01f, radius = s.PathRadiusOffset * 0.01f,
-                revolutions = 1 + s.PathRevolutions * 0.015f, stepsPerRevolution = CircularSteps
+                revolutions = 1 + s.PathRevolutions * 0.015f, stepsPerRevolution = round
             };
             // Path consumes radians. PrimMesh's facade passes degree integers to it;
             // using Path directly also permits a small explicit, bounded subdivision.
             int steps = Math.Max(1, (int)MathF.Ceiling(Math.Abs(path.twistEnd - path.twistBegin) * 4));
             path.Create(circular ? PathType.Circular : PathType.Linear, steps);
             token.ThrowIfCancellationRequested();
-            if (path.pathNodes.Count is < 2 or > MaximumNodes) return null;
+            if (path.pathNodes.Count < 2 || path.pathNodes.Count > (finest ? FinestMaximumNodes : MaximumNodes)) return null;
             // Viewer path openness controls TE numbering. Revolutions and a constant
             // twist alone do not add cap slots; zero-radius spheres also ignore radius offset.
             bool caps = !circular || s.PathBegin != 0 || s.PathEnd != 0 || s.PathTaperX != 0 || s.PathTaperY != 0 ||
@@ -185,7 +225,7 @@ namespace Anaximander.Geometry {
                 // and seams. Omit triangles whose aspect ratio is below float
                 // coordinate precision instead of assigning them visible TE faces.
                 if (length <= Math.Max(0.00000001f,0.000001f*edgeScale)) return true;
-                if (triangles.Count >= MaximumTriangles || vertices.Count > MaximumVertices-3) return false;
+                if (triangles.Count >= (finest ? FinestMaximumTriangles : MaximumTriangles)) return false; // three vertices each: MaximumVertices with it
                 normal /= length;
                 int offset = vertices.Count;
                 vertices.Add(new MeshVertex(a,normal,ua)); vertices.Add(new MeshVertex(b,normal,ub)); vertices.Add(new MeshVertex(c,normal,uc));

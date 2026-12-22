@@ -104,7 +104,7 @@ namespace Anaximander.Tiles3D.Plants {
 		/// A parent's plant content from its children's (each with its offset in the parent's frame): every instance at least <see cref="MinimumSize"/> tall
 		/// for <paramref name="zoom"/>, the tallest <see cref="MaxParentInstances"/> of them, as level 1 models under the children's looks. Null when none is left.
 		/// </summary>
-		/// <param name="maxInstances">The most instances kept: <see cref="MaxParentInstances"/>, or no limit with unlimited detail (ADR 0091).</param>
+		/// <param name="maxInstances">The most instances kept: <see cref="MaxParentInstances"/>, or no limit with a cell size asked for (ADR 0091).</param>
 		internal static PlantContent Compose(IEnumerable<(PlantContent Content, double East, double North)> children, int zoom, int maxInstances = MaxParentInstances) {
 			double minimum = MinimumSize(zoom);
 			var kept = new List<(PlantKind Kind, int Species, PlantLook Look, PlantInstance Instance, double Size, int Order)>();

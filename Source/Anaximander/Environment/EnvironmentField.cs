@@ -42,8 +42,8 @@ internal readonly record struct ParcelClaim(Guid Id, byte[] Bitmap, Func<Environ
 /// distinct parcel environment is <see cref="IsUniform"/>, which renders exactly as the single-frame path always did.
 /// <para>
 /// <b>Bounds.</b> At most <see cref="MaxFrames"/> distinct frames (the rest use the region's, with a warning) and, of those, at most
-/// <see cref="MaxShadowDirections"/> distinct light directions cast shadows (the rest are lit without cast shadows). Both are constants; unlimited
-/// detail (ADR 0091) lifts them to what the cell table can name, <see cref="MaxTableFrames"/>, more than the parcels a region's read gives.
+/// <see cref="MaxShadowDirections"/> distinct light directions cast shadows (the rest are lit without cast shadows). Both are constants; a
+/// cell size asked for (ADR 0091) lifts them to what the cell table can name, <see cref="MaxTableFrames"/>, more than the parcels a region's read gives.
 /// </para>
 /// </summary>
 internal sealed class EnvironmentField {
@@ -61,7 +61,7 @@ internal sealed class EnvironmentField {
     private readonly int[] _shadowGroup;
     private readonly Vec3[] _shadowDirections;
 
-    /// <summary>The parcels have more distinct frames or light directions than the caps, so the field depends on the detail mode (ADR 0091).</summary>
+    /// <summary>The parcels have more distinct frames or light directions than the caps, so the field depends on whether a cell size is asked for (ADR 0091).</summary>
     internal bool PassedCap { get; private set; }
 
     /// <summary>Every distinct frame; index 0 is the region's.</summary>

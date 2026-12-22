@@ -25,6 +25,7 @@ namespace Anaximander.Tiles3D.Structures {
 		private readonly List<int> _slotBrick = new();
 		private readonly int _maxMixed;
 		private readonly int _maxFloodStack;
+		private readonly Action<long, long> _holding;
 		private bool _flooded;
 		/// <summary>The mixed bricks from which the flood keeps a waiting voxel's brick and place apart (tests lower it).</summary>
 		internal int PackedSlots { get; init; } = 1 << 19;
@@ -39,14 +40,17 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <param name="layers">Voxel layers; rounded up to whole bricks.</param>
 		/// <param name="maxMixedBricks">The stop line on mixed bricks: one more throws <see cref="StructureLimitException"/>.</param>
 		/// <param name="maxFloodStack">The stop line on the flood's stack (a power of two; 0 for the production line).</param>
+		/// <param name="holding">Called with the mixed bricks and the flood stack's entries, every <see cref="BricksPerCall"/> bricks and before the stack grows; it may
+		/// throw. Null for none.</param>
 		internal VoxelGrid(double voxel, double originX, double originY, int columnsX, int columnsY, double z0, int layers, double[] ground,
-				int maxMixedBricks, CancellationToken cancellationToken, int maxFloodStack = 0) {
+				int maxMixedBricks, CancellationToken cancellationToken, int maxFloodStack = 0, Action<long, long> holding = null) {
 			if (!(voxel > 0) || columnsX < 1 || columnsY < 1 || layers < 1) throw new ArgumentOutOfRangeException(nameof(voxel));
 			if (ground == null || ground.Length != (long)columnsX * columnsY) throw new ArgumentException("One ground height per column.", nameof(ground));
 			Voxel = voxel; OriginX = originX; OriginY = originY; Z0 = z0;
 			_bx = (columnsX + Mask) >> Shift; _by = (columnsY + Mask) >> Shift; _bz = (layers + Mask) >> Shift;
 			_nx = _bx << Shift; _ny = _by << Shift; _nz = _bz << Shift;
 			_maxMixed = maxMixedBricks;
+			_holding = holding;
 			_maxFloodStack = maxFloodStack > 0 ? maxFloodStack : StructureLimits.Production.FloodStack;
 			_groundCount = new int[_nx * _ny];
 			for (int y = 0; y < _ny; ++y) {
@@ -97,10 +101,14 @@ namespace Anaximander.Tiles3D.Structures {
 		internal bool Inside(int x, int y, int z) => x >= 0 && y >= 0 && z >= 0 && x < _nx && y < _ny && z < _nz;
 		internal bool IsGround(int x, int y, int z) => z < _groundCount[y * _nx + x];
 
+		/// <summary>The mixed bricks between two calls of the constructor's <c>holding</c>: 512 KiB of them.</summary>
+		private const int BricksPerCall = 256;
+
 		private int Allocate(int brick) {
 			if (_flooded) throw new InvalidOperationException("The grid is already flooded.");
 			if (_slotBrick.Count >= _maxMixed) throw new StructureLimitException($"more than {_maxMixed} mixed voxel bricks");
 			int slot = _slotBrick.Count;
+			if (slot % BricksPerCall == 0) _holding?.Invoke(slot + 1, 0);
 			_slot[brick] = slot;
 			_slotBrick.Add(brick);
 			_occupied.Add(new ulong[Words]);
@@ -302,7 +310,7 @@ namespace Anaximander.Tiles3D.Structures {
 				ox[slot] = (b % _bx) << Shift; oy[slot] = (b / _bx % _by) << Shift; oz[slot] = (b / (_bx * _by)) << Shift;
 				foreach (ulong word in _occupied[slot]) if (word != 0) { occupiedAny[slot] = true; break; }
 			}
-			// A waiting voxel is its brick's slot and its place in the brick in one int; past 2^19 mixed bricks (unlimited detail, ADR 0091) the place
+			// A waiting voxel is its brick's slot and its place in the brick in one int; past 2^19 mixed bricks (only without budgets, ADR 0091) the place
 			// has an array of its own.
 			var stack = new int[4096];
 			var places = slots > PackedSlots ? new ushort[4096] : null;
@@ -313,6 +321,7 @@ namespace Anaximander.Tiles3D.Structures {
 					// A memory stop line: each air voxel is pushed at most once, but the stack may hold many at a time.
 					if (top >= _maxFloodStack) throw new StructureLimitException($"more than {_maxFloodStack} voxels waiting in the exterior flood");
 					int length = (int)Math.Min(stack.Length * 2L, _maxFloodStack);
+					_holding?.Invoke(slots, length);
 					Array.Resize(ref stack, length);
 					if (places != null) Array.Resize(ref places, length);
 				}
