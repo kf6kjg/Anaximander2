@@ -140,6 +140,10 @@ namespace Anaximander {
 			internal bool Unbounded { get; set; }
 			/// <summary>The mesh detail tier to read (the 3D bake's own tier, ADR 0060); null follows the prim's footprint at this density.</summary>
 			internal int? MeshDetail { get; init; }
+			/// <summary>Read every sculpt on the viewer's finest grid (unlimited detail, ADR 0091), not one that follows its footprint.</summary>
+			internal bool FinestSculpts { get; init; }
+			/// <summary>A sculpt was read, so what this pass submitted depends on <see cref="FinestSculpts"/>.</summary>
+			internal bool AnySculpt { get; private set; }
 			internal long AssetTriangles { get; private set; }
 			internal int ShareOmitted { get; private set; }
 
@@ -200,8 +204,10 @@ namespace Anaximander {
 					// Grid detail follows the projected top-down footprint at this render resolution, so
 					// small sculpts cost few triangles (the rasterizer aborts a tile over its triangle budget).
 					ChargeRead?.Invoke(sculpt.Asset);
-					mesh = await _owner._assetGeometry.GetSculptAsync(sculpt, SculptMesher.SidesForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)),
+					mesh = await _owner._assetGeometry.GetSculptAsync(sculpt,
+						FinestSculpts ? SculptMesher.FinestSides : SculptMesher.SidesForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)),
 						cancellationToken).ConfigureAwait(false);
+					AnySculpt |= mesh != null;
 				}
 				else mesh = _owner._mesher.GetMesh(prim.Shape, cancellationToken);
 				if (mesh == null) return;

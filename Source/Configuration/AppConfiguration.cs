@@ -60,6 +60,11 @@ public sealed class MapTileInfoOptions {
     public string OceanOverlay { get; set; } = "";
     public string WaterOverlay { get; set; } = "";
     public int RenderTimeoutSeconds { get; set; } = 120;
+    /// <summary>
+    /// <c>standard</c> (the default) keeps the fixed detail budgets of the 2D tiles and the 3D bakes; <c>unlimited</c> lifts them, so nothing is
+    /// omitted or coarsened to save memory, time or size (ADR 0091).
+    /// </summary>
+    public string DetailLimits { get; set; } = "standard";
 }
 
 public sealed class TileZoomingOptions {

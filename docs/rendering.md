@@ -13,7 +13,7 @@ The sections below give the detail and the evidence; the linked ADRs are the aut
 - **Plants.** Trees (PCode 255) and grass (95) are drawn from the viewer's species templates and cast shadows; their texture entry and scale axes do not define them ([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)). PCode 111 (NewTree) is not drawn: no viewer creates an object for it ([ADR 0081](adr/0081-pcode-111-is-not-drawn.md)).
 - **Which prims.** The geometry query keeps a non-plant prim with a texture entry when its **largest** axis exceeds 1 m ([ADR 0044](adr/0044-keep-prims-with-any-large-axis.md)); plants skip that test and the renderer keeps a plant when, on every axis, `max(prim scale, rendered extent) > 1 m`. Moving prims are excluded ([ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md)).
 - **3D tiles.** On by default (`[Tiles3D] Enabled`): a 3D Tiles 1.1 tileset of terrain and water in `3d/`, draped with the region's ground as the tile draws it before any prim, lit, without haze and with the display step, at 0.25 m per texel as a JPEG ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md), [0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), [0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md); see [3D tiles](#3d-tiles-terrain-and-water)); haze and sky are drawn by the 3D page from a derived look file, and with environments enabled the page draws view-dependent water over the bed while plain glTF viewers see flat water and a flat ocean, with no skirts ([ADR 0068](adr/0068-view-dependent-demo-water-over-a-baked-fallback.md), [0078](adr/0078-3d-output-trimmed-for-the-reference-page.md)). 2D output is unchanged.
-- **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts.
+- **Budgets.** Rasterizer: 262,144 triangles and 268,435,456 pixel-test units per tile, over which the tile fails (trees may use a quarter, grass an eighth); projector shadows 262,144 caster triangles and 268,435,456 texel tests; 128 lights; a 4096 x 4096 environment render holds 192 to 256 MiB beyond its bitmap, so set `Startup.MaxParallelism` on large-tile hosts. These and the 3D bake's are the default; `[MapTileInfo] DetailLimits = "unlimited"` lifts them, see [unlimited detail](#unlimited-detail).
 
 ## Overview
 
@@ -73,13 +73,33 @@ The following settings are available in [TOML configuration](configuration-and-l
 | AssetsRead / ReadGroupTimeoutSeconds | 30 | Chattel deadline for each parallel upstream group |
 | AssetsRead / DecodedColorCacheEntries | 4096 | Maximum retained decoded textures (the name predates the mip levels) |
 | AssetsRead / MaxConcurrentTextureDecodes | 4 | Maximum concurrent texture and sculpt-map decodes. Each can use about 200-250 MB at the 4096x1024 bound (pooled buffers stay until trimmed), so plan memory for roughly this value times 250 MB |
-| MapTileInfo / RenderTimeoutSeconds | 120 | Cancellation budget propagated through a render |
+| MapTileInfo / RenderTimeoutSeconds | 120 | Cancellation budget propagated through a render; with unlimited detail it bounds only the reads before a 3D bake |
+| MapTileInfo / DetailLimits | standard | `unlimited` lifts the detail budgets ([below](#unlimited-detail)) |
 
 Values must be positive. Existing synchronous codec/local disk calls cannot be
 interrupted midway; cancellation is checked before/after and shutdown drains
 accepted work. WHIP cannot abort every accepted transport request, so shutdown
 retains connector ownership until work drains; late reads have no write authority.
 See [configuration and lifecycle](configuration-and-lifecycle.md) for shutdown limits.
+
+## Unlimited detail
+
+`[MapTileInfo] DetailLimits = "unlimited"` ([ADR 0091](adr/0091-unlimited-detail.md), which lists every limit and what becomes of it) draws everything
+the budgets of the default leave out or coarsen. In 2D: every sculpt and mesh of a region, meshes up to the parser's 131,072 triangles, sculpts on the viewer's
+finest grid, every light, plant, translucent layer and projector shadow. In 3D: every region's structures at 0.25 m voxels and texels, meeting
+their neighbours at the edges, and parents at their zoom's own cell.
+
+**The costs are real.** On one synthetic city region (784 towers) the 3D bake took 64 s instead of 25 s and 4.1 GiB of memory instead of 1.3 GiB, and its
+structure file grew from 3.2 to 8.5 MB; a real crowded region can need several times that. The 3D page has that much more to download, decode and draw,
+which a phone or an old graphics card may not manage.
+
+- **Memory.** Work asks one gate for the memory it expects to need and waits until it fits in three quarters of what is available (other programs and a
+  container's limit count). Large bakes so run one at a time; a lone one always runs, with a warning when it needs more than there is. The log gives
+  the estimate of every bake from 1.5 GiB up, what it counted afterwards, and each wait.
+- **Time.** No deadline ends a tile or a bake. Cancellation does, as always, and database commands and asset reads keep their timeouts.
+- **What stays.** Guards against damaged and hostile assets, the size of one array or file, visibility rules such as the altitude rule, and the
+  renderer's fixed shapes: 12 sides to a circle, 32 texels a side for a prim's texture. What a remaining limit cuts is named in the log.
+- **Switching.** The regions no limit touches keep their 3D tiles; the others, every 3D parent and all 2D tiles are drawn again.
 
 ## PNG zoom caches and atomic output
 
@@ -291,7 +311,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   parents keep their shared edges identical too; over the void a region's own prims are drawn whole and closed however far
   they reach (the void has no ground or sea floor), and every node's bounding box is fitted to its content and its children's boxes. Meshes above the 2D 8,192-triangle cap are used in 3D under their own
   budget and cache, and a bake takes at most half the texture decoders; 2D is unchanged byte for byte. Bounded per tile by stop lines
-  derived from a 1.5 GiB memory budget per bake (two bakes at once) and the render deadline; a prim past the input bound is omitted
+  derived from a 1.5 GiB memory budget per bake (two bakes at once) and the render deadline (neither with [unlimited detail](#unlimited-detail)); a prim past the input bound is omitted
   with a warning, a tile past a memory bound is baked again with larger voxels or cells (with a warning, and the larger geometric error
   that implies published on its node; such a tile does not meet its neighbours at the seam), and a failed region bake keeps the region's published
   tile; a failed parent keeps its last structure once and then has terrain only until a bake succeeds. A region's drape and structures are

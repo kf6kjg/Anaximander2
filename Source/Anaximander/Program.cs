@@ -151,6 +151,11 @@ namespace Anaximander {
             LOG.Info($"Configured for max degree of parallelism of {startupConfig.MaxParallelism}");
             // ADR 0085: the same bound limits the rows of one render's passes and the 3D ancestors composed at once.
             RenderParallelism.Configure(startupConfig.MaxParallelism);
+            // ADR 0091: with unlimited detail, renders and bakes wait for memory at one gate instead of keeping to fixed budgets.
+            var detail = DetailModes.Of(configSource);
+            LOG.Info(DetailModes.Describe(detail));
+            bool unlimited = detail == DetailMode.Unlimited;
+            var memory = unlimited ? new MemoryGate(info: message => LOG.Info(message), warn: message => LOG.Warn(message)) : null;
 
             _processedStore = ProcessedRegionStore.TryOpen(configSource.Folders.ProcessedDataPath, message => LOG.Warn(message));
 
@@ -162,7 +167,7 @@ namespace Anaximander {
             _textures = new TextureCache(chattelReader, readerLocalStorage,
                 configRead.DecodedColorCacheEntries,
                 TimeSpan.FromSeconds(configRead.ReadTimeoutSeconds),
-                configRead.MaxConcurrentTextureDecodes);
+                configRead.MaxConcurrentTextureDecodes) { MeshLimits = unlimited ? Geometry.MeshLimits.Unlimited : Geometry.MeshLimits.Default };
 
             watch.Stop();
             LOG.Info($"Read configuration in {watch.ElapsedMilliseconds} ms.");
@@ -201,6 +206,7 @@ namespace Anaximander {
                 LOG.Debug("Initializing writer and generator.");
                 _tileWriter = new TileImageWriter(configSource);
                 _tileGenerator = new TileGenerator(configSource, _textures, _environment);
+                _tileGenerator.RegionRenderer.Memory = memory;
                 // ADR 0051: the ocean ring's files and manifest, read before the renders (an offline region must not take a ring tile for its own).
                 _oceanRing = new OceanRingOutput(_tileWriter, (tile, near, ct) => _tileGenerator.RenderRingTileAsync(tile, near, ct),
                     ct => _tileGenerator.RingKeyAsync(ct), configSource.MapTileInfo.PixelScale, startupConfig.MaxParallelism);
@@ -213,7 +219,9 @@ namespace Anaximander {
                     // ADR 0060: parent structure bakes run under the same render deadline as region bakes.
                     _tileset = new RegionTilesetOutput(configSource.Folders.MapTilePath, configSource.TileZooming.HighestZoomLevel, configSource.MapTileInfo.PixelScale,
                         TimeSpan.FromHours(configSource.Tiles3D.RetainHours)) {
-                        StructureDeadline = TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds),
+                        StructureDeadline = unlimited ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds),
+                        ParentLimits = unlimited ? Tiles3D.Structures.StructureLimits.Unlimited : Tiles3D.Structures.StructureLimits.Production,
+                        Memory = memory,
                         // The look file's void look is the grid's default (ADR 0066), as most recently resolved by a render.
                         GridDefault = () => _tileGenerator.RegionRenderer.CurrentDefaultFrame,
                         LookSalt = lookSalt,
@@ -222,7 +230,7 @@ namespace Anaximander {
                     };
                     // ADR 0060: the region's structures, baked from the tile renderer's own per-prim path under the render deadline.
                     _structures = new Tiles3D.Structures.RegionStructureBaker(_tileGenerator.RegionRenderer, _processedStore,
-                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds)) { LookSalt = lookSalt, PlantPixelScale = configSource.MapTileInfo.PixelScale };
+                        TimeSpan.FromSeconds(configSource.MapTileInfo.RenderTimeoutSeconds)) { LookSalt = lookSalt, PlantPixelScale = configSource.MapTileInfo.PixelScale, Memory = memory };
                 }
 
                 LOG.Debug("Writing ocean tile.");

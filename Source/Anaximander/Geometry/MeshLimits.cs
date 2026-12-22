@@ -37,7 +37,8 @@ internal sealed class MeshRejectedException(MeshStatus status, string message) :
 /// <summary>
 /// One immutable set of mesh processing limits (ADRs 0024 to 0030).
 /// The defaults are the contract maxima; tests may inject
-/// smaller values with <c>with</c>, and <see cref="Validate"/> rejects anything larger than the defaults.
+/// smaller values with <c>with</c>, and <see cref="Validate"/> rejects anything larger than the defaults, except the output
+/// budget, which <see cref="Unlimited"/> raises to the input bounds (ADR 0091).
 /// A failed limit means omission and never a success cache entry.
 /// </summary>
 internal sealed record MeshLimits {
@@ -84,10 +85,23 @@ internal sealed record MeshLimits {
 
     internal static readonly MeshLimits Default = new();
 
+    /// <summary>
+    /// The limits without an output budget (ADR 0091): a mesh is kept however many triangles it has after exact simplification, up to what the
+    /// parser itself accepts. Every input bound, which guards against malformed and hostile assets, is <see cref="Default"/>'s.
+    /// </summary>
+    internal static readonly MeshLimits Unlimited = new() { MaxOutputVertices = Default.MaxTotalVertices, MaxOutputTriangles = Default.MaxTotalTriangles };
+
+    /// <summary>
+    /// Whether a simplified mesh is within <see cref="Default"/>'s output budget. Only such a mesh goes to the processed store, whose format is
+    /// bounded by it, so the store holds the same values in both detail modes.
+    /// </summary>
+    internal static bool WithinStoredBounds(GeometryMesh mesh) =>
+        mesh.Vertices.Length <= Default.MaxOutputVertices && mesh.Triangles.Length <= Default.MaxOutputTriangles;
+
     /// <summary>The codec limits that bound one simplified mesh, for durable payloads.</summary>
     internal GeometryLimits GeometryLimits => new(MaxOutputVertices, MaxOutputTriangles, MaxFaceSlots - 1, 1f);
 
-    /// <summary>Throws when any limit is not positive or exceeds the contract maximum.</summary>
+    /// <summary>Throws when any limit is not positive or exceeds the contract maximum (for the output budget, the parser's input bounds).</summary>
     internal MeshLimits Validate() {
         var max = Default;
         static void Check(string name, long value, long maximum) {
@@ -108,8 +122,8 @@ internal sealed record MeshLimits {
         Check(nameof(MaxTotalVertices), MaxTotalVertices, max.MaxTotalVertices);
         Check(nameof(MaxTotalTriangles), MaxTotalTriangles, max.MaxTotalTriangles);
         Check(nameof(MaxTotalIndices), MaxTotalIndices, max.MaxTotalIndices);
-        Check(nameof(MaxOutputVertices), MaxOutputVertices, max.MaxOutputVertices);
-        Check(nameof(MaxOutputTriangles), MaxOutputTriangles, max.MaxOutputTriangles);
+        Check(nameof(MaxOutputVertices), MaxOutputVertices, max.MaxTotalVertices);
+        Check(nameof(MaxOutputTriangles), MaxOutputTriangles, max.MaxTotalTriangles);
         Check(nameof(MaxCandidatePops), MaxCandidatePops, max.MaxCandidatePops);
         Check(nameof(MaxPredicateSteps), MaxPredicateSteps, max.MaxPredicateSteps);
         Check(nameof(MaxLocalFan), MaxLocalFan, max.MaxLocalFan);

@@ -27,6 +27,7 @@
   texels, and the species picture is decoded from the asset at up to 256 texels a side (the first build shipped the 2D chain's 1 x 1 mean: a bug); and,
   by its 2026-12-18 amendment, the leaves' alpha to coverage: the page cuts the leaves boolean at their mask, as the viewers do, with a
   coverage-keeping mip chain
+- Extended by: [0091](0091-unlimited-detail.md): with `[MapTileInfo] DetailLimits = "unlimited"`, a parent keeps every plant tall enough for its zoom, not the 4,096 tallest. The default is this record as written
 
 ## Context
 

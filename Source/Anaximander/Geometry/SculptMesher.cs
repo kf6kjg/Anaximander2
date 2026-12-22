@@ -25,6 +25,13 @@ internal static class SculptMesher {
     internal const int MaximumSides = 16;
     /// <summary>Quantized grid details (sides per axis). Every detail is at or below the viewer-derived grid for its map.</summary>
     internal static readonly int[] DetailSides = { 4, 8, 16 };
+    /// <summary>
+    /// The grid of unlimited detail (ADR 0091): the viewer's finest (SCULPT_REZ_4), whatever the footprint. Never stored with a region, whose
+    /// format knows <see cref="DetailSides"/> alone.
+    /// </summary>
+    internal const int FinestSides = 32;
+    /// <summary>Whether this mesher builds a grid of at most <paramref name="sides"/> sides.</summary>
+    internal static bool IsDetail(int sides) => sides == FinestSides || Array.IndexOf(DetailSides, sides) >= 0;
     /// <summary>Projected top-down footprints (render pixels, larger horizontal extent) below which fewer sides are used.</summary>
     internal const double FourSidesBelowPixels = 32, EightSidesBelowPixels = 64;
 
@@ -44,7 +51,7 @@ internal static class SculptMesher {
 
     /// <summary>Viewer vertex counts (sides + 1) for a map; null when the map has no usable grid.</summary>
     internal static (int Rows, int Columns)? GridSize(int width, int height, int maxSides = MaximumSides) {
-        if (Array.IndexOf(DetailSides, maxSides) < 0) return null;
+        if (!IsDetail(maxSides)) return null;
         if (width < MinimumDimension || height < MinimumDimension
             || width > BoundedTextureDecoder.MaximumDimension || height > BoundedTextureDecoder.MaximumDimension
             || (long)width * height > BoundedTextureDecoder.MaximumPixels) return null;

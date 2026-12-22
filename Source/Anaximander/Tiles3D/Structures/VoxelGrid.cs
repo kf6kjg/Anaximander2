@@ -26,6 +26,8 @@ namespace Anaximander.Tiles3D.Structures {
 		private readonly int _maxMixed;
 		private readonly int _maxFloodStack;
 		private bool _flooded;
+		/// <summary>The mixed bricks from which the flood keeps a waiting voxel's brick and place apart (tests lower it).</summary>
+		internal int PackedSlots { get; init; } = 1 << 19;
 		private sbyte[] _band;                    // per padded column: -1 the grid's own solid, 0 the occupied voxels alone, k > 0 strip k - 1's (null: none)
 		private bool[] _bandBrick;                // per brick column: holds a band column
 		private List<(VoxelGrid Grid, int I0, int J0)> _strips;
@@ -300,16 +302,22 @@ namespace Anaximander.Tiles3D.Structures {
 				ox[slot] = (b % _bx) << Shift; oy[slot] = (b / _bx % _by) << Shift; oz[slot] = (b / (_bx * _by)) << Shift;
 				foreach (ulong word in _occupied[slot]) if (word != 0) { occupiedAny[slot] = true; break; }
 			}
+			// A waiting voxel is its brick's slot and its place in the brick in one int; past 2^19 mixed bricks (unlimited detail, ADR 0091) the place
+			// has an array of its own.
 			var stack = new int[4096];
+			var places = slots > PackedSlots ? new ushort[4096] : null;
 			int top = 0;
 			var queue = new Queue<int>();
-			void Push(int item) {
+			void Push(int slot, int local) {
 				if (top == stack.Length) {
 					// A memory stop line: each air voxel is pushed at most once, but the stack may hold many at a time.
 					if (top >= _maxFloodStack) throw new StructureLimitException($"more than {_maxFloodStack} voxels waiting in the exterior flood");
-					Array.Resize(ref stack, Math.Min(stack.Length * 2, _maxFloodStack));
+					int length = (int)Math.Min(stack.Length * 2L, _maxFloodStack);
+					Array.Resize(ref stack, length);
+					if (places != null) Array.Resize(ref places, length);
 				}
-				stack[top++] = item;
+				if (places == null) stack[top++] = slot << (3 * Shift) | local;
+				else { places[top] = (ushort)local; stack[top++] = slot; }
 				if (top > PeakFloodStack) PeakFloodStack = top;
 			}
 			// Marks a mixed brick's voxel exterior when it is air and not yet reached.
@@ -319,7 +327,7 @@ namespace Anaximander.Tiles3D.Structures {
 				int x = ox[slot] + (local & Mask), y = oy[slot] + (local >> Shift & Mask), z = oz[slot] + (local >> (2 * Shift));
 				if (Get(_occupied[slot], local) || IsGround(x, y, z)) return;
 				Set(ext, local);
-				Push(slot << (3 * Shift) | local);
+				Push(slot, local);
 			}
 			void ReachBrick(int b) {
 				if (_groundBrick[b] || _airExterior[b]) return;
@@ -346,7 +354,7 @@ namespace Anaximander.Tiles3D.Structures {
 				// All-air bricks first: they reach whole ground-and-air bricks at once, which the voxel flood would otherwise walk one by one.
 				if (queue.Count == 0) {
 					int item = stack[--top];
-					int slot = item >> (3 * Shift), local = item & (Side * Side * Side - 1);
+					int slot = places == null ? item >> (3 * Shift) : item, local = places == null ? item & (Side * Side * Side - 1) : places[top];
 					int lx = local & Mask, ly = local >> Shift & Mask, lz = local >> (2 * Shift);
 					foreach (var (sx, sy, sz) in steps) {
 						int nx = lx + sx, ny = ly + sy, nz = lz + sz;
@@ -375,7 +383,7 @@ namespace Anaximander.Tiles3D.Structures {
 							int lx = local & Mask, ly = local >> Shift & Mask, lz = local >> (2 * Shift);
 							if (IsGround(ox[nslot] + lx, oy[nslot] + ly, oz[nslot] + lz)) continue;
 							Set(ext, local);
-							if (lx == 0 || ly == 0 || lz == 0 || lx == Mask || ly == Mask) Push(nslot << (3 * Shift) | local);
+							if (lx == 0 || ly == 0 || lz == 0 || lx == Mask || ly == Mask) Push(nslot, local);
 						}
 						continue;
 					}

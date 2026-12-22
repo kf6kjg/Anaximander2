@@ -36,6 +36,7 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | MapTileInfo | OceanOverlay | string | `""` |
 | MapTileInfo | WaterOverlay | string | `""` |
 | MapTileInfo | RenderTimeoutSeconds | int | `120` |
+| MapTileInfo | DetailLimits | `"standard"` or `"unlimited"` | `"standard"` |
 | TileZooming | HighestZoomLevel | int | `8` |
 | DefaultTiles | OfflineRegion | string | `"ignore"` |
 | DefaultTiles | OfflineRegionImage | string | `"./images/offline.jpg"` |
@@ -65,6 +66,25 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Upstreams.NAME | UseInternalURL | bool | `true` |
 | Upstreams.NAME | DefaultRegion | string | `""` |
 | Upstreams.NAME | ContainerPrefix | string | `""` |
+
+`MapTileInfo.DetailLimits` ([ADR 0091](adr/0091-unlimited-detail.md)) says whether a render may leave out or coarsen detail to stay inside fixed
+budgets, in the 2D tiles and the 3D tiles alike. It takes `standard` or `unlimited` in any case (`ANAX__MapTileInfo__DetailLimits=unlimited`,
+`--MapTileInfo.DetailLimits=unlimited`); other values are rejected, and the value is logged at start.
+
+- `standard` (the default): a crowded region's 2D tile leaves out sculpts and meshes past its triangle share, very large meshes are never drawn, and a
+  crowded region's 3D structures are made with 0.5 m or coarser voxels, which do not meet their neighbours exactly. The log names each case.
+- `unlimited`: none of that happens. Every region's 3D structures have 0.25 m voxels and texels. **It costs:**
+  - **memory**: a crowded region's 3D bake can need many GiB (about 4 GiB for a region that standard bakes in 1.3 GiB). Work waits until its estimated
+    memory fits in three quarters of what is available, a container's limit included, so large bakes run one at a time; a single bake that needs more
+    than there is runs anyway, with a warning, and may fail or be killed. Published tiles are kept;
+  - **time**: several times as long for a crowded region. `RenderTimeoutSeconds` then stops no drawing and no bake; it still bounds the reads before a
+    3D bake, and stopping the program still works at once;
+  - **output**: larger 3D files, and a 3D page that loads and draws more.
+
+  2D detail also follows `PixelScale`: 1024 is 0.25 m a pixel. Limits that guard against damaged or hostile assets stay.
+
+Changing the value draws the 2D tiles and the 3D parents again and bakes the regions a limit touches; the other regions' 3D tiles are reused, except
+those last baked by a build from before this setting, which `unlimited` bakes once.
 
 `Environment.Enabled` controls region environments (EEP); see
 [region environments](configuration-and-lifecycle.md#region-environments). With it on every region, the default

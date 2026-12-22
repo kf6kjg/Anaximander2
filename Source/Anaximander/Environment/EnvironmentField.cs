@@ -42,8 +42,8 @@ internal readonly record struct ParcelClaim(Guid Id, byte[] Bitmap, Func<Environ
 /// distinct parcel environment is <see cref="IsUniform"/>, which renders exactly as the single-frame path always did.
 /// <para>
 /// <b>Bounds.</b> At most <see cref="MaxFrames"/> distinct frames (the rest use the region's, with a warning) and, of those, at most
-/// <see cref="MaxShadowDirections"/> distinct light directions cast shadows (the rest are lit without cast shadows). Both are constants,
-/// not settings.
+/// <see cref="MaxShadowDirections"/> distinct light directions cast shadows (the rest are lit without cast shadows). Both are constants; unlimited
+/// detail (ADR 0091) lifts them to what the cell table can name, <see cref="MaxTableFrames"/>, more than the parcels a region's read gives.
 /// </para>
 /// </summary>
 internal sealed class EnvironmentField {
@@ -51,6 +51,8 @@ internal sealed class EnvironmentField {
     internal const int MaxFrames = 32;
     /// <summary>Most distinct light directions that get a shadow sweep (each costs one pass over the tile and one float per pixel).</summary>
     internal const int MaxShadowDirections = 4;
+    /// <summary>The frames a cell's one-byte entry can name.</summary>
+    internal const int MaxTableFrames = 256;
     /// <summary>Two light directions closer than this (per component) share one sweep.</summary>
     internal const double DirectionTolerance = EnvironmentFrame.ValueTolerance;
 
@@ -58,6 +60,9 @@ internal sealed class EnvironmentField {
     private readonly byte[] _cellFrame;
     private readonly int[] _shadowGroup;
     private readonly Vec3[] _shadowDirections;
+
+    /// <summary>The parcels have more distinct frames or light directions than the caps, so the field depends on the detail mode (ADR 0091).</summary>
+    internal bool PassedCap { get; private set; }
 
     /// <summary>Every distinct frame; index 0 is the region's.</summary>
     internal IReadOnlyList<EnvironmentFrame> Frames => _frames;
@@ -71,7 +76,7 @@ internal sealed class EnvironmentField {
     /// <summary>The sweep (index into <see cref="ShadowDirections"/>) that serves frame <paramref name="frameIndex"/>, or -1: it casts none.</summary>
     internal int ShadowGroupOf(int frameIndex) => _shadowGroup[frameIndex];
 
-    private EnvironmentField(EnvironmentFrame[] frames, byte[] cellFrame, Action<string> warn) {
+    private EnvironmentField(EnvironmentFrame[] frames, byte[] cellFrame, Action<string> warn, bool unlimited = false) {
         _frames = frames; _cellFrame = cellFrame;
         _shadowGroup = new int[frames.Length];
         var directions = new List<Vec3>();
@@ -81,10 +86,11 @@ internal sealed class EnvironmentField {
             if (!new LightGrade(frames[i], null).CastsShadows) continue;
             var direction = frames[i].LightDirection;
             int group = directions.FindIndex(d => d.Near(direction, DirectionTolerance));
-            if (group < 0 && directions.Count < MaxShadowDirections) { group = directions.Count; directions.Add(direction); }
+            if (group < 0 && (unlimited || directions.Count < MaxShadowDirections)) { group = directions.Count; directions.Add(direction); }
             if (group < 0) ++dropped; else _shadowGroup[i] = group;
         }
         _shadowDirections = directions.ToArray();
+        PassedCap = dropped > 0 || directions.Count > MaxShadowDirections || frames.Length > MaxFrames;
         if (dropped > 0) warn?.Invoke($"{dropped} environment(s) of the region's parcels have a light direction beyond the {MaxShadowDirections} that cast shadows; they are lit without cast shadows.");
     }
 
@@ -96,7 +102,8 @@ internal sealed class EnvironmentField {
     /// cell several bitmaps claim goes to the first, the lowest id, with one warning. A parcel with no cell left is never resolved. The result
     /// is deterministic for a set of claims whatever order they arrive in.
     /// </summary>
-    internal static EnvironmentField Build(EnvironmentFrame region, IReadOnlyList<ParcelClaim> parcels, Action<string> warn) {
+    /// <param name="unlimited">Keep every distinct frame and give every light direction its shadows (ADR 0091).</param>
+    internal static EnvironmentField Build(EnvironmentFrame region, IReadOnlyList<ParcelClaim> parcels, Action<string> warn, bool unlimited = false) {
         ArgumentNullException.ThrowIfNull(region);
         if (parcels == null || parcels.Count == 0) return Uniform(region);
         var ordered = parcels.OrderBy(p => p.Id.ToString("D"), StringComparer.Ordinal).ToArray();
@@ -119,24 +126,26 @@ internal sealed class EnvironmentField {
 
         var frames = new List<EnvironmentFrame> { region };
         var index = new int[ordered.Length];
-        int overflow = 0;
+        int overflow = 0, maxFrames = unlimited ? MaxTableFrames : MaxFrames;
         for (int p = 0; p < ordered.Length; ++p) {
             if (owned[p] == 0) continue;
             var frame = ordered[p].Frame() ?? region;
             int found = frames.FindIndex(f => ReferenceEquals(f, frame) || f.HasSameValues(frame));
             if (found < 0) {
-                if (frames.Count < MaxFrames) { found = frames.Count; frames.Add(frame); }
+                if (frames.Count < maxFrames) { found = frames.Count; frames.Add(frame); }
                 else { found = 0; ++overflow; }
             }
             index[p] = found;
         }
-        if (overflow > 0) warn?.Invoke($"{overflow} parcel(s) have more distinct environments than the {MaxFrames} the map holds; they show the region's environment.");
+        if (overflow > 0) warn?.Invoke($"{overflow} parcel(s) have more distinct environments than the {maxFrames} the map holds; they show the region's environment.");
 
         byte[] cellFrame = null;
         if (frames.Count > 1) {
             cellFrame = new byte[ParcelBitmap.CellCount];
             for (int cell = 0; cell < cellFrame.Length; ++cell) cellFrame[cell] = owner[cell] < 0 ? (byte)0 : (byte)index[owner[cell]];
         }
-        return new EnvironmentField(frames.ToArray(), cellFrame, warn);
+        var field = new EnvironmentField(frames.ToArray(), cellFrame, warn, unlimited);
+        field.PassedCap |= overflow > 0;
+        return field;
     }
 }

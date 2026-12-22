@@ -29,6 +29,7 @@
 - Superseded by: [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md), in part: "No haze, no display step and no water fog, as for
   the drape": the drape and the texels now take the display step (identity for gamma-1 legacy and classic skies), and haze is applied on the
   page from derived values; water fog stays out. Everything else stands
+- Extended by: [0091](0091-unlimited-detail.md): with `[MapTileInfo] DetailLimits = "unlimited"`, the atlas and grid lines do not apply and texels are never enlarged; the reuse record also says whether a limit touched the region. The default is this record as written
 
 ## Context
 

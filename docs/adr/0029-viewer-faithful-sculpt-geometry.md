@@ -7,6 +7,7 @@
 - Implementation: sculpt geometry; checks and independent reviews recorded
 - Supersedes: [0026](0026-coarse-prim-meshes-and-depth.md), only its sentence that sculpt and mesh references are omitted until their asset processors exist, for sculpt types 1-4. Mesh references (type 5) are handled by [0030](0030-meshes-materials-and-processed-geometry.md).
 - Superseded by: None
+- Extended by: [0091](0091-unlimited-detail.md): with `[MapTileInfo] DetailLimits = "unlimited"`, a sculpt is built on the viewer's finest grid (32 sides) whatever its footprint. The default is this record as written
 
 ## Context
 

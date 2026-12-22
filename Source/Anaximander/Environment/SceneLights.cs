@@ -60,7 +60,7 @@ internal readonly record struct SceneLight(double X, double Y, double Z, Vec3 Co
 /// The bounded, canonically ordered set of lights of one region render, with a coarse grid so a pixel only visits lights that can
 /// reach it. At most <see cref="MaxLights"/> lights are kept: those with the greatest <see cref="SceneLight.Power"/> (ties broken by
 /// the canonical position/colour order), so which lights survive and the order they are summed in never depend on the order the
-/// prims were read. Each light reaches at most <c>1.5 * 20 = 30</c> m, so a tile's light work is bounded by the cap and that radius.
+/// prims were read; with unlimited detail (ADR 0091) every one is kept. Each light reaches at most <c>1.5 * 20 = 30</c> m, so a tile's light work is bounded by the cap and that radius.
 /// Immutable, hence safe to share across threads.
 /// </summary>
 internal sealed class SceneLights {
@@ -79,6 +79,8 @@ internal sealed class SceneLights {
     internal int Count => _lights.Length;
     /// <summary>Lights offered that were unusable, out of reach of the region or beyond the cap.</summary>
     internal int Dropped { get; }
+    /// <summary>More lights reached the region than <see cref="MaxLights"/>, so what is kept depends on the detail mode (ADR 0091).</summary>
+    internal bool PassedCap { get; private init; }
 
     /// <summary>The distinct texture ids of the kept projectors, in order.</summary>
     internal IReadOnlyList<Guid> ProjectorTextureIds =>
@@ -89,7 +91,7 @@ internal sealed class SceneLights {
         if (!_lights.Any(light => light.Projector != null)) return this;
         var bound = _lights.Select(light => light.Projector is Projector projector
             ? light with { Projector = projector.WithTexture(texture(projector.TextureId) ?? ProjectorTexture.Grey) } : light).ToArray();
-        return new SceneLights(bound, Dropped);
+        return new SceneLights(bound, Dropped) { PassedCap = PassedCap };
     }
 
     /// <summary>The same lights with each projector's shadow map, by index into <see cref="Lights"/> (ADR 0047, P2). Set and order are unchanged.</summary>
@@ -97,7 +99,7 @@ internal sealed class SceneLights {
         if (!_lights.Any(light => light.Projector != null)) return this;
         var bound = _lights.Select((light, index) => light.Projector is Projector projector
             ? light with { Projector = projector.WithShadow(shadow(index)) } : light).ToArray();
-        return new SceneLights(bound, Dropped);
+        return new SceneLights(bound, Dropped) { PassedCap = PassedCap };
     }
 
     private SceneLights(SceneLight[] lights, int dropped = 0) {
@@ -119,7 +121,8 @@ internal sealed class SceneLights {
     /// <paramref name="y"/>): the coarse cell's list, so the caller still tests each light's sphere.</summary>
     internal ReadOnlySpan<int> Near(double x, double y) => _lights.Length == 0 ? ReadOnlySpan<int>.Empty : _cells[Cell(y) * Cells + Cell(x)];
 
-    internal static SceneLights Create(IEnumerable<SceneLight> offered) {
+    /// <param name="unlimited">Keep every light that reaches the region (ADR 0091), not the brightest <see cref="MaxLights"/>.</param>
+    internal static SceneLights Create(IEnumerable<SceneLight> offered, bool unlimited = false) {
         var usable = new List<SceneLight>();
         int offeredCount = 0;
         foreach (var light in offered) {
@@ -130,8 +133,8 @@ internal sealed class SceneLights {
         }
         if (usable.Count == 0) return offeredCount == 0 ? None : new SceneLights(Array.Empty<SceneLight>(), offeredCount);
         var kept = usable.OrderByDescending(light => light.Power).ThenBy(light => light, Comparer<SceneLight>.Create(SceneLight.Compare))
-            .Take(MaxLights).OrderBy(light => light, Comparer<SceneLight>.Create(SceneLight.Compare)).ToArray();
-        return new SceneLights(kept, offeredCount - kept.Length);
+            .Take(unlimited ? usable.Count : MaxLights).OrderBy(light => light, Comparer<SceneLight>.Create(SceneLight.Compare)).ToArray();
+        return new SceneLights(kept, offeredCount - kept.Length) { PassedCap = usable.Count > MaxLights };
     }
 
     /// <summary>

@@ -120,6 +120,15 @@ namespace Anaximander {
 		private const int RasterTriangleBudget = SurfaceRasterizer.MaxTriangles;
 		/// <summary>Per-render triangle share of all asset-derived (sculpt and mesh) prims: half of the raster triangle budget.</summary>
 		internal static readonly int DefaultAssetTriangleShare = RasterTriangleBudget / 2;
+		/// <summary>
+		/// <c>[MapTileInfo] DetailLimits</c> (ADR 0091). With unlimited detail this renderer has no triangle, pixel, layer, light, plant or shadow budget
+		/// and samples sculpts on the viewer's finest grid; <see cref="Memory"/> then bounds what runs at once.
+		/// </summary>
+		internal DetailMode Detail { get; }
+		internal bool Unlimited => Detail == DetailMode.Unlimited;
+		/// <summary>Where unlimited 2D renders ask for the memory of a large triangle list; null asks nowhere (tests, standard detail).</summary>
+		internal MemoryGate Memory { get; set; }
+
 		/// <summary>Test seam: the share applied by this renderer.</summary>
 		internal int AssetTriangleShare { get; set; } = DefaultAssetTriangleShare;
 		/// <summary>Test/diagnostic: asset-derived triangles counted by the most recent render and prims omitted for the share.</summary>
@@ -150,6 +159,11 @@ namespace Anaximander {
 			TerrainDetailSource = (id, fallback, ct) => _textures.GetTerrainDetailAsync(id, fallback, ct);
 			_assetGeometry = new AssetGeometryCache((id, ct) => _textures.GetSculptMapAsync(id, ct),
 				(id, detail, ct) => _textures.GetMeshAsync(id, detail, ct), scope: () => _textures.CurrentScope);
+			Detail = DetailModes.Of(config);
+			if (Unlimited) {
+				AssetTriangleShare = PlantTriangleShare = GrassTriangleShare = int.MaxValue;
+				PlantPixelShare = GrassPixelShare = ProjectorShadowTriangles = ProjectorShadowTexelTests = long.MaxValue;
+			}
 			var tileInfo = config.MapTileInfo;
 			_environment = environment ?? EnvironmentSwitch.FromSetting(config.Environment.Enabled);
 
@@ -335,7 +349,7 @@ namespace Anaximander {
 					return EnvironmentResolver.ResolveParcel(inputs, resolved.Frame, message => warnings.Add($"Parcel {current.ParcelId}: {message}"), cancellationToken, defaults);
 				}));
 			}
-			var field = EnvironmentField.Build(resolved.Frame, claims, warnings.Add);
+			var field = EnvironmentField.Build(resolved.Frame, claims, warnings.Add, Unlimited);
 			WarnParcels(region, warnings);
 			return field;
 		}
@@ -642,7 +656,9 @@ namespace Anaximander {
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
 				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location, bool overheadHaze = true,
 				IDrapeShadows traced = null, ViewerTerrain.PbrTerrainField pbrTerrain = null) {
-			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height);
+			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height, Unlimited);
+			// Unlimited detail (ADR 0091): past the triangles the standard budget allows, the render asks for the memory its lists take before they grow.
+			using var lease = Unlimited ? Memory?.Open($"The 2D tile of the region at {(int)location.X},{(int)location.Y}") : null;
 			// The tile's prims (ADR 0056): the region square, the asset share counted as the rasterizer will count it, emissive faces under an environment.
 			PrimPass objects = null;
 			objects = new PrimPass(this, rasterizer.AddTriangle, mapbmp.Width, mapbmp.Height, regionBounded: true) {
@@ -650,6 +666,7 @@ namespace Anaximander {
 				CountAssetTriangles = (drawn, vertices) => CountRasterized(drawn, vertices, mapbmp.Width, mapbmp.Height),
 				ShareChanged = () => LastAssetShare = (objects.AssetTriangles, objects.ShareOmitted),
 				ReadEmissive = environment != null,
+				FinestSculpts = Unlimited,
 			};
 			var plants = new PlantPass(this, rasterizer, mapbmp, terrain);
 
@@ -660,7 +677,7 @@ namespace Anaximander {
 			SceneLights sceneLights = null;
 			ProjectorCasters casters = null;
 			if (environment != null) {
-				sceneLights = SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken));
+				sceneLights = SceneLights.Create(SceneLightsOf(primLights, maxPrimHeight, cancellationToken), Unlimited);
 				// The 3D drape (ADR 0063) shades its projectors by segments traced through the structure bake's voxel grid and the terrain instead
 				// of the 2D depth maps; the 2D tile is unchanged.
 				if (CastProjectorShadows && traced == null) casters = ProjectorCasters.For(sceneLights, new ProjectorShadowBudget(ProjectorShadowTriangles, ProjectorShadowTexelTests));
@@ -673,9 +690,20 @@ namespace Anaximander {
 			objects.Casters = casters;
 			// The one prim loop (shared with the 3D structure bake, ADR 0060). A plant's ExtraParams, texture entry and materials are the prim's
 			// own and not what the viewer draws, so none of them is looked at.
+			Task Fits() {
+				long shadowing = casters?.Budget.Triangles ?? 0;
+				return lease == null || rasterizer.TriangleCount + shadowing <= SurfaceRasterizer.MaxTriangles ? Task.CompletedTask
+					: lease.ReserveAsync(rasterizer.MemoryBytes + ProjectorCasters.MemoryFor(shadowing), cancellationToken);
+			}
 			await ForEachRegionPrimAsync(prims, maxPrimHeight,
-				(prim, pos, rot) => prim.IsTree ? plants.AddTreeAsync(prim, pos, rot, cancellationToken) : plants.AddGrassAsync(prim, pos, cancellationToken),
-				(prim, pos, rot) => objects.AddAsync(prim, pos, rot, cancellationToken), cancellationToken).ConfigureAwait(false);
+				async (prim, pos, rot) => {
+					await (prim.IsTree ? plants.AddTreeAsync(prim, pos, rot, cancellationToken) : plants.AddGrassAsync(prim, pos, cancellationToken)).ConfigureAwait(false);
+					await Fits().ConfigureAwait(false);
+				},
+				async (prim, pos, rot) => {
+					await objects.AddAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
+					await Fits().ConfigureAwait(false);
+				}, cancellationToken).ConfigureAwait(false);
 
 			LastAssetShare = (objects.AssetTriangles, objects.ShareOmitted);
 			plants.Finish();
@@ -692,8 +720,9 @@ namespace Anaximander {
 						projector => TerrainTopUnder(terrain, projector, width, height), cancellationToken);
 					var spent = casters.Budget;
 					LastProjectorShadows = new ProjectorShadowStats(casters.Projectors, spent.Triangles, spent.TexelTests);
-					LOG.Info($"Projector shadows: {casters.Projectors} map(s), {spent.Triangles} of at most {spent.MaxTriangles} caster triangles, " +
-						$"{spent.TexelTests} of at most {spent.MaxTexelTests} shadow-map texel tests.");
+					static string Of(long spent, long most) => most == long.MaxValue ? $"{spent}" : $"{spent} of at most {most}";
+					LOG.Info($"Projector shadows: {casters.Projectors} map(s), {Of(spent.Triangles, spent.MaxTriangles)} caster triangles, " +
+						$"{Of(spent.TexelTests, spent.MaxTexelTests)} shadow-map texel tests.");
 					casters = null;
 				}
 				environment.BuildLooks(await BindProjectorTexturesAsync(sceneLights, cancellationToken).ConfigureAwait(false));

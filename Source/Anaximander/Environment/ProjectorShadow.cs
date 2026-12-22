@@ -358,6 +358,9 @@ internal sealed class ProjectorCasters {
 
     /// <summary>The budget this collector charges (its counts are the render's figures once the maps are built).</summary>
     internal ProjectorShadowBudget Budget => _budget;
+    /// <summary>The most memory lists of <paramref name="triangles"/> casters in all take up to their next growth, for <see cref="MemoryGate"/> (ADR 0091).</summary>
+    internal static long MemoryFor(long triangles) =>
+        triangles <= 0 ? 0 : 3L * (long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)triangles) * System.Runtime.CompilerServices.Unsafe.SizeOf<ShadowCaster>();
     /// <summary>The number of projectors collected for.</summary>
     internal int Projectors => _lightIndex.Length;
 

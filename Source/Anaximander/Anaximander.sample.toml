@@ -53,6 +53,12 @@ BeachColorBlue = 255
 OceanOverlay = ""
 WaterOverlay = ""
 RenderTimeoutSeconds = 120
+# "standard" keeps fixed budgets: a crowded region's tile leaves out some sculpts and meshes, and its 3D structures are
+# made with coarser voxels. "unlimited" leaves nothing out and coarsens nothing, in 2D and 3D, and RenderTimeoutSeconds
+# then stops no drawing. It costs more time (several times as long for a crowded region), many GiB of memory for the
+# largest ones (they wait for each other instead of running side by side), larger files and a heavier 3D page.
+# 2D detail also follows PixelScale: 1024 is 0.25 m a pixel.
+DetailLimits = "standard"
 
 # Zoom 1 is the region tile; supported maximum is 24.
 [TileZooming]

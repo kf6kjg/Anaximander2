@@ -26,6 +26,7 @@ internal static class ConfigurationValidation {
                 Require((int)property.GetValue(section) is >= 0 and <= 255, property.Name + " must be 0..255.");
         foreach (int timeout in new[] { c.MapTileInfo.RenderTimeoutSeconds, c.AssetsRead.ReadTimeoutSeconds, c.AssetsRead.ReadGroupTimeoutSeconds })
             Require(timeout is >= 1 and <= 3600, "Render and asset timeouts must be 1..3600 seconds.");
+        Require(DetailModes.TryParse(c.MapTileInfo.DetailLimits, out _), "MapTileInfo.DetailLimits must be standard or unlimited.");
         Require(c.AssetsRead.DecodedColorCacheEntries > 0 && c.AssetsRead.MaxConcurrentTextureDecodes > 0, "Asset cache capacity and decode concurrency must be positive.");
         Require(c.Server.Port is >= 0 and <= 65535, "Server.Port must be 0..65535 (0 selects an ephemeral port).");
         Require(c.Server.UpdateQueueCapacity > 0 && c.Server.MaxRequestBodyBytes > 0, "Server queue capacity and request body limit must be positive.");

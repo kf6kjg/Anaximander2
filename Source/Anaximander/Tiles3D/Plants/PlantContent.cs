@@ -104,7 +104,8 @@ namespace Anaximander.Tiles3D.Plants {
 		/// A parent's plant content from its children's (each with its offset in the parent's frame): every instance at least <see cref="MinimumSize"/> tall
 		/// for <paramref name="zoom"/>, the tallest <see cref="MaxParentInstances"/> of them, as level 1 models under the children's looks. Null when none is left.
 		/// </summary>
-		internal static PlantContent Compose(IEnumerable<(PlantContent Content, double East, double North)> children, int zoom) {
+		/// <param name="maxInstances">The most instances kept: <see cref="MaxParentInstances"/>, or no limit with unlimited detail (ADR 0091).</param>
+		internal static PlantContent Compose(IEnumerable<(PlantContent Content, double East, double North)> children, int zoom, int maxInstances = MaxParentInstances) {
 			double minimum = MinimumSize(zoom);
 			var kept = new List<(PlantKind Kind, int Species, PlantLook Look, PlantInstance Instance, double Size, int Order)>();
 			int order = 0;
@@ -117,8 +118,8 @@ namespace Anaximander.Tiles3D.Plants {
 						kept.Add((group.Kind, group.Species, group.Look, instance with { Translation = instance.Translation + new Vector3((float)east, (float)north, 0) }, size, order));
 					}
 			if (kept.Count == 0) return null;
-			if (kept.Count > MaxParentInstances)
-				kept = kept.OrderByDescending(k => k.Size).ThenBy(k => k.Order).Take(MaxParentInstances).OrderBy(k => k.Order).ToList();
+			if (kept.Count > maxInstances)
+				kept = kept.OrderByDescending(k => k.Size).ThenBy(k => k.Order).Take(maxInstances).OrderBy(k => k.Order).ToList();
 			var parent = new PlantContent { Lod = 1 };
 			foreach (var k in kept) parent.GroupFor(k.Kind, k.Species, k.Look).Instances.Add(k.Instance);
 			return parent;

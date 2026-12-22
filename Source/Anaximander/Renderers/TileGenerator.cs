@@ -46,6 +46,8 @@ namespace Anaximander {
 
 		private SKBitmap _oceanOverlay;
 		private readonly TimeSpan _renderTimeout;
+		/// <summary>The deadline of one tile: RenderTimeoutSeconds, or none with unlimited detail (ADR 0091).</summary>
+		internal TimeSpan RenderTimeout => _renderTimeout;
 		// The resolved [Environment] Enabled (ADR 0048), shared with the region renderer; read when the void ocean tile is drawn.
 		private readonly DataReader.EnvironmentSwitch _environment;
 
@@ -54,6 +56,9 @@ namespace Anaximander {
 			_renderTimeout = TimeSpan.FromSeconds(tileInfo.RenderTimeoutSeconds);
 			if (_renderTimeout <= TimeSpan.Zero || _renderTimeout.TotalMilliseconds > uint.MaxValue - 1)
 				throw new ArgumentOutOfRangeException("RenderTimeoutSeconds");
+			// Unlimited detail (ADR 0091): a slow full-detail tile is finished, not abandoned. Database commands and asset reads keep their own timeouts,
+			// so a render still ends, and the caller's cancellation still stops it.
+			if (DetailModes.Of(config) == DetailMode.Unlimited) _renderTimeout = Timeout.InfiniteTimeSpan;
 			_pixelSize = tileInfo.PixelScale;
 			_imageFormat = string.Equals(tileInfo.ImageFormat, "PNG", StringComparison.OrdinalIgnoreCase) ? "PNG" : "JPEG";
 			_environment = environment ?? DataReader.EnvironmentSwitch.FromSetting(config.Environment.Enabled);

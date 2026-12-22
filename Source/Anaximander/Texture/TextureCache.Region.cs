@@ -210,6 +210,8 @@ public sealed partial class TextureCache {
 
         public void Use(AssetGeometryCache.Key key, GeometryMesh mesh) {
             if (_disposed || _store == null || mesh == null || key.Reference.Asset == Guid.Empty) return;
+            // Past the stored format's bounds (unlimited detail only, ADR 0091): used, and computed again next time.
+            if (!MeshLimits.WithinStoredBounds(mesh)) return;
             lock (_used) {
                 if (_disposed || _usedGeometry.ContainsKey(key) || !Reserve(32L * mesh.Vertices.Length + 13L * mesh.Triangles.Length + 16)) return;
                 _usedGeometry.Add(key, mesh);

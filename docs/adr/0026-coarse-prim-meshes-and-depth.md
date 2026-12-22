@@ -7,6 +7,7 @@
 - Implementation: coarse prim meshes and depth
 - Supersedes: [0003](0003-render-terrain-and-oriented-prim-bounds.md), its oriented-bounds prim geometry and renderer selection
 - Superseded by: [0029](0029-viewer-faithful-sculpt-geometry.md), only the omission of sculpt types 1-4; and [0030](0030-meshes-materials-and-processed-geometry.md), only the omission of mesh references (type 5)
+- Extended by: [0091](0091-unlimited-detail.md): with `[MapTileInfo] DetailLimits = "unlimited"`, the rasterizer's triangle and pixel-test budgets do not apply; the coarse prim shapes stay. The default is this record as written
 
 ## Context
 

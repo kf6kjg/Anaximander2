@@ -50,8 +50,10 @@ namespace Anaximander.Tiles3D {
 		private const uint Magic = 0x46546C67; // "glTF"
 		private const uint JsonChunk = 0x4E4F534A;
 		private const uint BinChunk = 0x004E4942;
-		/// <summary>The largest file <see cref="Read"/> accepts.</summary>
-		internal const long MaxBytes = 256L * 1024 * 1024;
+		/// <summary>The largest file <see cref="Read"/> and <see cref="ReadStructure"/> accept: what one array holds, which is also the largest the writer
+		/// can make (glTF's own 32-bit length is twice it). Only files whose bytes match the hash in their name are read, so this guards nothing more
+		/// (ADR 0091: a full-detail region may pass the 256 MiB it was).</summary>
+		internal static readonly long MaxBytes = Array.MaxLength;
 
 		/// <summary>The glTF mime type of a drape's bytes, by their signature: JPEG or PNG; anything else is refused.</summary>
 		internal static string DrapeMime(byte[] image) =>

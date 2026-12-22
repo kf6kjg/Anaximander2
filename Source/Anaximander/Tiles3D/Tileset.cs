@@ -208,8 +208,9 @@ namespace Anaximander.Tiles3D {
 		/// <param name="environment">The look file's name, written as the root's <c>extras.anaximander.environment</c>; null for none.</param>
 		/// <param name="waterNormal">The water normal map's name (ADR 0068), the root's <c>extras.anaximander.waterNormal</c>; null for none.</param>
 		/// <param name="ocean">The plain ocean tile (ADR 0078): a child of the root beside the region tree, its height named by the root's <c>extras.anaximander.ocean</c>; null for none.</param>
+		/// <param name="version">The index's <c>asset.tilesetVersion</c>; <see cref="Version"/> when null.</param>
 		internal static byte[] Write(IReadOnlyDictionary<NodeKey, TileEntry> nodes, int maxZoom, string environment = null, string waterNormal = null,
-				IReadOnlyList<OceanTile> ocean = null) {
+				IReadOnlyList<OceanTile> ocean = null, string version = null) {
 			ocean = ocean is { Count: > 0 } ? ocean.OrderBy(t => t.Name, StringComparer.Ordinal).ToList() : null;
 			// Each node's box covers its contents as they are and its descendants' boxes: nothing is assumed to reach past the square.
 			var ranges = new Dictionary<NodeKey, (double Min, double Max)>();
@@ -231,7 +232,7 @@ namespace Anaximander.Tiles3D {
 			using var stream = new MemoryStream();
 			using (var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true })) {
 				w.WriteStartObject();
-				w.WriteStartObject("asset"); w.WriteString("version", "1.1"); w.WriteString("tilesetVersion", Version); w.WriteString("generator", "Anaximander2");
+				w.WriteStartObject("asset"); w.WriteString("version", "1.1"); w.WriteString("tilesetVersion", version ?? Version); w.WriteString("generator", "Anaximander2");
 				w.WriteEndObject();
 				w.WriteNumber("geometricError", rootError);
 				w.WriteStartObject("root");
@@ -337,6 +338,9 @@ namespace Anaximander.Tiles3D {
 		/// index's base path, so every content request carries it: harmless, as content names are content-addressed.
 		/// </summary>
 		internal static string Version => $"anaximander-structures-{Structures.StructureBake.BakeVersion}";
+		/// <summary>As <see cref="Version"/>, of an index whose parents were made with unlimited detail (ADR 0091): each mode makes its parents again after
+		/// the other, since a parent does not say whether a limit coarsened it.</summary>
+		internal static string UnlimitedVersion => Version + "-unlimited";
 
 		/// <summary>The look file an index names (the root's <c>extras.anaximander.environment</c>), or null when none, not ours or unreadable.</summary>
 		internal static string ReadEnvironmentName(ReadOnlySpan<byte> json) => ReadRootName(json, "environment", IsEnvironmentName);

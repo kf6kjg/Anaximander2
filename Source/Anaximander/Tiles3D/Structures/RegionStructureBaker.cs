@@ -44,6 +44,12 @@ namespace Anaximander.Tiles3D.Structures {
 	/// (region and parent bakes alike), each under the render deadline. A bake that passes a stop line is baked again with voxels twice as large,
 	/// until it fits; a deadline or any other failure throws, which the 3D stage treats as the 0058 isolation case; the caller's
 	/// cancellation propagates.
+	/// <para>
+	/// With unlimited detail (ADR 0091, the renderer's <see cref="OBBRenderer.Detail"/>) a bake has no stop lines and no deadline once its reads are done:
+	/// it asks <see cref="Memory"/> for the memory it is expected to need and waits for it. Its reuse key is the standard one when the bake would have
+	/// passed no standard limit, as its output is then the same in both modes, and one of its own when it would have; the record says which
+	/// (<see cref="ProcessedRegionStore.StructureRecord.LimitFree"/>), so switching the mode bakes only the regions a limit touches.
+	/// </para>
 	/// </summary>
 	internal sealed class RegionStructureBaker {
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(RegionStructureBaker));
@@ -55,9 +61,11 @@ namespace Anaximander.Tiles3D.Structures {
 		private readonly ProcessedRegionStore _store;
 		private readonly TimeSpan _deadline;
 		private readonly StructureLimits _limits;
+		private readonly bool _unlimited;
 		private readonly int _drapeSize;
 
-		/// <param name="limits">The bake's stop lines; null for <see cref="StructureLimits.Production"/> (tests force a small budget).</param>
+		/// <param name="limits">The bake's standard stop lines; null for <see cref="StructureLimits.Production"/> (tests force a small budget). With unlimited
+		/// detail they stop nothing and only tell which regions they would have touched.</param>
 		/// <param name="drapeSize">The drape's pixels on a side: <see cref="DrapeDensity.RegionLeafPixels"/> (0.25 m a texel, whatever PixelScale is, ADR 0067);
 		/// tests use a smaller one. It is part of the reuse key, so a drape of another size is never reused.</param>
 		internal RegionStructureBaker(OBBRenderer renderer, ProcessedRegionStore store, TimeSpan deadline, StructureLimits limits = null,
@@ -66,6 +74,7 @@ namespace Anaximander.Tiles3D.Structures {
 			_store = store;
 			_deadline = deadline;
 			_limits = limits ?? StructureLimits.Production;
+			_unlimited = renderer.Unlimited;
 			if (drapeSize < 2) throw new ArgumentOutOfRangeException(nameof(drapeSize));
 			_drapeSize = drapeSize;
 		}
@@ -77,6 +86,18 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>The pixels across a region of the 2D tile whose plant set the 3D plant content takes (<c>MapTileInfo.PixelScale</c>, ADR 0080): the 2D
 		/// pass counts its plants' footprints and budgets at that size, so a region with plants takes it into its reuse key.</summary>
 		internal int PlantPixelScale { get; init; } = Constants.PixelScale;
+
+		/// <summary>Where an unlimited bake asks for its memory (ADR 0091); null asks nowhere (tests, standard detail).</summary>
+		internal MemoryGate Memory { get; init; }
+		/// <summary>The peak estimate from which an unlimited bake is logged: what a standard bake may use at most.</summary>
+		internal const long LargeBakeBytes = StructureBake.MemoryBudgetBytes;
+
+		/// <summary>
+		/// The reuse key of a bake that passed a standard limit with unlimited detail (ADR 0091), from the standard key of the same inputs: neither mode
+		/// takes the other's output for its own.
+		/// </summary>
+		internal static string UnlimitedKey(string key) =>
+			Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("anaximander-unlimited-detail 1\n" + key)));
 
 		/// <summary>The drape's pixels on a side.</summary>
 		internal int DrapeSize => _drapeSize;
@@ -248,7 +269,9 @@ namespace Anaximander.Tiles3D.Structures {
 			if (plants.Count == 0) return;
 			w.Text("plants");
 			w.Int(Plants.RegionPlants.Version); w.Int(PlantPixelScale);
-			w.Int(_renderer.PlantTriangleShare); w.Int(_renderer.PlantPixelShare); w.Int(_renderer.GrassTriangleShare); w.Int(_renderer.GrassPixelShare);
+			// The standard shares with unlimited detail too: a region whose plants stay under them has the same key in both modes (ADR 0091).
+			w.Int(_unlimited ? OBBRenderer.DefaultPlantTriangleShare : _renderer.PlantTriangleShare); w.Int(_unlimited ? OBBRenderer.DefaultPlantPixelShare : _renderer.PlantPixelShare);
+			w.Int(_unlimited ? OBBRenderer.DefaultGrassTriangleShare : _renderer.GrassTriangleShare); w.Int(_unlimited ? OBBRenderer.DefaultGrassPixelShare : _renderer.GrassPixelShare);
 			w.Int(_renderer.PlantTemplateTriangleCap);
 			w.Int(plants.Count);
 			foreach (var prim in plants) StructureInputKey.WritePrim(w, prim, prim.RegionId != null && prim.RegionId != regionId);
@@ -285,7 +308,8 @@ namespace Anaximander.Tiles3D.Structures {
 			var plantRows = drape == null ? new List<Prim>() : Plants.RegionPlants.Inputs(prims, StructureBake.MaxPrimHeight(terrain));
 			string key = KeyOf(regionId, x, y, terrain, inputs, neighbours, hood,
 				drape == null ? null : w => { WriteDrapeKey(w, terrain, drape); WritePlantKey(w, regionId, plantRows); }, cancellationToken);
-			if (_store?.LoadStructureRecord(regionId, cancellationToken) is { } stored && stored.Key == key
+			string unlimitedKey = _unlimited ? UnlimitedKey(key) : null;
+			if (_store?.LoadStructureRecord(regionId, cancellationToken) is { } stored && (stored.Key == key ? !_unlimited || stored.LimitFree : stored.Key == unlimitedKey)
 				&& (stored.Name == null || stored.Bounds != null && Tileset.ParseStructureName(stored.Name) == node && published(stored.Name))
 				&& (drape == null || stored.Terrain != null && Tileset.ParseName(stored.Terrain) == node && publishedTerrain(stored.Terrain))
 				&& (stored.Plants == null || stored.PlantsBounds != null && Tileset.ParsePlantsName(stored.Plants) == node && publishedPlants?.Invoke(stored.Plants) == true)
@@ -301,9 +325,14 @@ namespace Anaximander.Tiles3D.Structures {
 			DirectBitmap bitmap = null;
 			byte[] plantBytes = null;
 			StructureBounds? plantBounds = null;
+			// Whether a standard limit touches this region (ADR 0091): what a standard bake left out or coarsened, or an unlimited one kept past a line.
+			bool limited = drape?.Environment?.PassedCap == true;
 			try {
+				var limits = _unlimited ? StructureLimits.Unlimited : _limits;
+				using var lease = _unlimited ? Memory?.Open($"The 3D bake of region {regionId} at {x},{y}") : null;
+				// A bake without detail limits has no deadline either: its asset reads keep their own, and the caller's cancellation still stops it.
 				using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-				deadline.CancelAfter(_deadline);
+				if (!_unlimited) deadline.CancelAfter(_deadline);
 				var ct = deadline.Token;
 				AssetMisses.Current = misses;
 				try {
@@ -317,6 +346,7 @@ namespace Anaximander.Tiles3D.Structures {
 					double underWater = double.NegativeInfinity;
 					if (drape?.Environment != null) {
 						scene = await _renderer.SceneLightsForAsync(terrain, drape.Lights ?? Array.Empty<PrimLight>(), ct).ConfigureAwait(false);
+						limited |= scene.PassedCap;
 						// A wet region's texels and plant samples under its water take the bent sun (ADR 0087); a dry region's are traced as before.
 						if (Eep.Underwater.IsWet(terrainAt, terrain.WaterHeight)) underWater = terrain.WaterHeight;
 						lighting = new StructureLighting(drape.Environment, scene, _renderer.CastShadows, _renderer.CastProjectorShadows, underWater);
@@ -329,6 +359,7 @@ namespace Anaximander.Tiles3D.Structures {
 					Plants.PlantOccluder occluder = null;
 					if (plantRows.Count > 0) {
 						plants = await Plants.RegionPlants.BuildAsync(_renderer, regionId, terrain, prims, drape.Environment, PlantPixelScale, ct).ConfigureAwait(false);
+						limited |= plants.Stats.ReachedShare;
 						if (plants.Casters.Count > 0) occluder = new Plants.PlantOccluder(plants.Casters, ct);
 						if (plants.Stats.OmittedForBudget > 0)
 							LOG.Warn($"{plants.Stats.OmittedForBudget} plant(s) of region {regionId} are left out of its 3D tile as of its 2D tile: the plants reached their share of the tile's budget.");
@@ -339,30 +370,48 @@ namespace Anaximander.Tiles3D.Structures {
 					for (int level = 0; ; ++level) {
 						double voxel = StructureBake.RegionVoxel * (1 << level);
 						// The sources are spent by a bake, so a coarser one emits them again (from the warm caches).
-						var sources = await StructureBake.EmitAsync(_renderer, terrain, inputs, voxel, _limits, ct, regionId, ownWhole, hood).ConfigureAwait(false);
+						var sources = await StructureBake.EmitAsync(_renderer, terrain, inputs, voxel, limits, ct, regionId, ownWhole, hood,
+							lease == null ? null : triangles => lease.ReserveAsync(BakeCounts.EmissionBytes(triangles), ct)).ConfigureAwait(false);
 						Done($"emit ({sources.Triangles.Count} triangles)");
 						int budgetOmitted = sources.BudgetOmitted, shareOmitted = sources.ShareOmitted;
+						var counts = new BakeCounts { Sources = sources.Triangles.Count, OccupancyPoints = sources.OccupancyPoints, AssetTriangles = sources.AssetTriangles };
+						limited |= level > 0 || sources.AnySculpt || budgetOmitted > 0 || shareOmitted > 0;
+						long estimate = 0;
+						if (_unlimited) {
+							// The bake's memory is asked for before its work, from what it was given to do (ADR 0091).
+							estimate = BakeCounts.Estimate(sources.Triangles.Count, sources.OccupancyPoints,
+								BakeCounts.EstimateGridBytes(sources.Triangles, terrain.TerrainHeightMin, voxel, limits)).PeakBytes();
+							if (estimate >= LargeBakeBytes)
+								LOG.Info($"3D bake of region {regionId} at {x},{y}: {sources.Triangles.Count} source triangles; it may need up to about {MemoryGate.Text(estimate)}.");
+							if (lease != null) await lease.ReserveAsync(estimate, ct).ConfigureAwait(false);
+						}
 						try {
-							var geometry = StructureBake.Geometry(sources.Triangles, terrainAt, terrain.WaterHeight, level, neighbours, _limits, ct, measurement, world,
-								hood);
+							var geometry = StructureBake.Geometry(sources.Triangles, terrainAt, terrain.WaterHeight, level, neighbours, limits, ct, measurement, world,
+								hood, counts);
 							sources = null;
 							clock?.Restart();
 							tracer = new ShadowTracer(geometry?.Grid, terrainAt, voxel, hood: hood);
 							if (geometry != null) {
 								// The texture reads the sources again (they were freed before the surface work, as above); indexed, they are the
 								// projectors' casters for the structures and the drape too.
-								var again = await StructureBake.EmitAsync(_renderer, terrain, inputs, voxel, _limits, ct, regionId, ownWhole, hood).ConfigureAwait(false);
+								var again = await StructureBake.EmitAsync(_renderer, terrain, inputs, voxel, limits, ct, regionId, ownWhole, hood).ConfigureAwait(false);
 								Done("emit again");
 								var index = new SourceIndex(again.Triangles, again.Prims, voxel, ct);
 								tracer = new ShadowTracer(geometry.Grid, terrainAt, voxel, index, hood);
 								Done("source index");
 								long textureStart = bakeTimer.ElapsedMilliseconds;
-								mesh = StructureBake.Texture(geometry, index, lighting?.Bind(tracer, occluder, packSun: true), _limits, ct, measurement);
+								mesh = StructureBake.Texture(geometry, index, lighting?.Bind(tracer, occluder, packSun: true), limits, ct, measurement, counts);
 								textureMs += bakeTimer.ElapsedMilliseconds - textureStart;
 							}
 							clock?.Restart();
+							limited |= counts.Passes(_limits);
+							if (estimate >= LargeBakeBytes)
+								LOG.Info($"3D bake of region {regionId} at {x},{y}: {voxel} m voxels, {counts.SurfaceTriangles} surface triangles before decimation and {mesh?.TriangleCount ?? 0} after, "
+									+ $"{counts.AtlasTexels} atlas texels; by these counts it needed about {MemoryGate.Text(counts.PeakBytes())}.");
+							if (_unlimited && counts.HeightReach > limits.HeightAboveGround)
+								LOG.Warn($"3D structures of region {regionId} are cut {limits.HeightAboveGround} m above and below its lowest ground: farther out a coordinate is too coarse for the bake's lattice.");
 							if (passed != null)
-								LOG.Warn($"3D structures of region {regionId} baked with {voxel} m voxels: at finer voxels the bake passed its memory budget ({passed}); "
+								LOG.Warn($"3D structures of region {regionId} baked with {voxel} m voxels: at finer voxels the bake passed {(_unlimited ? "what its arrays can hold" : "its memory budget")} ({passed}); "
 									+ $"its geometric error is {StructureBake.CoarseningError(voxel)} m, and it does not meet its neighbours at the region edges.");
 						}
 						catch (StructureLimitException limit) when (level < StructureBake.MaxRegionCoarsening) {
@@ -373,11 +422,12 @@ namespace Anaximander.Tiles3D.Structures {
 							LOG.Warn($"3D structures of region {regionId} omitted: even with {voxel} m voxels {limit.Message}.");
 							mesh = null;
 							tracer = new ShadowTracer(null, terrainAt, voxel, hood: hood);
+							limited = true;
 						}
 						if (budgetOmitted > 0)
 							LOG.Warn($"{budgetOmitted} prim(s) of region {regionId} were left out of its 3D structures: the tile's emitted-triangle or occupancy budget would have been passed.");
 						if (shareOmitted > 0)
-							LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) of region {regionId} were left out of its 3D structures: the 3D asset share of {_limits.EmittedTriangles} triangles was spent.");
+							LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) of region {regionId} were left out of its 3D structures: the 3D asset share of {limits.EmittedTriangles} triangles was spent.");
 						break;
 					}
 					Eep.IDrapeShadows shadows = tracer;
@@ -418,8 +468,9 @@ namespace Anaximander.Tiles3D.Structures {
 			StructureBounds? bounds = mesh?.Bounds();
 			double error = mesh?.Error ?? 0;
 			Action<string, string, string, CancellationToken> record = _store != null && missed.Count <= AssetMisses.MaxRecorded
-				? (terrainName, name, plantsName, ct) => _store.CommitStructureRecord(regionId, key, name, missed, ct, drape == null ? null : terrainName,
-					name == null ? null : bounds, name == null ? 0 : error, plantsName, plantsName == null ? null : plantBounds)
+				? (terrainName, name, plantsName, ct) => _store.CommitStructureRecord(regionId, _unlimited && limited ? unlimitedKey : key, name, missed, ct,
+					drape == null ? null : terrainName, name == null ? null : bounds, name == null ? 0 : error, plantsName, plantsName == null ? null : plantBounds,
+					limitFree: !limited)
 				: null;
 			return new RegionBake(bitmap, terrain, new RegionStructure(mesh, false, null,
 				// Record (no plant content named) stays for a caller that publishes no plants; Commit uses RecordWithPlants.

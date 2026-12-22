@@ -123,11 +123,17 @@ namespace Anaximander {
 		internal TimeSpan StructureDeadline { get; init; } = Timeout.InfiniteTimeSpan;
 		/// <summary>The stop lines of a parent's structure bake; tests force a small budget.</summary>
 		internal StructureLimits ParentLimits { get; init; } = StructureLimits.Production;
+		/// <summary>Where the parents of unlimited detail (<see cref="ParentLimits"/> <see cref="StructureLimits.Unlimited"/>, ADR 0091) ask for their memory;
+		/// null asks nowhere.</summary>
+		internal MemoryGate Memory { get; init; }
+		/// <summary>The version this output writes in its index, its parents' detail mode included.</summary>
+		private string IndexVersion => ParentLimits.IsUnlimited ? Tileset.UnlimitedVersion : Tileset.Version;
 		/// <summary>
-		/// Whether the published parents' structures were baked by this bake version (the index's <c>asset.tilesetVersion</c>), so a parent whose
-		/// children are unchanged may keep its structure.
+		/// Whether the published parents' structures were baked by this bake version in this detail mode (the index's <c>asset.tilesetVersion</c>), so a
+		/// parent whose children are unchanged may keep its structure.
 		/// </summary>
-		private bool _parentStructuresCurrent;
+		private bool ParentStructuresCurrent => _publishedVersion == IndexVersion;
+		private string _publishedVersion;
 		/// <summary>The published index as this process knows it (the one read at startup until the first commit).</summary>
 		internal IReadOnlyDictionary<NodeKey, TileEntry> Current => _current;
 
@@ -192,7 +198,7 @@ namespace Anaximander {
 			try {
 				byte[] bytes = File.ReadAllBytes(_index);
 				var nodes = Tileset.Read(bytes);
-				_parentStructuresCurrent = Tileset.ReadVersion(bytes) == Tileset.Version;
+				_publishedVersion = Tileset.ReadVersion(bytes);
 				_environment = Tileset.ReadEnvironmentName(bytes);
 				_waterNormal = Tileset.ReadWaterNormalName(bytes);
 				_oceanCurrent = Tileset.ReadOcean(bytes);
@@ -693,7 +699,7 @@ namespace Anaximander {
 			string waterNormal = environment == null ? null : WriteOwned(Tileset.WaterNormalNameFor(WaterNormalTexture.Bytes), WaterNormalTexture.Bytes, "water normal map", cancellationToken);
 			// The 3D ocean (ADR 0070): with the look file, since the page's ocean shading reads the void's look from it.
 			var ocean = BuildOcean(next, members, environment, cancellationToken);
-			byte[] index = Tileset.Write(next, _maxZoom, environment, waterNormal, ocean);
+			byte[] index = Tileset.Write(next, _maxZoom, environment, waterNormal, ocean, IndexVersion);
 			Directory.CreateDirectory(_folder);
 			BeforeIndexReplaced?.Invoke(next);
 			// Parent last: every file it names is complete on disk.
@@ -705,7 +711,7 @@ namespace Anaximander {
 			_current = next;
 			_environment = environment;
 			_waterNormal = waterNormal;
-			_parentStructuresCurrent = true;
+			_publishedVersion = IndexVersion;
 			_staged.Clear();
 			_unpublished.Clear();
 			_rebuildPending = false;
@@ -879,8 +885,14 @@ namespace Anaximander {
 		/// that cannot be read returns <see cref="Deferred"/> before anything is written, for the serial composition to handle.</param>
 		/// <param name="removed">Receives the keys dropped from <paramref name="next"/>.</param>
 		private TileEntry Compose(NodeKey parent, IReadOnlyDictionary<NodeKey, TileEntry> old, Dictionary<NodeKey, TileEntry> next, HashSet<NodeKey> dirty,
-				HashSet<NodeKey> fresh, ref int composed, CancellationToken cancellationToken, bool ahead = false, List<NodeKey> removed = null) {
+				HashSet<NodeKey> fresh, ref int composed, CancellationToken cancellationToken, bool ahead = false, List<NodeKey> removed = null, MemoryGate.Lease within = null) {
 			BeforeParentCompose?.Invoke(parent, cancellationToken);
+			// Unlimited detail (ADR 0091): the children's meshes and then the bake are asked for as they become known. A child rebuilt inside this
+			// composition raises this one's lease (taking one of its own while this one holds memory could wait for ever).
+			using var opened = within == null && ParentLimits.IsUnlimited ? Memory?.Open($"The 3D node {parent.Zoom}-{parent.X}-{parent.Y}") : null;
+			var lease = within ?? opened;
+			long before = lease?.Held ?? 0;
+			void Reserve(long bytes) { if (bytes >= LargeParentBytes) lease?.ReserveAsync(before + bytes, cancellationToken).GetAwaiter().GetResult(); }
 			var heights = new double[TileMesh.GridSize * TileMesh.GridSize];
 			Array.Fill(heights, double.NaN);
 			double spacing = parent.Size / (TileMesh.GridSize - 1);
@@ -913,7 +925,7 @@ namespace Anaximander {
 						string path = Path.Combine(_folder, entry.Name);
 						bool operatorOwned = Inspect(path) == Kind.Other;
 						if (operatorOwned) error = $"'{path}' is now a link, directory or special file and is left alone";
-						var rebuilt = child.Zoom > 1 && !operatorOwned ? Compose(child, old, next, dirty, fresh, ref composed, cancellationToken, removed: removed) : null;
+						var rebuilt = child.Zoom > 1 && !operatorOwned ? Compose(child, old, next, dirty, fresh, ref composed, cancellationToken, removed: removed, within: lease) : null;
 						if (rebuilt != null) {
 							LOG.Warn($"3D tile {entry.Name} cannot be read ({error}); it is rebuilt from its children.");
 							next[child] = rebuilt;
@@ -937,7 +949,10 @@ namespace Anaximander {
 					using (image) {
 						double east = (child.X - parent.X) * 256d, north = (child.Y - parent.Y) * 256d;
 						TileMesh.SampleSurface(content, heights, spacing, east, north);
-						if (structure != null) structures.Add(new StructureBake.ParentPart(structure, east, north));
+						if (structure != null) {
+							structures.Add(new StructureBake.ParentPart(structure, east, north));
+							Reserve(structures.Sum(part => part.Mesh.Bytes()));
+						}
 						if (childPlants != null) plants.Add((childPlants, east, north));
 						// Image rows run north to south: the northern children take the top half.
 						float half = _drapePixels / 2f;
@@ -996,14 +1011,15 @@ namespace Anaximander {
 			}
 			else bytes = Glb.Write(mesh, EncodeDrape(drape));
 			var composedEntry = WriteContent(parent, mesh, bytes, cancellationToken);
-			if (plants.Count > 0 && Tiles3D.Plants.PlantContent.Compose(plants, parent.Zoom) is { InstanceCount: > 0 } parentPlants && parentPlants.Bounds() is { } plantBounds) {
+			if (plants.Count > 0 && Tiles3D.Plants.PlantContent.Compose(plants, parent.Zoom,
+					ParentLimits.IsUnlimited ? int.MaxValue : Tiles3D.Plants.PlantContent.MaxParentInstances) is { InstanceCount: > 0 } parentPlants && parentPlants.Bounds() is { } plantBounds) {
 				byte[] plantBytes = parentPlants.Write();
 				composedEntry = WithPlants(composedEntry, parent, WriteOwned(Tileset.PlantsNameFor(parent, plantBytes), plantBytes, "plant content", cancellationToken), plantBounds);
 			}
 			if (structures.Count == 0) return composedEntry;
 			old.TryGetValue(parent, out var published);
 			// The failure count and stale mark belong to the bake that published them: under another bake version they start again.
-			if (published != null && !_parentStructuresCurrent) published = published with { StaleStructure = false, StructureFailures = 0 };
+			if (published != null && !ParentStructuresCurrent) published = published with { StaleStructure = false, StructureFailures = 0 };
 			// The published structure of this node, with its own height range (an index entry's range is its box, descendants included), or null.
 			TileEntry Keep(TileEntry was) {
 				if (was?.Structure == null || Tileset.ParseStructureName(was.Structure) != parent || !TryLoadStructure(was.Structure, out var kept, out _)) return null;
@@ -1011,7 +1027,7 @@ namespace Anaximander {
 			}
 			// Reuse: a parent's structure is a function of its children's published files (content-addressed names) and its zoom, so
 			// with every child's names unchanged and the same bake version it is kept, also in a full rebuild.
-			if (_parentStructuresCurrent && published?.Structure != null && !published.StaleStructure && published.StructureFailures == 0 && parent.Children().All(child =>
+			if (ParentStructuresCurrent && published?.Structure != null && !published.StaleStructure && published.StructureFailures == 0 && parent.Children().All(child =>
 					old.TryGetValue(child, out var a) ? next.TryGetValue(child, out var b) && SameContent(a, b) : !next.ContainsKey(child))
 				&& Keep(published) is { } unchanged)
 				return unchanged;
@@ -1019,14 +1035,16 @@ namespace Anaximander {
 			string node = $"{parent.Zoom}-{parent.X}-{parent.Y}";
 			try {
 				StructureBake.ParentBake bake;
-				RegionStructureBaker.Slots.Wait(cancellationToken);
+				// Unlimited detail counts memory instead of slots: a composition holding a lease must not wait for a slot a lease's waiter may hold.
+				if (ParentLimits.IsUnlimited) Reserve(StructureBake.EstimateParentBytes(structures));
+				else RegionStructureBaker.Slots.Wait(cancellationToken);
 				try {
 					using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 					deadline.CancelAfter(StructureDeadline);
 					BeforeParentBake?.Invoke(parent, deadline.Token);
 					bake = StructureBake.BakeParent(structures, parent.Zoom, ParentLimits, deadline.Token);
 				}
-				finally { RegionStructureBaker.Slots.Release(); }
+				finally { if (!ParentLimits.IsUnlimited) RegionStructureBaker.Slots.Release(); }
 				var parentStructure = bake.Mesh;
 				if (bake.Passed != null)
 					LOG.Warn($"3D structures of node {node} clustered with {bake.Cell} m cells ({bake.Passed})"
@@ -1052,6 +1070,9 @@ namespace Anaximander {
 				return kept != null ? kept with { StaleStructure = true, StructureFailures = failures } : composedEntry with { StructureFailures = failures };
 			}
 		}
+
+		/// <summary>Below this a composition does not ask for memory: a zoom level's parents composed at once stay small together.</summary>
+		private const long LargeParentBytes = 256L << 20;
 
 		/// <summary>The marker of a composition ahead that met a child it cannot read: the serial merge composes the parent itself.</summary>
 		private static readonly TileEntry Deferred = new("deferred", 0, 0);

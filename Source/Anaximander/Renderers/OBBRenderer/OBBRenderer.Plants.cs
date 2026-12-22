@@ -62,7 +62,10 @@ namespace Anaximander {
 		/// <summary>What one render did with plants: plants drawn (of which grass objects), rasterized triangles they counted (trees and grass; <c>GrassTriangles</c> is the grass part), and the plants left out by reason;
 		/// <c>GrassBladesOmitted</c> counts blades of drawn grass left out for lying off the region or over terrain with no height.</summary>
 		internal readonly record struct PlantRenderStats(int Drawn, long Triangles, int OmittedForScale, int OmittedForTexture, int OmittedForBudget,
-			int OmittedOffTile, int OmittedForTemplate, int GrassDrawn, int TemplateBuilds, int GrassBladesOmitted = 0, long GrassTriangles = 0);
+			int OmittedOffTile, int OmittedForTemplate, int GrassDrawn, int TemplateBuilds, int GrassBladesOmitted = 0, long GrassTriangles = 0) {
+			/// <summary>The plants reached a standard share, so the set depends on the detail mode (ADR 0091).</summary>
+			internal bool ReachedShare { get; init; }
+		}
 
 		/// <summary>
 		/// One render's plants. Everything it keeps (template cache, texture memo, counters) dies with the render; nothing is static. The render
@@ -109,7 +112,10 @@ namespace Anaximander {
 
 			/// <summary>What this pass did so far.</summary>
 			internal PlantRenderStats Stats => new(_drawn, _triangles + _grassTriangles, _omittedScale, _omittedTexture, _omittedBudget, _omittedOffTile, _omittedTemplate, _grass,
-				_templates.Builds, _grassBladesOmitted, _grassTriangles);
+				_templates.Builds, _grassBladesOmitted, _grassTriangles) {
+				ReachedShare = _omittedBudget > 0 || _owner.Unlimited && (_triangles >= DefaultPlantTriangleShare || _pixelTests >= DefaultPlantPixelShare
+					|| _grassTriangles >= DefaultGrassTriangleShare || _grassPixelTests >= DefaultGrassPixelShare),
+			};
 
 			/// <summary>Draws one tree prim at its world position and rotation, or omits it (never a colour fallback, never a simplified shape).</summary>
 			internal async Task AddTreeAsync(Prim prim, Vector3 position, Quaternion rotation, CancellationToken cancellationToken) {

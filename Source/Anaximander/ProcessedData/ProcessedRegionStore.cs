@@ -71,15 +71,21 @@ internal sealed class ProcessedRegionStore : IDisposable {
     /// <summary>Format 5 (ADR 0080): format 4 with the published plant content's name and extent after the structure's. Only a bake with plants
     /// writes it, so a region without plants keeps its format 4 record and is not baked again.</summary>
     private const string PlantsHeader = "anaximander-structure3d 5";
+    /// <summary>
+    /// Follows either header when the bake met no detail limit (ADR 0091), so its output is the same in both detail modes and either may reuse it. A
+    /// record without it, as every earlier build wrote, says nothing about limits.
+    /// </summary>
+    private const string LimitFreeSuffix = " limit-free";
     private const int MaxStructureRecordBytes = 16384;
 
     /// <summary>
     /// A region's structure reuse record (ADR 0060; format 4, ADR 0063): the input key, the published structure name (null for "none"),
     /// the missed reads, the published terrain content baked with it (null when the bake drew no drape, as a test's) and, with a name, the
-    /// structure's extent and geometric error (a reused region is staged without reading its content back).
+    /// structure's extent and geometric error (a reused region is staged without reading its content back). <c>LimitFree</c> says the
+    /// bake met no detail limit (ADR 0091).
     /// </summary>
     internal sealed record StructureRecord(string Key, string Name, IReadOnlyList<AssetMiss> Misses, string Terrain = null,
-        Tiles3D.Structures.StructureBounds? Bounds = null, double Error = 0, string Plants = null, Tiles3D.Structures.StructureBounds? PlantsBounds = null);
+        Tiles3D.Structures.StructureBounds? Bounds = null, double Error = 0, string Plants = null, Tiles3D.Structures.StructureBounds? PlantsBounds = null, bool LimitFree = false);
 
     /// <summary>
     /// The region's structure reuse record: the input key (64 lowercase hex digits), the published structure content name (null for "none")
@@ -96,6 +102,8 @@ internal sealed class ProcessedRegionStore : IDisposable {
             var buffer = new byte[source.Length];
             source.ReadExactly(buffer);
             var lines = System.Text.Encoding.UTF8.GetString(buffer).Split('\n');
+            bool limitFree = lines[0].EndsWith(LimitFreeSuffix, StringComparison.Ordinal);
+            if (limitFree) lines[0] = lines[0][..^LimitFreeSuffix.Length];
             if (lines.Length > 0 && lines[0].StartsWith("anaximander-structure3d ", StringComparison.Ordinal) && lines[0] != StructureHeader && lines[0] != PlantsHeader)
                 return null;
             int plantLines = lines.Length > 0 && lines[0] == PlantsHeader ? 2 : 0, first = 7 + plantLines;
@@ -124,7 +132,8 @@ internal sealed class ProcessedRegionStore : IDisposable {
                     throw new InvalidDataException("A missed read in the structure record is malformed.");
                 misses.Add(new AssetMiss(kind, id, arg));
             }
-            return new StructureRecord(lines[2], lines[4] == "none" ? null : lines[4], misses, lines[3] == "none" ? null : lines[3], bounds, error, plants, plantsBounds);
+            return new StructureRecord(lines[2], lines[4] == "none" ? null : lines[4], misses, lines[3] == "none" ? null : lines[3], bounds, error, plants, plantsBounds,
+                limitFree);
         } catch (FileNotFoundException) {
             return null;
         } catch (Exception error) when (IsStoreError(error)) {
@@ -157,7 +166,7 @@ internal sealed class ProcessedRegionStore : IDisposable {
     // Only the render owner may call this, after the region's 3D tile was staged from a bake with at most AssetMisses.MaxRecorded missed reads.
     internal void CommitStructureRecord(Guid regionId, string key, string name, IReadOnlyList<AssetMiss> misses = null, CancellationToken cancellationToken = default,
             string terrain = null, Tiles3D.Structures.StructureBounds? bounds = null, double structureError = 0, string plants = null,
-            Tiles3D.Structures.StructureBounds? plantsBounds = null) {
+            Tiles3D.Structures.StructureBounds? plantsBounds = null, bool limitFree = false) {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (key == null || key.Length != 64 || !IsLowerHex(key)) throw new ArgumentException("A 64-digit lowercase hex key is required.", nameof(key));
@@ -168,7 +177,7 @@ internal sealed class ProcessedRegionStore : IDisposable {
         if (!(structureError >= 0) || !double.IsFinite(structureError)) throw new ArgumentOutOfRangeException(nameof(structureError));
         if ((plants == null) != (plantsBounds == null)) throw new ArgumentException("A plant content name needs its extent, and only a name has one.", nameof(plantsBounds));
         string extent = bounds is { } b ? FormatExtent(b, structureError, nameof(bounds)) : "none";
-        var text = new System.Text.StringBuilder($"{(plants == null ? StructureHeader : PlantsHeader)}\n{regionId:D}\n{key}\n{terrain ?? "none"}\n{name ?? "none"}\n{extent}\n");
+        var text = new System.Text.StringBuilder($"{(plants == null ? StructureHeader : PlantsHeader)}{(limitFree ? LimitFreeSuffix : "")}\n{regionId:D}\n{key}\n{terrain ?? "none"}\n{name ?? "none"}\n{extent}\n");
         if (plants != null) text.Append($"{plants}\n{FormatExtent(plantsBounds.Value, 0, nameof(plantsBounds))}\n");
         text.Append(System.Globalization.CultureInfo.InvariantCulture, $"{misses.Count}\n");
         foreach (var miss in misses) {

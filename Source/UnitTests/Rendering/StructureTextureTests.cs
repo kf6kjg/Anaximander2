@@ -767,7 +767,7 @@ namespace UnitTests.Rendering {
 		}
 
 		/// <summary>The (y, z) of every vertex on the plane x = <paramref name="x"/> that a triangle uses, sorted.</summary>
-		private static List<(double, double)> RimVertices(StructureMesh mesh, double x) {
+		internal static List<(double, double)> RimVertices(StructureMesh mesh, double x) {
 			var set = new SortedSet<(double, double)>();
 			foreach (int v in mesh.Indices)
 				if (mesh.Positions[3 * v] == x) set.Add((mesh.Positions[3 * v + 1], mesh.Positions[3 * v + 2]));
