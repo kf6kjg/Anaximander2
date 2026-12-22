@@ -11,7 +11,9 @@
 //   is under CLIMB_MS, well below DROP_MS;
 // - a tier it dropped from is not tried again for a while: RETRY_MS, doubling each time it fails, to RETRY_MAX_MS; a tier that holds through its probe
 //   resets that wait, so the ladder drops while the camera moves and climbs back once it settles;
-// - the first frame after a change is not measured (the shaders may compile).
+// - the first frame after a change is not measured, and neither is one in which the page loaded something (a tile, a picture, a shader program: the page
+//   passes no `ms` for it): loading is slow at every tier, and a drop for it would only make the page compile more;
+// - a tier is drawn once its shader programs are ready, and until then the last one is, with the ladder on hold (`ladderHold`, ADR 0095).
 // It starts at `off`, so a page whose frames are slow (software WebGL) never draws a mirror unless asked. `?reflections=` and
 // `anax3d.setReflections` pin a tier.
 
@@ -94,6 +96,9 @@ export function ladderStep(state, {now, ms = null, moving = false}) {
   }
   return s;
 }
+
+/** The ladder while its last change waits for its shader programs (ADR 0095): nothing is measured or changed, only the camera's motion is noted. */
+export const ladderHold = (state, {now, moving = false}) => (moving && !state.pinned ? {...state, lastMotion: now} : state);
 
 /**
  * Whether the ladder needs frames drawn to measure (the page draws them even when nothing else changed): while a tier just climbed to is on trial, or

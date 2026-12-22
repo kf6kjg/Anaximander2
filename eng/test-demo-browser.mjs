@@ -60,12 +60,17 @@ async function ready(process, prefix) {
 // Deadlines and Chrome's answer time stretch, within bounds, with how slow this machine has proved to be (the speed probe in `check3dBody`).
 let timeScale = 1;
 const REFERENCE_PROBE_MS = 100, MAX_TIME_SCALE = 3;
-async function until(check, label, ms = 12000) {
-  const nominal = ms;
+// A 3D view counts as loaded only once its shader programs are made too (ADR 0095), which takes a first visit up to half a minute: the wait is long enough for that,
+// and one that took long says so.
+async function until(check, label, ms = 45000) {
+  const nominal = ms, started = Date.now();
   const deadline = Date.now() + Math.round(ms * timeScale);
   do {
     const value = await check();
-    if (value) return value;
+    if (value) {
+      if (Date.now() - started > 12000 * timeScale) console.log(`(${label} took ${((Date.now() - started) / 1000).toFixed(1)} s)`);
+      return value;
+    }
     await delay(125);
   } while (Date.now() < deadline);
   throw new WaitTimeout(label, nominal);
@@ -1617,6 +1622,67 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     await until(async () => await field('allTilesLoaded') === 'true', 'the rippled water view loaded');
     await until(async () => { const state = await evaluate('anax3d.water'); return state.normalMap === rippledName && state.on && state.meshes === 2 && state; }, 'the rippled normal map loaded');
     await until(async () => (await evaluate('anax3d.caustics')).layer, 'the rippled map\'s caustic patterns traced');
+    // ADR 0095: frames keep coming while the page loads. The same view loaded once more with the ladder pinned at its top (the most programs), watched from its
+    // first line: no program's first use comes before the browser reported it done, no draw makes a program that was not prepared, the tiles' pictures come as
+    // bitmaps in strips, the caustics from the worker, and the page's own thread is hardly ever held for long. Counted, not timed, but for the last, which is
+    // generous: software WebGL compiles and draws on the same processors as the page.
+    {
+      const watching = await page.call('Page.addScriptToEvaluateOnNewDocument', {source: `if (location.pathname === '/3d') {
+        const seen = window.loadingSeen = {early: [], elements: 0, bitmaps: 0, frames: 0, tasks: [], states: {}}, proto = WebGL2RenderingContext.prototype, done = new WeakSet();
+        const COMPLETE = 0x91B1, ask = proto.getProgramParameter;
+        Error.stackTraceLimit = 30;
+        // The program's name (three.js writes its material's into the source) and who asked, once a program.
+        const early = program => {
+          if (done.has(program)) return;
+          done.add(program);
+          const name = (seen.context.getAttachedShaders(program) ?? []).map(shader => seen.context.getShaderSource(shader).match(/#define SHADER_NAME (.*)/)?.[1]).find(Boolean);
+          seen.early.push((name ?? 'unnamed') + ' by ' + new Error().stack.split('\\n').map(line => line.trim().split(' ')[1]).filter(caller => /^(?!WebGL|proto|early)[\\w.]+$/.test(caller)).slice(-6).join(' < '));
+        };
+        proto.getProgramParameter = function (program, name) {
+          const answer = ask.call(this, program, name);
+          seen.context ??= this;
+          if (name === COMPLETE) { if (answer) done.add(program); } else early(program);
+          return answer;
+        };
+        for (const name of ['getProgramInfoLog', 'getActiveUniform', 'getUniformLocation', 'getActiveAttrib', 'getAttribLocation', 'useProgram']) {
+          const own = proto[name];
+          proto[name] = function (program, ...rest) { seen.context ??= this; if (program) early(program); return own.call(this, program, ...rest); };
+        }
+        const upload = proto.texSubImage2D;
+        proto.texSubImage2D = function (...given) { const from = given.at(-1); if (from instanceof HTMLImageElement) seen.elements++; if (from instanceof ImageBitmap) seen.bitmaps++; return upload.apply(this, given); };
+        const tick = () => { seen.frames++; const {tilesBusy, programsBusy, allTilesLoaded} = document.body?.dataset ?? {}; seen.states[[tilesBusy, programsBusy, allTilesLoaded]] = true; requestAnimationFrame(tick); };
+        requestAnimationFrame(tick);
+        new PerformanceObserver(list => { for (const task of list.getEntries()) seen.tasks.push(Math.round(task.duration)); }).observe({type: 'longtask', buffered: true});
+      }`});
+      await goto(waterView.replace('?', '?reflections=best&'), "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the watched view loaded');
+      const seen = JSON.parse(await evaluate(`JSON.stringify({...loadingSeen, context: null, parallel: anax3d.renderer.extensions.has('KHR_parallel_shader_compile'), stats: anax3d.stats, water: anax3d.water.on,
+        caustics: anax3d.caustics, tier: anax3d.reflections.tier})`));
+      await page.call('Page.removeScriptToEvaluateOnNewDocument', {identifier: watching.identifier});
+      const long = seen.tasks.filter(ms => ms > 1000 * timeScale).length;
+      console.log(`[3d] while loading: ${JSON.stringify({frames: seen.frames, tasks: seen.tasks.length, longest: Math.max(0, ...seen.tasks), overASecond: long, early: seen.early.length, bitmaps: seen.bitmaps, programs: seen.stats.programsHeld, parallel: seen.parallel})}`);
+      assert.deepEqual([seen.water, seen.tier, seen.caustics.layer, seen.caustics.tier], [true, 'best', true, 'layers'], 'loaded means drawn with everything the view asks for');
+      if (seen.parallel) assert.deepEqual([...new Set(seen.early)], [], 'nothing asks for a program before the browser says it is done');
+      assert.equal(seen.stats.programsMissed, 0, 'no draw compiled anything');
+      assert.deepEqual([seen.stats.compiling, seen.stats.programsMaking, seen.stats.picturesPending], [false, 0, 0]);
+      assert.equal(seen.caustics.worker, true, 'the policy lets the page\'s own worker trace the caustics');
+      assert.ok(seen.bitmaps > 0 && seen.elements <= 1, `the tiles' pictures are bitmaps; only the normal map is an image element: ${seen.bitmaps} and ${seen.elements}`);
+      assert.ok(Object.keys(seen.states).some(state => state.endsWith('true,false')), `the page said it was still making programs: ${Object.keys(seen.states)}`);
+      assert.ok(long <= 2, `the page's thread was held for over a second ${long} times: ${seen.tasks}`);
+      assert.ok(seen.frames > 20, `${seen.frames} frames during the load`);
+
+      // The context lost and restored: the page loads its tiles again and draws the same picture.
+      const LOOK = `(async () => { anax3d.bench(2); const gl = anax3d.renderer.getContext(), b = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+        gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join(''); })()`;
+      const intact = await evaluate(LOOK), revision = Number(await field('tilesetRevision'));
+      await evaluate(`(async () => { const lose = anax3d.renderer.getContext().getExtension('WEBGL_lose_context'); lose.loseContext(); await new Promise(resolve => setTimeout(resolve, 200)); lose.restoreContext(); })()`);
+      await until(async () => Number(await field('tilesetRevision')) > revision && await field('allTilesLoaded') === 'true' && await evaluate('anax3d.water.on && anax3d.caustics.layer'), 'the tiles loaded again after the context was restored');
+      assert.equal(await evaluate(LOOK), intact, 'the same picture with the restored context');
+      console.log('The 3D page drew nothing it had not made ready while loading, and came back whole from a lost WebGL context.');
+      await goto(waterView, "document.body?.dataset.preset === 'custom'");
+      await until(async () => await field('allTilesLoaded') === 'true', 'the rippled water view loaded again');
+    }
     const CAUSTIC_COMPARE = `(async () => {
       const [water, aerial, caustics] = await Promise.all([import('/view3d-water.js'), import('/view3d-aerial.js'), import('/view3d-caustics.js')]);
       const parsed = aerial.parseLookFile(await (await fetch('/3d/${waterLookName}')).json());

@@ -502,7 +502,8 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(page[0], 200)
         self.assertEqual(page[1]["Content-Type"], "text/html; charset=utf-8")
         self.assertEqual(page[2], self.request("/view3d.html")[2])
-        # ADR 0073: the page's one inline script is its import map; the policy names it by hash and allows no eval, workers or WebAssembly.
+        # ADR 0073: the page's one inline script is its import map; the policy names it by hash and allows no eval or WebAssembly, and no worker that is not a
+        # file of this origin (ADR 0095: `script-src` decides where no `worker-src` is given, and no blob: or data: script is allowed).
         match = re.search(rb'<script type="importmap">(.*?)</script>', page[2], re.S)
         self.assertIsNotNone(match)
         self.assertEqual(len(re.findall(rb"<script(?![^>]*\bsrc=)", page[2])), 1, "the import map is the only inline script")
@@ -512,6 +513,7 @@ class DemoTests(unittest.TestCase):
         self.assertIn("img-src 'self' data: blob:", policy)
         for forbidden in ("unsafe-eval", "wasm-unsafe-eval", "worker-src", "script-src 'self' 'unsafe-inline'"):
             self.assertNotIn(forbidden, policy)
+        self.assertNotRegex(policy, r"(script|default)-src[^;]*(blob:|data:)")
         imports = json.loads(match[1])["imports"]
         self.assertEqual(set(imports), {"three", "three/addons/", "3d-tiles-renderer/three", "3d-tiles-renderer/three/plugins"})
         for target in imports.values():  # relative to the page, so the page also works under a subpath (ADR 0089)
@@ -525,7 +527,8 @@ class DemoTests(unittest.TestCase):
             self.assertNotIn("eval", strict, path)
             self.assertNotIn("blob:", strict, path)
         for path in ("/view3d-app.js", "/view3d-page.js", "/view3d-engine.js", "/view3d-input.js", "/view3d-tiles.js", "/view3d-multicontent.js", "/view3d-logic.js",
-                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-wall.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js", "/view3d-stats.js"):
+                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-wall.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js", "/view3d-stats.js",
+                     "/view3d-programs.js", "/view3d-pictures.js", "/view3d-caustics.js", "/view3d-caustics-trace.js", "/view3d-caustics-worker.js"):
             self.assertEqual(self.request(path)[0], 200, path)
         for path in ("/vendor/cesium/Cesium.js", "/Workers/x.js"):
             self.assertEqual(self.request(path)[0], 404, path)

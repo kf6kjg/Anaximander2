@@ -126,6 +126,7 @@ export function createBounds({THREE}) {
       u_colour: {value: new THREE.Vector3(...COLOUR)}, u_selected: {value: new THREE.Vector3(...SELECTED_COLOUR)},
       u_look: {value: new THREE.Vector4(LINE_ALPHA, FLAT_ALPHA, SELECTED_BOOST, FLAT_BELOW_PX)}, u_stripe: {value: new THREE.Vector2(PITCH, LINE)}},
   });
+  material.name = 'anax-bounds';
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
@@ -148,6 +149,8 @@ export function createBounds({THREE}) {
       geometry.setDrawRange(0, next.length * 6);
       geometry.computeBoundingSphere();
     },
+    /** The faces' program, as an entry for view3d-programs.js. */
+    programEntries: () => [{key: 'bounds', material, mesh}],
     /** The mesh's triangles as the GPU gets them, for the tests: how many, how many are not vertical, and the box they span. */
     inspect() {
       const p = geometry.getAttribute('position');

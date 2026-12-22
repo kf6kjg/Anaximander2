@@ -12,17 +12,20 @@ import {bindControls} from './view3d-input.js';
 import {MAX_REGIONS, boundsFaces, createBounds, regionHeights} from './view3d-bounds.js';
 import {LIFT, MAX_LABELS, createLabels} from './view3d-labels.js';
 import {createOcean} from './view3d-ocean.js';
+import {createPictures} from './view3d-pictures.js';
+import {createPrograms, createPulse, drawnSignature} from './view3d-programs.js';
 import {createTileset, skirtUniforms} from './view3d-tiles.js';
 import {MIB, chooseBudget} from './view3d-budget.js';
 import {plantLightUniforms} from './view3d-plants.js';
 import {wallBottom} from './view3d-wall.js';
-import {causticTexture, createWaterPass, normalPixels} from './view3d-water-pass.js';
+import {causticTextureSteps, createWaterPass, normalPixels, plainCausticArray} from './view3d-water-pass.js';
 import {lostVariance} from './view3d-water.js';
-import {causticPatterns} from './view3d-caustics.js';
+import {CAUSTIC_CODES} from './view3d-caustics.js';
+import {traceCaustics} from './view3d-caustics-trace.js';
 import {MAX_PLANES, createPlanePasses, planeKey} from './view3d-planes.js';
 import {createFieldPasses} from './view3d-field.js';
 import {createStructureCaustics} from './view3d-structure-caustics.js';
-import {PANE_SLOTS, TIER_SETTINGS, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes, rankPanePlanes} from './view3d-reflect.js';
+import {PANE_SLOTS, TIER_SETTINGS, ladderHold, ladderState, ladderStep, ladderWantsFrames, pinLadder, rankMirrorPlanes, rankPanePlanes} from './view3d-reflect.js';
 import {IDLE_HIDE_MS, POSE_KEY, PITCH_MIN, RANGE_MAX, RANGE_MIN, RELOAD_SECONDS, boxExtent, defaultView, fragmentKey, fromFragmentView, hasPose, loadSummary, occupiedRegions, poseRecord, restorePose,
   nearestRegions, region, regionExtent, regionFlight, regionTops, regionsPollSeconds, reloadSeconds, toFragmentView, toHashView} from './view3d-logic.js';
 import {anchorAtDepth, cameraPosition, constrainView, depthOf, easeOut, groundPoint, lerpView, maximumRange, projectToScreen} from './view3d-controls.js';
@@ -64,7 +67,99 @@ let target = supplied?.target ?? null; // the destination the links carry: from 
 const stats = {loaded: 0, failed: 0, revision: 0, reloads: 0, lastIndex: null, frames: 0};
 const state = {view: null, busy: false, fitted: null, limits: {rangeMin: RANGE_MIN, rangeMax: RANGE_MAX}};
 let origin = {x: 0, y: 0};
-let dirty = true, lastChange = performance.now(), reportPending = false;
+let dirty = true, lastChange = performance.now(), lastMotion = performance.now(), reportPending = false;
+// Whether the tilesets still fetch, decode or upload (`data-tiles-busy` also says so while shader programs that change the picture are made).
+let loading = true;
+
+// Shader programs and pictures (ADR 0095): both are made ready away from the frames, and drawn only then. `disturbed` counts the drawn frames whose time is
+// not the picture's cost but the loading's, which the reflection ladder must not measure.
+let disturbed = 0;
+const noteWork = () => { disturbed = 2; };
+const pulse = createPulse(engine.gl);
+const programs = createPrograms({THREE, renderer, camera, pulse, worked: noteWork, idle: () => !loading && !state.busy && performance.now() - lastMotion > 700});
+const pictures = createPictures({THREE, renderer, worked: noteWork, busy: () => programs.busy});
+const prepare = (entries, options) => { const job = programs.prepare(entries, options); if (!job.ready) void job.promise.then(() => { dirty = true; }); return job; };
+/** The programs every frame needs, and those of the look file's passes and of what stands in for the water: nothing is drawn before them. */
+let screenJob = prepare(engine.programEntries(false)), looksJob = null;
+const drawable = () => screenJob.ready && Boolean(looksJob?.ready);
+// The opaque materials of the tiles held, by what decides their program: signature -> [{mesh, material}].
+const opaque = new Map();
+/** A model's opaque meshes with their materials; its water and panes only while the tiles' own are drawn. */
+function opaqueOf(root, ownWater = false) {
+  const list = [];
+  root.traverse(mesh => {
+    if (!mesh.isMesh || !ownWater && ['water', 'pane'].includes(mesh.userData.anaxKind)) return;
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) list.push({mesh, material, signature: drawnSignature(mesh, material)});
+  });
+  return list;
+}
+/** The numbers of clipping planes the opaque scene is drawn with at a tier of the ladder: the mirrors and refraction planes clip at their plane, a pane's also at the ocean. */
+const clipsAt = tier => [0, ...(planeCap > 0 || TIER_SETTINGS[tier].planes > 0 ? [1] : []), ...(TIER_SETTINGS[tier].panes > 0 ? [2] : [])];
+function opaqueEntries(list, config) {
+  const seen = new Set(), code = CAUSTIC_CODES[config.tier] ?? 0, clips = clipsAt(config.ladder);
+  return list.filter(({signature}) => !seen.has(signature) && seen.add(signature)).map(({mesh, material, signature}) => ({key: signature, mesh, material,
+    defines: structureCaustics.definesAt(material, code), clips: material.isRawShaderMaterial ? [0] : clips}));
+}
+let lost = false; // the WebGL context is lost: nothing is drawn, and nothing counts as loaded
+/**
+ * The water pass's gate (view3d-water-pass.js): whether everything a config draws with is ready. The first config is needed for the picture; later ones are
+ * the ladder's, which wait for the page to rest, one program at a time.
+ */
+let gateJob = null, atOnce = false, nextAtOnce = false, fieldsAtOnce = false;
+const fieldJobs = new Map();
+const waterWanted = () => water.requested && Boolean(look.parsed?.water) && (!look.loaded || look.normalTexture !== null);
+function gate(config) {
+  if (atOnce || nextAtOnce) return true;
+  // After the small programs and the first tiles: a driver may hold the card for seconds while it compiles the water's, and nothing would show until then.
+  if (!drawable() || !look.loaded || firstTiles === null) return false;
+  const key = JSON.stringify([config, waterWanted()]);
+  if (gateJob?.key !== key) {
+    programs.drop(gateJob?.job);
+    const code = CAUSTIC_CODES[config.tier] ?? 0;
+    gateJob = {key, job: prepare([...opaqueEntries([...opaque].map(([signature, [first]]) => ({...first, signature})), config),
+      ...(waterWanted() ? [...engine.programEntries(true), ...(config.refract ? fields.programEntries(code) : []), ...water.programEntries(config, water.ready)] : water.flatEntries(config))],
+    {optional: water.ready})};
+  }
+  return gateJob.job.ready;
+}
+gate.fielded = (material, defines) => {
+  if (atOnce || fieldsAtOnce) return true;
+  const entry = water.entryFor(material, defines), key = entry.key + JSON.stringify(defines);
+  if (!fieldJobs.has(key)) fieldJobs.set(key, prepare([entry]));
+  return fieldJobs.get(key).ready;
+};
+/** A change asked for through `anax3d` is drawn by the next frame, whatever it has to wait for: checks and measurements read the picture right after it. */
+function now3d(change) {
+  atOnce = true;
+  try {
+    const result = change();
+    water.force();
+    return result;
+  } finally {
+    atOnce = false;
+    nextAtOnce = fieldsAtOnce = true;
+    dirty = true;
+  }
+}
+/** A model's programs, before its tile is shown: at the config drawn and the one the gate holds back, should they change while it waits, again. */
+async function prepareTile(root, alive) {
+  structureCaustics.dress(root);
+  const list = opaqueOf(root, !water.active), configs = () => [water.config, water.waiting].filter(Boolean);
+  await screenJob.promise;
+  await looksJob?.promise;
+  for (let turn = 0; turn < 4 && alive(); turn++) {
+    const at = configs(), key = JSON.stringify(at);
+    await prepare(at.flatMap(config => opaqueEntries(list, config))).promise;
+    if (key === JSON.stringify(configs())) return;
+  }
+}
+/**
+ * Whether programs, or the caustic patterns, that will still change the settled picture are being made, or will be: the first config's are asked for only once the first
+ * tiles show, also where there is no water to draw, and the page must not call itself loaded before.
+ */
+const compiling = () => lost || !drawable() || programs.required > 0 || !water.ready || water.unfielded > 0 || look.causticPending;
+/** Whether a call that waits for the GPU process would wait for a shader compile. */
+const stalled = () => programs.making > 0 && !pulse.near;
 
 // The most memory a view's tiles may take (ADR 0073, amended 2026-12-21; view3d-budget.js): by the device, or `?tileBudget=MIB`. A view that needs more is
 // drawn with less detail.
@@ -103,15 +198,18 @@ const progress = (() => {
     for (const layer of layers()) { const c = layer.counts(); pending += c.pending; processing += c.processing; rooting ||= !layer.rootLoaded; unsettled ||= layer.rootLoaded && c.unsettled; }
     const summary = loadSummary({pending, processing, done});
     // Tiles refused, or a finer view still to be tried (the budget): not all loaded, so frames go on, but nothing is on its way for the bar to show.
-    const busy = summary.busy || rooting || unsettled;
+    loading = summary.busy || rooting || unsettled;
+    // Tiles in place but a program that changes the picture still being made (ADR 0095): not all loaded either.
+    const making = compiling(), busy = loading || making;
     const now = performance.now(), data = document.body.dataset;
     if (busy) idleSince = null; else idleSince ??= now;
-    for (const layer of layers()) layer.busy = busy;
+    for (const layer of layers()) layer.busy = loading;
     data.tilesPending = pending;
     data.tilesProcessing = processing;
     data.tilesBusy = busy;
+    data.programsBusy = making;
     if (current && data.tilesDetail !== current.stats.detail) publishStats();
-    if (busy) lastChange = now;
+    if (loading) lastChange = now;
     if (busy && !rooting) {
       data.allTilesLoaded = 'false';
       clearTimeout(hideTimer);
@@ -119,6 +217,9 @@ const progress = (() => {
       if (summary.busy) {
         show(summary);
         if (!announced) { announced = true; live.textContent = 'Loading 3D tiles'; }
+      } else if (making && !bar.hidden) {
+        text.textContent = 'Preparing the picture…';
+        bar.setAttribute('aria-valuetext', text.textContent);
       }
     } else if (!busy) {
       if (idleSince !== null && now - idleSince >= QUIET_MS && current) {
@@ -161,7 +262,8 @@ setInterval(progress.update, 100);
 // (view3d-haze.js) and the water pass (view3d-water-pass.js) draw from them.
 const LOOK_NAME = /^environment-[0-9a-f]{16}\.json$/;
 const WATER_NORMAL_NAME = /^water-normal-[0-9a-f]{16}\.png$/;
-const look = {name: null, parsed: null, ocean: null, normalName: null, normalTexture: null, normalPixels: null, causticTexture: null, causticKey: null, causticMs: null, causticTrace: null};
+const look = {name: null, parsed: null, ocean: null, normalName: null, normalTexture: null, normalPixels: null, causticArray: null, causticKey: null, causticMap: null, causticMs: null, causticTrace: null,
+  causticWorker: null, causticData: null, causticPending: false, loaded: false};
 const flags = {water: params.get('water') !== 'off'};
 // The skirts' strata (ADR 0075): on by default, off with /3d?strata=off or `anax3d.setStrata(false)` (the edge colour and the gradient stay).
 skirtUniforms.u_strata.value = params.get('strata') === 'off' ? 0 : 1;
@@ -174,7 +276,7 @@ haze.setMode(params.get('aerial') !== 'off');
 const syncBackground = () => { engine.background = haze.background; dirty = true; };
 // The water pass (ADR 0076): region water and its side panes drawn over the opaque pass's colour and depth. On by default, off with
 // /3d?water=off or `anax3d.setWater(false)` (the tiles' own baked water and opaque panes show); it needs a schema 3 look file and the normal map.
-const water = createWaterPass({haze, THREE});
+const water = createWaterPass({haze, THREE, gate});
 // `?water=nosun`: the water without the sun's specular, the seam check's switch (`anax3d.setWater('nosun')` likewise). `?water=hidden`: no region water
 // or side panes at all, what is under them left in plain sight (`anax3d.setWater('hidden')`), for looking into a deep region.
 water.setMode(['nosun', 'hidden'].includes(params.get('water')) ? params.get('water') : flags.water);
@@ -209,7 +311,8 @@ const refraction = createPlanePasses({THREE, engine, keep: 'below', cap: planeCa
 // chooses the tier from the measured frame time: `best`, `full`, `reduced` or `off`; `?reflections=<tier>` or `anax3d.setReflections(<tier>)` pins it
 // (`'auto'` lets the ladder choose again).
 let ladder = ladderState(params.get('reflections'), performance.now());
-water.setCausticLadder(ladder.tier);
+const followLadder = () => water.setLadder(ladder.tier, TIER_SETTINGS[ladder.tier].planes > 0);
+followLadder();
 let lastMirrors = [];
 const mirrors = createPlanePasses({THREE, engine, keep: 'above', mirror: true, cap: 0, scale: TIER_SETTINGS.full.scale,
   onClip: clipSkirts});
@@ -267,6 +370,7 @@ const requestRender = () => { dirty = true; };
 function applyView() {
   engine.setView(state.view);
   dirty = true;
+  lastMotion = performance.now();
   viewVersion++;
   if (!reportPending) {
     reportPending = true;
@@ -354,10 +458,11 @@ function adjustRestored() {
 }
 setInterval(() => { adjustToGround(); adjustRestored(); }, 300);
 
-// Drawing: the tiles are brought up to date for the camera, then the scene is drawn. A frame is drawn when something changed, while tiles are
-// outstanding and shortly after, so an idle page costs nothing.
+// Drawing: the tiles are brought up to date for the camera, then the scene is drawn. A frame is drawn when something changed and shortly after the last
+// tiles arrived, so an idle page costs nothing.
+const updateTiles = () => { for (const layer of layers()) layer.update(camera, renderer, mirrorViews); };
 function drawFrame() {
-  for (const layer of layers()) layer.update(camera, renderer, mirrorViews);
+  updateTiles();
   const view = state.view;
   haze.update(camera, cameraPosition(view), [view.x, view.y], engine.planes, engine.reversed);
   water.update(engine);
@@ -366,8 +471,7 @@ function drawFrame() {
   haze.setWater(drawWater);
   let easing = false;
   lastCandidates = [];
-  const settings = TIER_SETTINGS[ladder.tier];
-  water.setMirroring(settings.planes > 0);
+  const settings = TIER_SETTINGS[water.config.ladder]; // the ladder's tier, once its programs are ready
   // The region surfaces' planes in view, with each surface's height (`anaxTop`), for refraction's plane list and the mirror's.
   const regionPlanes = drawWater && (water.refraction || settings.planes > 0) ? water.candidates(camera) : [];
   if (!drawWater || !water.refraction) {
@@ -425,6 +529,9 @@ function drawFrame() {
   engine.render(haze.material, drawWater ? water : null, bounds.on ? bounds : null);
   // Terrain hides a tag whose anchor is behind it; the sight lines and the stamp are made only while the tags are on.
   labels.update(point => projectToScreen(view, cameraShape(), point), {sight: labels.requested ? current?.terrainSight(cameraPosition(view)) : null, stamp: () => `${viewVersion}|${current?.terrainStamp}`});
+  programs.look();
+  if (programs.making) pulse.mark();
+  nextAtOnce = false;
   stats.frames++;
   stats.refractionPlanes = drawWater && water.refraction ? refraction.count : 0;
   stats.structureFields = drawWater && water.refraction ? fields.count : 0;
@@ -432,23 +539,52 @@ function drawFrame() {
   stats.paneMirrors = drawWater && settings.panes > 0 ? paneMirrors.count : 0;
   dirty = easing || labels.pending; // a tag's terrain verdict that waits out its 100 ms interval wants one more frame
 }
-// The animation loop draws when something changed, while tiles are outstanding and shortly after, and while the reflection ladder measures. A frame drawn
+// The animation loop draws when something changed, shortly after the last tiles arrived, and while the reflection ladder measures. A frame drawn
 // in the animation frame right after another gives the ladder the interval between them (what the eye sees); the ladder may climb on any animation frame.
+const LEAVE_OUT = 6;
+let leftOut = 0, shownChanged = false;
+// The first frame waits for the first tiles (the sea alone has holes where the regions belong) and then this long for the water's programs (ms), which a browser
+// that has them stored makes in less: a returning visitor never sees the flat water that stands in for it.
+const WATER_WAIT_MS = 500;
+let firstTiles = null, begun = false;
+function begin(now) {
+  if (begun) return true;
+  if (firstTiles === null && (layers().some(layer => layer.tiles.visibleTiles.size > 0) || !loading)) firstTiles = now;
+  if (firstTiles === null) return false;
+  const view = state.view;
+  haze.update(camera, cameraPosition(view), [view.x, view.y], engine.planes, engine.reversed);
+  water.update(engine); // asks for its programs, and takes them once they are ready
+  begun = !waterWanted() || water.ready || now - firstTiles > WATER_WAIT_MS;
+  return begun;
+}
 function loop(now) {
   requestAnimationFrame(loop);
   if (!state.view) return;
-  const before = ladder.tier;
-  if (dirty || document.body.dataset.tilesBusy === 'true' || performance.now() - lastChange < QUIET_MS || ladderWantsFrames(ladder, now)) {
+  if (!drawable() || !begin(now)) {
+    updateTiles();
+    lastDrawn = null;
+    return;
+  }
+  // A new program's first use waits for the GPU process to be done with the frames before: a few are left out rather than have it wait for them.
+  if (programs.wantsQuiet && leftOut < LEAVE_OUT) { leftOut++; updateTiles(); lastDrawn = null; return; }
+  if (!programs.wantsQuiet) leftOut = 0;
+  const before = ladder.tier, holding = water.waiting !== null || (waterWanted() && !water.ready);
+  const step = event => (holding ? ladderHold(ladder, event) : ladderStep(ladder, event));
+  // While tiles load under a camera at rest the tilesets are updated every frame and drawn only when what they show changed: the card is needed for the uploads.
+  if (!dirty && loading) { updateTiles(); dirty = shownChanged; }
+  if (dirty || (!loading && performance.now() - lastChange < QUIET_MS) || (!loading && !holding && ladderWantsFrames(ladder, now))) {
+    shownChanged = false;
     drawFrame();
     const moving = viewVersion !== sampledVersion;
     sampledVersion = viewVersion;
-    ladder = ladderStep(ladder, {now, ms: lastDrawn === null ? null : now - lastDrawn, moving});
+    ladder = step({now, ms: lastDrawn === null || disturbed > 0 || programs.making > 0 ? null : now - lastDrawn, moving});
+    disturbed = Math.max(0, disturbed - 1);
     lastDrawn = now;
   } else {
     lastDrawn = null;
-    ladder = ladderStep(ladder, {now});
+    ladder = step({now});
   }
-  if (ladder.tier !== before) { dirty = true; water.setCausticLadder(ladder.tier); }
+  if (ladder.tier !== before) { dirty = true; followLadder(); }
 }
 
 // Picking reads the last frame's depth, which belongs to the camera only if it has not moved since: draw first if it has.
@@ -458,7 +594,8 @@ function pickGround(x, y) {
   if (!engine.depthIsCurrent()) drawFrame();
   return engine.pickGround(x, y);
 }
-const groundAt = (x, y) => groundPoint(state.view, cameraShape(), x, y, pickGround(x, y));
+// A gesture does without the depth while reading it would wait for a shader compile (the point is then taken at the pivot's height, as where nothing is drawn).
+const groundAt = (x, y) => groundPoint(state.view, cameraShape(), x, y, stalled() ? null : pickGround(x, y));
 
 // Move the pivot to the ground at the middle of the screen without moving the camera, so turning and zooming happen about what is in view.
 function reanchor() {
@@ -480,6 +617,7 @@ let settleTimer = 0;
 function settle() {
   settleTimer = 0;
   if (!state.view || state.busy) return;
+  if (stalled()) { scheduleSettle(); return; }
   drawFrame();
   reanchor();
   floorSample = null;
@@ -626,59 +764,76 @@ async function loadLooks(index) {
     ocean.sync();
     syncBackground();
   }
+  if (!looksJob || name !== null) looksJob = prepareLooks();
   if (normal !== look.normalName) {
-    look.normalName = look.normalTexture = look.normalPixels = null;
-    water.setNormal(null);
+    // The map in use goes on until the new one is here.
+    let next = null, table = [];
     if (normal) {
       try {
         const texture = await new THREE.TextureLoader().loadAsync(`3d/${normal}`);
         texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
         texture.colorSpace = THREE.NoColorSpace;
-        look.normalName = normal;
-        look.normalTexture = texture;
         // The slope its mip levels average away, which widens the glitter's lobe where a pixel covers many waves.
         const rgb = normalPixels(texture.image);
-        look.normalPixels = rgb;
-        water.setNormal(texture, rgb ? lostVariance(rgb, texture.image.width) : []);
+        next = {texture, rgb};
+        table = rgb ? lostVariance(rgb, texture.image.width) : [];
       } catch (error) {
         console.warn('3D water normal map not loaded', normal, error);
       }
     }
+    const old = look.normalTexture;
+    look.normalName = next && normal;
+    look.normalTexture = next?.texture ?? null;
+    look.normalPixels = next?.rgb ?? null;
+    water.setNormal(look.normalTexture, table);
+    old?.dispose();
   }
-  buildCaustics();
+  void buildCaustics();
+  look.loaded = true;
 }
+const prepareLooks = () => prepare([...haze.programEntries(), ...water.flatEntries(water.config), ...bounds.programEntries()]);
 
 // ADR 0087: the caustic patterns, traced from the normal map's bytes (never shipped) for the look of the camera's region at load (its
-// sun and lean; the shader scales the depth to each look's), in the background so the tiles are not held up: each slice yields to the page. A new
-// map or look file starts again; a build overtaken by another is dropped.
+// sun and lean; the shader scales the depth to each look's), in a worker (ADR 0095, view3d-caustics-trace.js). Until they arrive the water reads the map
+// alone and draws no caustics, or goes on with the patterns of the last look. A new map or look file starts again; a build overtaken by another is dropped.
 let causticBuild = 0;
+function showCaustics(array) {
+  const old = look.causticArray;
+  look.causticArray = array;
+  water.setCausticArray(array);
+  if (old !== array) old?.texture.dispose();
+  dirty = true;
+}
 async function buildCaustics() {
   const at = state.view ? `${Math.floor(state.view.x / 256)},${Math.floor(state.view.y / 256)}` : null;
-  const parsed = look.parsed, rgb = look.normalPixels, texture = look.normalTexture;
+  const parsed = look.parsed, rgb = look.normalPixels, size = look.normalTexture?.image.width;
   const traced = parsed?.looks[parsed.regions.get(at)?.common ?? parsed.void]?.water ?? parsed?.looks.find(l => l.water)?.water ?? null;
   const key = rgb && traced ? `${look.normalName} ${look.name} ${traced.light.join()} ${traced.lean.join()}` : null;
   if (key === look.causticKey) return;
-  const build = ++causticBuild;
+  const build = ++causticBuild, overtaken = () => build !== causticBuild;
   look.causticKey = key;
-  water.setCausticArray(null);
-  look.causticTexture?.dispose();
-  look.causticTexture = look.causticTrace = null;
-  dirty = true;
+  look.causticPending = Boolean(key);
+  if (!key || look.causticMap !== look.normalName) {
+    look.causticTrace = look.causticData = null;
+    showCaustics(key ? plainCausticArray(THREE, rgb, size) : null);
+    look.causticMap = key && look.normalName;
+  }
   if (!key) return;
   const started = performance.now();
-  let patterns = null;
+  let made = null, array = null;
   try {
-    patterns = await causticPatterns(rgb, texture.image.width, {sun: traced.light, lean: traced.lean}, () => new Promise(resolve => setTimeout(resolve, 0)));
+    made = await traceCaustics({rgb, size, sun: traced.light, lean: traced.lean}, {stale: overtaken});
+    if (made?.patterns && !overtaken()) array = await pictures.steps(causticTextureSteps(THREE, renderer, size, made.bytes, made.patterns), () => !overtaken());
   } catch (error) {
     console.warn('3D caustic patterns not traced', error);
   }
-  if (build !== causticBuild) return;
-  const array = causticTexture(THREE, renderer, rgb, texture.image.width, patterns);
-  look.causticTexture = array?.texture ?? null;
+  if (overtaken()) { array?.texture.dispose(); return; }
+  look.causticPending = false;
   look.causticMs = performance.now() - started;
+  look.causticWorker = made?.worker ?? null;
   look.causticTrace = array ? {sun: [...traced.light], lean: [...traced.lean]} : null;
-  water.setCausticArray(array);
-  dirty = true;
+  look.causticData = array && made;
+  showCaustics(array ?? plainCausticArray(THREE, rgb, size));
 }
 
 async function fetchIndex() {
@@ -698,14 +853,30 @@ async function buildTileset(wait, rootText) {
   const skipOcean = Boolean(look.parsed?.water && look.parsed.ocean !== null);
   const layer = createTileset({url: TILESET_URL, origin, budget: tileBudget.bytes, rootText, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full', skipOcean,
     wallBottom: wallBottom(look.parsed),
-    onModel: root => { water.adopt(root); fields.adopt(root); structureCaustics.adopt(root); },
-    onDispose: root => { water.release(root); fields.release(root); structureCaustics.release(root); }});
+    pictures, prepare: prepareTile,
+    onModel(root) {
+      structureCaustics.adopt(root);
+      for (const {signature, ...drawn} of opaqueOf(root)) opaque.set(signature, [...opaque.get(signature) ?? [], drawn]);
+      water.adopt(root);
+      fields.adopt(root);
+      noteWork();
+    },
+    onDispose(root) {
+      for (const {signature, material, mesh} of opaqueOf(root)) {
+        const left = (opaque.get(signature) ?? []).filter(drawn => drawn.material !== material || drawn.mesh !== mesh);
+        if (left.length) opaque.set(signature, left); else opaque.delete(signature);
+      }
+      water.release(root);
+      fields.release(root);
+      structureCaustics.release(root);
+    }});
   layer.rootLoaded = false;
   layer.failed = null;
   layer.busy = true;
   layer.tiles.addEventListener('load-root-tileset', () => { layer.rootLoaded = true; dirty = true; });
   layer.tiles.addEventListener('load-model', () => { stats.loaded++; publishStats(); progress.loaded(); dirty = true; });
   layer.tiles.addEventListener('needs-update', () => { dirty = true; });
+  layer.tiles.addEventListener('tile-visibility-change', () => { shownChanged = true; });
   layer.tiles.addEventListener('load-error', event => {
     if (event.tile === null) { layer.failed = event.error ?? new Error('the tileset root did not load'); return; }
     stats.failed++;
@@ -822,8 +993,50 @@ async function refreshTileset() {
     console.warn('3D tileset load failed', error.message);
   } finally {
     reloading = false;
+    if (restored) { restored = false; void restoreContext(); }
   }
 }
+
+// A lost WebGL context takes the programs and the pictures, and the page has let the decoded pictures go (ADR 0095): with the new context it makes its programs
+// again and loads the tileset again. The passes' own textures still have their data. What belongs to the old context is let go while it is lost: the browser
+// warns of every object of it that is deleted later.
+let restored = false;
+function loseContext() {
+  lost = true;
+  document.body.dataset.allTilesLoaded = 'false';
+  if (!reloading) { current?.dispose(); current = null; }
+  for (const passes of [mirrors, paneMirrors, refraction, fields]) passes.release();
+  for (const texture of [...Object.values(haze.textures ?? {}), look.normalTexture, look.causticArray?.texture]) texture?.dispose();
+  engine.resize();
+  pictures.reset();
+}
+async function restoreContext() {
+  if (reloading) { restored = true; return; } // after the reload under way, whose tiles are lost too
+  lost = begun = false;
+  firstTiles = null;
+  programs.reset();
+  gateJob = null;
+  fieldJobs.clear();
+  water.restart();
+  screenJob = prepare(engine.programEntries(false));
+  looksJob = prepareLooks();
+  if (look.causticArray) {
+    const {causticData: data} = look, size = look.normalTexture.image.width, build = causticBuild;
+    showCaustics(plainCausticArray(THREE, look.normalPixels, size));
+    if (data) {
+      look.causticPending = true;
+      const array = await pictures.steps(causticTextureSteps(THREE, renderer, size, data.bytes, data.patterns));
+      if (build === causticBuild) { look.causticPending = false; if (array) showCaustics(array); } else array?.texture.dispose();
+    }
+  }
+  current?.dispose();
+  current = null;
+  stats.lastIndex = null;
+  dirty = true;
+  await refreshTileset();
+}
+renderer.domElement.addEventListener('webglcontextlost', loseContext);
+renderer.domElement.addEventListener('webglcontextrestored', () => { void restoreContext(); });
 
 function resize() {
   engine.resize();
@@ -870,12 +1083,14 @@ window.anax3d = Object.freeze({
   // The page's counters and the tileset's (view3d-tiles.js `stats`): `refused` counts the tiles the view wants and the cache has no room for (none once the
   // view has settled), `detail` is 'reduced' while the budget holds the view below its usual detail, `tileBudgetSource` what set the budget ('url', 'touch',
   // 'memory' or 'desktop').
-  get stats() { const {lastIndex, ...counters} = stats; return {...counters, tileBudget: tileBudget.bytes, tileBudgetSource: tileBudget.source, ...(current?.stats ?? {}), reversedDepth: engine.reversed, planes: [...engine.planes]}; },
+  get stats() { const {lastIndex, ...counters} = stats; return {...counters, tileBudget: tileBudget.bytes, tileBudgetSource: tileBudget.source, ...(current?.stats ?? {}),
+    compiling: compiling(), programsMaking: programs.making, programsHeld: programs.held, programsMissed: programs.missed, picturesUploaded: pictures.uploaded, picturesPending: pictures.pending,
+    reversedDepth: engine.reversed, planes: [...engine.planes]}; },
   // ADR 0064: the look file shown and the haze and sky pass. `on` is true while the pass draws; `requested` is whether the page asked for it
   // (`?aerial=off`, `setAerial`); `mode` names a diagnostic ('sky' no haze, 'mask', 'haze') or is null.
   get aerial() { return {...haze.state(), on: haze.on, requested: haze.requested, mode: haze.mode}; },
   /** true or false, or a diagnostic: 'sky' (no haze: the drawn colour, or the sky where nothing was drawn), 'mask' (red 255 where something was drawn with log2 of its distance in green and blue, 128 for sky seen through a fog box, 0 for clear sky), 'haze' (the haze terms: T.r, and the in-scatter in green and blue). */
-  setAerial: on => { haze.setMode(on); syncBackground(); },
+  setAerial: on => now3d(() => { haze.setMode(on); syncBackground(); }),
   // ADR 0076: the water pass. `on` is true while it draws (it needs `requested`, a schema 3 look file's water `values` and the `normalMap`);
   // `mode` is 'terms' for the diagnostic; `meshes` counts the region water surfaces and panes it holds, `materials` the shader materials it made that are alive.
   get water() { return {normalMap: look.normalName, on: water.active, requested: water.requested, mode: water.mode, values: Boolean(look.parsed?.water), meshes: water.count, materials: water.materials,
@@ -885,7 +1100,7 @@ window.anax3d = Object.freeze({
    * 'caustic' (with a caustic tier drawn: red k' / 4, the faded caustic gain; green the bed's sun share f; blue the fade; (0.25, 0, 0) where no bed is hit),
    * 'nosun' (the water as drawn without the sun's specular, the glitter and a pane's glint; a measurement switch for the seam check),
    * or 'hidden' (the regions' water surfaces and panes are not drawn at all, so what is under them shows as the tiles hold it; the ocean stays). */
-  setWater: on => { flags.water = Boolean(on); water.setMode(on); dirty = true; },
+  setWater: on => { flags.water = Boolean(on); now3d(() => water.setMode(on)); },
   // ADR 0087: the bed caustics. `on` is true while a tier is drawn (it needs the water pass and the patterns traced from the
   // normal map), `tier` the tier drawn ('layers', 'fine', 'procedural' or 'off'), `requested` the switch ('auto' follows the reflection ladder, or a
   // pinned tier, or 'off'), `ladder` the reflection tier it follows, `layer` whether the patterns are in place, `buildMs` their trace's time and `trace`
@@ -895,12 +1110,12 @@ window.anax3d = Object.freeze({
   get caustics() {
     const {tier, requested, ladder: following, layer} = water.caustics, on = water.active && tier !== 'off';
     const marks = on ? engine.readWaterMarks() : {water: 0, bed: 0};
-    return {on, tier: on ? tier : 'off', requested, ladder: following, layer, buildMs: look.causticMs, trace: look.causticTrace, water: marks.water, bed: marks.bed,
+    return {on, tier: on ? tier : 'off', requested, ladder: following, layer, buildMs: look.causticMs, worker: look.causticWorker, trace: look.causticTrace, water: marks.water, bed: marks.bed,
       bedShare: marks.water > 0 ? marks.bed / marks.water : 0, structures: structureCaustics.counts};
   },
   /** true, 'on' or 'auto' (follow the reflection ladder), false or 'off' (the water exactly as before the bed caustics), or a tier's name ('layers', 'fine',
    * 'procedural') to pin it; returns false for anything else. */
-  setCaustics: value => { const known = water.setCaustics(value); dirty = true; return known; },
+  setCaustics: value => now3d(() => water.setCaustics(value)),
   // ADR 0076: the page-drawn ocean. `on` is true while it draws; `drawn` is 'water' (over the scene, in the water pass), 'flat' (the deep colour in
   // the opaque pass, with the water pass off) or 'none'; `height` is the index's ocean height; `origin` is the first region of the occupancy square;
   // `skipped` counts the server's ocean nodes the tileset dropped; `mode` is 'coast' for the diagnostic.
@@ -915,20 +1130,20 @@ window.anax3d = Object.freeze({
   /** The structure field drawn last frame for the water plane at `height`, read back (slow; for checks), or null: view3d-field.js `read`. */
   readStructureField: height => fields.read(height),
   /** Bend the view ray at the water (the default), or not. */
-  setRefraction: on => { water.setRefraction(on); dirty = true; },
+  setRefraction: on => now3d(() => water.setRefraction(on)),
   // ADR 0076: reflections. `tier` is the quality in force ('best', 'full', 'reduced' or 'off'), `pinned` the tier pinned by `?reflections=` or
   // `setReflections` (null: the ladder chooses from the frame time), `planes` the planes ranked for a mirror last frame [{key, height, distance: rank}],
   // `drawn` the mirrors drawn, `shares` their eased shares, `scale` their size as a share of the drawing buffer, `frameMs` the smoothed frame time at
   // the tier and `costs` the last smoothed frame time seen at each tier.
   get reflections() {
-    const {tier, pinned, cost, costs} = ladder;
-    return {tier, pinned, planes: lastMirrors.map(p => ({...p})), drawn: mirrors.count, shares: [...mirrors.shares], scale: TIER_SETTINGS[tier].scale,
+    const {pinned, cost, costs} = ladder, tier = water.config.ladder;
+    return {tier, preparing: ladder.tier === tier ? null : ladder.tier, pinned, planes: lastMirrors.map(p => ({...p})), drawn: mirrors.count, shares: [...mirrors.shares], scale: TIER_SETTINGS[tier].scale,
       frameMs: cost, costs: {...costs},
       // The pane planes mirrored this frame and how many were drawn.
       panes: lastPanes.map(p => ({...p})), panesDrawn: paneMirrors.count};
   },
   /** Pin a tier ('best', 'full', 'reduced', 'off'), or let the ladder choose ('auto' or null). */
-  setReflections: tier => { ladder = pinLadder(ladder, tier); water.setCausticLadder(ladder.tier); dirty = true; },
+  setReflections: tier => now3d(() => { ladder = pinLadder(ladder, tier); followLadder(); }),
   // ADR 0075: the skirts' procedural strata; the skirt's edge colour and depth gradient always draw.
   get strata() { return skirtUniforms.u_strata.value > 0.5; },
   setStrata: on => { skirtUniforms.u_strata.value = on ? 1 : 0; dirty = true; },

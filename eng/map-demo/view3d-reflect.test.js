@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {CLIMB_MS, DROP_FRAMES, DROP_MS, EYE_CLEARANCE, PROBE_FRAMES, RETRY_MAX_MS, RETRY_MS, SETTLE_MS, START_TIER, TIERS, TIER_SETTINGS, ladderState,
+import {CLIMB_MS, DROP_FRAMES, DROP_MS, EYE_CLEARANCE, PROBE_FRAMES, RETRY_MAX_MS, RETRY_MS, SETTLE_MS, START_TIER, TIERS, TIER_SETTINGS, ladderHold, ladderState,
   ladderStep, ladderWantsFrames, mirrorAxes, mirrorEye, mirrorTexel, PANE_SLOTS, paneKey, paneMirrorAxes, paneMirrorEye, panePlanesOf, parseTier, pinLadder,
   rankMirrorPlanes, rankPanePlanes, viewShare} from './view3d-reflect.js';
 import {fragmentShader} from './view3d-water-glsl.js';
@@ -44,6 +44,22 @@ test('a pinned tier never moves, whatever the frames, and unpinning lets the lad
   assert.deepEqual([state.tier, state.pinned], ['full', null]);
   // Slow frames while moving now drop it.
   assert.equal(run(state, frames(1 + DROP_FRAMES, 60, true)).state.tier, 'reduced');
+});
+
+// ADR 0095: loading must not move the ladder, or its changes would make the page compile while it loads.
+test('frames that loaded something say nothing, and a ladder on hold only notes that the camera moves', () => {
+  // Slow frames without a time (the page gives none while tiles, pictures or programs arrive) drop nothing, moving or not, and reset no count.
+  let {state, now} = run(ladderState(null), [...frames(PROBE_FRAMES + 2, 10), [null, false, SETTLE_MS], ...frames(1, 10)]);
+  assert.equal(state.tier, 'reduced');
+  ({state, now} = run(state, frames(200, null, true).map(([ms, moving]) => [ms, moving, 400]), now));
+  assert.equal(state.tier, 'reduced');
+  assert.equal(run(state, [[16], [60], [null, false, 900], [60], [null, false, 900], [60]], now).state.tier, 'off', 'three slow frames of the picture itself still do');
+  // On hold nothing is measured, dropped or climbed; the rest before the next climb starts when the camera stops.
+  const held = ladderHold(state, {now: now + 5000, ms: 500, moving: true});
+  assert.deepEqual(held, {...state, lastMotion: now + 5000});
+  assert.equal(ladderHold(state, {now: now + 5000}), state);
+  const pinned = ladderState('full');
+  assert.equal(ladderHold(pinned, {now: 1, moving: true}), pinned);
 });
 
 test('fast frames climb one tier at a time once the camera has settled, measuring each tier first', () => {

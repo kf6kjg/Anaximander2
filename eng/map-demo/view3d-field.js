@@ -417,7 +417,7 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
   let over = null, overs = 0;
   // The coarse cells' pass, made at its first use: one triangle over the target.
   let coarsePass = null;
-  function drawCoarse(target) {
+  function coarse() {
     if (!coarsePass) {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
@@ -429,8 +429,12 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
       mesh.layers.set(STRUCTURE_LAYER); // drawn with the top camera, which sees that layer alone
       const own = new THREE.Scene();
       own.add(mesh);
-      coarsePass = {scene: own, material, geometry};
+      coarsePass = {scene: own, material, geometry, mesh};
     }
+    return coarsePass;
+  }
+  function drawCoarse(target) {
+    coarse();
     coarsePass.material.uniforms.u_top.value = target.top.texture;
     coarsePass.material.uniforms.u_bottom.value = target.bottom.texture;
     renderer.setRenderTarget(target.coarse);
@@ -488,6 +492,16 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
     adopt(root) { root.traverse(mesh => { if (mesh.isMesh && mesh.userData.anaxStructure) structures.add(mesh); }); },
     release(root) { root?.traverse(mesh => { structures.delete(mesh); }); },
     get structures() { return structures.size; },
+    /**
+     * The fields' programs at a caustic tier's code (0 for none), as entries for view3d-programs.js. The pass over the plane's is among them though not every
+     * view draws it: a structure may cross a plane as soon as the camera moves.
+     */
+    programEntries(code) {
+      const {mesh} = coarse();
+      return [{key: 'field-top', material: topMaterial, mesh, defines: code ? {CAUSTICS: code} : {}}, {key: 'field-bottom', material: bottomMaterial, mesh, defines: {}},
+        {key: 'field-over', material: overMaterial, mesh, defines: {}},
+        {key: 'field-coarse', material: coarsePass.material, mesh, defines: {}}];
+    },
     /** The planes drawn this frame: [{height, levels: [{x0, y0, texel, n}] (near first), box}] (grid metres). */
     get fields() { return [...drawn.values()].map(f => ({height: f.height, levels: f.levels.map(l => ({...l})), box: {...f.box}})); },
     get count() { return drawn.size; },

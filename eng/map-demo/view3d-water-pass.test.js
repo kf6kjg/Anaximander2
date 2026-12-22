@@ -8,7 +8,7 @@ import {causticPatterns, causticUniforms, ladderCaustics} from './view3d-caustic
 // Stand-ins for the parts of three the pass's bookkeeping touches (it is given THREE, so Node can run it), and for the haze controller.
 class Vec { constructor(...v) { this.v = v; } set(...v) { this.v = v; return this; } copy(o) { this.v = [...(o.v ?? [])]; return this; } }
 const disposed = new Set();
-class Material { constructor(params) { Object.assign(this, params); } dispose() { disposed.add(this); } }
+class Material { constructor(params) { this.userData = {}; Object.assign(this, params); } dispose() { disposed.add(this); } }
 const THREE = {Vector2: Vec, Vector3: Vec, Vector4: Vec, Matrix3: Vec, RawShaderMaterial: Material, DataTexture: class { dispose() {} }, GLSL3: '300 es', DoubleSide: 2,
   NearestFilter: 0, NoColorSpace: '', RGBAFormat: 0, FloatType: 0};
 const haze = {parsed: () => null, textures: null, onWindow() {}, frame: () => ({})};
@@ -63,6 +63,104 @@ test('hidden draws no water surface or pane, of tiles loaded before or after, an
   }
   pass.release(late);
   assert.deepEqual(seen(late), [true, true], 'a released tile is left as it came');
+});
+
+// ADR 0095: shader programs are made in the background, and the pass draws what it drew until they are ready.
+test('behind a gate nothing changes until its programs are ready, then all of it at once; asked once a frame, not at every switch', () => {
+  const asked = [], open = new Set(), hazing = {...haze, on: true, mode: null};
+  const gate = config => { asked.push(config); return open.has(config.ladder); };
+  const pass = createWaterPass({haze: hazing, THREE, gate}), told = [], engine = {origin: {x: 0, y: 0}};
+  pass.onCaustics(tier => told.push(tier));
+  const surface = new Mesh('water');
+  pass.adopt(new Group(surface));
+  const defines = () => surface.userData.anaxWaterShader.defines;
+  pass.setNormal({});
+  pass.setCausticArray({texture: 'map alone', patterns: null});
+  pass.setLadder('full', true);
+  assert.deepEqual([asked.length, pass.ready, pass.active], [0, false, false], 'the switches only say what is wanted');
+  pass.update(engine);
+  assert.deepEqual(asked.splice(0), [{refract: true, mirroring: true, legs: true, tier: 'layers', ladder: 'full'}]);
+  assert.deepEqual([pass.ready, pass.waiting.ladder, pass.config.ladder, told], [false, 'full', 'off', []]);
+  open.add('full');
+  pass.update(engine);
+  assert.deepEqual([pass.ready, pass.waiting, pass.config.ladder, told], [true, null, 'full', ['layers']]);
+  assert.deepEqual(Object.keys(defines()), ['REFRACT', 'MIRROR', 'LEGS', 'FIELD', 'CAUSTICS'], 'with the field\'s part, which is the program waited for');
+  assert.deepEqual([pass.uniforms.u_normal.value, pass.uniforms.u_causticTrace.value.v[0], pass.caustics.tier, pass.caustics.layer], ['map alone', 0, 'off', false], 'no caustics before their patterns');
+  asked.length = 0;
+  pass.update(engine);
+  assert.deepEqual(asked, [], 'a settled pass asks for nothing');
+
+  // The ladder drops: the full tier's shaders and settings go on until the reduced one's are there.
+  pass.setLadder('reduced', true);
+  for (let i = 0; i < 3; i++) pass.update(engine);
+  assert.deepEqual([asked.length, pass.config.ladder, defines().CAUSTICS, pass.mirroring], [3, 'full', 1, true]);
+  // And back before they are: nothing waits any more.
+  pass.setLadder('full', true);
+  pass.update(engine);
+  assert.deepEqual([pass.waiting, asked.length], [null, 3]);
+  // A check's own switch does not wait.
+  pass.setCaustics('procedural');
+  pass.force();
+  assert.deepEqual([defines().CAUSTICS, told.at(-1), pass.waiting], [3, 'procedural', null]);
+  // A restored context: the tiles' own water until the programs are there again.
+  open.clear();
+  pass.restart();
+  pass.update(engine);
+  assert.deepEqual([pass.ready, pass.active, surface.material], [false, false, surface.userData.anaxBaked]);
+});
+
+test('a surface sheds the field\'s part of its shader, or takes it, only once the other program is ready', () => {
+  const ready = new Set(), gate = Object.assign(() => true, {fielded: (material, defines) => ready.has('FIELD' in defines)});
+  const pass = createWaterPass({haze, THREE, gate}), surface = new Mesh('water');
+  pass.adopt(new Group(surface));
+  const has = () => 'FIELD' in surface.userData.anaxWaterShader.defines, field = {top: 'top', levels: [{x0: 0, y0: 0, texel: 1, n: 8}], box: {}, height: 20};
+  pass.bindField(() => null);
+  assert.equal(pass.unfielded, 0, 'nothing is asked for before the pass draws');
+  pass.update({origin: {x: 0, y: 0}});
+  pass.bindField(() => null);
+  assert.deepEqual([has(), pass.unfielded], [true, 2], 'this surface and the panes wait, and draw right: there is no field to find');
+  assert.equal(surface.userData.anaxWaterShader.uniforms.u_field.value.v[2], 0);
+  ready.add(false);
+  pass.bindField(() => null);
+  assert.deepEqual([has(), pass.unfielded], [false, 0]);
+  surface.userData.anaxTop = 20;
+  pass.bindField(() => field);
+  assert.deepEqual([has(), pass.unfielded], [false, 2], 'with a field now, the bed alone until the program is there');
+  ready.add(true);
+  pass.bindField(() => field);
+  assert.deepEqual([has(), pass.unfielded], [true, 0]);
+  // A new config brings the field's program first (`programEntries`), whatever a surface was drawn with.
+  ready.clear();
+  ready.add(false);
+  pass.bindField(() => null);
+  pass.setLadder('best', true);
+  pass.update({origin: {x: 0, y: 0}});
+  assert.equal(has(), true);
+  // No refraction: no field in any shader.
+  pass.setRefraction(false);
+  pass.update({origin: {x: 0, y: 0}});
+  assert.deepEqual(surface.userData.anaxWaterShader.defines, {MIRROR: 1});
+});
+
+test('the programs asked for are the ones the pass then draws with', () => {
+  const pass = createWaterPass({haze, THREE: {...THREE, Mesh: class {}, PlaneGeometry: class {}}, gate: () => true});
+  const ocean = pass.oceanMaterial('ocean', {}), flat = pass.oceanMaterial('flat', {}), config = {refract: true, mirroring: true, legs: false, tier: 'fine', ladder: 'reduced'};
+  const list = both => pass.programEntries(config, both).map(({key, defines}) => `${key}:${Object.entries(defines).join(' ')}`);
+  assert.deepEqual(list(false), ['water:REFRACT,1 MIRROR,1 FIELD,1 CAUSTICS,2', 'ocean:REFRACT,1 MIRROR,1 CAUSTICS,2', 'pane:REFRACT,1 MIRROR,1 FIELD,1 CAUSTICS,2']);
+  assert.deepEqual(list(true).slice(3), ['water:REFRACT,1 MIRROR,1 CAUSTICS,2', 'pane:REFRACT,1 MIRROR,1 CAUSTICS,2']);
+  assert.deepEqual(pass.flatEntries(config).map(({key, material, defines}) => [key, material === flat, defines]), [['flat', true, {CAUSTICS: 2}]]);
+  pass.setCaustics('fine');
+  pass.setNormal({});
+  pass.setCausticArray({texture: {}, patterns: null});
+  pass.setLadder('reduced', true);
+  pass.update({origin: {x: 0, y: 0}});
+  const surface = new Mesh('water');
+  pass.adopt(new Group(surface));
+  const [water, sea, pane] = pass.programEntries(pass.config);
+  assert.equal(JSON.stringify(surface.userData.anaxWaterShader.defines), JSON.stringify(water.defines), 'in the same order too: three.js builds its key from it');
+  assert.equal(surface.userData.anaxWaterShader.fragmentShader, water.material.fragmentShader);
+  assert.equal(JSON.stringify(ocean.defines), JSON.stringify(sea.defines));
+  assert.equal(pane.material.name, 'anax-water-pane');
 });
 
 // ADR 0076 amended 2026-12-21: the range a deep tile states (the water primitive's extras, which the loader keeps as the geometry's userData).

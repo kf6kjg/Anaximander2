@@ -106,6 +106,8 @@
   and the flat-bed path on this page (the C# reference keeps them until 0078), and the bright band where the view through the water reaches nothing. In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md) again:
   the baked ocean ring and far tiles as the ocean on this page (the server still writes them until 0078), and the 32 km reach of the far ocean
 - Superseded by: None
+- Extended by: [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md): the water changes its shaders, and the ladder its tier, only once the programs are ready; frames
+  that load something do not move the ladder
 
 ## Context
 

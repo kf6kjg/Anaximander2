@@ -90,10 +90,18 @@ export function causticFocal(stats, i, sun, lean) {
  * blurred by the refracted sun disc's footprint (a Gaussian of half its radius).
  */
 export function traceLayer(stats, i, sun, lean, depth) {
+  const steps = layerSteps(stats, i, sun, lean, depth);
+  for (;;) { const step = steps.next(); if (step.done) return step.value; }
+}
+/** The rows of photons, or of the blur, between two chances to pause. */
+const STEP_ROWS = 16;
+/** traceLayer in steps: a generator that yields every STEP_ROWS rows and returns the image. */
+function* layerSteps(stats, i, sun, lean, depth) {
   const {size, decoded, z} = stats, [sx, sy] = LAYERS[i], w = WAVE_WEIGHTS[i], eta = 1 / IOR, {cr} = sunGeometry(sun);
   const fx = eta * sun[0] * depth / cr, fy = eta * sun[1] * depth / cr, image = new Float64Array(size * size), m = size * CAUSTIC_PER;
   const weight = 1 / (CAUSTIC_PER * CAUSTIC_PER), [l0, l1, l2] = sun;
   for (let j = 0; j < m; j++) {
+    if (j % STEP_ROWS === 0) yield;
     const v = (j + 0.5) / m, y = (1 - v) * size - 0.5, y0 = Math.floor(y), ty = y - y0;
     const r0 = ((y0 % size) + size) % size, r1 = (r0 + 1) % size;
     for (let c = 0; c < m; c++) {
@@ -118,25 +126,28 @@ export function traceLayer(stats, i, sun, lean, depth) {
     }
   }
   const sigma = depth * Math.tan(CAUSTIC_SUN) / IOR / (cr * cr) / 2;
-  blurWrapped(image, size, sigma * sx * size, sigma * sy * size);
+  yield* blurWrapped(image, size, sigma * sx * size, sigma * sy * size);
   return image;
 }
 
 /** A separable Gaussian blur with wrap, `su` and `sv` its standard deviations in texels along u and v (none under a third of a texel). */
-function blurWrapped(image, size, su, sv) {
+function* blurWrapped(image, size, su, sv) {
   for (const [sigma, along] of [[su, true], [sv, false]]) {
     if (!(sigma > 0.3)) continue;
     const r = Math.ceil(3 * sigma), kernel = [];
     let total = 0;
     for (let t = -r; t <= r; t++) { const v = Math.exp(-t * t / (2 * sigma * sigma)); kernel.push(v); total += v; }
     const out = new Float64Array(size * size);
-    for (let j = 0; j < size; j++) for (let c = 0; c < size; c++) {
-      let sum = 0;
-      for (let t = -r; t <= r; t++) {
-        const cc = along ? (((c + t) % size) + size) % size : c, jj = along ? j : (((j + t) % size) + size) % size;
-        sum += kernel[t + r] * image[jj * size + cc];
+    for (let j = 0; j < size; j++) {
+      if (j % STEP_ROWS === 0) yield;
+      for (let c = 0; c < size; c++) {
+        let sum = 0;
+        for (let t = -r; t <= r; t++) {
+          const cc = along ? (((c + t) % size) + size) % size : c, jj = along ? j : (((j + t) % size) + size) % size;
+          sum += kernel[t + r] * image[jj * size + cc];
+        }
+        out[j * size + c] = sum / total;
       }
-      out[j * size + c] = sum / total;
     }
     image.set(out);
   }
@@ -162,10 +173,10 @@ const covariance = (a, b) => { let s = 0; for (let q = 0; q < a.length; q++) s +
  * The caustic patterns of the code-made normal map (`rgb` as normalPixels reads it, `size` a power of two) for one look (`sun` the unit air direction
  * to the sun, `lean` the look's lean): per wave layer its focal depth's inverse, the code of a gain of 1 (a slice's gain is its 16-bit code / `code`),
  * its brackets (each `levels`, RGBA bytes per mip level, rows from v = 0 up, and `blend`, the two slices' variances and covariance about 1) and the
- * slope's rms (the deflection blur). Null where the size is not a power of two or the bytes are short. `onSlice` (async) is awaited after each slice,
- * so the page can yield between them.
+ * slope's rms (the deflection blur). Null where the size is not a power of two or the bytes are short. `pause` is called every few milliseconds of work and
+ * what it returns is awaited, so a page that has no worker for this can draw between.
  */
-export async function causticPatterns(rgb, size, {sun, lean}, onSlice = null) {
+export async function causticPatterns(rgb, size, {sun, lean}, pause = null) {
   if (!(size >= 1) || !Number.isInteger(Math.log2(size)) || !rgb || rgb.length < size * size * 3 || !(sun?.[2] > 0.01)) return null;
   const stats = mapStatistics(rgb, size), {gMax} = sunGeometry(sun), leanMax = Math.max(Math.abs(lean[0]), Math.abs(lean[1]));
   const layers = [];
@@ -173,13 +184,26 @@ export async function causticPatterns(rgb, size, {sun, lean}, onSlice = null) {
     const focal = causticFocal(stats, i, sun, lean), flat = !Number.isFinite(focal);
     const slices = [];
     for (const m of CAUSTIC_SLICES) {
-      slices.push(mipLevels(flat ? new Float64Array(size * size).fill(1) : traceLayer(stats, i, sun, lean, m * focal), size));
-      if (onSlice) await onSlice();
+      let image = new Float64Array(size * size).fill(1);
+      if (!flat) {
+        const steps = layerSteps(stats, i, sun, lean, m * focal);
+        for (;;) {
+          const step = steps.next();
+          if (step.done) { image = step.value; break; }
+          if (pause) await pause();
+        }
+      }
+      slices.push(mipLevels(image, size));
+      if (pause) await pause();
     }
     let peak = 1;
     for (const s of slices) for (const v of s[0]) peak = Math.max(peak, v);
     const code = Math.max(1, Math.floor(65535 / peak));
-    const encoded = slices.map(s => s.map(level => Uint16Array.from(level, v => Math.min(Math.max(Math.round(v * code), 0), 65535))));
+    const encoded = [];
+    for (const s of slices) {
+      encoded.push(s.map(level => Uint16Array.from(level, v => Math.min(Math.max(Math.round(v * code), 0), 65535))));
+      if (pause) await pause();
+    }
     const brackets = [];
     for (let j = 0; j < CAUSTIC_BRACKETS; j++) {
       const levels = encoded[j].map((lower, L) => {
@@ -190,10 +214,25 @@ export async function causticPatterns(rgb, size, {sun, lean}, onSlice = null) {
         return bytes;
       });
       brackets.push({levels, blend: [variance(slices[j][0]), variance(slices[j + 1][0]), covariance(slices[j][0], slices[j + 1][0])]});
+      if (pause) await pause();
     }
     layers.push({focal, focalInv: flat ? 0 : 1 / focal, code, brackets, slope: WAVE_WEIGHTS[i] * stats.slope / stats.z * leanMax});
   }
   return {size, levels: Math.log2(size) + 1, sun: [...sun], lean: [...lean], trace: gMax * leanMax, layers};
+}
+
+/**
+ * The bytes of the caustic texture array's level 0 (RGBA, CAUSTIC_ARRAY_LAYERS layers of `size` x `size`): layer 0 the normal map (`rgb` as normalPixels reads
+ * it, put in GL's row order as the page's 2D texture holds it), then every pattern's brackets; with `patterns` null the normal map alone, one layer.
+ */
+export function causticArrayBytes(rgb, size, patterns) {
+  const texels = size * size, data = new Uint8Array(texels * 4 * (patterns ? CAUSTIC_ARRAY_LAYERS : 1));
+  for (let j = 0; j < size; j++) for (let c = 0; c < size; c++) {
+    const o = 4 * (j * size + c), i = 3 * ((size - 1 - j) * size + c);
+    data[o] = rgb[i]; data[o + 1] = rgb[i + 1]; data[o + 2] = rgb[i + 2]; data[o + 3] = 255;
+  }
+  patterns?.layers.forEach((layer, i) => layer.brackets.forEach((bracket, j) => data.set(bracket.levels[0], texels * 4 * causticArrayLayer(i, j))));
+  return data;
 }
 
 /**

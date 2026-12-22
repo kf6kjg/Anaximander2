@@ -2,6 +2,7 @@
 // builds a new one whenever the index changes (names inside it change with content, ADR 0058's viewer contract) and drops the old one once the
 // new one has what the view needs.
 import * as THREE from 'three';
+import {estimateBytesUsed} from 'three/addons/utils/BufferGeometryUtils.js';
 import {TilesRenderer} from '3d-tiles-renderer/three';
 import {GLTFExtensionsPlugin} from '3d-tiles-renderer/three/plugins';
 import {MultipleContentsPlugin} from './view3d-multicontent.js';
@@ -11,10 +12,10 @@ import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
 import {OLD_FLOOR, buildWalls, wallBoxPlugin} from './view3d-wall.js';
 import {STRUCTURE_LAYER, isPlant} from './view3d-field.js';
-import {fitToBudget, tileWeights} from './view3d-budget.js';
+import {fitToBudget, modelBytes, tileWeights} from './view3d-budget.js';
 import {prepareSunPage, sunTextureOf} from './view3d-structure-caustics.js';
 import {preparePropertyPictures} from './view3d-water-pass.js';
-import {plantLightPlugin, preserveCoverage} from './view3d-plants.js';
+import {plantLightPlugin} from './view3d-plants.js';
 
 export const ERROR_TARGET = 8; // screen-space error in pixels at which a tile is refined: the Cesium page's maximumScreenSpaceError
 export const ANISOTROPY = 16;  // texture filtering for the drape seen at a low angle (the GPU's own limit applies)
@@ -148,7 +149,8 @@ export function prepareModel(root, options = {}, tile = null) {
       mesh.userData.anaxPlant = true;
       for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
         material.alphaToCoverage = false;
-        if (material.alphaTest > 0 && material.map) preserveCoverage(material.map, material.alphaTest);
+        // Its mip levels keep the mask's coverage: made from its pixels once it is decoded (view3d-pictures.js, `preserveCoverage`).
+        if (material.alphaTest > 0 && material.map) material.map.userData.anaxCutoff = material.alphaTest;
       }
     } else {
       const sun = sunTextureOf(mesh);
@@ -166,15 +168,21 @@ export function prepareModel(root, options = {}, tile = null) {
   }
 }
 
+// The library's measures of a geometry and a picture; a leaf's mip levels, which the page makes, are not counted once they are made (view3d-plants.js).
+const measures = {geometryBytes: estimateBytesUsed, textureBytes: ({image, format, type, generateMipmaps, userData}) => (image ? THREE.TextureUtils.getByteLength(image.width, image.height, format, type)
+  * (generateMipmaps && userData.anaxCutoff === undefined ? 4 / 3 : 1) : 0)};
+
 /**
  * The tileset. `onModel(root)` is called for every tile's model once it is loaded (the renderer's `load-model`, after prepareModel ran and after the
  * renderer recorded the tile's own geometries, materials and textures for disposal: the water pass adopts its meshes there), and
  * `onDispose(root)` when a loaded tile's model is disposed. A parse that is aborted (a tile dropped while it decodes) is never adopted.
  * With `skipOcean` (ADR 0076) the server's ocean nodes (ring, far and plain tiles) keep no content and are never fetched: the page draws the ocean.
  * `wallBottom` is the height the page's skirt walls hang to (ADR 0077; view3d-wall.js `wallBottom`). `budget` is the most the view's tiles may
- * take (bytes, view3d-budget.js): a view that needs more is drawn with less detail.
+ * take (bytes, view3d-budget.js): a view that needs more is drawn with less detail. `pictures` (view3d-pictures.js) decodes and uploads the tiles' pictures, and
+ * `prepare(root, alive)` makes a model's programs: a tile counts as loaded, and so takes its parent's place, only once both are done (ADR 0095); `alive()` turns
+ * false when the tile is dropped meanwhile.
  */
-export function createTileset({url, origin, budget, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, onModel = null, onDispose = null}) {
+export function createTileset({url, origin, budget, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, pictures, prepare = async () => {}, onModel = null, onDispose = null}) {
   const tiles = new TilesRenderer(url);
   const oceanSkip = skipOcean ? oceanSkipPlugin() : null;
   if (oceanSkip) tiles.registerPlugin(oceanSkip);
@@ -185,9 +193,8 @@ export function createTileset({url, origin, budget, rootText = null, loadSibling
   const plantLight = {contents: 0, meshes: 0, grids: 0, bytes: 0};
   tiles.registerPlugin(new GLTFExtensionsPlugin({metadata: true, rtc: false, autoDispose: false, plugins: [parser => {
     // The loader's default reads each embedded image through createImageBitmap from a blob: URL it fetch()es, which `connect-src 'self'`
-    // refuses (and which decodes off the main thread in a way that cannot be told apart in a test). The img-element loader needs only
-    // `img-src blob:` (ADR 0073).
-    parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
+    // refuses. Ours takes the bytes, and only their size for now: the pictures are decoded and uploaded below, before the tile is shown (ADR 0095).
+    parser.textureLoader = pictures.loader;
     return {name: 'ANAX_IMAGE_LOADER'};
   }, plantLightPlugin(THREE, plantLight)]}));
   // The walls (ADR 0077) hang to `wallBottom`, one height for the whole tileset; `walls` counts what the page built and the server's skirts it dropped.
@@ -196,7 +203,19 @@ export function createTileset({url, origin, budget, rootText = null, loadSibling
   // that stops there would let the renderer cull a coastal tile whose walls are in view.
   const boxes = wallBoxPlugin(wallBottom);
   tiles.registerPlugin(boxes);
-  tiles.registerPlugin({name: 'ANAX_MATERIALS', processTileModel: (root, tile) => prepareModel(root, {bottom: wallBottom, walls}, tile)});
+  // Each time a tile is dropped its number goes up, so what still works on an earlier load of it can tell.
+  const drops = new WeakMap(), dropsOf = tile => drops.get(tile) ?? 0;
+  tiles.registerPlugin({name: 'ANAX_MATERIALS', disposeTile: tile => { drops.set(tile, dropsOf(tile) + 1); }, async processTileModel(root, tile) {
+    prepareModel(root, {bottom: wallBottom, walls}, tile);
+    const loaded = dropsOf(tile), alive = () => dropsOf(tile) === loaded;
+    if (!fitting.arrive(tile, modelBytes(root, measures))) return;
+    try {
+      await Promise.all([prepare(root, alive), pictures.upload(root, alive)]);
+      await prepare(root, alive); // the page's settings may have changed during a long upload; nothing to do otherwise
+    } catch (error) {
+      console.warn('3D tile not prepared; it is drawn all the same', error);
+    }
+  }});
   // The index text the page already fetched is the renderer's root: the tiles, the look file and the revision come from one
   // read, and the renderer makes no second request that could fail or see another index.
   if (rootText !== null) tiles.registerPlugin({name: 'ANAX_ROOT', fetchData: target => target === url ? Promise.resolve(new Response(rootText, {headers: {'Content-Type': 'application/json'}})) : null});

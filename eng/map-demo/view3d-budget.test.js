@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readdir} from 'node:fs/promises';
 import {DESKTOP_MAX_MIB, DESKTOP_MIB, FIRST_GUESS, HARD_SHARE, MIB, MOVING_SHARE, PIN_MAX_MIB, SETTLE_MS, TOUCH_MIB, chooseBudget, detailRungs, detailState, detailStep, fitToBudget,
-  loadOrder, tileWeights, tilesAt} from './view3d-budget.js';
+  loadOrder, modelBytes, tileWeights, tilesAt} from './view3d-budget.js';
 
 test('the budget follows the device, never under the library\'s own limit, and ?tileBudget= pins it', () => {
   const mib = options => { const {bytes, source} = chooseBudget(options); return [bytes / MIB, source]; };
@@ -196,6 +196,56 @@ function held(budget, weights = tileWeights()) {
   tiles.fitting = fitToBudget(tiles, {budget, base: BASE, weights});
   return tiles;
 }
+
+// ADR 0095: a tile is read for longer now that its pictures are uploaded before it is shown.
+test('a tile dropped while it is still being read teaches nothing: it holds only a part of its weight then', async () => {
+  const weights = tileWeights(), learnt = [], tiles = held(Infinity, {...weights, learn: name => learnt.push(name)});
+  let parsed;
+  tiles.parseTile = async (data, tile) => {
+    tile.engineData.scene = {};
+    tiles.resourceTracker.track(tile, tile.engineData.scene, {label: 'texture', bytes: 1}); // its terrain is in, its structures are not
+    await new Promise(resolve => { if (parsed) resolve(); else parsed = [tile, resolve]; });
+  };
+  tiles.look(NEAR);
+  for (let i = 0; i < 30 && !parsed; i++) await tiles.frame();
+  const [tile, finish] = parsed, uri = tile.content.uri;
+  assert.equal(tile.internal.loadingState, 3);
+  tiles.lruCache.remove(tile);
+  assert.ok(!learnt.includes(uri), `${uri} was dropped with only its terrain in`);
+  finish();
+  await tiles.run();
+  assert.ok(learnt.includes(uri), 'read again to the end, it is known');
+});
+
+test('a tile the cache would throw away as it arrives goes before its pictures are uploaded, and its whole weight is remembered', () => {
+  const weights = tileWeights(), tiles = held(100 * KB, weights), cache = tiles.lruCache, removed = [];
+  cache.maxBytesSize = 100 * KB;
+  cache.remove = tile => removed.push(tile);
+  const tile = (uri, extra = {}) => ({content: {uri}, internal: {loadingState: 3, bytesUsed: 0, ...extra}});
+  assert.equal(tiles.fitting.arrive(tile('light'), 90 * KB), true);
+  assert.equal(tiles.fitting.arrive(tile('heavy'), 100 * KB), false);
+  assert.equal(weights.atLeast({name: 'heavy'}), 100 * KB);
+  // Two contents: judged with the last, by their sum; a second read of the tile starts anew.
+  const two = tile('two', {extraUris: ['structures'], anaxContent: 0});
+  for (const [second, fits] of [[30 * KB, true], [60 * KB, false]]) {
+    two.internal.anaxContent = 0;
+    assert.equal(tiles.fitting.arrive(two, 50 * KB), true);
+    two.internal.anaxContent = 1;
+    assert.equal(tiles.fitting.arrive(two, second), fits);
+  }
+  assert.equal(weights.atLeast({name: 'two'}), 110 * KB);
+  assert.deepEqual(removed.map(t => t.content.uri), ['heavy', 'two']);
+  assert.equal(tiles.fitting.arrive(tile('known', {bytesUsed: 100 * KB}), 100 * KB), true, 'the library keeps one whose weight it has set aside');
+  cache.maxBytesSize = Infinity;
+  assert.equal(tiles.fitting.arrive(tile('needed'), 1000 * KB), true, 'nothing is refused while the grid is not covered');
+});
+
+test('a model weighs each geometry and each picture once, whatever shows them', () => {
+  const picture = (bytes, source = {}) => ({isTexture: true, bytes, source}), shared = {}, geometry = {bytes: 10.4};
+  const meshes = [{geometry, material: {map: picture(100, shared), name: 'a'}}, {geometry, material: {map: picture(999, shared), light: picture(7)}, userData: {structuralMetadata: {textures: [null, picture(3)]}}},
+    {geometry: {bytes: 5}, userData: {meshFeatures: {textures: [picture(1)]}}}, {}];
+  assert.equal(modelBytes({traverse: visit => meshes.forEach(visit)}, {geometryBytes: g => g.bytes, textureBytes: t => t.bytes}), 10 + 100 + 7 + 3 + 5 + 1);
+});
 
 test('the library alone draws nothing when its cache fills before the root\'s far child, and calls itself done', async () => {
   const tiles = new World();

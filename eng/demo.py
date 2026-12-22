@@ -52,6 +52,8 @@ STATIC.add("view3d-wall.js")  # the skirt walls the page builds under each terra
 STATIC.add("view3d-water.js")  # water arithmetic (ADR 0068)
 STATIC.update({"view3d-water-glsl.js", "view3d-water-pass.js"})  # the water pass in GLSL and its three.js plumbing (ADR 0076)
 STATIC.add("view3d-caustics.js")  # the bed caustics: per-layer photon patterns traced on the page from the normal map, and their tiers (ADR 0087)
+STATIC.update({"view3d-caustics-trace.js", "view3d-caustics-worker.js"})  # where those patterns are traced: a worker of this origin, or the page (ADR 0095)
+STATIC.update({"view3d-programs.js", "view3d-pictures.js"})  # shader programs made in the background, pictures decoded and uploaded away from the frames (ADR 0095)
 STATIC.add("view3d-structure-caustics.js")  # the caustic gain on structures and plants: the materials' patch and its controller (ADR 0087)
 STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy and the skipped server nodes (ADR 0076)
 STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
@@ -143,7 +145,8 @@ def import_map_hash(page=None):
 
 
 def page_policy(is_3d_page, connect_sources="'self'", meta=False, page=None):
-    """The pages' Content-Security-Policy. Every page gets `script-src 'self'`: no eval, no workers, no WebAssembly. The 3D page (ADR 0073)
+    """The pages' Content-Security-Policy. Every page gets `script-src 'self'`: no eval, no WebAssembly, and no worker but one from a file of this
+    origin (the 3D page's caustics, ADR 0095: without a `worker-src`, `script-src` decides). The 3D page (ADR 0073)
     adds the hash of its one inline script, the import map, and blob: images, because the glTF loader's img-element path reads embedded tile
     textures through blob: URLs. `meta`: the same policy for a <meta http-equiv> tag of the static export (ADR 0089), which leaves out
     `frame-ancestors` because a browser ignores it there (and reports it); `page` is then the page whose import map is hashed."""

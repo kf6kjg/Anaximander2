@@ -325,8 +325,9 @@ the page builds under every terrain tile (border detection, wall building, the f
   photon patterns (`view3d-caustics.js`): when the normal map loads, the page traces the sun of the camera's region's look through each of the three
   wave layers alone (exact Snell, the look's lean) down to five depth slices about that layer's focal depth, splats the photons into a tileable image
   per layer and slice, blurred by the refracted sun disc and mip-mapped, and puts them (two slices a texel, 16 bits each) as extra layers of one
-  texture array with the normal map, so the shaders keep their sampler count; nothing is shipped. The trace runs in the background after the map
-  loads, and no caustics are drawn until it is done. At a bed hit the shader reads each layer where the
+  texture array with the normal map, so the shaders keep their sampler count; nothing is shipped. The trace runs in a worker after the map loads
+  (`view3d-caustics-trace.js`; on the page in slices of 6 ms where no worker starts; `anax3d.caustics.worker` says which), and no caustics are drawn until it is
+  done. At a bed hit the shader reads each layer where the
   sun's ray crossed the surface (through the surface's own warp), blends the two slices about the depth (scaled to the bed's own look's refraction and
   lean), reads coarser layers no finer than the finer layers' deflection spreads them, washes finer layers past a coarser layer's focus, and
   multiplies the layers; the mip level follows the footprint, so lines stay while they span a pixel or two and then average to 1. The tier follows
@@ -359,7 +360,8 @@ the page builds under every terrain tile (border detection, wall building, the f
   **Quality ladder** (`view3d-reflect.js`): `best` (full-resolution mirrors, ocean and one other height), `full` (half resolution), `reduced`
   (quarter resolution, the ocean alone) and `off` (the sky alone). Unpinned, the page starts at `off` and chooses from the measured interval between
   drawn frames: down a tier after 3 frames in a row slower than 33.3 ms (also while the camera moves), up a tier only once the camera has been still
-  for 500 ms and 4 fresh frames average under 20 ms; a tier that failed is tried again after 2 s, doubling to 64 s, so it never flickers.
+  for 500 ms and 4 fresh frames average under 20 ms; a tier that failed is tried again after 2 s, doubling to 64 s, so it never flickers. Frames in which the
+  page loaded something are not measured, and a new tier is drawn once its shader programs are ready (`anax3d.reflections.preparing` names it until then).
   `/3d?reflections=best|full|reduced|off` or `anax3d.setReflections(tier)` pins a tier (`'auto'` or `null` unpins); `anax3d.reflections` reports
   `tier`, `pinned`, `planes` (the planes ranked last frame), `drawn`, `shares`, `scale`, `frameMs` and `costs`; `stats.mirrorPlanes` counts the mirrors
   drawn. `anax3d.setWater('mirror')` draws the diagnostic (red the mirror's share in the reflection, green the reflected stretch / 256 m, blue the
@@ -483,7 +485,18 @@ the page builds under every terrain tile (border detection, wall building, the f
   engine, then the tileset index, then the tiles. It is a
   `role="progressbar"` with the same text as its accessible value; a visually hidden status announces only that loading began and ended.
   `<body>` carries `data-tiles-pending`, `data-tiles-processing`, `data-tiles-busy`, `data-initial-tiles-loaded`, `data-all-tiles-loaded`,
-  `data-tileset-revision` and `data-tileset-reloads` for tests and measurements.
+  `data-programs-busy`, `data-tileset-revision` and `data-tileset-reloads` for tests and measurements.
+- **The page keeps drawing while it loads** ([ADR 0095](adr/0095-the-3d-page-keeps-drawing-while-it-loads.md)). A first visit compiles some three dozen shader programs, the
+  largest for seconds each. The page makes them in the background (`view3d-programs.js`) and draws what it drew until they are ready:
+  - a tile takes its parent's place only when its materials' programs are made and its pictures are on the card (`view3d-pictures.js`: decoded as bitmaps away from the
+    page's thread, copied in strips of 2 MiB for at most 6 ms a frame, and let go);
+  - until the water's programs are ready, the tiles' own flat water and a flat ocean show, as with `/3d?water=off`;
+  - a change of reflection tier waits for its programs, which are made one at a time while the page rests.
+
+  `data-all-tiles-loaded` is `true` only when none of this is under way that would still change the picture, so a test or a screenshot can wait for it alone;
+  `data-programs-busy` and `anax3d.stats.compiling` tell compiling from loading. `anax3d.stats` also has `programsMaking`, `programsHeld`, `programsMissed` (programs a draw had to compile
+  itself: 0 unless something was not foreseen), `picturesPending` and `picturesUploaded`. The switches of `anax3d` (`setWater`, `setCaustics`, `setReflections`, ...) are drawn by the next frame,
+  whatever it has to compile. After a lost WebGL context the page makes its programs and loads its tileset again.
 - **A view's tiles are held to a memory budget** (`view3d-budget.js`, [ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md), amended
   2026-12-21). A view that needs more is drawn with less detail everywhere, never with holes: the page asks for a larger screen-space error, then for a
   shallower tree, until what the view wants fits, and for more again once the camera rests or there is plenty of room. The root's children, which cover
@@ -509,8 +522,9 @@ the page builds under every terrain tile (border detection, wall building, the f
   content-addressed look file `environment-<hash>.json`, water normal map `water-normal-<hash>.png` and the plain ocean tile `ocean-<hash>.glb` (and, while a retained one lingers, the earlier `ocean-ring-<x>-<y>-<hash>.glb` and `ocean-far-<hash>.glb`) (all `public, max-age=31536000, immutable`), read-only, opened without following links; anything else in `3d/`, other directories and methods are
   refused.
 - **Content-Security-Policy.** Every page has `script-src 'self'`; the 3D page (`/3d` and `/view3d.html`) adds the SHA-256 of its one inline
-  `<script type="importmap">` (computed from the served page, so a change to the map needs no policy edit) and `img-src 'self' data: blob:` (glTF
-  textures are decoded from blob URLs by an image element). There is no `unsafe-eval`, worker or WebAssembly allowance.
+  `<script type="importmap">` (computed from the served page, so a change to the map needs no policy edit) and `img-src 'self' data: blob:` (for a browser whose
+  `createImageBitmap` lacks an option the page needs, where an image element decodes the tiles' pictures from blob URLs). There is no `unsafe-eval` or WebAssembly allowance and
+  no `worker-src`: `script-src 'self'` then lets the page start a worker only from a file of its own origin, which the caustics use.
 - The server **gzips** the pages, scripts, the tileset index and the `.glb` tiles for a client that sends `Accept-Encoding: gzip` (`Vary:
   Accept-Encoding`, a validator of its own per representation; images are left alone). The index shrinks about twenty-fold and tiles to
   about half, the structure meshes most. The compressed body is kept in memory (up to 128 MB, least recently used out), because a file is replaced, never

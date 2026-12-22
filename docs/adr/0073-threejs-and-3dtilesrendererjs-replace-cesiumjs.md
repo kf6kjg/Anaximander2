@@ -28,7 +28,8 @@
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) and [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md) and
   [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): the page code written against Cesium's post-process stage and custom materials (rewritten for
   three.js in the port's later stages); their arithmetic, look file, fog boxes and output stand
-- Superseded by: None
+- Superseded by: in part, [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md): tile pictures decoded by an image element from a blob URL, now the fallback, and
+  no worker anywhere: the page starts one from a file of its own origin, under the same policy
 - Extended by: [0089](0089-a-published-static-snapshot-of-the-demo.md): the page's policy, as a meta tag, is what the published snapshot carries
 
 ## Context

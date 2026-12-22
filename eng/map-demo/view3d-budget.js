@@ -142,6 +142,22 @@ export function loadOrder(a, b) {
 }
 
 /**
+ * What a model weighs, as 3DTilesRendererJS 0.5.5 counts it once it is loaded: every geometry and every picture once, a picture as the first texture that shows
+ * it. `geometryBytes(geometry)` and `textureBytes(texture)` are the library's measures (view3d-tiles.js).
+ */
+export function modelBytes(root, {geometryBytes, textureBytes}) {
+  const geometries = new Set(), textures = [], sources = new Set();
+  let sum = 0;
+  root.traverse(object => {
+    if (object.geometry && !geometries.has(object.geometry)) { geometries.add(object.geometry); sum += Math.round(geometryBytes(object.geometry)); }
+    if (object.material) for (const name in object.material) if (object.material[name]?.isTexture) textures.push(object.material[name]);
+    textures.push(...(object.userData?.meshFeatures?.textures ?? []).filter(Boolean), ...(object.userData?.structuralMetadata?.textures ?? []).filter(Boolean));
+  });
+  for (const texture of textures) if (!sources.has(texture.source)) { sources.add(texture.source); sum += Math.round(textureBytes(texture)); }
+  return sum;
+}
+
+/**
  * Holds a 3DTilesRendererJS TilesRenderer to a budget of `budget` bytes: call `update(now)` before each `tiles.update()`. `base` is the usual error target,
  * `ancestors` its `loadAncestors`, `weights` a tileWeights (one for all the page's tilesets). It reads the camera's view of the tiles as the renderer's own
  * pass is about to, and sets the error target, the depth limit and the cache's limits.
@@ -161,7 +177,8 @@ export function fitToBudget(tiles, {budget, base, ancestors = true, weights = ti
   tiles.registerPlugin({name: 'ANAX_OPEN_ROOT', preprocessNode: tile => { if (!tile.parent && !tile.content && !tile.contents) tile.geometricError = Infinity; }});
   // A tile the cache throws away as it arrives fires only `dispose-model`: its weight is learnt there too, so it is not asked for again in vain.
   const kindOf = tile => 1 + (tile.internal.extraUris?.length ?? 0);
-  const weighIn = ({tile}) => weights.learn(tile.content.uri, tiles.resourceTracker.getBytes(tile), kindOf(tile));
+  // One dropped while it is still being read holds only a part of what it weighs (its terrain, not yet its structures), so nothing is learnt from it.
+  const weighIn = ({tile}) => tile.internal.loadingState === LOADED && weights.learn(tile.content.uri, tiles.resourceTracker.getBytes(tile), kindOf(tile));
   tiles.addEventListener('load-model', weighIn);
   tiles.addEventListener('dispose-model', weighIn);
 
@@ -179,7 +196,20 @@ export function fitToBudget(tiles, {budget, base, ancestors = true, weights = ti
     return [...camera.matrixWorld.elements, ...camera.projectionMatrix.elements, size.x, size.y].join();
   }).join('|');
 
+  const arriving = new WeakMap(); // a tile being read -> what its contents read so far weigh
   return {
+    /**
+     * A content of `tile` was read, weighs `bytes` (as the renderer will count it: `modelBytes`) and has nothing on the card yet. False: with it the tile is one
+     * the cache will throw away as it arrives, so it goes now, before its pictures are uploaded (ADR 0095), and its weight is learnt.
+     */
+    arrive(tile, bytes) {
+      const index = tile.internal.anaxContent ?? 0, sum = (index === 0 ? 0 : arriving.get(tile) ?? 0) + bytes;
+      arriving.set(tile, sum);
+      if (index < kindOf(tile) - 1 || tile.internal.bytesUsed > 0 || cache.cachedBytes + sum < cache.maxBytesSize) return true;
+      weights.learn(tile.content.uri, sum, kindOf(tile));
+      cache.remove(tile);
+      return false;
+    },
     update(now) {
       const root = tiles.root;
       if (!root) return;

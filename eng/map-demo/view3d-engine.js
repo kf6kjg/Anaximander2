@@ -23,6 +23,7 @@ export function createEngine({stage, depth = 'auto'}) {
   renderer.autoClear = false;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const reversed = Boolean(renderer.capabilities.reversedDepthBuffer);
+  renderer.capabilities.getMaxAnisotropy(); // asked for once, now: at the first picture's upload the answer could wait for a shader compile (ADR 0095)
   const floatTargets = renderer.extensions.has('EXT_color_buffer_float');
   stage.append(renderer.domElement);
   const scene = new THREE.Scene();
@@ -84,6 +85,8 @@ void main() {
   z += depthTolerance(z, nearFar, reversedDepth);
   gl_FragDepth = clamp(rev ? (n * f / z - n) / (f - n) : ((f + n) - 2.0 * n * f / z) / (f - n) * 0.5 + 0.5, 0.0, 1.0);
 }`});
+  plain.name = 'anax-plain'; // named for traces and the browser check
+  prime.name = 'anax-prime';
   const screenScene = new THREE.Scene();
   screenScene.add(show);
   const screenCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); // the passes ignore it; a reversed-depth renderer calls its updateProjectionMatrix
@@ -99,6 +102,7 @@ void main() {
       ' if (water > 0.5) { float w = texelFetch(waterImage, ivec2(texel), 0).r; d = reversedDepth > 0.5 ? max(d, w) : min(d, w); }' +
       ' color = vec4(d, 0.0, 0.0, 1.0); }'}));
   peek.frustumCulled = false;
+  peek.material.name = 'anax-peek';
   const peekScene = new THREE.Scene();
   peekScene.add(peek);
   const peekTarget = floatTargets ? new THREE.WebGLRenderTarget(1, 1, {type: THREE.FloatType, depthBuffer: false, colorSpace: THREE.NoColorSpace,
@@ -174,6 +178,9 @@ void main() {
     drawnVersion = version;
   }
 
+  /** The programs of the engine's own passes, as entries for view3d-programs.js: every frame's (the copy to the canvas and the depth pick), or the water pass's start. */
+  const programEntries = water => (water ? [{key: 'prime', material: prime, mesh: show}] : [{key: 'plain', material: plain, mesh: show}, {key: 'peek', material: peek.material, mesh: peek}]);
+
   /** True when the depth texture belongs to the camera as it is now (it has not moved since the last draw). */
   const depthIsCurrent = () => drawnVersion === version;
 
@@ -243,7 +250,7 @@ void main() {
 
   resize();
   return {
-    THREE, renderer, scene, camera, resize, setView, render, pickGround, linearDepth, depthIsCurrent, reversed, readCoverage, readWaterMarks,
+    THREE, renderer, scene, camera, resize, setView, render, programEntries, pickGround, linearDepth, depthIsCurrent, reversed, readCoverage, readWaterMarks,
     get target() { return target; },
     get waterTarget() { return waterTarget; },
     get planes() { return planes; },

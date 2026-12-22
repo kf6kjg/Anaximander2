@@ -74,6 +74,7 @@
   structures' and the drape's texel light) and [0082](0082-linden-plants-lit-by-per-instance-light-grids.md) (the plants' grids: their sun
   visibility is traced along the bent ray)
 - Supersedes: None
+- Extended by: [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md): the patterns are traced in a worker
 - Superseded by: in part, [0094](0094-smaller-textures-in-the-3d-tiles.md): the bed's sun share in the water property picture's blue channel and its one fetch at a bed hit (the shares
   now have a picture of their own, read through a mask, and the water shaders bind one sampler more), and a sun page as large as a whole square
 

@@ -145,7 +145,8 @@ ${source === 'plant' ? '' : `#ifdef USE_MAP
 /**
  * The controller. `water` is the water pass (view3d-water-pass.js): its uniforms are shared, and its caustic tier (`caustics.tier`, and `onCaustics` for a
  * change) sets the `CAUSTICS` define of every patched material. `adopt(root)` and `release(root)` follow the tiles' models: a structure mesh with a sun
- * page, and a plant mesh with the submerged plants' tint (`_WATER`), is patched; no other mesh is touched, so a dry content draws as it did.
+ * page, and a plant mesh with the submerged plants' tint (`_WATER`), is patched; no other mesh is touched, so a dry content draws as it did. `dress(root)` patches
+ * a model that is not shown yet, so that its programs can be made before it is (ADR 0095).
  * `fieldUniforms` are what the structure fields' top pass reads (the shared tables), `register(material)` gives a RawShaderMaterial of that pass the
  * define, `sunOf(material)` a mesh material's sun page.
  */
@@ -183,9 +184,27 @@ export function createStructureCaustics({THREE, water}) {
     material.userData = {...material.userData, anaxCaustic: {source, sun}};
     // The tile renderer disposes the textures it finds on a tile's materials; the sun page is named on the material so that it goes with the tile.
     if (sun) material.anaxSunMap = sun;
-    materials.add(material);
     defines(material);
     return true;
+  }
+  /** Every material of a model that takes the gain, patched: `visit(material, source)` for each. */
+  function dress(root, visit = () => {}) {
+    root.traverse(mesh => {
+      if (!mesh.isMesh || !mesh.userData.anaxStructure) return;
+      const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      if (mesh.userData.anaxPlant) {
+        // Only the nodes with submerged plants carry the tint (ADR 0082 amended); the plant patch computes their light split.
+        for (const material of list) if (material.userData?.anaxPlantLight?.water) { patch(material, 'plant', null); visit(material, 'plant'); }
+        return;
+      }
+      const sun = sunTextureOf(mesh);
+      if (!sun) return;
+      for (const material of list) {
+        if (!material.map) continue;
+        if (!material.userData?.anaxCaustic) { prepareSunPage(THREE, sun); patch(material, 'sun', sun); }
+        visit(material, 'sun');
+      }
+    });
   }
 
   return {
@@ -195,19 +214,19 @@ export function createStructureCaustics({THREE, water}) {
     /** Give a field pass's material the define (and keep it in step with the tier). */
     register(material) { registered.add(material); defines(material); },
     unregister(material) { registered.delete(material); },
+    /** The defines a material is drawn with at a tier's code (CAUSTIC_CODES; 0 for none): its own where it takes no gain. */
+    definesAt(material, at) {
+      if (!material.userData?.anaxCaustic) return material.defines;
+      const {CAUSTICS, ...rest} = material.defines ?? {};
+      return at ? {...rest, CAUSTICS: at} : rest;
+    },
+    dress: root => dress(root),
     adopt(root) {
-      root.traverse(mesh => {
-        if (!mesh.isMesh || !mesh.userData.anaxStructure) return;
-        const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        if (mesh.userData.anaxPlant) {
-          // Only the nodes with submerged plants carry the tint (ADR 0082 amended); the plant patch computes their light split.
-          for (const material of list) if (material.userData?.anaxPlantLight?.water && patch(material, 'plant', null)) counts.plants++;
-          return;
-        }
-        const sun = sunTextureOf(mesh);
-        if (!sun) return;
-        prepareSunPage(THREE, sun);
-        for (const material of list) if (material.map && patch(material, 'sun', sun)) counts.structures++;
+      dress(root, (material, source) => {
+        if (materials.has(material)) return;
+        materials.add(material);
+        counts[source === 'plant' ? 'plants' : 'structures']++;
+        if ((material.defines?.CAUSTICS ?? 0) !== code) defines(material); // the tier changed since it was dressed
       });
     },
     release(root) {

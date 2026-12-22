@@ -23,6 +23,9 @@ function dataTexture(width, height, array, type, filter = THREE.NearestFilter) {
   return texture;
 }
 
+// What the pass's program is made for before it is drawn: the engine draws the material on a square of its own.
+const standIn = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+
 /**
  * The pass's controller. `set(parsed, name, pivot)` gives it a parsed look file (or null to remove the pass), `setMode` is the page's `setAerial`
  * argument (true, false or a diagnostic name), and `update(camera, grid, pivot, planes, reversed)` is called before each frame with the camera as the
@@ -94,6 +97,7 @@ export function createHaze() {
           u_waterTiles: U(0), u_waterDepth: U(0), waterDepthTexture: U(null),
         },
       });
+      material.name = 'anax-haze';
       buildWindow([Math.floor(pivot[0] / 256), Math.floor(pivot[1] / 256)]);
     },
     /** Whether the page's water pass draws this frame: the haze then reads the water's depth and colour without depth is water. */
@@ -110,6 +114,8 @@ export function createHaze() {
     get on() { return Boolean(parsed && material && mode); },
     get material() { return this.on ? material : null; },
     get textures() { return textures; },
+    /** The pass's program, as an entry for view3d-programs.js; none without a look file. */
+    programEntries: () => (material ? [{key: 'haze', material, mesh: standIn}] : []),
     parsed: () => parsed,
     /** The sky's horizon colour (bytes): the page's clear colour behind silhouettes while the pass is on, else null. */
     get background() { return this.on ? horizonColour(parsed) : null; },

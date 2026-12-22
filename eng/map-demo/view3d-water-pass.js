@@ -11,7 +11,7 @@
 // and which lives as long as the pass, so it is compiled once. `THREE` is passed in, so Node can test the bookkeeping with stand-ins.
 import {DEPTH_RANGE, GLINT_LEVELS, MAX_DEPTH_RANGE, REFRACTION_ON, lostVariance, waterTable, wavePhases} from './view3d-water.js';
 import {OCEAN_VERTEX_SHADER, VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
-import {CAUSTIC_ARRAY_LAYERS, CAUSTIC_BRACKETS, CAUSTIC_CODES, CAUSTIC_TIERS, causticArrayLayer, causticUniforms, ladderCaustics} from './view3d-caustics.js';
+import {CAUSTIC_ARRAY_LAYERS, CAUSTIC_BRACKETS, CAUSTIC_CODES, CAUSTIC_TIERS, causticArrayBytes, causticArrayLayer, causticUniforms, ladderCaustics} from './view3d-caustics.js';
 import {planeKey} from './view3d-planes.js';
 import {PANE_SLOTS, paneKey, panePlanesOf, viewShare} from './view3d-reflect.js';
 
@@ -173,17 +173,17 @@ export function normalPixels(image, document = globalThis.document) {
  * order as the page's 2D texture holds it), its mip levels the GPU's as the 2D texture's are; then each wave layer's pattern brackets (`patterns`,
  * causticPatterns of view3d-caustics.js, derived on the page from the same bytes and never shipped) at causticArrayLayer, whose levels are uploaded as
  * computed (box means: a GPU's own mip filter of the 16-bit pairs would mix the high and low bytes). Returns {texture, patterns} (the caller disposes
- * the texture), or null without patterns or where the GPU texture cannot be made.
+ * the texture), or null without patterns or where the GPU texture cannot be made. All at once; `causticTextureSteps` does the same a layer at a time.
  */
 export function causticTexture(THREE, renderer, rgb, size, patterns) {
   if (!rgb || !patterns || patterns.size !== size || !renderer?.initTexture) return null;
-  const texels = size * size, data = new Uint8Array(texels * 4 * CAUSTIC_ARRAY_LAYERS);
-  for (let j = 0; j < size; j++) for (let c = 0; c < size; c++) {
-    const o = 4 * (j * size + c), i = 3 * ((size - 1 - j) * size + c);
-    data[o] = rgb[i]; data[o + 1] = rgb[i + 1]; data[o + 2] = rgb[i + 2]; data[o + 3] = 255;
-  }
-  patterns.layers.forEach((layer, i) => layer.brackets.forEach((bracket, j) => data.set(bracket.levels[0], texels * 4 * causticArrayLayer(i, j))));
-  const texture = new THREE.DataArrayTexture(data, size, size, CAUSTIC_ARRAY_LAYERS);
+  const steps = causticTextureSteps(THREE, renderer, size, causticArrayBytes(rgb, size, patterns), patterns);
+  for (;;) { const step = steps.next(); if (step.done) return step.value; }
+}
+
+/** An array texture of the page's normal map's kind: `bytes` its level 0 (causticArrayBytes), `size` a side. */
+function arrayTexture(THREE, size, bytes) {
+  const texture = new THREE.DataArrayTexture(bytes, size, size, bytes.length / (size * size * 4));
   texture.format = THREE.RGBAFormat;
   texture.type = THREE.UnsignedByteType;
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
@@ -193,19 +193,42 @@ export function causticTexture(THREE, renderer, rgb, size, patterns) {
   texture.colorSpace = THREE.NoColorSpace;
   texture.unpackAlignment = 1;
   texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * What the caustics' shaders read until the patterns are traced (ADR 0095): the normal map alone in an array of one layer, {texture, patterns: null}. They then
+ * draw the water as without caustics, and the same programs draw it with them once they arrive.
+ */
+export const plainCausticArray = (THREE, rgb, size) => ({texture: arrayTexture(THREE, size, causticArrayBytes(rgb, size, null)), patterns: null});
+
+/** causticTexture in steps: a generator that uploads a layer or a layer's mip levels a step, giving the texels it sent, and returns {texture, patterns} or null. */
+export function* causticTextureSteps(THREE, renderer, size, bytes, patterns) {
+  const texture = arrayTexture(THREE, size, bytes);
+  if (texture.source) texture.source.dataReady = false; // three.js makes the texture, its layers follow
   renderer.initTexture(texture);
   const gl = renderer.getContext(), handle = renderer.properties.get(texture).__webglTexture;
   if (!handle) { texture.dispose(); return null; }
+  const send = (level, layer, side, data) => {
+    renderer.state.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
+    renderer.state.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    renderer.state.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    renderer.state.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, side, side, 1, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  };
+  const layerBytes = size * size * 4;
+  for (let layer = 0; layer * layerBytes < bytes.length; layer++) {
+    send(0, layer, size, bytes.subarray(layer * layerBytes, (layer + 1) * layerBytes));
+    renderer.state.unbindTexture();
+    yield size * size;
+  }
   renderer.state.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  patterns.layers.forEach((layer, i) => layer.brackets.forEach((bracket, j) => {
-    for (let L = 1; L < bracket.levels.length; L++) {
-      const s = size >> L;
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, L, 0, 0, causticArrayLayer(i, j), s, s, 1, gl.RGBA, gl.UNSIGNED_BYTE, bracket.levels[L]);
-    }
-  }));
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY); // the normal map's levels; the patterns' own replace what it made of them
+  for (const [i, layer] of patterns.layers.entries()) for (const [j, bracket] of layer.brackets.entries()) {
+    for (let L = 1; L < bracket.levels.length; L++) send(L, causticArrayLayer(i, j), size >> L, bracket.levels[L]);
+    renderer.state.unbindTexture();
+    yield size * size / 3;
+  }
   renderer.state.unbindTexture();
   return {texture, patterns};
 }
@@ -214,8 +237,13 @@ export function causticTexture(THREE, renderer, rgb, size, patterns) {
  * The pass's controller. `haze` is the haze controller (view3d-haze.js), whose look textures, region window and camera frame the water shares.
  * `adopt(root)` takes a tile's model once it is loaded and `release(root)` as it is disposed; `setNormal(texture, table)` the water normal map
  * and its lost slope variance; `setMode(true | false | 'terms' | 'glint' | 'nosun')`; `update(engine)` before each frame. `active` is true while the pass draws.
+ *
+ * What the shaders are compiled for (REFRACT, MIRROR, LEGS, CAUSTICS) is asked for by the switches, the ladder and the haze pass, and drawn only once `gate(config)`
+ * says that its programs are ready (ADR 0095; `programEntries(config)` are the programs); until then the pass goes on with what it draws, and before its first
+ * config it is not `active`, so the tiles' own water shows. Without a gate every change is drawn at once. `force()` draws what is asked for, ready or not.
+ * `gate.fielded(material, defines)` says the same of a material that gains or loses its structure field.
  */
-export function createWaterPass({haze, THREE}) {
+export function createWaterPass({haze, THREE, gate = null}) {
   const U = value => ({value});
   const shared = {
     sceneColor: U(null), sceneDepth: U(null), u_lookTex: U(null), u_waterTex: U(null), u_regionTex: U(null), u_cellTex: U(null), u_skyTex: U(null),
@@ -246,9 +274,16 @@ export function createWaterPass({haze, THREE}) {
   // The caustic switch ('auto' follows the mirror ladder's tier `causticLadder`), the normal texture array ({texture, patterns} of
   // causticTexture, or null). The array replaces the 2D map in u_normal while a tier is drawn, with that tier's CAUSTICS define in every shader of the
   // pass (the flat ocean's too: they share the uniform).
-  let causticAsked = 'auto', causticLadder = 'off', caustic = null, causticState = 'off', causticSet = null;
-  const causticDrawn = () => causticDrawnTier(causticAsked, causticLadder, Boolean(caustic && normal));
-  const causticDefines = () => { const tier = causticDrawn(); return tier === 'off' ? {} : {CAUSTICS: CAUSTIC_CODES[tier]}; };
+  // Until the patterns are traced the array holds the map alone (`plainCausticArray`): the shaders are then the tier's and draw no caustics.
+  let causticAsked = 'auto', causticLadder = 'off', caustic = null, causticSet = null;
+  // What the shaders are compiled for: `asked` for and `drawn`. `ready` once anything may be drawn by the pass, `waiting` the config the gate holds back.
+  const asked = {refract: REFRACTION_ON > 0, mirroring: false, legs: false};
+  let drawn = {...asked, tier: 'off', ladder: 'off'}, ready = gate === null, waiting = null;
+  const wanted = () => ({...asked, tier: causticDrawnTier(causticAsked, causticLadder, Boolean(caustic && normal)), ladder: causticLadder});
+  // Kept in this order: it is part of the key three.js finds a program by.
+  const definesOf = (config, fielded = false) => ({...(config.refract ? {REFRACT: 1} : {}), ...(config.mirroring ? {MIRROR: 1} : {}), ...(config.legs ? {LEGS: 1} : {}),
+    ...(fielded && config.refract ? {FIELD: 1} : {}), ...(config.tier === 'off' ? {} : {CAUSTICS: CAUSTIC_CODES[config.tier]})});
+  const flatDefines = config => (config.tier === 'off' ? {} : {CAUSTICS: CAUSTIC_CODES[config.tier]});
   // Whoever else compiles the caustic code (the structure and plant materials, the structure fields' top pass) hears of each change of tier.
   const causticListeners = [];
   const flats = new Set();
@@ -258,20 +293,44 @@ export function createWaterPass({haze, THREE}) {
   const oceans = new Set();
   // The mirror's code likewise only while a reflection tier other than 'off' is in force (MIRROR), and the reflected leg's haze
   // only while the haze pass hazes (LEGS): SwiftShader pays for the walk's code on every water fragment even where a uniform skips it.
-  let mirroring = false, legs = false;
   // The structure field's trace likewise only in a material whose plane has a field this frame (FIELD; `anaxFielded`, set by bindField):
   // three.js keeps each variant's program, so a plane gaining or losing its field switches programs without compiling again.
   const bends = material => {
-    material.defines = {...(shared.u_refract.value > 0 ? {REFRACT: 1} : {}), ...(mirroring ? {MIRROR: 1} : {}), ...(legs ? {LEGS: 1} : {}),
-      ...(material.userData?.anaxFielded ? {FIELD: 1} : {}), ...causticDefines()};
+    material.defines = definesOf(drawn, Boolean(material.userData?.anaxFielded));
     return material;
   };
-  /** Put u_normal, the caustic uniforms and every shader's CAUSTICS define in the state the tier asks for. */
-  function syncCaustics() {
-    const tier = causticDrawn();
-    shared.u_normal.value = tier === 'off' ? normal : caustic.texture;
+  /**
+   * Draw what is asked for, or go on as it is while the gate holds the change back (`now`: whatever the gate says). The gate is asked once a frame (`ask`),
+   * when every switch is in its place, not at each of them: it makes programs for what it is asked.
+   */
+  function refresh({now = false, ask = false} = {}) {
+    const next = wanted();
+    if (ready && Object.keys(next).every(name => next[name] === drawn[name])) waiting = null;
+    else if (now || !gate || (ask && gate(next))) {
+      const same = JSON.stringify(definesOf(next)) === JSON.stringify(definesOf(drawn)), tier = drawn.tier;
+      drawn = next;
+      waiting = null;
+      shared.u_refract.value = drawn.refract ? 1 : 0;
+      if (!same) {
+        for (const material of shaders()) {
+          // Behind the gate the FIELD programs are the ones ready (`programEntries`); bindField takes the field's part away again where it may.
+          if (gate && !now && material.userData?.anaxFielded === false) material.userData.anaxFielded = true;
+          bends(material);
+          material.needsUpdate = true;
+        }
+        for (const material of flats) { material.defines = flatDefines(drawn); material.needsUpdate = true; }
+      }
+      if (tier !== drawn.tier) for (const listener of causticListeners) listener(drawn.tier);
+      if (!ready) { ready = true; apply(); }
+    } else waiting = next;
+    syncPatterns();
+  }
+  /** Put u_normal and the caustic uniforms in the state the drawn tier reads. */
+  function syncPatterns() {
+    const tier = drawn.tier;
+    shared.u_normal.value = tier === 'off' ? normal : caustic?.texture ?? null;
     // The procedural tier's octaves follow the layers as the full patterns do: it reads the 'layers' tier's uniforms.
-    const key = tier === 'off' ? null : tier === 'procedural' ? 'layers' : tier;
+    const key = tier === 'off' || !caustic?.patterns ? null : tier === 'procedural' ? 'layers' : tier;
     if (causticSet?.key !== key || causticSet?.patterns !== caustic?.patterns) {
       const u = key ? causticUniforms(caustic.patterns, key) : null;
       causticSet = {key, patterns: caustic?.patterns};
@@ -282,14 +341,12 @@ export function createWaterPass({haze, THREE}) {
       shared.u_causticBlend.value.forEach((v, q) => v.set(...(u?.blend[q] ?? [0, 0, 0])));
       shared.u_causticTrace.value.set(u?.trace ?? 0, u?.size ?? 1);
     }
-    if (tier === causticState) return;
-    causticState = tier;
-    for (const material of shaders()) { bends(material); material.needsUpdate = true; }
-    for (const material of flats) { material.defines = causticDefines(); material.needsUpdate = true; }
-    for (const listener of causticListeners) listener(tier);
   }
+  let unfielded = 0; // materials whose change of FIELD waits for its program
   const fielded = (material, on) => {
-    if (!material.userData || Boolean(material.userData.anaxFielded) === on) return;
+    if (!material.userData || Boolean(material.userData.anaxFielded) === on || !ready) return;
+    // With a field and no program for it yet, the bed alone is met; without one, the field's program finds none (its texel is 0).
+    if (gate?.fielded && !gate.fielded(material, definesOf(drawn, on))) { unfielded++; return; }
     material.userData.anaxFielded = on;
     bends(material);
     material.needsUpdate = true;
@@ -333,11 +390,18 @@ export function createWaterPass({haze, THREE}) {
         // The panes' own mirrors (bindPaneMirrors), side by side in mirrorColor and mirrorDepth while u_paneMirror is 1.
         ...(pane ? {u_paneMirror: U(0), u_panePlane: U(Array.from({length: PANE_SLOTS}, () => new THREE.Vector4()))} : {})}}));
     setPictures(material.uniforms, pictures);
+    // Behind a gate a material starts with the program that is waited for (`programEntries`), and sheds the field's part once the other is ready.
+    if (gate) { material.userData.anaxFielded = true; bends(material); }
     material.name = pane ? 'anax-water-pane' : 'anax-water';
     material.toneMapped = false;
     return material;
   };
   const paneMaterial = make(true);
+  // What programs are made for (`programEntries`): a surface's material that no tile owns, and a mesh with the attribute the shaders read.
+  let probe = null, stand = null;
+  function entry(key, defines, material = probe ??= make(false)) {
+    return {key, defines, material, mesh: stand ??= new THREE.Mesh(new THREE.PlaneGeometry(2, 2))};
+  }
   // The panes share one material: each sets its tile's bed (its water's) on it as it is drawn.
   const zero = new THREE.Vector3();
   function paneBeforeRender(renderer, scene, camera, geometry, material) {
@@ -407,7 +471,7 @@ export function createWaterPass({haze, THREE}) {
   }
   haze.onWindow(sync);
 
-  const isOn = () => Boolean(requested && parsed?.water && waterTexture && normal && haze.textures?.region);
+  const isOn = () => Boolean(ready && requested && parsed?.water && waterTexture && normal && haze.textures?.region);
   /** Put one mesh in the state the pass asks for: the page's shader on the water layer, or the tile's own material in the opaque pass. */
   function place(mesh) {
     const on = isOn();
@@ -423,7 +487,7 @@ export function createWaterPass({haze, THREE}) {
     const material = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: OCEAN_VERTEX_SHADER, fragmentShader: fragmentShader(kind),
       side: THREE.DoubleSide, depthTest: true, depthWrite: true, transparent: false, uniforms});
     if (kind === 'ocean') oceans.add(bends(material));
-    else { flats.add(material); material.defines = causticDefines(); }
+    else { flats.add(material); material.defines = flatDefines(drawn); }
     material.name = `anax-ocean-${kind}`;
     material.toneMapped = false;
     return material;
@@ -487,7 +551,7 @@ export function createWaterPass({haze, THREE}) {
       const levels = Math.min(table.length, GLINT_LEVELS);
       shared.u_glintVar.value = Array.from({length: GLINT_LEVELS}, (_, i) => (i < levels ? table[i] : 0));
       shared.u_glintLevels.value = levels;
-      syncCaustics();
+      refresh();
       apply();
     },
     /**
@@ -496,44 +560,73 @@ export function createWaterPass({haze, THREE}) {
      */
     setCausticArray(causticArray) {
       caustic = normal ? causticArray : null;
-      syncCaustics();
+      refresh();
     },
     /**
      * The bed caustics. `tier` is the tier drawn ('off' while off or without patterns), `requested` the switch (setCaustics: true, 'on' or
      * 'auto' follow the mirror ladder, false or 'off' none, or a tier's name pins it; false is returned for anything else), `ladder` the mirror ladder's
      * tier the pass follows, `layer` whether the patterns are in place.
      */
-    get caustics() { return {tier: causticDrawn(), requested: causticAsked, ladder: causticLadder, layer: Boolean(caustic)}; },
+    get caustics() { return {tier: caustic?.patterns ? drawn.tier : 'off', requested: causticAsked, ladder: drawn.ladder, layer: Boolean(caustic?.patterns)}; },
+    /**
+     * What the pass draws: {refract, mirroring, legs, tier (the caustics' its shaders are compiled for, `caustics.tier` once the patterns are traced), ladder (the
+     * mirror ladder's tier)}; `waiting` what the gate holds back, or null; `unfielded` how many materials wait for the program with or without their
+     * structure field; `ready` whether the pass has drawn anything yet or may.
+     */
+    get config() { return {...drawn}; },
+    get waiting() { return waiting && {...waiting}; },
+    get unfielded() { return unfielded; },
+    get ready() { return ready; },
+    /** Draw what is asked for now, whether or not its programs are ready. */
+    force() { refresh({now: true}); },
+    /** A restored WebGL context has no programs: the pass waits for the gate again, and the tiles' own water shows until then. */
+    restart() { ready = gate === null; waiting = null; apply(); },
+    /**
+     * The programs of the pass at `config`, as entries for view3d-programs.js. A surface and a pane are drawn with the FIELD program where their plane has a
+     * structure field; that one also draws right without a field, so it is the one waited for. `both` adds the programs without the field's part.
+     */
+    programEntries(config, both = false) {
+      return [entry('water', definesOf(config, true)), ...[...oceans].map(material => entry('ocean', definesOf(config), material)), entry('pane', definesOf(config, true), paneMaterial),
+        ...(both && config.refract ? [entry('water', definesOf(config)), entry('pane', definesOf(config), paneMaterial)] : [])];
+    },
+    /** The flat ocean's program, drawn while the pass is off. */
+    flatEntries: config => [...flats].map(material => entry('flat', flatDefines(config), material)),
+    /** The program of a surface's or a pane's material with these defines (gate.fielded's). */
+    entryFor: (material, defines) => (material === paneMaterial ? entry('pane', defines, paneMaterial) : entry('water', defines)),
     /** `listener(tier)` is called whenever the tier drawn changes ('off' for none). */
     onCaustics(listener) { causticListeners.push(listener); },
     setCaustics(value) {
       const tier = causticTier(value);
       if (tier === null) return false;
       causticAsked = tier;
-      syncCaustics();
+      refresh();
       return true;
     },
     /** The mirror ladder's tier (view3d-reflect.js TIERS), which the caustics follow while their switch is 'auto'. */
     setCausticLadder(tier) {
       if (tier === causticLadder) return;
       causticLadder = tier;
-      syncCaustics();
+      refresh();
     },
     /** Whether the view ray is bent (REFRACTION_ON by default). */
     get refraction() { return shared.u_refract.value > 0; },
     setRefraction(on) {
-      if ((shared.u_refract.value > 0) === Boolean(on)) return;
-      shared.u_refract.value = on ? 1 : 0;
-      for (const material of shaders()) { bends(material); material.needsUpdate = true; }
+      asked.refract = Boolean(on);
+      refresh();
     },
     /** Whether the mirror's code is compiled in (a reflection tier other than 'off'). */
-    get mirroring() { return mirroring; },
+    get mirroring() { return drawn.mirroring; },
     /** Whether the reflected leg's haze is compiled in (while the haze pass hazes). */
-    get legs() { return legs; },
+    get legs() { return drawn.legs; },
     setMirroring(on) {
-      if (mirroring === Boolean(on)) return;
-      mirroring = Boolean(on);
-      for (const material of shaders()) { bends(material); material.needsUpdate = true; }
+      asked.mirroring = Boolean(on);
+      refresh();
+    },
+    /** The mirror ladder's tier and whether it draws mirrors: setCausticLadder and setMirroring as one change. */
+    setLadder(tier, on) {
+      causticLadder = tier;
+      asked.mirroring = Boolean(on);
+      refresh();
     },
     /** The ocean's own mirror uniforms (view3d-ocean.js merges them into its material's). */
     mirrorUniforms,
@@ -571,14 +664,11 @@ export function createWaterPass({haze, THREE}) {
     /** Before each frame: the camera's frame as the haze pass computed it this frame, the buffer size and the depth convention. */
     update(engine) {
       gridOrigin = engine.origin;
+      // The reflected leg is hazed while the haze pass hazes (not off, not one of its diagnostics).
+      asked.legs = haze.on && haze.mode === null;
+      refresh({ask: true});
       if (!parsed) return; // the ocean reads these too while the pass itself is off
       const frame = haze.frame();
-      // The reflected leg is hazed while the haze pass hazes (not off, not one of its diagnostics).
-      const hazing = haze.on && haze.mode === null;
-      if (hazing !== legs) {
-        legs = hazing;
-        for (const material of shaders()) { bends(material); material.needsUpdate = true; }
-      }
       shared.u_zRange.value.copy(frame.zRange);
       shared.u_rect.value.copy(frame.rect);
       shared.u_eyeToGrid.value.copy(frame.mat);
@@ -713,6 +803,7 @@ export function createWaterPass({haze, THREE}) {
      */
     bindField(sourceFor) {
       let any = false;
+      unfielded = 0;
       for (const mesh of meshes) {
         if (mesh.userData.anaxKind !== 'water') continue;
         const field = Number.isFinite(mesh.userData.anaxTop) ? sourceFor(mesh.userData.anaxTop) : null;
