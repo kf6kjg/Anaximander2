@@ -43,6 +43,28 @@ test('the pass adopts a loaded model, makes one material per surface and shares 
   assert.equal(pass.count, 0, 'a model never adopted releases nothing');
 });
 
+// `?water=hidden`: looking into a deep region without its water.
+test('hidden draws no water surface or pane, of tiles loaded before or after, and any other mode brings them back', () => {
+  const pass = createWaterPass({haze, THREE});
+  const early = new Group(new Mesh('water'), new Mesh('pane')), late = new Group(new Mesh('water'), new Mesh('pane')), land = new Mesh('terrain');
+  const seen = root => root.children.map(mesh => mesh.visible);
+  early.add(land); land.visible = true;
+  pass.adopt(early);
+  assert.deepEqual(seen(early), [true, true, true]);
+  pass.setMode('hidden');
+  assert.equal(pass.mode, 'hidden');
+  pass.adopt(late);
+  assert.deepEqual([seen(early), seen(late)], [[false, false, true], [false, false]]);
+  for (const mode of [true, 'nosun', false]) {
+    pass.setMode(mode);
+    assert.notEqual(pass.mode, 'hidden');
+    assert.deepEqual([seen(early), seen(late)], [[true, true, true], [true, true]], String(mode));
+    pass.setMode('hidden');
+  }
+  pass.release(late);
+  assert.deepEqual(seen(late), [true, true], 'a released tile is left as it came');
+});
+
 // ADR 0076 amended 2026-12-21: the range a deep tile states (the water primitive's extras, which the loader keeps as the geometry's userData).
 test('the pass reads the depth range a water mesh\'s tile states into its material, and nothing that is not a depth', () => {
   const pass = createWaterPass({haze, THREE});

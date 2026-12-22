@@ -175,8 +175,9 @@ const syncBackground = () => { engine.background = haze.background; dirty = true
 // The water pass (ADR 0076): region water and its side panes drawn over the opaque pass's colour and depth. On by default, off with
 // /3d?water=off or `anax3d.setWater(false)` (the tiles' own baked water and opaque panes show); it needs a schema 3 look file and the normal map.
 const water = createWaterPass({haze, THREE});
-// `?water=nosun` (W3): the water without the sun's specular, the seam check's switch (`anax3d.setWater('nosun')` likewise).
-water.setMode(params.get('water') === 'nosun' ? 'nosun' : flags.water);
+// `?water=nosun`: the water without the sun's specular, the seam check's switch (`anax3d.setWater('nosun')` likewise). `?water=hidden`: no region water
+// or side panes at all, what is under them left in plain sight (`anax3d.setWater('hidden')`), for looking into a deep region.
+water.setMode(['nosun', 'hidden'].includes(params.get('water')) ? params.get('water') : flags.water);
 // Refraction (ADR 0076 amended): on by default (REFRACTION_ON); off with /3d?refraction=off or
 // `anax3d.setRefraction(false)`. The regions' water bends by the bed trace; the ocean bends only with its clipped source (below), not drawn by default.
 if (params.has('refraction')) water.setRefraction(params.get('refraction') !== 'off');
@@ -882,7 +883,8 @@ window.anax3d = Object.freeze({
   /** true, false (the tiles' own baked water and opaque panes), 'terms' (red the path in the water / 64 m, 1 for none behind; green the property depth / 64 m; blue the lit share),
    * 'glint' (red the glitter's brightest channel in linear light, to 1; green the lit share; blue the lobe's widening, 1 - shipped alpha / widened alpha),
    * 'caustic' (with a caustic tier drawn: red k' / 4, the faded caustic gain; green the bed's sun share f; blue the fade; (0.25, 0, 0) where no bed is hit),
-   * or 'nosun' (W3: the water as drawn without the sun's specular, the glitter and a pane's glint; a measurement switch for the seam check). */
+   * 'nosun' (the water as drawn without the sun's specular, the glitter and a pane's glint; a measurement switch for the seam check),
+   * or 'hidden' (the regions' water surfaces and panes are not drawn at all, so what is under them shows as the tiles hold it; the ocean stays). */
   setWater: on => { flags.water = Boolean(on); water.setMode(on); dirty = true; },
   // ADR 0087: the bed caustics. `on` is true while a tier is drawn (it needs the water pass and the patterns traced from the
   // normal map), `tier` the tier drawn ('layers', 'fine', 'procedural' or 'off'), `requested` the switch ('auto' follows the reflection ladder, or a

@@ -245,6 +245,46 @@ function facedBox({east, north, z, colors, lean = 0, open = false}) {
   return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
 }
 
+// ADR 0076 amended 2026-12-22: a structure content of many boxes in one mesh, as a region's builds are one. Each {east, north, z, color} is closed;
+// `only` keeps the faces it names (of bottom, top, south, east, north, west: an open piece) and `inward` turns every face about (an inside-out one).
+function pieces(list) {
+  const FACES = {bottom: [0, 3, 2, 1], top: [4, 5, 6, 7], south: [0, 1, 5, 4], east: [1, 2, 6, 5], north: [2, 3, 7, 6], west: [3, 0, 4, 7]};
+  const points = [], tints = [], faces = [];
+  for (const {east, north, z, color, only = Object.keys(FACES), inward = false} of list) {
+    const first = points.length;
+    for (const up of z) for (const [e, n] of [[east[0], north[0]], [east[1], north[0]], [east[1], north[1]], [east[0], north[1]]]) { points.push([e, up, -n]); tints.push(color); }
+    for (const name of only) {
+      const quad = FACES[name].map(k => first + k), [a, b, c, d] = inward ? quad.reverse() : quad;
+      faces.push([a, b, c], [a, c, d]);
+    }
+  }
+  const positions = Buffer.alloc(points.length * 12), colours = Buffer.alloc(points.length * 4), indices = Buffer.alloc(faces.length * 6);
+  points.forEach((p, i) => { p.forEach((v, j) => positions.writeFloatLE(v, i * 12 + j * 4)); [...tints[i], 1].forEach((v, j) => colours.writeUInt8(Math.round(v * 255), i * 4 + j)); });
+  faces.flat().forEach((v, i) => indices.writeUInt16LE(v, i * 2));
+  const min = [0, 1, 2].map(j => Math.min(...points.map(p => p[j]))), max = [0, 1, 2].map(j => Math.max(...points.map(p => p[j])));
+  const json = Buffer.from(JSON.stringify({
+    asset: {version: '2.0'}, extensionsUsed: ['KHR_materials_unlit'], scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}],
+    meshes: [{primitives: [{attributes: {POSITION: 0, COLOR_0: 1}, indices: 2, material: 0}]}],
+    materials: [{pbrMetallicRoughness: {baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 1}, doubleSided: true,
+      extensions: {KHR_materials_unlit: {}}}],
+    accessors: [{bufferView: 0, componentType: 5126, count: points.length, type: 'VEC3', min, max},
+      {bufferView: 1, componentType: 5121, normalized: true, count: points.length, type: 'VEC4'},
+      {bufferView: 2, componentType: 5123, count: faces.length * 3, type: 'SCALAR'}],
+    bufferViews: [{buffer: 0, byteOffset: 0, byteLength: positions.length, target: 34962},
+      {buffer: 0, byteOffset: positions.length, byteLength: colours.length, target: 34962},
+      {buffer: 0, byteOffset: positions.length + colours.length, byteLength: indices.length, target: 34963}],
+    buffers: [{byteLength: positions.length + colours.length + indices.length}],
+  }));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - json.length % 4) % 4, 0x20)]);
+  const bin = Buffer.concat([positions, colours, indices]);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + padded.length + 8 + bin.length, 8);
+  const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, data]); };
+  return Buffer.concat([header, chunk('JSON', padded), chunk('BIN\0', bin)]);
+}
+
 // A minimal PNG (8-bit RGBA, no filter) for the water fixtures, written here so the test needs no image library.
 const CRC_TABLE = Array.from({length: 256}, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 function png(width, height, rgba) {
@@ -1783,6 +1823,111 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       })()`));
       console.log(`[3d] the same water without a stated range: ${JSON.stringify(old)}`);
       for (const [mode, r] of Object.entries(old)) assert.equal(r.changed, 0, `without a stated range the saturated bed shows the unbent ray (${mode}): ${JSON.stringify(old)}`);
+    }
+    // What the water plane cuts (ADR 0076 amended 2026-12-22). One region mesh holds solids that break the surface and, far below, an open piece (a lone
+    // face looking down) and an inside-out box: the owner's Lantern Deep, whose platform at the surface made every such piece in the region's one mesh a
+    // pole up to the water. The plane cuts only what goes on through it at that texel: a post, one that runs up into its deck and one the ground
+    // cuts (some of its underside left, open below that: a column to the field's floor) are whole, a slab flush with the water too; the pieces stand at their own heights, also under a closed box that hangs
+    // clear over the water. In water 10 m deep and 245 m deep, in both squares of the field and in the drawn pixels: what the mesh changes in the path
+    // through the water ('terms') is what the bent rays of those pixels meet, piece by piece, and next to nothing beside them.
+    {
+      const flat = png(4, 4, () => [128, 128, 255, 255]);
+      const flatName = `water-normal-${createHash('sha256').update(flat).digest('hex').slice(0, 16)}.png`;
+      await writeFile(join(folder, flatName), flat);
+      const cases = [{name: '10 m deep', water: 20, range: null, low: 12, north: 106, camera: '125,92,42,0,45'}, {name: '245 m deep', water: 255, range: 250, low: 60, north: 170, camera: '118,88,290,0,45'}];
+      for (const {name, water, range, low, north: far, camera} of cases) {
+        const looks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook],
+          regions: [{x: 1000, y: 1000, floor: 10 * 256, water: water * 256, cells: [0, 4096]}, {x: 1001, y: 1000, floor: 40 * 256, water: 20 * 256, cells: [0, 4096]}]}));
+        const looksName = `environment-${createHash('sha256').update(looks).digest('hex').slice(0, 16)}.json`;
+        await writeFile(join(folder, looksName), looks);
+        const wide = water > 100 ? 8 : 3, at = (east, north, size = wide) => ({east: [east, east + size], north: [north, north + size]});
+        // `held`: the column the field holds under the plane, [bottom, top] (the plane's height where it cuts the piece).
+        const list = [
+          {what: 'a post', ...at(100, 124, 2), z: [9.5, water + 3], held: [9.5, water]},
+          {what: 'a post in its deck', ...at(110, 124, 2), z: [9.5, water + 2.5], held: [9.5, water]},
+          {what: 'a post the ground cuts', ...at(126, 126, 2), z: [9.5, water + 3], only: ['top', 'south', 'east', 'north', 'west'], held: [water - (range ? range + 16 : 80), water]},
+          {what: 'what is left of its underside', ...at(126, 126, 2), z: [11, 11.5], only: ['bottom'], held: null},
+          {what: 'a face the ground left in it', ...at(126, 126, 2), z: [10, 10.5], only: ['top'], held: null},
+          {what: 'its deck', east: [108, 114], north: [122, 128], z: [water + 2, water + 2.8], held: null},
+          {what: 'a slab flush with the water', ...at(118, 124), z: [water - 1, water], held: [water - 1, water]},
+          {what: 'an open piece', ...at(100, far), z: [low, low + 1], only: ['bottom'], held: [low, low]},
+          {what: 'an inside-out box', ...at(112, far), z: [low, low + 1], inward: true, held: [low, low + 1]},
+          {what: 'an inside-out box under a box in the air', ...at(124, far), z: [low, low + 1], inward: true, held: [low, low + 1]},
+          {what: 'the box in the air', east: [123, 125 + wide], north: [far - 1, far + 1 + wide], z: [water + 1, water + 1.5], held: null},
+        ];
+        const bytes = pieces(list.map(piece => ({...piece, color: magenta})));
+        const mesh = `1-1000-1000-structure-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+        await writeFile(join(folder, mesh), bytes);
+        const ground = waterTile({bed: bedPattern, baked: [0, 0, 255], bedHeight: 10, waterHeight: water, depthCode: range ? Math.round(255 * Math.sqrt((water - 10) / range)) : DEPTH_CODE,
+          lit: 255, depthRange: range});
+        const groundName = `1-1000-1000-${createHash('sha256').update(ground).digest('hex').slice(0, 16)}.glb`;
+        await writeFile(join(folder, groundName), ground);
+        const index = JSON.parse(JSON.stringify(waterIndex)), node = index.root.children[0];
+        delete node.content;
+        node.contents = [{uri: groundName}, {uri: mesh}];
+        node.boundingVolume = {box: [128, 128, 135, 128, 0, 0, 0, 128, 0, 0, 0, 135]};
+        index.root.boundingVolume.box = [...index.root.boundingVolume.box.slice(0, 2), 135, ...index.root.boundingVolume.box.slice(3, 11), 135];
+        index.root.extras = {anaximander: {environment: looksName, waterNormal: flatName}};
+        await writeIndex(index);
+        await goto(base + `/3d?reload=600&caustics=off&reflections=off&camera=1000,1000,${camera}`, "document.body?.dataset.preset === 'custom'");
+        await until(async () => await field('allTilesLoaded') === 'true', `the pieces in water ${name} loaded`);
+        await until(async () => { const state = await evaluate('anax3d.water'); return state.on && state.normalMap === flatName && state; }, `the water ${name} drawn by the pass`);
+        await until(async () => { const r = await evaluate('anax3d.refraction'); return r.structures >= 1 && r.fields.some(f => f.height === water) && r; }, `the structure field of the water ${name}`);
+        const cut = JSON.parse(await evaluate(`(() => {
+          const list = ${JSON.stringify(list)}, plane = ${water}, range = ${range ?? 64}, floor = ${water} - 10;
+          const {renderer, scene, camera, THREE} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+          anax3d.bench(1);
+          const f = anax3d.readStructureField(plane), columns = {};
+          // The field's column at each piece's middle, in every square that holds it.
+          for (const p of list) {
+            const x = 256000 + (p.east[0] + p.east[1]) / 2 + 0.01, y = 256000 + (p.north[0] + p.north[1]) / 2 + 0.01;
+            columns[p.what] = f.levels.map((l, level) => { const i = Math.floor((x - l.x0) / l.texel), j = Math.floor((y - l.y0) / l.texel);
+              return i >= 0 && j >= 0 && i < l.n && j < l.n ? [f.bottom(level, i, j), f.top(level, i, j)].map(v => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null)) : 'outside'; });
+          }
+          const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+          const mine = [];
+          scene.traverse(m => { if (m.isMesh && m.userData.anaxStructure) mine.push(m); });
+          anax3d.setAerial(false);
+          anax3d.setWater('terms');
+          const shown = grab();
+          for (const m of mine) m.visible = false;
+          const hidden = grab();
+          for (const m of mine) m.visible = true;
+          anax3d.setWater(true);
+          anax3d.setAerial(true);
+          const o = anax3d.gridToWorld(0, 0, 0), eye = [camera.position.x - o.x, camera.position.y - o.y, camera.position.z - o.z];
+          // Whether the ray from p along d meets the box within s1 metres, grown by grow metres on every side.
+          const meets = (p, d, box, z0, z1, s1, grow = 0) => { let a = 0, b = s1;
+            const l = [256000 + box.east[0] - grow, 256000 + box.north[0] - grow, z0 - grow], u = [256000 + box.east[1] + grow, 256000 + box.north[1] + grow, z1 + grow];
+            for (let k = 0; k < 3; k++) { if (d[k] === 0) { if (p[k] < l[k] || p[k] > u[k]) return false; continue; }
+              const t1 = (l[k] - p[k]) / d[k], t2 = (u[k] - p[k]) / d[k]; a = Math.max(a, Math.min(t1, t2)); b = Math.min(b, Math.max(t1, t2)); } return a <= b; };
+          const eta = 1 / 1.333, v3 = new THREE.Vector3(), rim = ${water > 100 ? 1.2 : 0.3}; // IOR of view3d-water.js
+          const pieces = Object.fromEntries(list.filter(p => p.held).map(p => [p.what, {expected: 0, drawn: 0}]));
+          let beside = 0, water = 0;
+          for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+            const a = 4 * (j * w + i);
+            v3.set((i + 0.5) / w * 2 - 1, (j + 0.5) / h * 2 - 1, 0.5).unproject(camera).sub(camera.position).normalize();
+            const v = [v3.x, v3.y, v3.z];
+            if (!(v[2] < 0)) continue;
+            const s = (plane - eye[2]) / v[2], p = [eye[0] + v[0] * s, eye[1] + v[1] * s, plane];
+            if (p[0] < 256000 || p[0] > 256256 || p[1] < 256000 || p[1] > 256256 || list.some(b => b.z[1] > plane && meets(eye, v, b, Math.max(b.z[0], plane), b.z[1], s, 0.1))) continue;
+            water++;
+            const c = -v[2], t = [eta * v[0], eta * v[1], eta * v[2] + eta * c - Math.sqrt(1 - eta * eta * (1 - c * c))], s1 = -floor / t[2];
+            const changed = Math.abs(shown[a] - hidden[a]) > 1, hits = list.filter(b => b.held && meets(p, t, b, b.held[0], b.held[1], s1 - 0.5));
+            if (hits.length === 1) { const r = pieces[hits[0].what]; r.expected++; if (changed) r.drawn++; }
+            else if (!hits.length && changed && !list.some(b => b.held && meets(p, t, b, b.held[0], b.held[1], s1, rim))) beside++;
+          }
+          return JSON.stringify({texels: f.levels.map(l => l.texel), columns, pieces, beside, water});
+        })()`));
+        console.log(`[3d] what the plane cuts in water ${name}: ${JSON.stringify(cut)}`);
+        const step = water > 100 ? 0.13 : 0.02;
+        assert.equal(cut.texels.length, 2, `the field has its near and its far square: ${JSON.stringify(cut)}`);
+        for (const {what, held} of list.filter(piece => piece.held)) for (const column of cut.columns[what]) {
+          assert.ok(column !== 'outside' && column.every((v, k) => v !== null && Math.abs(v - held[k]) <= step), `water ${name}: the field holds ${what} from ${held[0]} to ${held[1]} m: ${JSON.stringify(cut)}`);
+        }
+        for (const [what, r] of Object.entries(cut.pieces)) assert.ok(r.expected > 40 && r.drawn >= 0.9 * r.expected, `water ${name}: ${what} is whole through the water: ${JSON.stringify(cut)}`);
+        assert.ok(cut.beside <= 0.0005 * cut.water, `water ${name}: no pole stands over a piece: ${JSON.stringify(cut)}`);
+      }
     }
     // ADR 0094: what a tile keeps on the card is smaller and what is drawn is the same, byte for byte. The rippled water tile with its three properties in one
     // RGBA picture (as before) and with the depth in one picture and the shares in another, or a share stated for the whole tile; beside it a submerged box

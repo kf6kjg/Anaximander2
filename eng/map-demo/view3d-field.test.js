@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as fieldModule from './view3d-field.js';
-import {FIELD_DEPTH, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SIZE, createFieldPasses, fieldFrame, footprint, isPlant, nearFrame, overlap, structureBox} from './view3d-field.js';
+import {FIELD_DEPTH, FIELD_FLUSH, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SIZE, createFieldPasses, crossesPlane, cutByPlane, fieldFrame, footprint, isPlant, nearFrame, nearness, overlap, structureBox} from './view3d-field.js';
 import {FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, IOR, SIDE_AMBIENT, bedRay, coarseCell, fieldFor, fieldNormal, fieldSpan, fieldTexel,
   followWater, gridWalk, inColumn, shadedColour, SIDE_SEEN_SLANT, SIDE_SEEN_TEXELS, sideSeen, sideTolerance, structureShade, traceField} from './view3d-water.js';
 import {fragmentShader} from './view3d-water-glsl.js';
@@ -87,15 +87,18 @@ test('the field reaches the deepest bed of its plane\'s tiles and the margin, an
 
 test('the field passes draw each plane to its own depth: the cameras\' reach, the cleared floor and the open box\'s', () => {
   class V { constructor() { this.x = this.y = this.z = 0; } set(x, y, z) { Object.assign(this, {x, y, z}); return this; } copy() { return this; } setRGB(r) { this.r = r; return this; } setScalar() { return this; } }
-  const cameras = [], floors = [], clears = [], reaches = [];
+  const cameras = [], floors = [], clears = [], reaches = [], overs = [], cuts = [];
   class Camera { constructor(l, r, t, b, near, far) { Object.assign(this, {near, far, position: new V(), quaternion: {setFromAxisAngle() {}}, layers: {set() {}}}); cameras.push(this); } updateProjectionMatrix() {} updateMatrixWorld() {} }
   class Material { constructor(o) { Object.assign(this, o); } dispose() {} }
-  class Target { constructor() { this.texture = {}; this.viewport = this.scissor = new V(); } dispose() {} }
-  class Box3 { constructor() { this.min = {x: 0, y: 0, z: 4}; this.max = {x: 8, y: 8, z: 250}; } copy() { return this; } applyMatrix4() { return this; } }
+  class Target { constructor() { this.textures = [{}, {}]; this.texture = this.textures[0]; this.viewport = this.scissor = new V(); } dispose() {} }
+  let highest = 250;
+  class Box3 { constructor() { this.min = {x: 0, y: 0, z: 4}; this.max = {x: 8, y: 8, get z() { return highest; }}; } copy() { return this; } applyMatrix4() { return this; } }
   const THREE = {RawShaderMaterial: Material, GLSL3: '', Color: V, Vector3: V, OrthographicCamera: Camera, Box3, WebGLRenderTarget: Target, BufferGeometry: class { setAttribute() {} dispose() {} },
     Float32BufferAttribute: class {}, Mesh: class { constructor() { this.layers = {set() {}}; } }, Scene: class { add() {} }};
   const scene = {overrideMaterial: null};
   const renderer = {setRenderTarget() {}, setClearColor: c => clears.push(c.r), clear() {}, render(what, camera) {
+    if (what === scene && scene.overrideMaterial.name === 'anax-field-over') { overs.push([camera.far, camera.position.z]); return; }
+    if (what === scene && scene.overrideMaterial.name === 'anax-field-top') cuts.push(scene.overrideMaterial.uniforms.u_cut.value);
     if (what === scene) { floors.push(scene.overrideMaterial.uniforms.u_floor.value); reaches.push([camera.far, camera.position.z]); } }};
   const fields = createFieldPasses({THREE, engine: {renderer, scene, origin: {x: 0, y: 0}}});
   const mesh = {isMesh: true, visible: true, parent: null, userData: {anaxStructure: true}, geometry: {boundingBox: {}}, matrixWorld: {}};
@@ -110,6 +113,44 @@ test('the field passes draw each plane to its own depth: the cameras\' reach, th
     assert.ok(reaches.every(([far, z]) => far === depth && (z === 255 || z === 255 - depth)), `${range}: ${JSON.stringify(reaches)}`);
     assert.equal(fields.fields[0].box.z0, Math.max(4, 255 - depth));
   }
+  // What stands over the plane is drawn only where a structure crosses it, once a square, from just under the plane to over the highest structure; the
+  // build at 250 m that stays under the water costs nothing more and is cut nowhere.
+  assert.deepEqual([overs.length, fields.overs], [0, 0]);
+  assert.ok(cuts.length >= 2 && cuts.every(c => c === 0));
+  highest = 300;
+  cuts.length = 0;
+  fields.frame([{key: 1, height: 255, distance: 5, water: area, range: 251}], [4, 4, 260], corners, 0.001);
+  assert.equal(fields.overs, 1);
+  assert.equal(overs.length, fields.fields[0].levels.length);
+  assert.ok(overs.every(([far, z]) => z === 255 - FIELD_FLUSH && z + far >= 300), JSON.stringify(overs));
+  assert.ok(cuts.length === overs.length && cuts.every(c => c === 1));
+});
+
+// ADR 0076 amended 2026-12-22: a region's builds are one mesh, so whether the plane cuts a back face seen from above is asked at each texel.
+test('the plane cuts a back face seen from above only where a solid goes on through it at that texel', () => {
+  // The faces over the plane at a texel, [height over the plane, +1 a back face seen looking up (a solid is left) or -1 a front one (entered)].
+  const cut = faces => {
+    const nearest = side => Math.max(0, ...faces.filter(f => f[1] === side).map(f => nearness(f[0])));
+    return cutByPlane(nearest(1), nearest(-1), faces.reduce((sum, f) => sum + f[1], 0));
+  };
+  assert.equal(cut([]), false, 'nothing over it: an open or inside-out piece, or a hull open to the sky');
+  assert.equal(cut([[3, 1]]), true, 'a post: its top');
+  assert.equal(cut([[2, -1], [2.5, 1], [2.8, 1]]), true, 'a post that ends inside its deck: the deck\'s underside comes first');
+  assert.equal(cut([[1, 1], [6, -1], [7, 1]]), true, 'a hull under a closed roof');
+  assert.equal(cut([[1, 1], [6, -1]]), true, 'and under an open one');
+  assert.equal(cut([[0.7, -1], [3, 1]]), false, 'a closed platform clear over the water, over a piece far below (Lantern Deep)');
+  assert.equal(cut([[0, 1]]), true, 'a slab flush with the water, seen from FIELD_FLUSH under the plane');
+  assert.equal(cut([[2, 1], [2, -1]]), false, 'a sheet with two faces at one height is no solid');
+  assert.ok(nearness(0) === 1 && nearness(3) > nearness(3.5) && nearness(4000) > 0);
+});
+
+test('a structure crosses a plane where its box holds the plane\'s height within the field\'s squares', () => {
+  const at = (z0, z1, x0 = 5) => ({x0, y0: 5, z0, x1: x0 + 3, y1: 8, z1});
+  assert.equal(crossesPlane([at(4, 258)], [coarse], 255), true);
+  assert.equal(crossesPlane([at(4, 255)], [coarse], 255), true, 'flush');
+  assert.equal(crossesPlane([at(4, 212), at(256, 258)], [coarse], 255), false, 'all under it, and all over it');
+  assert.equal(crossesPlane([at(4, 258, 900)], [coarse], 255), false, 'beside the squares');
+  assert.equal(crossesPlane([at(4, 258, 900)], [coarse, {x0: 890, y0: 0, texel: 1 / 32, n: 1024}], 255), true, 'in the other square');
 });
 
 test('the field trace meets a column\'s top, side and bottom, the nearer face first, with the face\'s outward normal', () => {
@@ -426,19 +467,22 @@ test('a field serves only the water at its own plane: a mesh of surfaces at 20 a
   assert.equal(bedRay({...input, eye: [10, 11, 40], distance: 10, top: 30}, () => Infinity, bed, field).reason !== 'structure', true);
 });
 
-test('the field passes draw a box open underneath as a column down to the floor, and their coarse cells from the texels', () => {
+test('the field passes draw a box open underneath as a column down to the floor, a piece the plane does not cut at its own height, and their coarse cells from the texels', () => {
   const made = [];
   class Material { constructor(o) { Object.assign(this, o); made.push(this); } dispose() {} }
   class V { set() { return this; } copy() { return this; } }
   const THREE = {RawShaderMaterial: Material, GLSL3: '300 es', DoubleSide: 2, Color: class extends V { setRGB() { return this; } }, Vector3: V,
     OrthographicCamera: class { constructor() { this.quaternion = {setFromAxisAngle() {}}; this.layers = {set() {}}; } }, Box3: V};
   createFieldPasses({THREE, engine: {renderer: {}, scene: {}}});
-  const [top, bottom] = made;
-  assert.match(bottom.fragmentShader, /gl_FrontFacing \|\| u_alphaTest > 0\.0 \|\| vZ - u_plane \+ u_floor > 80\.0 \? vZ - u_plane : -u_floor,/);
-  // In an 80 m field nothing lies more than 80 m over the floor and every mesh may be cut by the plane: the rules are what they were. In a deeper one a
-  // mesh that stays under the plane has no post cut by it.
-  const {reachesPlane} = fieldModule;
-  assert.deepEqual([reachesPlane(10, 20, FIELD_DEPTH), reachesPlane(212, 255, 267), reachesPlane(255, 255, 267), reachesPlane(300, 255, 267)], [true, false, true, true]);
-  assert.match(top.fragmentShader, /gl_FrontFacing \|\| u_alphaTest > 0\.0 \|\| u_reaches < 0\.5 \? min\(vZ - u_plane, 0\.0\) : 0\.0/);
+  const [top, bottom, over] = made;
+  assert.match(bottom.fragmentShader, /bool open = !gl_FrontFacing && !\(u_alphaTest > 0\.0\) && vZ - u_plane \+ u_floor <= 80\.0\s+&& texelFetch\(u_piece, .*\)\.r < 0\.5;/);
+  assert.match(bottom.fragmentShader, /open \? -u_floor : vZ - u_plane,/);
+  // The plane's cut (cutByPlane, ADR 0076 amended 2026-12-22), a back face at its own height elsewhere and marked for the bottom pass; leaves are sheets.
+  assert.match(top.fragmentShader, /bool back = !gl_FrontFacing && !\(u_alphaTest > 0\.0\), cut = false;\s+if \(back && u_cut > 0\.5\)/);
+  assert.match(top.fragmentShader, /cut = over\.r > over\.g \|\| over\.a > 0\.5;/);
+  assert.match(top.fragmentShader, /cut \? 0\.0 : min\(vZ - u_plane, 0\.0\)\);\s+fragPiece = vec4\(back && !cut \? 1\.0 : 0\.0\);/);
+  assert.match(over.fragmentShader, /if \(u_alphaTest > 0\.0\) discard;/);
+  assert.match(over.fragmentShader, /gl_FrontFacing \? vec4\(0\.0, near, 0\.0, -1\.0\) : vec4\(near, 0\.0, 0\.0, 1\.0\);/);
+  assert.deepEqual([over.depthTest, over.depthWrite], [false, false], 'every face over the plane counts');
   assert.ok(FIELD_SIZE % FIELD_COARSE === 0 && FIELD_CELLS * FIELD_COARSE >= 2 * FIELD_SIZE / 8, 'whole coarse cells; the walk reaches far enough');
 });

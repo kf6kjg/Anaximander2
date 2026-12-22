@@ -1,8 +1,9 @@
 // The structure fields (ADR 0076 amended). For each water plane in view (nearest first, at most FIELD_PLANES a frame) the page draws the
 // submerged structures (the tiles' structure meshes, on their own camera layer) straight down from the plane and straight up from the field's depth under it,
 // orthographically, over the plane's water in view: a square of FIELD_SIZE texels a side holding, per texel, the colour seen from above and the top and
-// bottom heights of what stands there under the plane (relative to it). Where the first surface seen from above is a back face, the column is cut by
-// the plane (a post standing out of the water), and its top is the plane. The water's shader traces its bent ray through the field (`traceField` of
+// bottom heights of what stands there under the plane (relative to it). Where the first surface seen from above is a back face and a solid is also open
+// at the plane from the other side (`cutByPlane`), the column is cut by the plane (a post standing out of the water), and its top is the plane; any other
+// back face is an open or inside-out piece, held at its own height. The water's shader traces its bent ray through the field (`traceField` of
 // view3d-water.js) with the bed, the nearer hit winning, instead of marching the screen's depth for structures, which lost them behind
 // occluders and off the screen and broke them into shards as the camera moved.
 //
@@ -38,12 +39,27 @@ export function isPlant(mesh) {
 }
 
 /**
- * Whether a back face seen first from above can be a solid the plane cuts (a post standing out of the water: its column reaches the plane). In a field
- * deeper than FIELD_DEPTH only a mesh that itself reaches the plane (`top`, its highest point) holds one; in any other the face is an open or inside-out
- * piece (a parent tile's clustering leaves some), and taking it for a cut post drew a pole from it up through 200 m of water. A field of FIELD_DEPTH
- * keeps the old rule for every mesh.
+ * Whether the plane cuts a solid at a texel whose first face seen down from the plane is a back face (ADR 0076 amended 2026-12-22). Such a face is the
+ * inside of a solid's bottom (a post standing out of the water) or an open or inside-out piece of the build, however far down; what stands over the plane
+ * at that same texel tells them apart. A solid that goes on through the plane is also left through a back face looking up: the nearest face over the
+ * plane is one (`back` and `front`: the nearest back and front face's `nearness`, 0 for none), or, where another solid's underside comes first inside it
+ * (a post running up into its deck), more back faces than front ones lie over the plane (`count`, back less front). Nothing above, or a closed build
+ * hanging clear over the water, cuts nothing.
  */
-export const reachesPlane = (top, height, depth) => !(depth > FIELD_DEPTH) || top >= height;
+export const cutByPlane = (back, front, count) => back > front || count > 0.5;
+/** How near a face `z` metres over the plane is (more is nearer; in (0, 1], so that 0 says no face), in the half floats of the pass over the plane. */
+export const nearness = z => 1 / (1 + Math.max(z, 0));
+/** The pass over the plane looks up from this far under it (metres), so that a solid whose top lies flush with the water is cut by it, not lost. */
+export const FIELD_FLUSH = 0.01;
+
+/**
+ * Whether a structure crosses a plane at `height` within a field's squares: `boxes` and `frames` as for `structureBox`. Where none does, no solid is
+ * cut by the plane and the pass over it is not drawn.
+ */
+export function crossesPlane(boxes, frames, height) {
+  const squares = [].concat(frames).map(f => ({x0: f.x0, y0: f.y0, x1: f.x0 + f.n * f.texel, y1: f.y0 + f.n * f.texel}));
+  return boxes.some(b => b.z0 < height && b.z1 > height - FIELD_FLUSH && squares.some(square => overlap(b, square)));
+}
 
 /**
  * The heights an empty texel holds (relative to the plane): its top under anything; its bottom the field's floor (a texel with a top but
@@ -167,8 +183,9 @@ void main() {
 }`;
 
 // From above: the colour the opaque pass draws (the material's colour, its picture and its vertex colours, display values as they are, with a
-// plant's baked light as its own material applies it) and the top's height under the plane; a back face seen first means the camera, at the plane,
-// is inside the solid: the column reaches the plane (`reachesPlane`: u_reaches). A masked material (a plant's leaves) is a sheet, not a solid's skin: either face is its surface.
+// plant's baked light as its own material applies it) and the top's height under the plane; a back face seen first is a solid the plane cuts where the
+// pass over the plane found it open there too (`cutByPlane`; u_over, whose rows run north to south, read only where u_cut says it was drawn): the column
+// reaches the plane. A masked material (a plant's leaves) is a sheet, not a solid's skin: either face is its surface.
 // ADR 0087: while a caustic tier is drawn (CAUSTICS) a top under its region's water takes the caustic gain by the same chunk the structure and
 // plant materials do (view3d-structure-caustics.js), at the texel's own footprint: the sun share from the content's sun page (`u_sunMap`) or a submerged
 // plant's light split; the water shader is not touched, and a sampler-less field is as it was.
@@ -179,7 +196,8 @@ uniform vec3 diffuse;
 uniform float u_hasMap;
 uniform float u_hasColors;
 uniform float u_plane;
-uniform float u_reaches;
+uniform float u_cut;
+uniform highp sampler2D u_over;
 uniform float u_alphaTest;
 uniform float u_plantLight;
 uniform sampler2D u_sunMap;
@@ -195,7 +213,8 @@ in vec3 vAnaxLocal;
 in float vAnaxSlot;
 in vec4 vAnaxLight;
 in vec3 vAnaxWater;
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
+layout(location = 1) out vec4 fragPiece; // 1 where the top is a back face the plane does not cut (an open or inside-out piece), for the bottom pass
 void main() {
   vec3 c = diffuse;
   float share = 0.0;
@@ -225,7 +244,27 @@ void main() {
   if (u_hasSun > 0.5) share = texture(u_sunMap, vUv).r;
   c = anaxCaustic(c, vWorld, share, max(length(dFdx(vWorld)), length(dFdy(vWorld))));
 #endif
-  fragColor = vec4(c, gl_FrontFacing || u_alphaTest > 0.0 || u_reaches < 0.5 ? min(vZ - u_plane, 0.0) : 0.0);
+  bool back = !gl_FrontFacing && !(u_alphaTest > 0.0), cut = false;
+  if (back && u_cut > 0.5) {
+    vec4 over = texelFetch(u_over, ivec2(int(gl_FragCoord.x), ${FIELD_SIZE - 1} - int(gl_FragCoord.y)), 0);
+    cut = over.r > over.g || over.a > 0.5;
+  }
+  fragColor = vec4(c, cut ? 0.0 : min(vZ - u_plane, 0.0));
+  fragPiece = vec4(back && !cut ? 1.0 : 0.0);
+}`;
+
+// Over the plane, looking up from it (`cutByPlane`): the nearest back face (red) and front face (green) by `nearness`, the larger kept, and the back faces
+// less the front ones (alpha, added up). One draw with blending and no depth test: every face over the plane counts. A masked material is no solid's skin.
+const OVER_FRAGMENT = `
+precision highp float;
+uniform float u_plane;
+uniform float u_alphaTest;
+in float vZ;
+out vec4 fragColor;
+void main() {
+  if (u_alphaTest > 0.0) discard;
+  float near = 1.0 / (1.0 + max(vZ - u_plane, 0.0));
+  fragColor = gl_FrontFacing ? vec4(0.0, near, 0.0, -1.0) : vec4(near, 0.0, 0.0, 1.0);
 }`;
 
 // From below: the bottom's height under the plane (a masked material's clear texels are not there either). A back face seen first means the solid is
@@ -233,6 +272,8 @@ void main() {
 // covers it), so from below the camera looks into the solid and sees its top's underside; the column then reaches down to the field's floor (the bed
 // ends the trace first). An earlier version took that underside for the bottom: a column as thin as a sheet, which the trace passed through (the hollow box).
 // Only within FIELD_DEPTH of the floor (all of a field that deep; ADR 0076 amended 2026-12-21): an open piece that floats higher over a deep bed is a sheet.
+// Nor where the top is itself the back of an open or inside-out piece (`u_piece`, the top pass's second target; amended 2026-12-22): that is no solid the
+// ground cuts, and it ends at its own underside.
 const BOTTOM_FRAGMENT = `
 precision highp float;
 uniform sampler2D map;
@@ -240,13 +281,16 @@ uniform float u_hasMap;
 uniform float u_plane;
 uniform float u_floor;
 uniform float u_alphaTest;
+uniform highp sampler2D u_piece;
 in float vZ;
 in vec2 vUv;
 in vec4 vColor;
 out vec4 fragColor;
 void main() {
   if (u_hasMap > 0.5 && u_alphaTest > 0.0 && texture(map, vUv).a < u_alphaTest) discard;
-  fragColor = vec4(gl_FrontFacing || u_alphaTest > 0.0 || vZ - u_plane + u_floor > ${FIELD_DEPTH}.0 ? vZ - u_plane : -u_floor, 0.0, 0.0, 1.0);
+  bool open = !gl_FrontFacing && !(u_alphaTest > 0.0) && vZ - u_plane + u_floor <= ${FIELD_DEPTH}.0
+    && texelFetch(u_piece, ivec2(int(gl_FragCoord.x), ${FIELD_SIZE - 1} - int(gl_FragCoord.y)), 0).r < 0.5;
+  fragColor = vec4(open ? -u_floor : vZ - u_plane, 0.0, 0.0, 1.0);
 }`;
 
 // The coarse cells: per FIELD_COARSE x FIELD_COARSE texels of a square, the highest top (red) and the lowest bottom (green) of the
@@ -294,27 +338,31 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
   const white = new THREE.Color(1, 1, 1);
   // The plane's height and how far under it the field's floor lies.
   const shared = {u_plane: U(0), u_floor: U(FIELD_DEPTH)};
-  // Each structure mesh's highest point (grid height), from `boxes`.
-  const tops = new WeakMap();
   const topMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: TOP_FRAGMENT, side: THREE.DoubleSide,
-    uniforms: {...shared, map: U(null), diffuse: U(new THREE.Color()), u_hasMap: U(0), u_hasColors: U(0), u_alphaTest: U(0), u_reaches: U(1), u_instanced: U(0),
+    uniforms: {...shared, map: U(null), diffuse: U(new THREE.Color()), u_hasMap: U(0), u_hasColors: U(0), u_alphaTest: U(0), u_cut: U(0), u_over: U(null), u_instanced: U(0),
       u_plantLight: U(MODE_NONE), u_plantWater: U(0), anaxLightGrid: U(null), anaxBoxMin: U(new THREE.Vector3()), anaxBoxSize: U(new THREE.Vector3(1, 1, 1)),
       anaxGridLayout: U(new THREE.Vector3(1, 1, 1)), anaxLocalRange: U(0), anaxPlantLightOn: plantLightUniforms.anaxPlantLightOn,
       u_sunMap: U(null), u_hasSun: U(0), ...(caustics?.uniforms ?? {})}});
   topMaterial.name = 'anax-field-top';
   caustics?.register(topMaterial);
   const bottomMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: BOTTOM_FRAGMENT, side: THREE.DoubleSide,
-    uniforms: {...shared, map: U(null), u_hasMap: U(0), u_alphaTest: U(0), u_instanced: U(0), u_plantWater: U(0)}});
+    uniforms: {...shared, map: U(null), u_hasMap: U(0), u_alphaTest: U(0), u_piece: U(null), u_instanced: U(0), u_plantWater: U(0)}});
   bottomMaterial.name = 'anax-field-bottom';
+  const overMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: OVER_FRAGMENT, side: THREE.DoubleSide,
+    uniforms: {...shared, u_alphaTest: U(0), u_instanced: U(0), u_plantWater: U(0)}, depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
+    blendEquation: THREE.MaxEquation, blendEquationAlpha: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneFactor});
+  overMaterial.name = 'anax-field-over';
   // Each structure's own colour, picture, vertex colours, mask and instancing (the plants, ADR 0080), set as it is drawn with the override material.
   const bind = override => (r, s, c, geometry, object, group) => {
     const own = Array.isArray(object.material) ? object.material[group?.materialIndex ?? 0] : object.material;
     const u = override.uniforms;
-    u.map.value = own?.map ?? null;
-    u.u_hasMap.value = own?.map ? 1 : 0;
+    if (u.map) {
+      u.map.value = own?.map ?? null;
+      u.u_hasMap.value = own?.map ? 1 : 0;
+    }
     u.u_alphaTest.value = own?.alphaTest ?? 0;
     u.u_instanced.value = object.isInstancedMesh ? 1 : 0;
-    if (u.u_reaches) u.u_reaches.value = reachesPlane(tops.get(object) ?? Infinity, shared.u_plane.value, shared.u_floor.value) ? 1 : 0;
     if (u.diffuse) u.diffuse.value.copy(own?.color ?? white);
     if (u.u_hasColors) u.u_hasColors.value = own?.vertexColors && geometry.getAttribute('color') ? 1 : 0;
     // A plant's baked light (ADR 0082): its own material's uniforms, read as its own shader reads them.
@@ -335,26 +383,38 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
   };
   topMaterial.onBeforeRender = bind(topMaterial);
   bottomMaterial.onBeforeRender = bind(bottomMaterial);
+  overMaterial.onBeforeRender = bind(overMaterial);
   const topCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, FIELD_DEPTH);
   const bottomCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, FIELD_DEPTH);
   // Looking up, its picture's up is south: its rows run north to south (the shader reads row n - 1 - j), its columns west to east as the top's.
   bottomCamera.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
-  topCamera.layers.set(STRUCTURE_LAYER);
-  bottomCamera.layers.set(STRUCTURE_LAYER);
+  // The pass over the plane looks up as well, from just under it: its rows run as the bottom's.
+  const overCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, FIELD_DEPTH);
+  overCamera.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+  for (const camera of [topCamera, bottomCamera, overCamera]) camera.layers.set(STRUCTURE_LAYER);
   const targets = [];
   const clear = new THREE.Color();
   let drawn = new Map(), texels = new Map(), nearTexels = new Map();
   const box3 = new THREE.Box3();
 
   // Two squares side by side: the near one in the left half, the far one in the right.
-  const makeTarget = format => {
+  const makeTarget = (format, {depthBuffer = true, count = 1} = {}) => {
     const t = new THREE.WebGLRenderTarget(2 * FIELD_SIZE, FIELD_SIZE, {type: THREE.HalfFloatType, format, minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter, colorSpace: THREE.NoColorSpace, generateMipmaps: false, depthBuffer: true});
+      magFilter: THREE.NearestFilter, colorSpace: THREE.NoColorSpace, generateMipmaps: false, depthBuffer, count});
     return t;
   };
-  const slot = k => (targets[k] ??= {top: makeTarget(THREE.RGBAFormat), bottom: makeTarget(THREE.RedFormat), coarse: new THREE.WebGLRenderTarget(2 * CELLS,
+  // The top's second attachment, a byte a texel, marks the open and inside-out pieces (TOP_FRAGMENT's fragPiece).
+  const makeTop = () => {
+    const t = makeTarget(THREE.RGBAFormat, {count: 2});
+    t.textures[1].format = THREE.RedFormat;
+    t.textures[1].type = THREE.UnsignedByteType;
+    return t;
+  };
+  const slot = k => (targets[k] ??= {top: makeTop(), bottom: makeTarget(THREE.RedFormat), coarse: new THREE.WebGLRenderTarget(2 * CELLS,
     CELLS, {type: THREE.HalfFloatType, format: THREE.RGFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, colorSpace: THREE.NoColorSpace,
       generateMipmaps: false, depthBuffer: false})});
+  // What the pass over the plane draws into, made at its first use: one for every plane, read by the top pass that follows it.
+  let over = null, overs = 0;
   // The coarse cells' pass, made at its first use: one triangle over the target.
   let coarsePass = null;
   function drawCoarse(target) {
@@ -393,7 +453,6 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
         if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
         box3.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
       }
-      tops.set(mesh, box3.max.z);
       out.push({x0: box3.min.x + origin.x, y0: box3.min.y + origin.y, z0: box3.min.z, x1: box3.max.x + origin.x, y1: box3.max.y + origin.y, z1: box3.max.z});
     }
     return out;
@@ -406,14 +465,14 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
     renderer.setClearColor(clear.setRGB(value, value, value), value);
     renderer.clear(true, true, true);
   }
-  // One square into its half of the target (level 0 left, 1 right).
-  function draw(target, camera, material, frame, height, level, depth) {
+  // One square into its half of the target (level 0 left, 1 right), from `from` (grid height) along the camera's look `depth` metres.
+  function draw(target, camera, material, frame, from, level, depth) {
     const half = frame.n * frame.texel / 2, origin = engine.origin;
     camera.left = -half; camera.right = half; camera.top = half; camera.bottom = -half;
     camera.near = 0; camera.far = depth;
     camera.updateProjectionMatrix();
     const cx = frame.x0 + half - origin.x, cy = frame.y0 + half - origin.y;
-    camera.position.set(cx, cy, camera === topCamera ? height : height - depth);
+    camera.position.set(cx, cy, from);
     camera.updateMatrixWorld(true);
     target.viewport.set(level * FIELD_SIZE, 0, FIELD_SIZE, FIELD_SIZE);
     target.scissor.set(level * FIELD_SIZE, 0, FIELD_SIZE, FIELD_SIZE);
@@ -433,6 +492,8 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
     get fields() { return [...drawn.values()].map(f => ({height: f.height, levels: f.levels.map(l => ({...l})), box: {...f.box}})); },
     get count() { return drawn.size; },
     get targets() { return targets.length; },
+    /** The planes for which what stands over the plane was drawn last frame (those a structure crosses). */
+    get overs() { return overs; },
     /** `pixel`: the metres a pixel spans per metre of distance (2 tan(fov / 2) / the drawing buffer's height). */
     frame(planes, eye, corners, pixel) {
       const next = new Map(), all = structures.size ? boxes() : [];
@@ -440,6 +501,7 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
       const nextTexels = new Map(), nextNear = new Map();
       const forward = corners.reduce((sum, d) => [sum[0] + d[0], sum[1] + d[1]], [0, 0]);
       let k = 0;
+      overs = 0;
       for (const plane of chosen) {
         if (k >= FIELD_PLANES || !all.length) break;
         const area = plane.water ? overlap(plane.water, footprint(eye, corners, plane.height)) : null;
@@ -454,12 +516,23 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
         const target = slot(k++);
         shared.u_plane.value = plane.height;
         shared.u_floor.value = depth;
+        // What stands over the plane, where a structure crosses it: which columns the plane cuts (ADR 0076 amended 2026-12-22).
+        const cut = crossesPlane(all, levels, plane.height);
+        topMaterial.uniforms.u_cut.value = cut ? 1 : 0;
+        if (cut) {
+          over ??= makeTarget(THREE.RGBAFormat, {depthBuffer: false});
+          overs++;
+          clearTarget(over, 0);
+          const from = plane.height - FIELD_FLUSH, reach = all.reduce((most, b) => Math.max(most, b.z1), plane.height) - from + 1;
+          levels.forEach((frame, level) => draw(over, overCamera, overMaterial, frame, from, level, reach));
+        }
+        topMaterial.uniforms.u_over.value = over?.texture ?? null;
         clearTarget(target.top, EMPTY_TOP);
+        levels.forEach((frame, level) => draw(target.top, topCamera, topMaterial, frame, plane.height, level, depth));
+        // The bottoms after both squares' tops, which they read.
+        bottomMaterial.uniforms.u_piece.value = target.top.textures[1];
         clearTarget(target.bottom, -depth);
-        levels.forEach((frame, level) => {
-          draw(target.top, topCamera, topMaterial, frame, plane.height, level, depth);
-          draw(target.bottom, bottomCamera, bottomMaterial, frame, plane.height, level, depth);
-        });
+        levels.forEach((frame, level) => draw(target.bottom, bottomCamera, bottomMaterial, frame, plane.height - depth, level, depth));
         drawCoarse(target);
         next.set(planeKey(plane.height), {height: plane.height, levels, box, top: target.top.texture, bottom: target.bottom.texture, coarse: target.coarse.texture});
       }
@@ -495,8 +568,11 @@ export function createFieldPasses({THREE, engine, caustics = null}) {
     release() {
       for (const t of targets) { t.top.dispose(); t.bottom.dispose(); t.coarse.dispose(); }
       targets.length = 0;
+      over?.dispose();
+      over = null;
+      topMaterial.uniforms.u_over.value = bottomMaterial.uniforms.u_piece.value = null;
       drawn = new Map();
     },
-    dispose() { this.release(); caustics?.unregister(topMaterial); topMaterial.dispose(); bottomMaterial.dispose(); coarsePass?.material.dispose(); coarsePass?.geometry.dispose(); },
+    dispose() { this.release(); caustics?.unregister(topMaterial); topMaterial.dispose(); bottomMaterial.dispose(); overMaterial.dispose(); coarsePass?.material.dispose(); coarsePass?.geometry.dispose(); },
   };
 }

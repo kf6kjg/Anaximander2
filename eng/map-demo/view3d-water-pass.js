@@ -242,7 +242,7 @@ export function createWaterPass({haze, THREE}) {
     for (; o.parent; o = o.parent) if (!o.visible) return false;
     return o.visible && o.isScene === true;
   };
-  let parsed = null, waterTexture = null, normal = null, requested = true, mode = 1;
+  let parsed = null, waterTexture = null, normal = null, requested = true, mode = 1, hidden = false;
   // The caustic switch ('auto' follows the mirror ladder's tier `causticLadder`), the normal texture array ({texture, patterns} of
   // causticTexture, or null). The array replaces the 2D map in u_normal while a tier is drawn, with that tier's CAUSTICS define in every shader of the
   // pass (the flat ocean's too: they share the uniform).
@@ -414,6 +414,7 @@ export function createWaterPass({haze, THREE}) {
     const want = on ? mesh.userData.anaxWaterShader : mesh.userData.anaxBaked;
     if (want && mesh.material !== want) mesh.material = want;
     mesh.layers.set(on ? WATER_LAYER : 0);
+    mesh.visible = !hidden;
   }
   function apply() { for (const mesh of meshes) place(mesh); }
 
@@ -435,7 +436,7 @@ export function createWaterPass({haze, THREE}) {
     oceanMaterial,
     get active() { return isOn(); },
     get requested() { return requested; },
-    get mode() { return shared.u_sun.value === 0 ? 'nosun' : Object.keys(MODES).find(name => MODES[name] === mode) ?? null; },
+    get mode() { return hidden ? 'hidden' : shared.u_sun.value === 0 ? 'nosun' : Object.keys(MODES).find(name => MODES[name] === mode) ?? null; },
     /** The slope variance each mip level of the normal map averages away (`lostVariance`, measured from the map when it is set). */
     get glintVariance() { return shared.u_glintVar.value.slice(0, shared.u_glintLevels.value); },
     get count() { return meshes.size; },
@@ -470,6 +471,7 @@ export function createWaterPass({haze, THREE}) {
         const shader = mesh.userData.anaxWaterShader;
         if (shader && shader !== paneMaterial) shader.dispose();
         if (mesh.userData.anaxBaked) mesh.material = mesh.userData.anaxBaked;
+        mesh.visible = true;
         if (mesh.userData.anaxPaneHook) mesh.onBeforeRender = mesh.userData.anaxPaneHook;
         for (const key of ['anaxWaterShader', 'anaxBed', 'anaxRange', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxPlanes', 'anaxShare', 'anaxPanePlanes', 'anaxField']) delete mesh.userData[key];
       });
@@ -561,6 +563,8 @@ export function createWaterPass({haze, THREE}) {
       shared.u_mode.value = mode;
       // 'nosun': the water as drawn, without the sun's specular; a measurement switch (the seam check: 2D tiles carry no view-dependent glitter).
       shared.u_sun.value = next === 'nosun' ? 0 : 1;
+      // 'hidden': no region water and no side panes, in any pass, so what stands under water is seen as the tiles hold it; the ocean stays.
+      hidden = next === 'hidden';
       apply();
     },
     sync,
@@ -628,7 +632,7 @@ export function createWaterPass({haze, THREE}) {
         Boolean(camera.reversedDepth));
       const byKey = new Map();
       for (const mesh of meshes) {
-        if (mesh.userData.anaxKind !== 'water' || !shown(mesh)) continue;
+        if (hidden || mesh.userData.anaxKind !== 'water' || !shown(mesh)) continue;
         const geometry = mesh.geometry;
         if (!geometry.boundingBox) geometry.computeBoundingBox();
         if (!geometry.boundingSphere) geometry.computeBoundingSphere();

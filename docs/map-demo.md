@@ -289,7 +289,9 @@ the page builds under every terrain tile (border detection, wall building, the f
   terrain, water, a pane or a skirt; camera layer 2) straight down from the plane and straight up from 80 m under it (from 16 m under the deepest
   range its tiles state, where that is deeper) into a **structure field**
   (`view3d-field.js`): per texel the colour seen from above and the top and bottom heights under the plane, a post standing out of the water cut at the
-  plane. Two squares of 1024 texels: a fine one around the eye (its texel about two pixels' footprint at the eye's height over the plane) and a coarse one
+  plane. What the plane cuts is asked at each texel: a solid must be open at the plane from below and from above, which a third pass, looking up from the plane,
+  tells (drawn only where a build crosses the plane); an open or inside-out piece under the water keeps its own height ([ADR
+  0076](adr/0076-water-and-ocean-drawn-by-the-page.md), amended 2026-12-22). Two squares of 1024 texels: a fine one around the eye (its texel about two pixels' footprint at the eye's height over the plane) and a coarse one
   over the plane's water in view; texels are powers of two of metres on whole texels, so nothing shimmers as the camera moves. A hit through a column's
   top takes its colour, through a side the colour shaded by the side's facing. Nothing marches the screen's depth for structures any more, so they keep
   their shape behind occluders and off the screen (`anax3d.refraction.fields`, `structures`, `stats.structureFields`; `anax3d.readStructureField(height)` reads a field back for
@@ -311,7 +313,9 @@ the page builds under every terrain tile (border detection, wall building, the f
   the open sea's share of their slope (`GLINT_SLOPE`, the coast fade's floor), so the sun's bloom is the open ocean's compact disc near land and on
   region water too, and its widened lobe carries the light of the sharp, clamped one (`glitter`). `/3d?water=nosun` or
   `anax3d.setWater('nosun')` draws the water with the sun's specular off (glitter and pane glint), for measurement only: `measure-3d.mjs --seam`
-  uses it (the 2D tile still bakes its own straight-down glitter; threejs-port-W3.md). `anax3d.water` reports `normalMap`, `on` (the
+  uses it (the 2D tile still bakes its own straight-down glitter). `/3d?water=hidden` or `anax3d.setWater('hidden')` draws no region
+  water and no panes at all, so what is under them is in plain sight, without fog, bending or tint but lit as it was baked (black where neither sun nor lamp
+  reaches); the ocean stays. It is for looking into a deep region. `anax3d.water` reports `normalMap`, `on` (the
   pass is drawing: it needs the look file's water values and the normal map), `requested`, `mode`, `values`, `meshes` and `glintVariance` (the slope
   variance each mip level of the loaded normal map averages away).
 - **Bed caustics** ([ADR 0087](adr/0087-underwater-sunlight.md)). Where the bent view ray hits a tile's bed (a surface's or a

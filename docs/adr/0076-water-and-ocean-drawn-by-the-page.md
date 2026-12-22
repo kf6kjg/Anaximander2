@@ -96,6 +96,8 @@
   `unknown`), `view3d-water-glsl.js` (`u_depthRange`), `view3d-water-pass.js` (`statedRange`), `view3d-field.js` (`fieldDepth`, `reachesPlane`). Tests:
   `WaterViewTests` (the `deep` and `unknown` bed vectors), `Tiles3DWaterTests`, `view3d-water.test.js`, `view3d-field.test.js`,
   `view3d-water-pass.test.js`, `eng/test-demo-browser.mjs` (a bed 245 m down with a block on it; the same tile without a stated range)
+  Amended 2026-12-22 (what the plane cuts, below): `view3d-field.js` (`cutByPlane`, `nearness`, `crossesPlane`, `FIELD_FLUSH`, the pass over the plane; `reachesPlane`
+  removed). Tests: `view3d-field.test.js`, `eng/test-demo-browser.mjs` (posts, a flush slab, open and inside-out pieces in one mesh, in water 10 and 245 m deep)
 - Extends: [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the pass order and the colour convention: display values drawn raw),
   [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md) (the haze pass now ends at the water), [0075](0075-skirts-drawn-by-the-page.md) (panes over the
   page's skirts)
@@ -617,7 +619,7 @@ The depth code of [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md
   buffer has 24 bits, far finer.
 - **Two of the field's rules are narrowed in a field deeper than 80 m only.** The submerged-structures amendment takes a back face seen first from above for a post cut by the plane,
   and the whole-refraction amendment one seen first from below for a solid open at the bed. The owner's parent tiles hold open pieces (their clustering leaves some), and in a
-  267 m field each became a pole up to 200 m tall. There, a mesh that does not itself reach the plane holds no cut post (`reachesPlane`), and an
+  267 m field each became a pole up to 200 m tall. There, a mesh that does not itself reach the plane holds no cut post (`reachesPlane`; replaced by a rule for each texel, amendment 2026-12-22), and an
   open underside is a column to the floor only within 80 m of it. An 80 m field keeps both rules for everything, so water of 64 m or less is drawn as it was,
   unless deeper water in view stands at the same height and so shares its field.
 - **What is given up.** A bed between 63.75 and 64 m deep has the last code without a range and cannot be told from an old deep tile: it is drawn unbent,
@@ -629,6 +631,40 @@ The depth code of [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md
   same tile without a range equal to refraction off in every pixel. The owner's reported view of the published render, on against off: no pixel differs
   by more than 1 of 255. A re-render was not made: its look was checked on a copy of that render whose property images were worked out again from the
   tiles' own terrain.
+
+## Amendment 2026-12-22: the water plane cuts what goes on through it, texel by texel
+
+The page only; the server, its tiles, the water shader, the 2D output and the C# reference are unchanged. Owner 2026-12-22: at Lantern Deep (1000,988; water at
+255 m, bed at 4 to 16 m) refraction drew hundreds of dark poles from small submerged pieces up to the surface.
+
+- **Cause.** The field's top pass takes a back face seen first from above for the inside of a solid the plane cuts, and puts the column's top at the plane.
+  The amendment of 2026-12-21 asked whether the face's mesh reaches the plane; a region's builds are one mesh, and a platform there tops out at 258 m,
+  so every open or inside-out piece in the region became a pole. In a field of 80 m the rule held for every mesh, and shallow water had the same poles
+  (Evensong Lagoon, 986,987: 0.5 to 16 m tall over its corals).
+- **The rule.** The plane cuts a texel's column only if a solid is open at the plane from both sides: the first face down is a back face, as before, and
+  looking up from the plane the nearest face is a back face too, or more back faces than front ones lie over the plane (`cutByPlane`; the second for a
+  post that ends inside its deck, whose underside comes first). Any other back face is an open or inside-out piece and keeps its own height. It holds at
+  every depth and in both squares. The look up starts `FIELD_FLUSH` 0.01 m under the plane, so a slab flush with the water is still cut. A masked material
+  (leaves) is a sheet, as before, and counts for nothing over the plane.
+- **The mirror rule.** A back face seen first from below still makes a column to the field's floor within 80 m of it (the whole-refraction amendment's box cut by the ground),
+  but not where the texel's top is itself such a piece: an inside-out box ended at the bed and now ends at its own underside. The top pass marks those
+  texels in a second attachment, one byte each.
+- **The pass over the plane** (`anax-field-over`, the one new program) draws the structures once more for each square, looking up, with blending and no depth
+  test: the nearest back and front face as `1 / (1 + z)` by maximum, their count by sum, into one half-float RGBA target shared by the planes. It is
+  skipped where no structure's box in the squares holds the plane's height. So a square whose water a build crosses costs three passes over its
+  structures where it cost two; one whose builds stay under water costs what it did.
+- **Rejected.** Asking the mesh (above). The nearest face alone, which loses a post that ends in its deck, and the count alone, which loses a post under a
+  thing open at the top. Asking also that the faces under the plane add up to a solid: a hull over a box the ground cuts adds up to none.
+- **What changes in shallow water.** Only what was a pole. A hull of one skin, open to the sky, seen from inside through its back faces, was taken for a
+  solid and is now that skin at its own height. The views compared below show none.
+- **What is not changed.** A texel still holds one column, from the lowest underside to the highest top: a platform over a build on the bed fills the water
+  between them, which shows as a curtain under Lantern Deep's platform. A post with vertical walls and no underside left at all has no face to
+  see from above and is not in the field, as before; the showcase seems to have some (at 1004,998).
+- **Evidence.** Node vectors for the rule. Browser check: one mesh with a post, a post ending in its deck, a post the ground cuts, a flush slab, an open
+  piece, an inside-out box and one under a box in the air, in water 10 m and 245 m deep: the field's columns in both squares, each piece's pixels by its bent
+  rays, and no pixel beside them (13,486 and 43,655 before). Showcase, on the GPU: of
+  983,040 pixels, seven views of five shallow regions with posts, quays and hulls at the waterline differ from before by more than 1 of 255 in 0 to 27, and
+  in 266, faintly, at 997,1000 (five texels of open pieces about 2 m down); the lagoon loses its poles and keeps its pier and wreck.
 
 ## Consequences
 
