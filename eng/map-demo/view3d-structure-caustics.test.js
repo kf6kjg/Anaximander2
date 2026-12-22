@@ -92,7 +92,7 @@ function fakeWater() {
   for (const name of SHARED_UNIFORMS) uniforms[name] = {value: name};
   return {uniforms, caustics: {tier: 'off'}, onCaustics: l => listeners.push(l), say: tier => listeners.forEach(l => l(tier))};
 }
-const THREE = {NoColorSpace: '', LinearMipmapLinearFilter: 1008};
+const THREE = {NoColorSpace: '', LinearMipmapLinearFilter: 1008, RedFormat: 1028};
 const textured = (sun, extra = {}) => ({isMesh: true, userData: {anaxStructure: true, structuralMetadata: sun ? {textures: [sun], textureAccessors: [{definition: {properties: {sun: {index: 0}}}}]} : null},
   material: {map: {}, userData: {}, ...extra}});
 const rootOf = (...meshes) => ({traverse: f => meshes.forEach(f)});
@@ -109,6 +109,7 @@ test('only a structure with a sun page, and a plant with the water tint, is patc
   assert.equal(wet.material.anaxSunMap, sun, 'the sun page goes with the tile that owns it');
   assert.equal(sun.generateMipmaps, true);
   assert.equal(sun.minFilter, 1008, 'the page mips the property texture (the file may not)');
+  assert.equal(sun.format, 1028, 'one byte a texel: only its red is read');
   assert.equal(dry.material.onBeforeCompile, undefined, 'a dry content is never patched');
   assert.equal(grove.material.onBeforeCompile, undefined, 'a plant above the water is never patched');
   assert.equal(other.material.onBeforeCompile, undefined);

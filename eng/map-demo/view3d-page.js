@@ -13,6 +13,7 @@ import {MAX_REGIONS, boundsFaces, createBounds, regionHeights} from './view3d-bo
 import {LIFT, MAX_LABELS, createLabels} from './view3d-labels.js';
 import {createOcean} from './view3d-ocean.js';
 import {createTileset, skirtUniforms} from './view3d-tiles.js';
+import {MIB, chooseBudget} from './view3d-budget.js';
 import {plantLightUniforms} from './view3d-plants.js';
 import {wallBottom} from './view3d-wall.js';
 import {causticTexture, createWaterPass, normalPixels} from './view3d-water-pass.js';
@@ -65,13 +66,19 @@ const state = {view: null, busy: false, fitted: null, limits: {rangeMin: RANGE_M
 let origin = {x: 0, y: 0};
 let dirty = true, lastChange = performance.now(), reportPending = false;
 
+// The most memory a view's tiles may take (ADR 0073, amended 2026-12-21; view3d-budget.js): by the device, or `?tileBudget=MIB`. A view that needs more is
+// drawn with less detail.
+const tileBudget = chooseBudget({pinned: params.get('tileBudget'), touch: matchMedia('(hover: none) and (pointer: coarse)').matches, deviceMemory: navigator.deviceMemory});
+
 function publishStats() {
-  const data = document.body.dataset;
+  const data = document.body.dataset, detail = current?.stats.detail ?? 'full';
+  data.tilesDetail = detail;
   data.tilesLoaded = stats.loaded;
   data.tilesFailed = stats.failed;
   data.tilesetRevision = stats.revision;
   data.tilesetReloads = stats.reloads;
-  $('tile-stats').textContent = `${stats.loaded.toLocaleString()} tiles loaded` + (stats.failed ? `, ${stats.failed} failed` : '');
+  $('tile-stats').textContent = `${stats.loaded.toLocaleString()} tiles loaded` + (stats.failed ? `, ${stats.failed} failed` : '')
+    + (detail === 'reduced' ? `, less detail to fit ${Math.round(tileBudget.bytes / MIB).toLocaleString()} MiB` : '');
 }
 
 // The tilesets the page holds: the one shown (`current`), and while the index has changed the new one being filled (`building`).
@@ -92,29 +99,34 @@ const progress = (() => {
     text.textContent = summary.text;
   };
   function update() {
-    let pending = 0, processing = 0, rooting = false;
-    for (const layer of layers()) { const c = layer.counts(); pending += c.pending; processing += c.processing; rooting ||= !layer.rootLoaded; }
+    let pending = 0, processing = 0, rooting = false, unsettled = false;
+    for (const layer of layers()) { const c = layer.counts(); pending += c.pending; processing += c.processing; rooting ||= !layer.rootLoaded; unsettled ||= layer.rootLoaded && c.unsettled; }
     const summary = loadSummary({pending, processing, done});
-    const busy = summary.busy || rooting;
+    // Tiles refused, or a finer view still to be tried (the budget): not all loaded, so frames go on, but nothing is on its way for the bar to show.
+    const busy = summary.busy || rooting || unsettled;
     const now = performance.now(), data = document.body.dataset;
     if (busy) idleSince = null; else idleSince ??= now;
     for (const layer of layers()) layer.busy = busy;
     data.tilesPending = pending;
     data.tilesProcessing = processing;
     data.tilesBusy = busy;
+    if (current && data.tilesDetail !== current.stats.detail) publishStats();
     if (busy) lastChange = now;
     if (busy && !rooting) {
       data.allTilesLoaded = 'false';
       clearTimeout(hideTimer);
       hideTimer = 0;
-      show(summary);
-      if (!announced) { announced = true; live.textContent = 'Loading 3D tiles'; }
+      if (summary.busy) {
+        show(summary);
+        if (!announced) { announced = true; live.textContent = 'Loading 3D tiles'; }
+      }
     } else if (!busy) {
       if (idleSince !== null && now - idleSince >= QUIET_MS && current) {
         if (data.allTilesLoaded !== 'true') data.allTilesLoaded = 'true';
         if (data.initialTilesLoaded !== 'true' && state.view) data.initialTilesLoaded = 'true';
       }
-      if (!hideTimer && !bar.hidden) {
+      // Before the first tileset there is nothing to call loaded: the bar goes on saying what the page waits for.
+      if (!hideTimer && !bar.hidden && current) {
         // A view change can ask for more tiles a moment after the last ones arrive: wait before hiding.
         show(summary);
         hideTimer = setTimeout(() => {
@@ -124,7 +136,7 @@ const progress = (() => {
           bar.hidden = true;
           done = 0;
           announced = false;
-          live.textContent = '3D tiles loaded';
+          live.textContent = data.tilesDetail === 'reduced' ? '3D tiles loaded, with less detail to fit in memory' : '3D tiles loaded';
         }, IDLE_HIDE_MS);
       }
     }
@@ -683,7 +695,7 @@ async function fetchIndex() {
 async function buildTileset(wait, rootText) {
   // The server's ocean nodes (ring and far tiles) are not fetched when the page draws the ocean: the index names an ocean height and the look file has water values.
   const skipOcean = Boolean(look.parsed?.water && look.parsed.ocean !== null);
-  const layer = createTileset({url: TILESET_URL, origin, rootText, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full', skipOcean,
+  const layer = createTileset({url: TILESET_URL, origin, budget: tileBudget.bytes, rootText, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full', skipOcean,
     wallBottom: wallBottom(look.parsed),
     onModel: root => { water.adopt(root); fields.adopt(root); structureCaustics.adopt(root); },
     onDispose: root => { water.release(root); fields.release(root); structureCaustics.release(root); }});
@@ -709,7 +721,7 @@ async function buildTileset(wait, rootText) {
     if (!wait && layer.rootLoaded) break;
     await new Promise(resolve => setTimeout(resolve, wait ? 100 : 20));
     const c = layer.counts();
-    const idle = layer.rootLoaded && c.pending + c.processing === 0;
+    const idle = layer.rootLoaded && c.pending + c.processing === 0 && !c.unsettled;
     quiet = idle ? quiet ?? performance.now() : null;
     if (quiet !== null && performance.now() - quiet >= QUIET_MS) break;
   }
@@ -854,7 +866,10 @@ window.anax3d = Object.freeze({
   pick: pickGround,
   bench,
   get tiles() { return current?.tiles ?? null; },
-  get stats() { const {lastIndex, ...counters} = stats; return {...counters, ...(current?.stats ?? {}), reversedDepth: engine.reversed, planes: [...engine.planes]}; },
+  // The page's counters and the tileset's (view3d-tiles.js `stats`): `refused` counts the tiles the view wants and the cache has no room for (none once the
+  // view has settled), `detail` is 'reduced' while the budget holds the view below its usual detail, `tileBudgetSource` what set the budget ('url', 'touch',
+  // 'memory' or 'desktop').
+  get stats() { const {lastIndex, ...counters} = stats; return {...counters, tileBudget: tileBudget.bytes, tileBudgetSource: tileBudget.source, ...(current?.stats ?? {}), reversedDepth: engine.reversed, planes: [...engine.planes]}; },
   // ADR 0064: the look file shown and the haze and sky pass. `on` is true while the pass draws; `requested` is whether the page asked for it
   // (`?aerial=off`, `setAerial`); `mode` names a diagnostic ('sky' no haze, 'mask', 'haze') or is null.
   get aerial() { return {...haze.state(), on: haze.on, requested: haze.requested, mode: haze.mode}; },

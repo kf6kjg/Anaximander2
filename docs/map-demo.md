@@ -471,7 +471,8 @@ the page builds under every terrain tile (border detection, wall building, the f
   - **Data.** Both overlays come from `/api/map` and `/api/regions` and the tileset index (the tops of the region leaves' bounding boxes) and the look
     file's `floor` and `water`; nothing new is read from the tileset (see **3D output conventions**: a generic client has no such overlays).
 - **Loading is progressive.** The first view is placed from the index alone, before any tile is fetched, so the coarse parent tiles draw as soon as they
-  arrive and finer tiles replace them as they load (the parent is loaded with its leaves, `?load=lean` drops that and `?load=full` also loads siblings).
+  arrive and finer tiles replace them as they load (the parent is loaded with its leaves and their siblings, in or out of view, since a tile gives way only to all its
+  children; `?load=lean` loads the finest tiles in view alone).
   A **progress bar** at the bottom of the
   map shows what is outstanding ("Loading 3D tiles: 4 done, 3 requested, 1 decoding"; the fill is done over everything asked for so far, so a closer
   view lowers it again) and hides about half a second after the last tile arrives. Before the first tile it says what the page is waiting for: the
@@ -479,6 +480,23 @@ the page builds under every terrain tile (border detection, wall building, the f
   `role="progressbar"` with the same text as its accessible value; a visually hidden status announces only that loading began and ended.
   `<body>` carries `data-tiles-pending`, `data-tiles-processing`, `data-tiles-busy`, `data-initial-tiles-loaded`, `data-all-tiles-loaded`,
   `data-tileset-revision` and `data-tileset-reloads` for tests and measurements.
+- **A view's tiles are held to a memory budget** (`view3d-budget.js`, [ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md), amended
+  2026-12-21). A view that needs more is drawn with less detail everywhere, never with holes: the page asks for a larger screen-space error, then for a
+  shallower tree, until what the view wants fits, and for more again once the camera rests or there is plenty of room. The root's children, which cover
+  the whole grid, load first and are never refused. The budget counts textures (as uploaded, with their mip levels) and geometry:
+
+  | Device | Budget | Why |
+  | --- | --- | --- |
+  | Phone or tablet (the main input is a finger) | 410 MiB (0.4 GiB) | A phone's browser ends a page that takes too much; this is the library's own limit, so whatever fitted before still does |
+  | Desktop that reports its memory (`navigator.deviceMemory`: Chrome, Edge) | 3/16 of it, from 410 to 1,536 MiB | 4 GB gives 768 MiB, 8 GB or more 1,536 MiB |
+  | Other desktops (Firefox, Safari) | 1,280 MiB | Holds a tilted view of the showcase at full detail |
+
+  `/3d?tileBudget=MIB` pins it (fractions allowed). `anax3d.stats` reports `detail` (`full`, or `reduced` while the budget holds the view below its usual
+  detail), `errorTarget` (8 pixels at full detail) and `maxDepth` (null but at the last resort), `tileBytes` (what the tiles held weigh), `tileBudget`
+  (bytes), `tileBudgetSource` (`url`, `touch`, `memory` or `desktop`) and `refused` (tiles the view wants and the cache has no room for; none once the view
+  has settled). `data-all-tiles-loaded` is `true` only when nothing is refused and no finer detail is still to be tried, so with `data-tiles-detail`
+  `reduced` it means every tile of the reduced view; the status line under the map and the hidden status say so too. While a changed index loads, the
+  old tileset and the new one each have the budget, so the page may hold twice as much until it changes over (a static snapshot never does).
 - The page rebuilds its tileset from `tileset.json` every 60 seconds (`/3d?reload=SECONDS`, 1 to 600, to try it faster), so a long-lived page never
   asks for a tile that [`[Tiles3D] RetainHours`](configuration-reference.md) has removed. Unchanged indexes cost one conditional request. A rebuild
   keeps the old tileset on screen until the new one has its root loaded and its queue has been quiet for 300 ms (at most 30 seconds); the first load
@@ -873,7 +891,8 @@ both 2D viewers and their shared navigation, live activity and location links. A
 software WebGL (SwiftShader) then opens a generated two-region tileset on the 3D page: the Leaflet to 3D to Leaflet location round trip,
 both regions drawn in their colours, no failed request, the cache headers, the Google Maps gestures (real mouse, key and touch events: grab-pan with the point held under the cursor, right- and Ctrl-drag turn and tilt, Ctrl pressed and released mid-drag, held arrow keys turning, sliding and pitching, the tilt limits, wheel, pinch and double-click zoom toward the cursor, the compass and tilt buttons, the distance and terrain-clearance limits), and a one-second reload after the index is replaced and a
 superseded tile deleted; the directory and labels checks (the directory's search by name and `X, Y`, the list's keys, a flight that keeps the heading and pitch and sets the destination the links carry, the bounds' faces and the absence of a top, the labels' overlap, distance fade and following a status change, and the layer switches shared with Leaflet both ways); then a two-level tileset whose leaf requests the test holds back, to check that the coarse parent draws first, that the
-progress bar shows and its text and `aria-valuenow` are right, and that the leaves replace the parent and the bar clears and announces it. Set
+progress bar shows and its text and `aria-valuenow` are right, and that the leaves replace the parent and the bar clears and announces it; and two such parents under a pinned `tileBudget`: coarser tiles
+with no hole, reported as such, full detail again up close, and the coarsest tiles even with no budget at all. Set
 `ANAX_DEMO_CHROME` to select a different Chrome executable. The 3D check retries only the machine's own failures (a lost GPU process or WebGL context, a Chrome crash or silence, a load that ran out) on a fresh Chrome, and removes its temp folder however it ends unless `--keep-temp` or `ANAX_DEMO_KEEP_TEMP=1` asks otherwise: see [building](building.md#browser-check-retries-and-temp-folder). See
 [ADR 0052](adr/0052-linked-2d-map-demos.md) for execution evidence.
 

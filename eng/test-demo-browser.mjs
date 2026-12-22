@@ -452,8 +452,9 @@ async function writeTileset(folder, regions) {
 }
 
 // A two-level tileset: a coarse parent (zoom 2, 512 m square, geometricError 256) over two region tiles (zoom 1, error 0), the shape of
-// the renderer's quadtree (ADR 0058). A view of the pair needs the leaves, and the parent is what shows until they arrive.
-async function writeParentTileset(folder, {parent, leaves}) {
+// the renderer's quadtree (ADR 0058). A view of the pair needs the leaves, and the parent is what shows until they arrive. `at` lists the region
+// columns such a parent stands at (one by default); the names returned are the first one's.
+async function writeParentTileset(folder, {parent, leaves, at = [1000]}) {
   await mkdir(folder, {recursive: true});
   const save = async (bytes, zoom, x, y) => {
     const name = `${zoom}-${x}-${y}-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
@@ -461,23 +462,26 @@ async function writeParentTileset(folder, {parent, leaves}) {
     return name;
   };
   const translation = (x, y) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1];
-  const parentName = await save(ramp(parent, 10, 512), 2, 1000, 1000);
-  const leafNames = [];
-  const children = [];
-  for (const [index, color] of leaves.entries()) {
-    const name = await save(ramp(color, 20), 1, 1000 + index, 1000);
-    leafNames.push(name);
-    children.push({transform: translation(index * 256, 0), geometricError: 0, content: {uri: name},
-      boundingVolume: {box: [128, 128, 10, 128, 0, 0, 0, 128, 0, 0, 0, 10]}});
+  const parents = [];
+  for (const x of at) {
+    const name = await save(ramp(parent, 10, 512), 2, x, 1000), leafNames = [], children = [];
+    for (const [index, color] of leaves.entries()) {
+      const leaf = await save(ramp(color, 20), 1, x + index, 1000);
+      leafNames.push(leaf);
+      children.push({transform: translation(index * 256, 0), geometricError: 0, content: {uri: leaf},
+        boundingVolume: {box: [128, 128, 10, 128, 0, 0, 0, 128, 0, 0, 0, 10]}});
+    }
+    parents.push({name, leafNames, tile: {transform: translation(x * 256, 1000 * 256), geometricError: 256, content: {uri: name},
+      boundingVolume: {box: [256, 128, 10, 256, 0, 0, 0, 128, 0, 0, 0, 10]}, children}});
   }
+  const west = at[0] * 256, east = at.at(-1) * 256 + 512;
   const index = {asset: {version: '1.1'}, geometricError: 1024, root: {
     transform: translation(0, 0), geometricError: 512, refine: 'REPLACE',
-    boundingVolume: {box: [1000 * 256 + 256, 1000 * 256 + 128, 10, 256, 0, 0, 0, 128, 0, 0, 0, 10]},
-    children: [{transform: translation(1000 * 256, 1000 * 256), geometricError: 256, content: {uri: parentName},
-      boundingVolume: {box: [256, 128, 10, 256, 0, 0, 0, 128, 0, 0, 0, 10]}, children}]}};
+    boundingVolume: {box: [(west + east) / 2, 1000 * 256 + 128, 10, (east - west) / 2, 0, 0, 0, 128, 0, 0, 0, 10]},
+    children: parents.map(({tile}) => tile)}};
   await writeFile(join(folder, 'tileset.json.tmp'), JSON.stringify(index));
   await rename(join(folder, 'tileset.json.tmp'), join(folder, 'tileset.json'));
-  return {parentName, leafNames};
+  return {parentName: parents[0].name, leafNames: parents[0].leafNames};
 }
 
 // One try at the whole 3D check, in its own folder `dir` and with its own server and Chrome (all stopped when it ends, either way). `context`
@@ -966,6 +970,46 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
     assert.equal(await field('tilesFailed'), '0');
     assert.ok(leafNames.every(name => responses().some(response => response.url.includes('/3d/' + name))));
     assert.equal(page.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+
+    // The tile memory budget (ADR 0073, amended 2026-12-21): two such parents 2 km apart, seen together, at a budget that holds the parents and one's
+    // leaves but not both's. Without the budget the view is at full detail; with it, every region is still drawn, coarser and with no hole, and the page
+    // says so; closer to one of them, where its leaves fit, the detail comes back. The last budget holds nothing at all: the parents draw even so.
+    await writeParentTileset(folder, {parent: yellow, leaves: [green, blue], at: [1000, 1008]});
+    const pair = '#x=257280&y=256128&zoom=-1.5';
+    // The ground points of the four regions, 32 m apart, where no tile is drawn.
+    const holes = () => evaluate(`(() => { const found = []; for (const x of [1000, 1001, 1008, 1009]) for (let i = 16; i < 256; i += 32) for (let j = 16; j < 256; j += 32)
+      if (anax3d.groundHeight(x * 256 + i, 256000 + j) === null) found.push([x, i, j]); return found; })()`);
+    const settledAt = (detail, what) => until(async () => await field('allTilesLoaded') === 'true' && (await evaluate('anax3d.stats.detail')) === detail, what, 60000);
+    await goto(base + '/3d?reload=599' + pair, "document.body?.dataset.ready === 'true'");
+    const whole = await until(async () => { const seen = await pixels(); return await field('allTilesLoaded') === 'true' && seen.green > 2000 && seen.blue > 2000 && seen; }, 'both pairs at full detail', 60000);
+    const held = await evaluate('anax3d.tiles.lruCache.cachedBytes'), one = held / 6; // two parents and four leaves, all alike in size
+    assert.ok(held > 0 && whole.yellow * 20 < whole.green, JSON.stringify({held, whole}));
+    assert.deepEqual(await holes(), []);
+    await goto(`${base}/3d?reload=600&tileBudget=${4.5 * one / 2 ** 20}${pair}`, "document.body?.dataset.ready === 'true'");
+    const reduced = await until(async () => { const seen = await pixels(); return await field('allTilesLoaded') === 'true' && seen.yellow > 2000 && seen; }, 'both parents under a short budget', 60000)
+      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify([await pixels(), await evaluate('anax3d.stats')])}`); });
+    assert.ok(reduced.green < 500 && reduced.blue < 500, 'coarser everywhere: ' + JSON.stringify({whole, reduced}));
+    assert.deepEqual(await holes(), [], 'with no hole');
+    const short = await evaluate('anax3d.stats');
+    assert.deepEqual([short.detail, short.refused, short.tileBudgetSource], ['reduced', 0, 'url']);
+    assert.ok(short.errorTarget > 8 && short.tileBytes <= short.tileBudget && short.tileBytes >= 1.9 * one, JSON.stringify(short));
+    assert.equal(await field('tilesDetail'), 'reduced');
+    assert.match(await evaluate("document.getElementById('tile-stats').textContent"), /less detail to fit/);
+    await evaluate('anax3d.setView({x: 256256, y: 256128, range: 300})');
+    await settledAt('full', 'the nearer pair at full detail');
+    const close = await pixels();
+    assert.ok(close.green > 2000 && close.blue > 2000 && close.yellow * 20 < close.green, 'the leaves are back: ' + JSON.stringify(close));
+    assert.equal(await evaluate('anax3d.stats.errorTarget'), 8);
+    assert.doesNotMatch(await evaluate("document.getElementById('tile-stats').textContent"), /less detail/);
+    await goto(base + '/3d?reload=600&tileBudget=0.001' + pair, "document.body?.dataset.ready === 'true'");
+    await settledAt('reduced', 'the smallest budget');
+    const least = await pixels();
+    assert.ok(least.yellow > 0.9 * reduced.yellow, 'the coarsest tiles draw whatever the budget: ' + JSON.stringify(least));
+    assert.deepEqual(await holes(), []);
+    assert.equal(await field('tilesFailed'), '0');
+    assert.equal(page.events.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+    console.log(`A view of ${Math.round(held)} bytes of tiles held to ${Math.round(4.5 * one)} was drawn coarser with no hole, said so, and got its detail back up close; one held to nothing still drew its coarsest tiles.`);
+    await writeParentTileset(folder, {parent: yellow, leaves: [green, blue]});
 
     // Camera presets: a named preset and a custom camera put the camera exactly at the recorded eye with the viewer's 60 degree
     // vertical field of view; a bad name changes nothing and says so.

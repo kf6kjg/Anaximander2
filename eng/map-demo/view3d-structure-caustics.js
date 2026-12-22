@@ -88,6 +88,19 @@ export function sunTextureOf(mesh) {
 }
 
 /**
+ * Set a structure's sun page up for its upload: linear and mipmapped, as the picture it belongs to is (the file has it unmipmapped: the extension allows
+ * nothing else), and one byte a texel, since it is a grey picture of which only red is read: a quarter of the memory of the four the loader would give it.
+ * Called as the model is parsed, before the renderer counts the tile's bytes, and again (harmlessly) where the page takes the page up.
+ */
+export function prepareSunPage(THREE, sun) {
+  sun.colorSpace = THREE.NoColorSpace;
+  sun.format = THREE.RedFormat;
+  sun.generateMipmaps = true;
+  sun.minFilter = THREE.LinearMipmapLinearFilter;
+  sun.needsUpdate = true;
+}
+
+/**
  * A three.js built-in material's shader {vertexShader, fragmentShader} with the caustic gain patched in at the end of the fragment: the vertex shader
  * passes the world position, the fragment calls `anaxCaustic` on `gl_FragColor.rgb` with the share `share` (a GLSL float expression: `sun` reads the
  * material's sun page at its picture's coordinate, `plant` the share the plant light patch computed). Returns false, leaving the shader as it is,
@@ -193,11 +206,7 @@ export function createStructureCaustics({THREE, water}) {
         }
         const sun = sunTextureOf(mesh);
         if (!sun) return;
-        // The property texture is linear and unmipmapped in the file (the extension allows nothing else); the page mips it, as the picture it belongs to is.
-        sun.colorSpace = THREE.NoColorSpace;
-        sun.generateMipmaps = true;
-        sun.minFilter = THREE.LinearMipmapLinearFilter;
-        sun.needsUpdate = true;
+        prepareSunPage(THREE, sun);
         for (const material of list) if (material.map && patch(material, 'sun', sun)) counts.structures++;
       });
     },

@@ -11,6 +11,8 @@ import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
 import {OLD_FLOOR, buildWalls, wallBoxPlugin} from './view3d-wall.js';
 import {STRUCTURE_LAYER, isPlant} from './view3d-field.js';
+import {fitToBudget, tileWeights} from './view3d-budget.js';
+import {prepareSunPage, sunTextureOf} from './view3d-structure-caustics.js';
 import {plantLightPlugin, preserveCoverage} from './view3d-plants.js';
 
 export const ERROR_TARGET = 8; // screen-space error in pixels at which a tile is refined: the Cesium page's maximumScreenSpaceError
@@ -21,6 +23,8 @@ export const ANISOTROPY = 16;  // texture filtering for the drape seen at a low 
 // skirt primitive of the layout before ADR 0077 and 0078, which the page never draws (it builds its own walls) and is the name of the depth attribute of the
 // walls it builds (metres below the column's top, ADR 0075). three's glTF loader lower-cases custom attribute names.
 export const WATER_ATTRIBUTE = '_anaxwater', PANE_ATTRIBUTE = '_anaxpane', SKIRT_ATTRIBUTE = '_anaxskirt';
+// What each tile weighed when it was loaded, for as long as the page lives: a tile's name carries its content's hash, so a rebuilt index knows them too.
+const weights = tileWeights();
 let tilesetCount = 0; // tilesets made, so a terrain stamp differs between the page's successive tilesets
 export const OCEAN_MARKER = 1.5; // a value above this on `_ANAXWATER` is an ocean primitive
 
@@ -144,6 +148,9 @@ export function prepareModel(root, options = {}, tile = null) {
         material.alphaToCoverage = false;
         if (material.alphaTest > 0 && material.map) preserveCoverage(material.map, material.alphaTest);
       }
+    } else {
+      const sun = sunTextureOf(mesh);
+      if (sun) prepareSunPage(THREE, sun);
     }
   }
   if (terrain && !terrain.userData.anaxKind) {
@@ -162,9 +169,10 @@ export function prepareModel(root, options = {}, tile = null) {
  * renderer recorded the tile's own geometries, materials and textures for disposal: the water pass adopts its meshes there), and
  * `onDispose(root)` when a loaded tile's model is disposed. A parse that is aborted (a tile dropped while it decodes) is never adopted.
  * With `skipOcean` (ADR 0076) the server's ocean nodes (ring, far and plain tiles) keep no content and are never fetched: the page draws the ocean.
- * `wallBottom` is the height the page's skirt walls hang to (ADR 0077; view3d-wall.js `wallBottom`).
+ * `wallBottom` is the height the page's skirt walls hang to (ADR 0077; view3d-wall.js `wallBottom`). `budget` is the most the view's tiles may
+ * take (bytes, view3d-budget.js): a view that needs more is drawn with less detail.
  */
-export function createTileset({url, origin, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, onModel = null, onDispose = null}) {
+export function createTileset({url, origin, budget, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, onModel = null, onDispose = null}) {
   const tiles = new TilesRenderer(url);
   const oceanSkip = skipOcean ? oceanSkipPlugin() : null;
   if (oceanSkip) tiles.registerPlugin(oceanSkip);
@@ -192,10 +200,10 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
   if (rootText !== null) tiles.registerPlugin({name: 'ANAX_ROOT', fetchData: target => target === url ? Promise.resolve(new Response(rootText, {headers: {'Content-Type': 'application/json'}})) : null});
   if (onModel) tiles.addEventListener('load-model', event => onModel(event.scene));
   if (onDispose) tiles.addEventListener('dispose-model', event => onDispose(event.scene));
-  tiles.errorTarget = ERROR_TARGET;
+  const fitting = fitToBudget(tiles, {budget, base: ERROR_TARGET, ancestors: loadAncestors, weights}); // sets the error target
   // Ancestors are fetched so that coarse tiles draw while the view's own tiles arrive (the progressive first load of ADR 0059), and a parent stays on
-  // screen until its children are in (the renderer's own rule). The siblings of a needed tile are not fetched "just in case", which more than
-  // halves the bytes of a first view. `?load=lean` drops the ancestors too, for comparison.
+  // screen until its children are in (the renderer's own rule). All of them: version 0.5.5 also fetches a needed tile's siblings outside the view whenever
+  // it fetches ancestors, whatever `loadSiblings` says. `?load=lean` drops both, for comparison.
   tiles.loadSiblings = loadSiblings;
   tiles.loadAncestors = loadAncestors;
   tiles.group.position.set(-origin.x, -origin.y, 0);
@@ -229,17 +237,21 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
   return {
     tiles,
     group: tiles.group,
-    get stats() { return tiles.stats; },
+    /** The renderer's counters, and the budget's (view3d-budget.js `fitToBudget`): `detail`, `errorTarget`, `maxDepth`, `tileBytes` and `tileBudget`. */
+    get stats() { return {...tiles.stats, ...fitting.stats}; },
     /** The server's ocean nodes the page dropped. */
     get oceanSkipped() { return oceanSkip?.skipped ?? 0; },
     /** The skirt walls the page built, the triangles in them and the server's skirt primitives it dropped, since the tileset was made. */
     get walls() { return {bottom: wallBottom, ...walls, boxesLowered: boxes.lowered}; },
     /** The plant contents whose baked light the page read, the plant meshes it lit, the trees' grids and their texture bytes. */
     get plantLight() { return {...plantLight}; },
-    /** Requests queued or in flight, and tiles being decoded or whose children wait to be read (the node queue, review R-4): what the progress bar shows. */
+    /**
+     * Requests queued or in flight, and tiles being decoded or whose children wait to be read (the node queue): what the progress bar shows.
+     * `unsettled` while tiles the view wants are refused, or more detail may yet be tried: the view is then not all loaded, though nothing is on its way.
+     */
     counts() {
       const s = tiles.stats, nodes = tiles.processNodeQueue;
-      return {pending: s.queued + s.downloading, processing: s.parsing + (nodes ? nodes.items.length + nodes.currJobs : 0)};
+      return {pending: s.queued + s.downloading, processing: s.parsing + (nodes ? nodes.items.length + nodes.currJobs : 0), unsettled: s.refused > 0 || !fitting.settled};
     },
     /**
      * The camera's view of the tiles; call once per frame before drawing. `mirrors` [{camera, width, height}] are the mirrors' cameras: a
@@ -254,6 +266,7 @@ export function createTileset({url, origin, rootText = null, loadSiblings = fals
         tiles.setCamera(view.camera);
         tiles.setResolution(view.camera, view.width, view.height);
       }
+      fitting.update(performance.now());
       tiles.update();
     },
     /**

@@ -56,6 +56,7 @@ STATIC.add("view3d-structure-caustics.js")  # the caustic gain on structures and
 STATIC.add("view3d-ocean.js")  # the page-drawn ocean: the coast fade, occupancy and the skipped server nodes (ADR 0076)
 STATIC.add("view3d-planes.js")  # the per-plane passes: the refraction source under each water plane (ADR 0076)
 STATIC.add("view3d-reflect.js")  # reflections: the quality ladder, the mirror planes and their geometry (ADR 0076)
+STATIC.add("view3d-budget.js")  # how much tile memory a view may take, and the detail that fits it (ADR 0073, amended 2026-12-21)
 STATIC.add("view3d-field.js")  # the structure fields: submerged structures as height fields the bent ray is traced through (ADR 0076)
 STATIC.add("view3d-plants.js")  # the Linden plants' baked light grids: the loader plugin and the shader patch (ADR 0082)
 STATIC.update({"region-directory.js", "layer-settings.js"})  # the region directory and layer switches the Leaflet, Classic and 3D pages share

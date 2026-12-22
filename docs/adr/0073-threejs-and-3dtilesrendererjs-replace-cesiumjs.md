@@ -19,6 +19,9 @@
   (`regionFlight`, `nearestRegions`, `regionTops`), `view3d-controls.js` (`projectToScreen`) and `eng/fidelity/capture-presets.mjs`
   The terrain-hides-tags amendment of 2026-12-17 below: `view3d-occlusion.js` and its test, `view3d-labels.js`, `view3d-tiles.js` (`terrainSight`, `terrainStamp`, the
   terrain mark), `view3d.css`, `view3d-page.js` (two lines in `drawFrame`) and the occlusion checks of `eng/test-demo-browser.mjs --only-3d`.
+  The tile memory budget (the amendment of 2026-12-21 below): `view3d-budget.js` and its test, `view3d-tiles.js` (`createTileset({budget})`, `stats`,
+  `counts`), `view3d-page.js` (`tileBudget`, the loaded state, `anax3d.stats`), `view3d-structure-caustics.js` (`prepareSunPage`) and the budget check of
+  `eng/test-demo-browser.mjs --only-3d`.
 - Extends: [0071](0071-best-effort-3d-tiles-compatibility.md) (the page is the reference client and `docs/map-demo.md` documents every convention it relies on)
 - Supersedes: in part, [0059](0059-3d-demo-page-with-cesiumjs.md): CesiumJS as the engine, its fetched vendoring (`eng/vendor-cesium.py`, 10.1 MB) and the wide
   policy (`unsafe-eval`, `worker-src blob:`), and the extension point's Cesium names; its controls, hand-off, limits and progressive loading stand. In part,
@@ -184,6 +187,42 @@ the labels stands.
   verdicts, nothing asked with the labels off) and the occlusion checks of `eng/test-demo-browser.mjs --only-3d` (a tag behind a ridge fixture is `occluded`, the same tag
   from above is shown, a structure in the way does not hide it). Cost: 7 ms once to build the grids, then 0.53 ms for a pass over 64 tags.
 
+## Amendment 2026-12-21: a view's tiles are held to a budget
+
+Many views of the showcase drew no region at all: sea, with the sky showing where the regions belong, and the page said everything was loaded. The page had
+never set the renderer's cache, so 3DTilesRendererJS's default held: about 0.4 GiB (429 MB). Such a view needs from half a GiB to over 1 GiB. Once the cache is full of tiles in use the
+library refuses the rest (`stats.refused`), and a tile gives way to its children only when all of them are in. The child of the root that holds the grid's
+far corner is out of view, so the library asked for it last and refused it; the root, which has no picture, could then never give way, and it was the tile drawn.
+
+- **The page asks only for what fits.** Each frame it works out the tiles the view wants, as the library's own pass will, and what they weigh: exactly for
+  a tile loaded before (its name carries its content's hash, so the weight outlives a rebuilt index), from the others for one not yet seen. While that is over
+  the budget it goes down a ladder: the error target from 8 px by steps of the square root of 2 to 512 px, then a depth limit from 10 levels to 2, which is the
+  root's children alone. The error target is one number for the view, so detail goes evenly with distance, as it does at 8 px.
+- **The cover is never refused.** The root's children cover the grid. The queues load tiles by the error of the tile they replace, so these come first, a
+  tile's children come together, and a sibling out of view no longer holds the others up. Until they are in, and on the last rung, the cache has no limit.
+- **No flicker and no thrash.** It coarsens at once, but only when the wanted tiles are certain not to fit (an unseen one counts as the lightest seen). It
+  refines when the camera has been still for half a second and all it wants is in, or while it moves if the finer view takes at most 70 % of the budget. A
+  finer rung that proves too heavy has taught the page the weights that say so and is not tried again.
+- **The budget.** Phones and tablets, known by a finger as the main input, get 0.4 GiB: the library's own limit, so no view that fitted looks different, and
+  their browsers end a page that takes too much. A desktop that reports its memory gets 3/16 of it, between 0.4 and 1.5 GiB; one that does not (Firefox,
+  Safari) gets 1.25 GiB, which holds the showcase's tilted views whole. `?tileBudget=MIB` pins it. The library's own limit is set an eighth above, for tiles arriving while
+  others leave, and unused tiles are kept up to three quarters of it.
+- **Honest state.** The page calls a view loaded only when nothing is refused and no finer detail is still to be tried, never before the first tileset, and says when the
+  detail is reduced: `anax3d.stats` (`detail`, `errorTarget`, `maxDepth`, `tileBytes`, `tileBudget`, `tileBudgetSource`, `refused`), `data-tiles-detail` and the status line.
+- **Two tilesets, two caches.** While a changed index loads, each has the budget. With the library's one cache for all, the tiles on screen left the new
+  ones no room and the page changed over to a tileset with holes. The page may hold twice the budget for that time; a published snapshot never rebuilds.
+- **The empty root always opens.** Its error is taken as infinite. From about 200 km up (the first view of a grid with far-flung regions) it fell under 8 px and
+  nothing was drawn, whatever the cache held.
+- **One saving.** A structure's sun page (ADR 0087) is a grey picture of which the shader reads red. It is uploaded with one channel instead of four, a quarter of
+  the memory, with the picture unchanged to the pixel.
+
+Correction: **Loading** above says siblings are not loaded. Version 0.5.5 loads a needed tile's siblings, in or out of view, whenever `loadAncestors` is on;
+`loadSiblings`, and so `?load=full`, changes nothing.
+
+Not done: smaller pictures or fewer levels in the tiles, which would save most (Evidence), since the tiles do not change here; dropping ancestors once
+their children are in, since the library asks for them again; and limiting siblings outside the view, since a turn of the camera would then coarsen
+whole tiles until they came.
+
 ## Consequences
 
 - No CesiumJS code or notice remains in the repository's tracked files. The owner removes the git-ignored `eng/map-demo/vendor/cesium/` from the main checkout.
@@ -197,6 +236,22 @@ the labels stands.
 
 - `view3d-multicontent.test.js` 7 tests, `view3d-logic.test.js`, `view3d-presets.test.js`, `view3d-aerial.test.js` and `view3d-water.test.js` (Node), and
   `eng/test-demo.py`, `eng/test-demo-browser.mjs --only-3d`.
+- Budget (2026-12-21; the showcase's render of that day, software WebGL, 1600 x 900 but for the phone's 390 x 844). MiB as the renderer counts them:
+
+  | View | Before: tiles held, refused, MiB | After: tiles held, refused, MiB, detail |
+  | --- | --- | --- |
+  | The reported view, region 1000,986 | 21, 34, 450; nothing drawn | 55, 0, 942; full |
+  | Region 1000,1000 | 18, 58, 423; nothing drawn | 76, 0, 1,049; full |
+  | Over the whole showcase | 24, 10, 449; nothing drawn | 34, 0, 544; full |
+  | The reported view on a phone | 22, 29, 459; nothing drawn | 23, 0, 355; error target 45 px |
+  | The first view of the page (290 km up) | 0, 0, 0; nothing drawn | 2, 0, 16; full |
+  | The reported view, `?tileBudget=200` and `=20` | not applicable | 11, 0, 172 and 2, 0, 16; reduced, no holes |
+
+  Before, with no limit at all, the reported view held 55 tiles of 1,063 MiB, of which 412 were drawn, 609 were ancestors and 43 siblings out of view
+  (`?load=lean`: the 412 alone). By content: structure pictures 342, terrain drapes 293 (every tile's is 1024 x 1024, 5.3 with mip levels), water property
+  textures 216 (4 each), sun pages 182 (now 61), geometry 30. These are the sizes on the GPU of textures that have been drawn; one never drawn is not uploaded.
+  The reported view with the library's limit lifted, and two close views with `?caustics=layers`, are the same to the pixel before and after.
+- `view3d-budget.test.js` runs the budget against the library's own traversal, cache and queues, with the defect itself reproduced in the library alone.
 - Gate against the CesiumJS page (2026-12-17; software WebGL, 1600 x 900, haze on; the views land-down, pit, pond, coast and horizon): frames of 455, 414,
   628, 580 and 596 ms against 500, 583, 723, 726 and 735; settled in 4.9 to 7.0 s against 6.7 to 11.8; resident memory 1.53 to 1.69 GB against 1.96 to 2.45.
   On an RTX 4070 Ti the same views draw in 4.1 to 6.8 ms without mirrors and 5.8 to 8.4 ms with the `full` mirror tier.
