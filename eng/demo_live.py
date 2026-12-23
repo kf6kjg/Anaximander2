@@ -1,5 +1,6 @@
 """Configuration and process ownership for the optional map demo feed."""
 from contextlib import ExitStack, contextmanager
+import http.client
 import ipaddress
 import json
 import os
@@ -10,6 +11,10 @@ import select
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
+import urllib.request
+from xml.etree import ElementTree
+
+from demo_credits import invisible
 
 
 def url_parts(value, schemes):
@@ -38,6 +43,45 @@ def grid_authority(value):
     if url.path not in ("", "/"):
         raise ValueError("The grid URL is its login origin, without a path.")
     return authority
+
+
+GRID_INFO_BYTES = 64 * 1024
+GRID_NAME_LENGTH = 100
+
+
+def plain_title(value):
+    """A map title as the pages may show it: trimmed, 1 to GRID_NAME_LENGTH characters, none of them invisible (demo_credits.invisible); else None."""
+    text = value.strip() if isinstance(value, str) else ""
+    return text if 0 < len(text) <= GRID_NAME_LENGTH and not any(invisible(c) for c in text) else None
+
+
+def parse_grid_name(data):
+    """The <gridname> of a grid's info document (get_grid_info, as viewers read it), or None. Untrusted XML: no document type, so no entities."""
+    try:
+        text = data.decode("utf-8-sig")
+        if len(data) > GRID_INFO_BYTES or "<!DOCTYPE" in text:
+            return None
+        root = ElementTree.fromstring(text)
+    except (ElementTree.ParseError, ValueError):
+        return None
+    return plain_title(root.findtext("gridname")) if root.tag == "gridinfo" else None
+
+
+def grid_name(value, timeout=3):
+    """The name the grid at a login origin gives itself, asked once and without following redirects or a proxy; None when it does not say."""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    if value is None:
+        return None
+    url, authority = url_parts(value, ("http", "https"))
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open(f"{url.scheme}://{authority}/get_grid_info", timeout=timeout) as response:
+            return parse_grid_name(response.read(GRID_INFO_BYTES + 1))
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
 
 
 def relay_endpoint(value):

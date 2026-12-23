@@ -197,6 +197,10 @@ that no database region matches (a wrong `--config`). The renderer's own cleanup
 touched by it; the launcher serves it nowhere and the export never copies it (a snapshot's `api/regions.json` is a different file, built by the
 catalog as before).
 
+*Amended 2026-12-22 (owner): the grid's own name is saved in the same file (`grid`, optional), asked of the grid at `--grid-url` (`get_grid_info`) or given with
+`--title` when the render is saved, and is the maps' title in the launcher and the export, with no grid running. The launcher asks a running grid only when none was
+saved. The answer is untrusted text: size limit, no document type, no redirect, no invisible characters.*
+
 The file is read strictly wherever it is used (a regular file in the map folder opened without following a link, at most 16 MiB, exactly the two
 levels of keys, whole-number positions that are unique, and names and ratings with no control, format, separator, surrogate, private-use or unassigned
 character, the rule `pages_snapshot.py` applies to the published names). Where names come from, in order: **the launcher** uses a live database read

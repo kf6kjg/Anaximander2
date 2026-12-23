@@ -29,7 +29,7 @@ from contextlib import nullcontext
 
 import demo_regions
 from demo_credits import CreditsError, credits_html, credits_json, load_credits
-from demo_live import grid_authority, relay_endpoint, sprite_endpoint, synthetic_feed
+from demo_live import grid_authority, grid_name, plain_title, relay_endpoint, sprite_endpoint, synthetic_feed
 from demo_sample import MAX_SAMPLE_REGIONS, SampleMap
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -328,9 +328,10 @@ class SavedDetails:
     SAVED_NOTICE = "Region names and ratings are the ones saved with this render"
     REASONS = {"helper": MetadataReader.HELPER_REASON, "database": MetadataReader.DATABASE_REASON}
 
-    def __init__(self, live, saved):
+    def __init__(self, live, saved, grid=None):
         self.live = live
         self.saved = saved
+        self.grid = grid  # the grid's name as saved with the render, or None
 
     def read(self):
         reason = None
@@ -346,18 +347,19 @@ class SavedDetails:
 def saved_details(maps, live, report=print):
     """The details source of a map folder: live (a MetadataReader or None) with the folder's saved regions behind it, or None when there is
     neither. An invalid saved file is ignored with a warning (`report`); an export, which must refuse instead, reads it with demo_regions.read."""
-    saved = None
+    saved = grid = None
     if maps is not None:
         try:
-            saved = demo_regions.read(maps)
+            grid, saved = demo_regions.read_document(maps)
         except demo_regions.SavedRegionsError as error:
             report(f"Saved region details ({demo_regions.FILE_NAME}) ignored: {error}.")
-    return SavedDetails(live, saved) if live is not None or saved is not None else None
+    return SavedDetails(live, saved, grid) if live is not None or saved is not None else None
 
 
 class MapSource:
-    def __init__(self, root=None, pattern=DEFAULT_PATTERN, ocean="ocean", metadata=None, sample_regions=16):
+    def __init__(self, root=None, pattern=DEFAULT_PATTERN, ocean="ocean", metadata=None, sample_regions=16, title=None):
         self.root = root
+        self.title = title or "Local grid"
         self.sample = SampleMap(sample_regions) if root is None else None
         self.metadata = metadata
         self.pattern = tile_pattern(pattern)
@@ -417,7 +419,7 @@ class MapSource:
             for (x, y), detail in sorted(details.items()):
                 if (x, y) not in drawn:
                     regions.append(dict(z=1, x=x, y=y, file=None, **{k: detail.get(k) for k in ("name", "online", "users", "rating")}))
-        catalog = dict(sample=False, title="Local grid",
+        catalog = dict(sample=False, title=self.title,
                        tiles=tiles, regions=regions, ocean=ocean, ringTiles=sum(1 for t in base if t.get("ring")),
                        metadataWarning=warning, ringWarning=ring_warning)
         if notice:
@@ -675,7 +677,8 @@ def main():
     parser.add_argument("--no-database", action="store_true", help="Serve image tiles without MySQL details")
     parser.add_argument("--tile-name", default=DEFAULT_PATTERN, help="TileNameFormat without extension")
     parser.add_argument("--ocean-name", default="ocean", help="OceanTileName without extension")
-    parser.add_argument("--grid-url", help="Public HTTP(S) grid login origin for Open in viewer")
+    parser.add_argument("--grid-url", help="Public HTTP(S) grid login origin for Open in viewer; asked once for the grid's name when the render "
+                                            "has none saved, and with --save-regions to save it")
     live = parser.add_mutually_exclusive_group()
     live.add_argument("--live", action="store_true", help="Start a local relay and synthetic activity")
     live.add_argument("--relay-url", help="WebSocket endpoint of an existing relay, ending in /live/v1/subscriber")
@@ -689,7 +692,8 @@ def main():
     export.add_argument("--export", type=Path, metavar="DIR", help="Write a static snapshot of --maps to DIR (absent or empty) instead of serving")
     export.add_argument("--render-commit", help="With --export: the Anaximander commit that rendered the map folder")
     export.add_argument("--rendered", help="With --export: the render's date, YYYY-MM-DD (default: the newest tile's local date)")
-    export.add_argument("--title", default="Grid snapshot", help="With --export: the map title the viewers show")
+    parser.add_argument("--title", help="The map title the viewers show (default: the grid's name saved with the render, else the name the grid at "
+                                         "--grid-url gives itself, else 'Local grid', or 'Grid snapshot' with --export); with --save-regions, the name to save")
     export.add_argument("--data-only", action="store_true",
                         help="With --export: write only the data part (api/, tiles/, 3d/, build.json, credits.json), to pack with eng/pages_snapshot.py")
     export.add_argument("--allow-modified", action="store_true",
@@ -720,6 +724,8 @@ def main():
     try:
         grid = grid_authority(args.grid_url)
         remote_relay = relay_endpoint(args.relay_url)
+        if args.title is not None and plain_title(args.title) is None:
+            raise ValueError("--title must be 1 to 100 visible characters.")
     except ValueError as error:
         parser.error(str(error))
     maps = args.maps
@@ -747,7 +753,9 @@ def main():
         if isinstance(metadata, SavedDetails) and metadata.saved is not None:
             print("Region details: " + ("the database, then the details saved with the render if it cannot be read."
                                         if live else "the details saved with the render (no database read)."), flush=True)
-        source = MapSource(maps, args.tile_name, args.ocean_name, metadata, args.sample_regions or 16)
+        # The name saved with the render needs no grid; one that is running is asked only when none was saved.
+        title = (plain_title(args.title) or getattr(metadata, "grid", None) or grid_name(args.grid_url)) if maps is not None else None
+        source = MapSource(maps, args.tile_name, args.ocean_name, metadata, args.sample_regions or 16, title)
         regions = []
         if args.live:
             eligible = [region for region in source.catalog()["regions"]
@@ -781,12 +789,19 @@ def save_regions_main(parser, args):
     map folder (demo_regions.py), atomically. Refuses (non-zero, an existing file untouched) when the database cannot be read."""
     if args.maps is None or args.config is None or args.no_database:
         parser.error("--save-regions needs --maps (the render's folder) and --config, and not --no-database.")
-    if (args.export is not None or args.sample or args.sample_regions is not None or args.live or args.relay_url or args.sprites or args.grid_url
+    if (args.export is not None or args.sample or args.sample_regions is not None or args.live or args.relay_url or args.sprites
             or args.port is not None or args.credits is not None or args.render_commit or args.rendered or args.data_only or args.allow_modified):
         parser.error("--save-regions only reads the database and writes regions.json: drop the other modes and options.")
     maps = args.maps.expanduser().absolute()
     if not maps.is_dir() or maps.is_symlink():
         parser.error("Map directory must exist and must not be a symlink.")
+    try:
+        grid_authority(args.grid_url)
+        grid = plain_title(args.title)
+        if args.title is not None and grid is None:
+            raise ValueError("--title must be 1 to 100 visible characters.")
+    except ValueError as error:
+        parser.error(str(error))
     try:
         reader = MetadataReader(args.config.expanduser().absolute())
         catalog = MapSource(maps, args.tile_name, args.ocean_name, reader).catalog()
@@ -800,10 +815,14 @@ def save_regions_main(parser, args):
                    for region in drawn if region.get("name") or region.get("rating")]
         if not regions:
             sys.exit(f"Region details not saved: none of the {len(drawn)} drawn regions has a name or rating in the database (is --config the grid that was rendered?).")
-        demo_regions.write(maps, regions)
+        grid = grid or grid_name(args.grid_url)
+        if grid is None and args.grid_url is not None:
+            print("The grid did not give its name, so none is saved; the maps then show 'Local grid' unless --title is given.", flush=True)
+        demo_regions.write(maps, regions, grid)
     except (OSError, ValueError) as error:
         sys.exit(f"Region details not saved: {error}")
-    print(f"Saved the names and ratings of {len(regions)} of {len(drawn)} drawn regions to {maps / demo_regions.FILE_NAME}", flush=True)
+    print(f"Saved the names and ratings of {len(regions)} of {len(drawn)} drawn regions"
+          + (f", and the grid's name, {grid}," if grid else "") + f" to {maps / demo_regions.FILE_NAME}", flush=True)
 
 
 def export_main(parser, args, credits):
@@ -821,12 +840,15 @@ def export_main(parser, args, credits):
         parser.error("Map directory must exist and must not be a symlink.")
     import demo_export  # only an export needs it
     try:
+        if args.title is not None and plain_title(args.title) is None:
+            raise ValueError("--title must be 1 to 100 visible characters.")
+        grid = None
         if args.config and not args.no_database:
             metadata = MetadataReader(args.config.expanduser().absolute())
             print("Region names and ratings: read from the database (--config); presence is not exported.", flush=True)
         else:
             try:
-                saved = demo_regions.read(maps)
+                grid, saved = demo_regions.read_document(maps)
             except demo_regions.SavedRegionsError as error:
                 sys.exit(f"Export refused: the saved region details ({demo_regions.FILE_NAME} in the map folder) are not valid: {error}. "
                          "Fix or remove the file, or pass --config to read the database.")
@@ -834,7 +856,7 @@ def export_main(parser, args, credits):
             print("Region names and ratings: the details saved with the render (regions.json); presence is not exported." if saved is not None
                   else "No --config and no saved region details: the snapshot has no region names (positions and tiles only).", flush=True)
         source = MapSource(maps, args.tile_name, args.ocean_name, metadata)
-        demo_export.export_site(args.export, source, render_commit=args.render_commit, rendered=args.rendered, title=args.title, credits=credits,
+        demo_export.export_site(args.export, source, render_commit=args.render_commit, rendered=args.rendered, title=plain_title(args.title) or grid or "Grid snapshot", credits=credits,
                                 data_only=args.data_only, allow_modified=args.allow_modified)
     except (OSError, ValueError) as error:
         sys.exit(f"Export refused: {error}")

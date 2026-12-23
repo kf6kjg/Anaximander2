@@ -82,3 +82,43 @@ export function viewerNavigation(nav, current) {
     for (const {link, path} of links) link.href = path + fragment;
   };
 }
+
+/** Regions at most this many apart (in x and in y) are one group: a group of islands is, a test corner of the grid a thousand regions away is not. */
+export const GROUP_GAP = 16;
+
+/**
+ * The largest group of `regions` ({x, y} region numbers), which the maps show first: with two far corners in use, the box round everything is almost all
+ * empty ocean. Groups of equal size: the one whose first region is the most south-western (by x, then y). Regions with one position count once.
+ */
+export function mainGroup(regions, gap = GROUP_GAP) {
+  const cells = new Map(), left = new Map(), cellOf = v => Math.floor(v / gap);
+  for (const region of [...regions].sort((a, b) => a.x - b.x || a.y - b.y)) {
+    const key = `${region.x},${region.y}`;
+    if (left.has(key)) continue;
+    left.set(key, region);
+    const cell = `${cellOf(region.x)},${cellOf(region.y)}`;
+    if (!cells.has(cell)) cells.set(cell, new Set());
+    cells.get(cell).add(key);
+  }
+  const take = (key, region) => { left.delete(key); cells.get(`${cellOf(region.x)},${cellOf(region.y)}`).delete(key); };
+  let best = [];
+  for (const [key, region] of left) { // deleting while a Map is walked is defined: what is gone is not visited
+    take(key, region);
+    const group = [region];
+    for (let i = 0; i < group.length; i++) {
+      const {x, y} = group[i];
+      for (let cx = cellOf(x) - 1; cx <= cellOf(x) + 1; cx++) {
+        for (let cy = cellOf(y) - 1; cy <= cellOf(y) + 1; cy++) {
+          for (const near of [...cells.get(`${cx},${cy}`) ?? []]) {
+            const other = left.get(near);
+            if (Math.abs(other.x - x) > gap || Math.abs(other.y - y) > gap) continue;
+            take(near, other);
+            group.push(other);
+          }
+        }
+      }
+    }
+    if (group.length > best.length) best = group;
+  }
+  return best;
+}

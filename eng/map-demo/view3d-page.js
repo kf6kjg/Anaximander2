@@ -1,7 +1,7 @@
 // The 3D demo page (ADR 0059, ADR 0073): three.js with 3DTilesRendererJS showing the renderer's 3D Tiles tileset (ADR 0058) in the grid frame.
 // Read-only. The tileset's frame is grid metres (x east, y north, z up, region (0,0)'s south-west corner at the origin), which is also the
 // engine's world frame, shifted by `origin` so numbers stay small. Nothing here is geographic and nothing is written back.
-import {readViewFragment, viewFragment, viewerNavigation} from './destination.js';
+import {mainGroup, readViewFragment, viewFragment, viewerNavigation} from './destination.js';
 import {bindLayerSettings} from './layer-settings.js';
 import {createRegionDirectory, fetchCatalog, regionKey} from './region-directory.js';
 import {createRegionList} from './region-list.js';
@@ -673,6 +673,10 @@ async function loadCatalog() {
   try {
     const [catalog] = await Promise.all([fetchCatalog(), siteReady]); // presence is decided before the first label is written
     directory.setCatalog(catalog);
+    if (catalog.title) {
+      $('map-title').textContent = catalog.title;
+      document.title = `${catalog.title} · 3D map · Anaximander`;
+    }
     if (target && !directory.has(regionKey(target))) target = null;
     indexDirectory();
     setTarget(target);
@@ -945,9 +949,10 @@ async function refreshTileset() {
       camera.aspect = cameraShape().width / cameraShape().height;
       camera.updateProjectionMatrix();
       const shape = cameraShape();
-      // Like the 2D viewers: with no location in the URL, the bounding box of the grid's regions fitted into the map, straight down and north up.
-      state.fitted = defaultView(regions.length ? regionExtent(regions) : boxExtent(box), shape);
-      state.limits.rangeMax = maximumRange(state.fitted.range);
+      // Like the 2D viewers: with no location in the URL, the bounding box of the largest group of regions fitted into the map, straight down and north
+      // up. The camera may still go out as far as the box of every region needs.
+      state.fitted = defaultView(regions.length ? regionExtent(mainGroup(regions)) : boxExtent(box), shape);
+      state.limits.rangeMax = maximumRange(defaultView(regions.length ? regionExtent(regions) : boxExtent(box), shape).range);
       // A reload, or a return to this tab's page, comes back to the camera it left (a preset wins; a fresh visit starts straight down).
       let stored = null;
       try { stored = sessionStorage.getItem(POSE_KEY); } catch { /* no storage */ }

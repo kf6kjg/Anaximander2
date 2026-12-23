@@ -3,7 +3,7 @@ import {regionLabelLines, showPresence} from './labels.js';
 import {bindLayerSettings} from './layer-settings.js';
 import {createRegionDirectory, fetchCatalog, regionBounds, regionKey} from './region-directory.js';
 import {createRegionList} from './region-list.js';
-import {handoff, readViewFragment, validLocal, viewerNavigation, worldDestination} from './destination.js';
+import {handoff, mainGroup, readViewFragment, validLocal, viewerNavigation, worldDestination} from './destination.js';
 import {isClassicPath, loadSettings, showSiteFooter} from './site.js';
 
 const $ = id => document.getElementById(id);
@@ -18,7 +18,6 @@ if (classic) {
   $('activity-label').textContent = 'People';
   $('show-destination').textContent = 'Show selection';
   $('open-viewer').textContent = 'Teleport';
-  document.title = 'Anaximander · Classic World Map';
 }
 
 const notice = message => { $('notice').textContent = message; $('notice').hidden = !message; };
@@ -200,11 +199,13 @@ async function load() {
     $('source').textContent = data.sample ? 'Built-in sample map' : settings.static ? 'Static snapshot' : 'Public map directory';
     $('source-badge').textContent = data.sample ? 'SYNTHETIC' : settings.static ? 'SNAPSHOT' : 'READ ONLY';
     $('map-title').textContent = data.title;
+    document.title = `${data.title} · ${classic ? 'Classic World Map' : 'Map explorer'} · Anaximander`;
     $('map-subtitle').textContent = `${data.regions.length.toLocaleString()} regions · ${data.tiles.length.toLocaleString()} tiles${data.ringTiles ? ` (${data.ringTiles} ocean)` : ''} · ${tilePixels} px · north up`;
     indexRegions();
     viewer.setCatalog({data, index: new Map(data.tiles.map(tile => [tileKey(tile), tile])),
       ocean, oceanColor, tilePixels, extent, minZoom, maxZoom, loadImage});
-    if (shouldFit) viewer.fit(extent, {maxZoom: 0});
+    // The first view frames the largest group of regions, as the 3D page does; the Fit button and the zoom still reach everything.
+    if (shouldFit) viewer.fit(data.regions.length ? mapExtent({regions: mainGroup(data.regions)}) : extent, {maxZoom: 0});
     if (initial && supplied) {
       const {x, y, zoom} = supplied.view;
       const width = extent.east - extent.west, height = extent.north - extent.south;

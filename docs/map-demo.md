@@ -171,16 +171,20 @@ grid running, and names read later may not match the render. Save them beside
 the render, while the grid it was rendered from is up:
 
 ```sh
-mise exec -- python3 eng/demo.py --save-regions --maps /path/to/render --config /path/to/Anaximander.toml
+mise exec -- python3 eng/demo.py --save-regions --maps /path/to/render --config /path/to/Anaximander.toml \
+  --grid-url http://127.0.0.1:8002/
 ```
 
 This reads the database once and writes `regions.json` into the map folder,
 atomically (a failed read exits non-zero and leaves an existing file as it
-was). The file is a versioned document that holds only each drawn region's
-position, name and rating, nothing about presence, identifiers or the grid:
+was). With `--grid-url` it also asks the grid for its name, which the maps then
+show as their title (`--title TEXT` gives one by hand; a grid that does not
+answer is a message, not a failure). The file is a versioned document that
+holds only that name and each drawn region's position, name and rating, nothing
+about presence, identifiers or the grid's addresses:
 
 ```json
-{"format":1,"regions":[{"x":1000,"y":1000,"name":"Harbor","rating":"PG"}]}
+{"format":1,"grid":"Pelican Grid","regions":[{"x":1000,"y":1000,"name":"Harbor","rating":"PG"}]}
 ```
 
 Offline members with no location in the database are placed by the renderer's
@@ -418,7 +422,8 @@ the page builds under every terrain tile (border detection, wall building, the f
 
   The tilt stops at straight down and just short of the horizon, the camera stays above the terrain, and zooming stops at 8 m and at about three
   times the view that frames the whole tileset (at least 30 km). The **Region** box moves the pivot to a region's centre. The first view is the 2D viewers' first view: the
-  grid's regions fitted into the map, straight down and north up. Not like Google Maps: no inertia after a drag, `+` and `-` are half a level, no keyboard sideways move,
+  largest group of regions (those within 16 of one another, `mainGroup` of `destination.js`) fitted into the map, straight down and north up, so a few regions in a
+  far corner of the grid do not leave it showing only ocean; zooming out still reaches everything. Not like Google Maps: no inertia after a drag, `+` and `-` are half a level, no keyboard sideways move,
   and there is no two-finger-tap zoom-out. Google's help pages do not document right-drag, touch or trackpad gestures or tilt limits; see the ADR.
   The camera's vertical field of view is 60 degrees.
 - Links to **Leaflet** and **Classic World Map** carry the pivot, a zoom that matches the 2D scale at the pivot (2^zoom CSS pixels per meter) and any
@@ -655,6 +660,12 @@ Supply the grid's login origin explicitly to enable **Open in viewer** and
 ```sh
 mise run demo -- --grid-url http://127.0.0.1:8002/
 ```
+
+The maps' title is the grid's name. It is saved with the render (see
+`--save-regions`), so it needs no grid; only when none was saved does the
+launcher ask the grid at `--grid-url`, once, at start. `--title TEXT` sets
+another title. With none of them it is "Local grid", or "Grid snapshot" in an
+export.
 
 The launcher publishes the supplied host and port to the page. The page builds
 a Firestorm OpenSim `hop://` location from that authority, the known region's

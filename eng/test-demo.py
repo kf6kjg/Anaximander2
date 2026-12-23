@@ -5,6 +5,7 @@ import contextlib
 import gzip
 import hashlib
 import http.client
+import http.server
 import importlib.util
 import io
 import json
@@ -22,6 +23,7 @@ from urllib.parse import urljoin
 from unittest.mock import Mock
 
 import demo
+import demo_live
 import demo_regions
 
 
@@ -114,6 +116,42 @@ class DemoTests(unittest.TestCase):
                 demo.relay_endpoint(unsafe)
         with self.assertRaises(ValueError):
             demo.grid_authority("https://grid.example/private")
+
+    def test_the_map_title_is_the_name_the_grid_gives_itself(self):
+        info = "<gridinfo><gridnick>x</gridnick><gridname> Anax Showcase </gridname></gridinfo>"
+        self.assertEqual(demo_live.parse_grid_name(info.encode()), "Anax Showcase")
+        self.assertEqual(demo_live.parse_grid_name("<gridinfo><gridname>Île &amp; mer</gridname></gridinfo>".encode()), "Île & mer")
+        for bad in (b"", b"not xml", b"<gridinfo/>", b"<html><gridname>x</gridname></html>", b"<gridinfo><gridname>  </gridname></gridinfo>",
+                    ("<gridinfo><gridname>" + "a" * 101 + "</gridname></gridinfo>").encode(), "<gridinfo><gridname>a\u202eb</gridname></gridinfo>".encode(),
+                    b'<!DOCTYPE gridinfo [<!ENTITY a "b">]><gridinfo><gridname>&a;</gridname></gridinfo>', info.encode("utf-16"),
+                    info.encode() + b" " * demo_live.GRID_INFO_BYTES):
+            with self.subTest(bad=bad[:60]):
+                self.assertIsNone(demo_live.parse_grid_name(bad))
+
+        class Grid(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.server.asked.append(self.path)
+                self.send_response(302 if self.server.moved else 200)
+                self.send_header("Location", "/elsewhere")
+                self.end_headers()
+                self.wfile.write(info.encode())
+
+            def log_message(self, *args):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Grid) as grid:
+            grid.asked, grid.moved = [], False
+            threading.Thread(target=grid.serve_forever, daemon=True).start()
+            origin = f"http://127.0.0.1:{grid.server_port}/"
+            self.assertEqual(demo_live.grid_name(origin), "Anax Showcase")
+            grid.moved = True
+            self.assertIsNone(demo_live.grid_name(origin), "a redirect is not followed")
+            self.assertEqual(grid.asked, ["/get_grid_info"] * 2)
+            grid.shutdown()
+        self.assertIsNone(demo_live.grid_name(origin, timeout=1), "a grid that is down")
+        self.assertIsNone(demo_live.grid_name(None))
+        self.assertEqual(demo.MapSource(self.root, title="Anax Showcase").catalog()["title"], "Anax Showcase")
+        self.assertEqual(demo.MapSource(self.root).catalog()["title"], "Local grid")
 
     def test_validators_and_conditional_requests(self):
         status, headers, _ = self.request("/tiles/" + self.name)
@@ -1557,6 +1595,37 @@ class SavedRegionsTests(ExportFixture):
         self.assertEqual(status, 0, text)
         self.assertEqual(set(self.exported_names().values()), {(None, None)})
         self.assertIn("positions and tiles only", text)
+
+    def test_the_grids_name_is_saved_with_the_render_and_needs_no_grid_afterwards(self):
+        argv = ("--save-regions", "--maps", str(self.root), "--config", str(self.config), "--grid-url", "http://127.0.0.1:8002/")
+        with mock.patch("demo.grid_name", return_value="Pelican Grid") as asked:
+            status, text = self.run_main(*argv)
+            self.assertEqual(status, 0, text)
+            asked.assert_called_once_with("http://127.0.0.1:8002/")
+        document = json.loads(self.saved_file.read_bytes())
+        self.assertEqual((list(document), document["grid"]), (["format", "grid", "regions"], "Pelican Grid"))
+        self.assertIn("and the grid's name, Pelican Grid,", text)
+        self.assertEqual(demo_regions.read_document(self.root), ("Pelican Grid", document["regions"]))
+        self.assertNotIn(b"8002", self.saved_file.read_bytes())
+        # The launcher: the saved name, and a running grid is not asked. The export: the same name, its own --title before it.
+        self.assertEqual(demo.saved_details(self.root, None).grid, "Pelican Grid")
+        self.assertEqual(self.export_cli()[0], 0)
+        self.assertEqual(json.loads((self.out / "api/map.json").read_bytes())["title"], "Pelican Grid")
+        shutil.rmtree(self.out)
+        self.assertEqual(self.export_cli("--title", "Harbor days")[0], 0)
+        self.assertEqual(json.loads((self.out / "api/map.json").read_bytes())["title"], "Harbor days")
+        # Given by hand, no grid is asked; a grid that does not answer costs the names nothing.
+        with mock.patch("demo.grid_name", return_value=None):
+            self.assertEqual(self.run_main(*argv, "--title", "By hand")[0], 0)
+            self.assertEqual(demo_regions.read_document(self.root)[0], "By hand")
+            status, text = self.run_main(*argv)
+            self.assertEqual(status, 0, text)
+        self.assertIn("did not give its name", text)
+        self.assertEqual(list(json.loads(self.saved_file.read_bytes())), ["format", "regions"])
+        for bad in (None, "", " ".join("x" * 60), 5, "a\u202eb", ["x"]):
+            with self.subTest(bad):
+                self.saved_file.write_text(json.dumps({"format": 1, "grid": bad, "regions": []}))
+                self.assertRaises(demo_regions.SavedRegionsError, demo_regions.read, self.root)
 
     def test_an_invalid_saved_file_refuses_an_export_that_would_use_it(self):
         self.saved_file.write_text('{"format": 1, "regions": [{"x": 1, "y": 1, "name": "Har\\u200bbor", "rating": null, "online": true}]}')
