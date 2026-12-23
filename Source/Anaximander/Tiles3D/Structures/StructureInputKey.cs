@@ -97,6 +97,8 @@ namespace Anaximander.Tiles3D.Structures {
 			else w.Int(0);
 			w.Bytes(prim.Texture); w.Bytes(prim.ExtraParams); w.Bytes(prim.Materials);
 			if (foreign.HasValue) w.Int(foreign.Value ? 1 : 0);
+			// A shifted prim is placed from what its own region stores (ADR 0097), which its shifted position may have rounded away.
+			if (prim.FrameOffset != default) { w.Text("stored"); Vector(prim.StoredGroupPosition); }
 			// ADR 0092: a mesh posed on a skeleton adds its pose. Nothing is written for any other prim, so no other region's key changes.
 			if (prim.Pose is AnimeshPose { Omitted: false } pose) pose.WriteKey(w.Text, w.Int);
 		}

@@ -23,13 +23,16 @@ export function chooseTarget(has, alpha = false) {
   return alpha && target.alpha ? target.alpha : target;
 }
 
+/** The largest side of a picture the tiles can hold: a parent's ground picture is `PixelScale` texels wide, at most this; a structure's page is half of it. */
+export const MAX_SIDE = 4096;
 const MAGIC = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a];
-/** The size, the number of mip levels and whether there is alpha, as a KTX2 file states them, or null for anything that is not a plain picture of whole blocks. */
+/** The size, the number of mip levels and whether there is alpha, as a KTX2 file states them, or null for anything that is not a plain picture of whole blocks, or is
+ * larger than the tiles' own: storage for all of its levels is made from this answer. */
 export function ktx2Header(bytes) {
   if (bytes.length < 104 || MAGIC.some((value, i) => bytes[i] !== value)) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), u32 = at => view.getUint32(at, true);
   const width = u32(20), height = u32(24), levels = u32(40);
-  if (!(width >= 4 && width <= 16384 && height >= 4 && height <= 16384) || width % 4 || height % 4 || u32(28) || u32(32) || u32(36) !== 1) return null;
+  if (!(width >= 4 && width <= MAX_SIDE && height >= 4 && height <= MAX_SIDE) || width % 4 || height % 4 || u32(28) || u32(32) || u32(36) !== 1) return null;
   if (levels < 1 || levels > Math.floor(Math.log2(Math.max(width, height))) + 1) return null;
   // The channel of the first sample in its format descriptor: 3 is RGBA.
   const channel = u32(48) + 31;
@@ -54,52 +57,62 @@ export function levelStrips(target, {width, height}, most) {
 /**
  * The workers. `transcode(buffer, target)` (it takes the buffer) resolves to the levels; it rejects for a picture that cannot be read, and for every one once
  * WebAssembly or the transcoder is known to be missing, when `unavailable(reason)` has been called once. Workers start with the first pictures, at most
- * `most` of them, and stay for the page's life. `make()` starts one (tests pass their own).
+ * `most` of them, and stay for the page's life. Each has one picture at a time and the rest wait here, so a picture that stops the module costs no other its
+ * bytes: its worker is ended and the next picture starts another. `make()` starts one (tests pass their own).
  */
 export function createTranscoder({most = 2, unavailable = () => {}, make = () => new Worker(new URL('./view3d-basis-worker.js', import.meta.url))} = {}) {
-  const workers = new Set(); // {worker, jobs: Map id -> {resolve, reject}}
+  const workers = new Set(), waiting = []; // {worker, job}; a job is {id, buffer, target, resolve, reject}
   let next = 0, missing = null;
   function drop(entry, error) {
     workers.delete(entry);
     entry.worker.terminate?.();
-    for (const {reject} of entry.jobs.values()) reject(error);
-    entry.jobs.clear();
+    entry.job?.reject(error);
+    entry.job = null;
   }
   function giveUp(reason) {
     if (missing) return;
     missing = new Error(reason);
     for (const entry of [...workers]) drop(entry, missing);
+    for (const {reject} of waiting.splice(0)) reject(missing);
     unavailable(reason);
   }
   function start() {
-    const entry = {worker: make(), jobs: new Map()};
+    const entry = {worker: make(), job: null};
     entry.worker.onmessage = ({data}) => {
       if (data.id === null) { giveUp(data.error); return; }
-      const job = entry.jobs.get(data.id);
-      entry.jobs.delete(data.id);
-      if (data.error) job?.reject(new Error(data.error)); else job?.resolve(data.levels);
-      if (data.broken) drop(entry, new Error('the transcoder stopped'));
+      if (entry.job?.id !== data.id) return;
+      const {resolve, reject} = entry.job;
+      entry.job = null;
+      if (data.error) reject(new Error(data.error)); else resolve(data.levels);
+      if (data.broken) drop(entry);
+      pump();
     };
     entry.worker.onerror = event => { event.preventDefault?.(); giveUp(event.message || 'the worker did not start'); };
     workers.add(entry);
     return entry;
+  }
+  function pump() {
+    while (waiting.length && !missing) {
+      let entry = [...workers].find(({job}) => !job);
+      if (!entry && workers.size >= most) return;
+      try {
+        entry ??= start();
+      } catch (error) {
+        giveUp(String(error?.message ?? error));
+        return;
+      }
+      const {id, buffer, target} = entry.job = waiting.shift();
+      entry.worker.postMessage({id, buffer, target}, [buffer]);
+    }
   }
   return {
     get missing() { return missing?.message ?? null; },
     get workers() { return workers.size; },
     transcode(buffer, target) {
       if (missing) return Promise.reject(missing);
-      let entry = [...workers].sort((a, b) => a.jobs.size - b.jobs.size)[0];
-      try {
-        if (!entry || entry.jobs.size > 0 && workers.size < most) entry = start();
-      } catch (error) {
-        giveUp(String(error?.message ?? error));
-        return Promise.reject(missing);
-      }
-      const id = ++next;
       return new Promise((resolve, reject) => {
-        entry.jobs.set(id, {resolve, reject});
-        entry.worker.postMessage({id, buffer, target}, [buffer]);
+        waiting.push({id: ++next, buffer, target, resolve, reject});
+        pump();
       });
     },
   };

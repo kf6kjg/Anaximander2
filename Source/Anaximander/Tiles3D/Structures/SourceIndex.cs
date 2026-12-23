@@ -52,6 +52,8 @@ namespace Anaximander.Tiles3D.Structures {
 		}
 
 		internal int Count => _sources.Count;
+		/// <summary>What of the sources is painted into the ground picture (ADR 0097): it lies in the ground and casts nothing. Null: nothing is.</summary>
+		internal GroundPaint Paint { get; init; }
 		internal TriangleBvh Bvh { get; }
 		internal SourceTriangle this[int index] => _sources[index];
 		/// <summary>The source's unit normal (counter-clockwise front), or zero for a degenerate one.</summary>
@@ -96,6 +98,7 @@ namespace Anaximander.Tiles3D.Structures {
 				double w = (origin + direction * t - projector.Origin).Dot(projector.Forward);
 				if (!(w > near) || w > far) continue;
 				if (projector.Owner != Guid.Empty && PrimOf(index) == projector.Owner) continue;
+				if (Paint != null && Paint.Covers(origin + direction * t, normal)) continue;
 				if (source.Sampler != null) {
 					double u = w0 * source.Ua.U + w1 * source.Ub.U + w2 * source.Uc.U, v = w0 * source.Ua.V + w1 * source.Ub.V + w2 * source.Uc.V;
 					var mip = CastMip(index);

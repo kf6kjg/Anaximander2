@@ -120,9 +120,9 @@ namespace Anaximander {
 
 		/// <summary>Whether the pose may reach the region's square grown by the 3D bake's margin, the farthest any picture of the region looks for a prim that is not its own.</summary>
 		private bool Near(AnimeshPose pose) {
-			// The margin the bake itself reads with (StructureLimits.MarginFor): a large cell size reads farther than 8 m (ADR 0093).
+			// The margin the bake itself reads with (StructureLimits.ReadMarginFor): a large cell size reads farther than 8 m (ADR 0093).
 			var limits = Unlimited ? Tiles3D.Structures.StructureLimits.Unlimited : Tiles3D.Structures.StructureLimits.Production;
-			float margin = (float)limits.MarginFor(Detail.Metres);
+			float margin = (float)limits.ReadMarginFor(Detail.Metres);
 			return pose.Max.X > -margin && pose.Min.X < 256 + margin && pose.Max.Y > -margin && pose.Min.Y < 256 + margin;
 		}
 
@@ -166,7 +166,7 @@ namespace Anaximander {
 			var frame = await AnimationFrameOfAsync(prims[0].Animation, id, Where, skeleton, reads).ConfigureAwait(false);
 			var (place, facing) = (posed[0].Prim.GroupPosition.Value, Normalize((posed[0].Prim.RootRotation ?? posed[0].Prim.Rotation).Value));
 			var poses = AnimeshPose.PoseLinkset(skeleton, rigged, rootMesh is { } root ? rigged.GetValueOrDefault(root) : null, frame, place, facing,
-				posed.Select(m => new AnimeshPose.Part(m.Mesh, rigged[m.Mesh.Asset])).ToArray(), smallest, cancellationToken);
+				posed.Select(m => new AnimeshPose.Part(m.Mesh, rigged[m.Mesh.Asset])).ToArray(), smallest, cancellationToken, posed[0].Prim.StoredGroupPosition);
 			for (int i = 0; i < poses.Length; ++i) {
 				var (prim, mesh) = posed[i];
 				if (poses[i].Omitted) prim.Pose = poses[i];

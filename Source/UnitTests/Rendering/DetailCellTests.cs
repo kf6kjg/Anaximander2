@@ -278,11 +278,11 @@ public class DetailCellTests {
         Assert.That((p.OccupancyPoints, p.HeightAboveGround, p.ParentClusters, p.IsUnlimited), Is.EqualTo((67_108_864d, 1024d, 2_097_152, false)));
         var u = StructureLimits.Unlimited;
         Assert.That((u.GridBytes, u.AtlasTexels, u.BudgetBytes, u.OccupancyPoints), Is.EqualTo((long.MaxValue, long.MaxValue, long.MaxValue, double.PositiveInfinity)));
-        // Pinned since the build before ADR 0091 (aaaf59e), at BakeVersion 12 since ADR 0096: a region is not baked again for having been given a mode.
+        // Pinned since the build before ADR 0091 (aaaf59e), at BakeVersion 13 since the review of ADR 0097: a region is not baked again for having been given a mode.
         var prims = new[] { StructureBakeTests.Box(new Vector3(100, 100, 24), new Vector3(6, 6, 8)) };
         Assert.That(RegionStructureBaker.StructuresKey(RegionId, 3, 4, Fixtures.Terrain((_, _) => 20), prims), Is.EqualTo(PinnedKey));
     }
-    private const string PinnedKey = "95b41a40d53a28df17056b89afa1ba547de10b4dedf94d6b7556feaa64ce712a";
+    private const string PinnedKey = "d7fd295ca4cf1091daea16d11ceb93981746773ebb8d2858a024e3faaf0fcb25";
 
     [Test]
     public async Task AParentKeepsItsOwnCellAndEachModeMakesItsParentsAgain() {

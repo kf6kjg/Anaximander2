@@ -88,8 +88,8 @@ public class PlantInstanceTests {
             string structure = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Anaximander.Tiles3D.Glb.WriteStructure(bake.Structure.Mesh)));
             string drape = EnvironmentScene.Hash(bake.Drape);
             TestContext.Out.WriteLine($"key {key} structure {structure} drape {drape}");
-            // The key and the structure's layout are BakeVersion 12's (ADR 0096); the drape's texels are the ones from before it.
-            Assert.That((key, structure, drape), Is.EqualTo(("c1528da8264236c5b771e7f0ff6add82738a8a068a58aaefb58881e28b2117b0", "E1C10ACC1ED8063E9B91864DB6EA45AF56A7A98B81328BF4E6C548F93C7F39EE", "674F10E49EB7A4520C881FC9E4B2A9B65D13EA1AAB5262083BCACCB85DF45503")));
+            // The key is BakeVersion 13's, the structure's layout 12's (ADR 0096), and the drape's texels are the ones from before that.
+            Assert.That((key, structure, drape), Is.EqualTo(("49386747902fbe5df5c6a65eec3785b5c5aac772331aeebff0e2943f36786e79", "E1C10ACC1ED8063E9B91864DB6EA45AF56A7A98B81328BF4E6C548F93C7F39EE", "674F10E49EB7A4520C881FC9E4B2A9B65D13EA1AAB5262083BCACCB85DF45503")));
         }
     }
 }

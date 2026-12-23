@@ -17,6 +17,7 @@
 - Superseded by: in part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it);
   in part, [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md): the drapes are KTX2, encoded from the lossless bake, and so are the atlas pages; KTX2's rejection is reversed. The density, the parents' scaling and
   the reuse key's rule stand, and JPEG remains what a build without the texture modules writes
+- Extended by: [0097](0097-ground-hugging-surfaces-painted-into-the-ground.md): the drape also shows the prims' surfaces that lie within 0.25 m of the ground
 
 ## Context
 

@@ -77,6 +77,9 @@ case, or one of the sizes, as a number or as text in TOML (`DetailCellSize = 0.5
   anything out or makes it coarser, in 2D or 3D. Round prims get the viewer's finest 24 sides where 12 would show, and pictures on large faces are read as sharp as the size needs, at
   most at their own resolution. Whatever cannot be drawn at the size is named in the log.
 
+At every size, paths, floors and other surfaces within 0.25 m of the ground are painted into the ground's picture, which always has 0.25 m texels, and are not cells
+([ADR 0097](adr/0097-ground-hugging-surfaces-painted-into-the-ground.md)). There is no setting for that height.
+
 What to expect of the sizes:
 
 | Size | For |

@@ -9,7 +9,7 @@ using SkiaSharp;
 
 namespace Anaximander {
 	/// <summary>Projects region-local triangles from above and composites visible fragments onto opaque terrain.</summary>
-	internal sealed class SurfaceRasterizer {
+	internal sealed partial class SurfaceRasterizer {
 		internal const byte InvisibleAlpha = 1;
 		internal const int MaxTriangles = 262_144;
 		internal const long MaxPixelTests = 268_435_456;
@@ -268,7 +268,8 @@ namespace Anaximander {
 			});
 		}
 
-		private Point Project(Vector3 point) => new(point.X * (_width / 256d), _height - point.Y * (_height / 256d));
+		private Point Project(Vector3 point) => _groundStep > 0 ? new(point.X / _groundStep + 0.5, _height - 0.5 - point.Y / _groundStep)
+			: new(point.X * (_width / 256d), _height - point.Y * (_height / 256d));
 
 		private void SeedTerrainDepth(Terrain terrain, int y, Span<Fragment> depth) {
 			// Without terrain (a live sprite, ADR 0056) nothing lies below the geometry.
@@ -287,7 +288,7 @@ namespace Anaximander {
 		}
 
 		private void DrawRow(List<int> active, int y, Span<Fragment> baseDepth, Span<int> layerCounts,
-				Span<Fragment> layers, bool opaque, CancellationToken cancellationToken, List<Fragment>[] further = null) {
+				Span<Fragment> layers, bool opaque, CancellationToken cancellationToken, List<Fragment>[] further = null, ReadOnlySpan<double> ceiling = default) {
 			foreach (int index in active) {
 				cancellationToken.ThrowIfCancellationRequested();
 				var triangle = _triangles[index];
@@ -301,7 +302,7 @@ namespace Anaximander {
 
 					double depth = triangle.Z2 + triangle.InverseArea
 						* (edge0 * (triangle.Z0 - triangle.Z2) + edge1 * (triangle.Z1 - triangle.Z2));
-					if (!double.IsFinite(depth)) continue;
+					if (!double.IsFinite(depth) || !ceiling.IsEmpty && depth > ceiling[x]) continue;
                     var color = triangle.Color;
                     if (triangle.Sampler != null) {
                         double u = triangle.UV2.U + triangle.InverseArea
@@ -392,11 +393,20 @@ namespace Anaximander {
 			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
 				triangle.Normal, triangle.Emissive, shaded);
-			// A PBR fragment (ADR 0083) takes the PBR model; its face's factors are the side table its sampler carries.
-			if (triangle.Sampler?.Pbr is { } pbr)
-				return triangle.PbrFrame != null ? light.ShadePbr(fragment.Color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbr(fragment.Color, pbr, point);
-			return light.Shade(fragment.Color, point);
+			return Shade(fragment.Color, triangle, light, point, x, y);
 		}
+
+		// The lit colour of a fragment at a surface point. A PBR fragment (ADR 0083) takes the PBR model; its face's factors are the side table its sampler carries.
+		private static SKColor Shade(SKColor color, in Triangle triangle, LightGrade light, in SurfacePoint point, int x, int y) {
+			if (triangle.Sampler?.Pbr is { } pbr)
+				return triangle.PbrFrame != null ? light.ShadePbr(color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbr(color, pbr, point);
+			return light.Shade(color, point);
+		}
+
+		// As Shade, in linear light and not clamped, for the water fog.
+		private static Vec3 ShadeLinear(SKColor color, in Triangle triangle, LightGrade light, in SurfacePoint point, int x, int y) => triangle.Sampler?.Pbr is { } pbr
+			? (triangle.PbrFrame != null ? light.ShadePbrLinear(color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbrLinear(color, pbr, point))
+			: light.ShadeLinear(color, point);
 
 		// The data textures' terms at the pixel centre, from the triangle's own interpolation weights.
 		private static PbrFragmentData FragmentData(in Triangle triangle, PbrFaceShading pbr, int x, int y) =>
@@ -414,9 +424,7 @@ namespace Anaximander {
 				: shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
 				triangle.Normal, triangle.Emissive, shaded, depth);
-			var lit = triangle.Sampler?.Pbr is { } pbr
-				? (triangle.PbrFrame != null ? light.ShadePbrLinear(fragment.Color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbrLinear(fragment.Color, pbr, point))
-				: light.ShadeLinear(fragment.Color, point);
+			var lit = ShadeLinear(fragment.Color, triangle, light, point, x, y);
 			return WaterFog.Encode(WaterFog.ShadeLinear(lit, waterHeight - fragment.Depth, frame), fragment.Color.Alpha);
 		}
 

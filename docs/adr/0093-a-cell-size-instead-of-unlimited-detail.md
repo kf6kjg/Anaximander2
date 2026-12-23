@@ -43,7 +43,7 @@ in 2D and 3D, behind its memory gate. A structure that cannot be baked at the si
 | Voxel, atlas texel, simplification tolerance, transfer cage, support and seam band | *c*, *c*, *c*/2, and as many voxels as at 0.25 m |
 | Parents | *c* doubled per zoom, as 0.25 m is; past an array's length a parent's cell doubles, with a warning |
 | Geometric error | None at 0.25 m, else 3 *c* for a region and 3 times its cell for a parent, as a coarsened tile already publishes; a node's published error is still the largest of this, its zoom's and its children's |
-| Margin read round a region | The larger of 8 m and 8 *c*. Two neighbours bake the four voxels on each side of their edge alike, and at 4 and 8 m those reach past 8 m |
+| Margin read round a region | The larger of 8 m and 8 *c*; since the review of [0097](0097-ground-hugging-surfaces-painted-into-the-ground.md) prims are read 9, 11 and 15 m out at 0.5, 1 and 2 m, in `auto` too. Two neighbours bake the four voxels on each side of their edge alike, and at 4 and 8 m those reach past 8 m |
 | Region edges | Neighbours meet bit for bit at every size, and so do their parents |
 | Pane threshold (0.25 m), terrain drape (0.25 m, 0067), terrain mesh, plants, water | Unchanged: they belong to the ground or are models of their own |
 

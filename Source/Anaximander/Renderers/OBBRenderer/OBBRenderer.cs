@@ -660,7 +660,7 @@ namespace Anaximander {
 
 		private async Task DrawObjectsAsync(IEnumerable<Prim> prims, Terrain terrain, DirectBitmap mapbmp, CancellationToken cancellationToken,
 				PixelEnvironment environment, SKColor[] terrainColors, IEnumerable<PrimLight> primLights, Vector2 location, bool overheadHaze = true,
-				IDrapeShadows traced = null, ViewerTerrain.PbrTerrainField pbrTerrain = null) {
+				IDrapeShadows traced = null, ViewerTerrain.PbrTerrainField pbrTerrain = null, Tiles3D.Structures.GroundPaint paint = null) {
 			var rasterizer = new SurfaceRasterizer(mapbmp.Width, mapbmp.Height, Unlimited);
 			// Without budgets (ADR 0091): past the triangles the standard budget allows, the render asks for the memory its lists take before they grow.
 			using var lease = Unlimited ? Memory?.Open($"The 2D tile of the region at {(int)location.X},{(int)location.Y}") : null;
@@ -818,6 +818,11 @@ namespace Anaximander {
 				var overlaid = OverlayWater(Color.FromArgb(fogged.Red, fogged.Green, fogged.Blue), x, lastRow - row, overlay);
 				return new SKColor(overlaid.R, overlaid.G, overlaid.B, fogged.Alpha);
 			}, environment, surface);
+			if (paint != null) {
+				var ground = SurfaceRasterizer.ForGround(mapbmp.Width, mapbmp.Height);
+				paint.AddTo(ground, cancellationToken);
+				ground.PaintGround(paint, terrain, mapbmp, environment, water, wet, cancellationToken);
+			}
 			cancellationToken.ThrowIfCancellationRequested();
 			if (surface != null && surface.Any) {
 				// The terrain colours are no longer needed: they become the pass's copy of the picture under the water.

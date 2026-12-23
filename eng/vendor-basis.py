@@ -8,10 +8,11 @@ not used. A file that does not match its hash is never written.
   third-party/BasisUniversal/modules/   both modules, which the build copies beside the service
   eng/map-demo/vendor/basis/            the transcoder and its licences, which the 3D page's worker loads
 
---if-possible (what `mise run build` uses) turns a failed download into a message: the build goes on, and that service writes JPEG and PNG pictures.
+--if-possible (what `mise run build` uses) turns a failed download, one cut short among them, into a message: the build goes on, and that service writes JPEG and PNG pictures.
 """
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import shutil
@@ -55,6 +56,8 @@ def fetch(record, entry, source):
             raise SystemExit("The recorded address is not an https one.")
         with urllib.request.urlopen(url, timeout=120) as response:
             data = response.read(entry["bytes"] + 1)
+        if len(data) < entry["bytes"]:
+            raise http.client.IncompleteRead(data, entry["bytes"] - len(data))
     if len(data) != entry["bytes"] or sha256(data) != entry["sha256"]:
         raise SystemExit(f"{entry['file']} does not match its recorded SHA-256; nothing was written.")
     return data
@@ -89,7 +92,7 @@ def main():
     args = parser.parse_args()
     try:
         install(args.source)
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:  # a connection that ends early is the second
         message = f"The basis_universal modules could not be fetched ({error.__class__.__name__}). Run `python3 eng/vendor-basis.py` with network access once."
         if not args.if_possible:
             raise SystemExit(message)

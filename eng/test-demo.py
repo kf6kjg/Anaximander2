@@ -593,7 +593,20 @@ class DemoTests(unittest.TestCase):
                 with mock.patch.object(vendor.urllib.request, "urlopen", refuse), mock.patch.object(sys, "argv", ["vendor-basis.py", "--if-possible"]):
                     vendor.main()  # a message, and the build goes on
                 self.assertFalse((root / "modules").exists() and any((root / "modules").iterdir()))
-                with mock.patch.object(vendor.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"another file")), self.assertRaises(SystemExit) as failed:
+                # A download that ends early is a failed one, whether the connection says so or only the length does (the review of ADR 0096).
+                class Cut(io.BytesIO):
+                    def read(self, *args):
+                        raise http.client.IncompleteRead(b"the first part", 1000)
+                for body in (lambda *a, **k: Cut(), lambda *a, **k: io.BytesIO(b"the first part")):
+                    with mock.patch.object(vendor.urllib.request, "urlopen", body):
+                        with mock.patch.object(sys, "argv", ["vendor-basis.py", "--if-possible"]):
+                            vendor.main()
+                        with mock.patch.object(sys, "argv", ["vendor-basis.py"]), self.assertRaises(SystemExit) as failed:
+                            vendor.main()
+                        self.assertIn("could not be fetched (IncompleteRead)", str(failed.exception))
+                    self.assertFalse((root / "modules").exists() and any((root / "modules").iterdir()))
+                another = lambda *a, **k: io.BytesIO(bytes(max(entry["bytes"] for entry in record["files"])))
+                with mock.patch.object(vendor.urllib.request, "urlopen", another), self.assertRaises(SystemExit) as failed:
                     vendor.install()
                 self.assertIn("does not match", str(failed.exception))
                 self.assertFalse((root / "modules").exists() and any((root / "modules").iterdir()))

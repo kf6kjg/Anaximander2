@@ -117,10 +117,9 @@ namespace Anaximander.Tiles3D.Structures {
 		}
 
 		/// <summary>
-		/// The quantum (metres) a point is rounded to before it is sorted into a voxel: 2^-10 m. Neighbouring regions emit the same prim in
-		/// frames 256 m apart, in single precision, so its points differ by up to a few ten-thousandths of a metre; content on a voxel boundary
-		/// (whole and quarter metres are common) then falls on one side in one region and the other side in the next. Rounded, a point that close
-		/// to a boundary lands on it in both, and both sort it the same way (ADR 0063).
+		/// The quantum (metres) a point is rounded to before it is sorted into a voxel: 2^-10 m. Content on a voxel boundary (whole and quarter metres are
+		/// common) is not thrown to one side or the other by the rounding of the sums that lead to it, which differs between neighbouring regions' frames (ADR 0063). The prims' vertices
+		/// themselves are the same in both since the review of ADR 0097 (<c>StructureBake.EmitAsync</c>).
 		/// </summary>
 		internal const double Quantum = 1d / 1024;
 

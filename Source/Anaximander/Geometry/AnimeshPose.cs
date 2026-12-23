@@ -26,6 +26,8 @@ internal sealed class AnimeshPose : IPrimPose {
     internal SculptReference Reference { get; private init; }
     /// <summary>The root prim's place, which stands for the prim's in the altitude rule and for its owner's square.</summary>
     internal Vector3 Position { get; private init; }
+    /// <summary><see cref="Position"/> in the frame of the region that owns the linkset (<see cref="DataReader.Prim.StoredGroupPosition"/>).</summary>
+    internal Vector3 StoredPosition { get; private init; }
     internal Quaternion Rotation { get; private init; }
     /// <summary>For each joint of the skin a 4 x 3 matrix by rows, from the asset's unit box to metres from <see cref="Position"/>.</summary>
     private double[] Palette { get; init; }
@@ -34,8 +36,9 @@ internal sealed class AnimeshPose : IPrimPose {
     internal Vector3 Max { get; private init; }
 
     /// <summary>The mesh's vertices where the pose puts them, region metres, in the order of <see cref="RiggedMesh.Mesh"/>.</summary>
-    internal Vector3[] Place(RiggedMesh rigged, CancellationToken cancellationToken) {
-        var (mirror, palette, position, vertices) = (Reference.Mirror, Palette, Position, rigged.Mesh.Vertices);
+    /// <param name="stored">In the frame of the region that owns the linkset instead (<see cref="StoredPosition"/>).</param>
+    internal Vector3[] Place(RiggedMesh rigged, CancellationToken cancellationToken, bool stored = false) {
+        var (mirror, palette, position, vertices) = (Reference.Mirror, Palette, stored ? StoredPosition : Position, rigged.Mesh.Vertices);
         var placed = new Vector3[vertices.Length];
         double sign = mirror ? -1 : 1; // the mesh modifier applies to the stored positions (MeshGeometryBuilder.ApplyModifiers), before the skin
         for (int v = 0; v < placed.Length; ++v) {
@@ -65,7 +68,7 @@ internal sealed class AnimeshPose : IPrimPose {
         }
         var reach = Vector3.Max(max - Position, Position - min);
         return !(Longest(min, max) > smallest) || !(Math.Max(reach.X, Math.Max(reach.Y, reach.Z)) <= MaxReach) ? NotDrawn
-            : new AnimeshPose { Reference = Reference, Position = Position, Rotation = Rotation, Palette = Palette, Min = min, Max = max };
+            : new AnimeshPose { Reference = Reference, Position = Position, StoredPosition = StoredPosition, Rotation = Rotation, Palette = Palette, Min = min, Max = max };
     }
 
     private static float Longest(Vector3 min, Vector3 max) => Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z));
@@ -109,6 +112,7 @@ internal sealed class AnimeshPose : IPrimPose {
         text("animesh"); number(Version);
         void Single(float value) => number(BitConverter.SingleToInt32Bits(value));
         Single(Position.X); Single(Position.Y); Single(Position.Z);
+        if (StoredPosition != Position) { text("stored"); Single(StoredPosition.X); Single(StoredPosition.Y); Single(StoredPosition.Z); }
         number(Palette.Length);
         foreach (double value in Palette) number(BitConverter.DoubleToInt64Bits(value));
     }
@@ -142,10 +146,11 @@ internal sealed class AnimeshPose : IPrimPose {
     /// <param name="root">The root prim's rigged mesh, or null when it has none.</param>
     /// <param name="frame">The animation's frame; null for the rest pose.</param>
     /// <param name="smallest">A mesh is drawn when its longest side passes this many metres: the size rule of a tile's prims (ADR 0044), on what is drawn.</param>
+    /// <param name="stored"><paramref name="rootPosition"/> in the frame of the linkset's own region (<see cref="StoredPosition"/>); null where it is the same.</param>
     /// <returns>A pose for each of <paramref name="parts"/>, its extents only bounds until it is <see cref="Measured"/>; <see cref="NotDrawn"/> for one that the bounds
     /// already show to be too small or not finite.</returns>
     internal static AnimeshPose[] PoseLinkset(AvatarSkeleton skeleton, IReadOnlyDictionary<Guid, Rig> rigs, Rig root, AnimationFrame frame, Vector3 rootPosition,
-            Quaternion rootRotation, IReadOnlyList<Part> parts, float smallest, CancellationToken cancellationToken) {
+            Quaternion rootRotation, IReadOnlyList<Part> parts, float smallest, CancellationToken cancellationToken, Vector3? stored = null) {
         int count = skeleton.Joints.Length;
         var positions = skeleton.Joints.Select(joint => joint.Position).ToArray();
         var rotations = skeleton.Joints.Select(joint => joint.Rotation).ToArray();
@@ -210,7 +215,7 @@ internal sealed class AnimeshPose : IPrimPose {
             var (reference, rig) = parts[i];
             var palette = Combine(skeleton, rig.Skin, world, pulled);
             poses[i] = Bounds(rig, reference.Mirror, palette, rootPosition) is not var (min, max) || !(Longest(min, max) > smallest) ? NotDrawn
-                : new AnimeshPose { Reference = reference, Position = rootPosition, Rotation = rootRotation, Palette = palette, Min = min, Max = max };
+                : new AnimeshPose { Reference = reference, Position = rootPosition, StoredPosition = stored ?? rootPosition, Rotation = rootRotation, Palette = palette, Min = min, Max = max };
         }
         return poses;
     }

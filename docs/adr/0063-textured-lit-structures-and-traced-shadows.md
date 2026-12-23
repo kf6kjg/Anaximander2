@@ -28,7 +28,7 @@
   along the void, and parents keep their shared edge bit for bit. Everything else in both stands.
 - Superseded by: [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md), in part: "No haze, no display step and no water fog, as for
   the drape": the drape and the texels now take the display step (identity for gamma-1 legacy and classic skies), and haze is applied on the
-  page from derived values; water fog stays out. Everything else stands. [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md), in part: the PNG pages, now KTX2, and the one float32 vertex list the pages' primitives shared, now 16-bit positions with a vertex list a primitive
+  page from derived values; water fog stays out. Everything else stands. [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md), in part: the PNG pages, now KTX2, and the one float32 vertex list the pages' primitives shared, now 16-bit positions with a vertex list a primitive. [0097](0097-ground-hugging-surfaces-painted-into-the-ground.md), in part: the drape "with no prim drawn" now shows the surfaces that lie on the ground, which no longer cast shadows on it
 - Extended by: [0094](0094-smaller-textures-in-the-3d-tiles.md): a page whose charts end in its upper half is stored as that half; [0091](0091-unlimited-detail.md): with a size in `[MapTileInfo] DetailCellSize` ([0093](0093-a-cell-size-instead-of-unlimited-detail.md)), the atlas and grid lines do not apply and texels are never enlarged; the texels are the size asked for, and the reuse record names the sizes its output holds for. The default is this record as written; [0092](0092-animated-objects-as-a-still-frame.md): as for 0060, over region edges and in the neighbour margin
 
 ## Context

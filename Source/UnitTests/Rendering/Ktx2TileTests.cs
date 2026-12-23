@@ -316,7 +316,66 @@ public class Ktx2TileTests {
             foreach (var texture in root.GetProperty("textures").EnumerateArray()) Assert.That(texture.TryGetProperty("source", out _), Is.False, "no picture for a client without the extension");
         }
         Assert.That(Glb.WriteStructure(back, Textures).Length, Is.EqualTo(glb.Length).Within(glb.Length / 50));
-        Assert.Throws<InvalidDataException>(() => Glb.WriteStructure(Quads(1, side: 100)), "a triangle wider than the frame");
+    }
+
+    /// <summary>The review of ADR 0096, L1: an island region under a mega prim lost its whole 3D tile, because a triangle longer than the 512 m of a frame could not be stored.</summary>
+    [TestCase(700, "4")]
+    public async Task ATriangleLargerThanAFrameIsHalvedSoAMegaPrimOverTheVoidIsStored(double size, string cell) {
+        await using var cache = new TextureCache(new SculptRenderTests.Assets().Read);
+        var config = Fixtures.Config(".");
+        config.MapTileInfo.DetailCellSize = cell;
+        var region = Guid.NewGuid();
+        Prim[] prims = [GroundPaintScenes.Box(128, 128, 60, size, size, 2, StructureBakeTests.Solid(new Color4(1f, 0f, 0f, 1f)), region: region)];
+        var mesh = (await new RegionStructureBaker(new OBBRenderer(config, cache), null, TimeSpan.FromMinutes(5)).BakeAsync(region, 0, 0, Fixtures.Terrain((_, _) => 22), prims, _ => false, CancellationToken.None, neighbours: 0)).Mesh;
+        var back = Glb.ReadStructure(Glb.WriteStructure(mesh, Textures));
+        var bounds = back.Bounds();
+        Assert.That((bounds.Reach.MinX, bounds.Reach.MaxX), Is.EqualTo((128 - size / 2, 128 + size / 2)).Within(4.01));
+        Assert.That(bounds, Is.EqualTo(mesh.Bounds()));
+        for (int i = 0; i < back.Indices.Length; ++i)
+            for (int axis = 0; axis < 3; ++axis) Assert.That(Math.Abs(back.Positions[3 * back.Indices[i] + axis] - back.Positions[3 * back.Indices[i % 3 == 2 ? i - 2 : i + 1] + axis]), Is.LessThan(512));
+        // Closed as before: every side of a triangle is another's too, the halved ones among them.
+        var uses = new Dictionary<((double, double, double), (double, double, double)), int>();
+        for (int i = 0; i < back.Indices.Length; ++i) {
+            (double, double, double) At(int v) => (back.Positions[3 * v], back.Positions[3 * v + 1], back.Positions[3 * v + 2]);
+            var a = At(back.Indices[i]); var b = At(back.Indices[i % 3 == 2 ? i - 2 : i + 1]);
+            if (a == b) continue; // two corners a hundredth of a metre apart are one place on the lattice
+            var side = a.CompareTo(b) < 0 ? (a, b) : (b, a);
+            uses[side] = uses.GetValueOrDefault(side) + 1;
+        }
+        Assert.That(uses.Values.Where(n => n % 2 != 0), Is.Empty);
+    }
+
+    /// <summary>The review of ADR 0096, L3: a picture the encoder fails on, in a parent, put off the whole 3D commit, and on a first render nothing was published.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AParentsDrapeThatCannotBeEncodedIsAJpegAndTheRestIsPublished(bool serial) {
+        const int size = 64;
+        var output = new RegionTilesetOutput(Path.Combine(_folder.FullName, "failing"), 3, size) {
+            Textures = Textures, BeforeParentDrape = node => { if (node == new NodeKey(2, 0, 0)) throw new InvalidDataException("The texture module stopped: a test"); },
+        };
+        var positions = new HashSet<(int, int)> { (0, 0), (1, 1) };
+        if (!serial) positions.Add((2, 0)); // a second parent at zoom 2, composed at once with the first
+        foreach (var (x, y) in positions) {
+            using var drape = Drape(size, x + 10 * y);
+            output.StageRegion(x, y, Fixtures.Terrain((_, _) => 20), drape, CancellationToken.None);
+        }
+        Assert.That(output.CommitOrDefer(positions, true, true, null, CancellationToken.None).Failed, Is.False);
+        var mimes = output.Current.ToDictionary(node => node.Key, node => Glb.DrapeMime(Glb.Read(File.ReadAllBytes(Path.Combine(output.Folder, node.Value.Name))).Image));
+        Assert.That(mimes.Where(node => node.Value == "image/jpeg").Select(node => node.Key), Is.EqualTo(new[] { new NodeKey(2, 0, 0) }));
+        Assert.That(mimes.Values.Count(mime => mime == "image/ktx2"), Is.EqualTo(mimes.Count - 1).And.GreaterThan(2));
+        Assert.That(File.Exists(Path.Combine(output.Folder, "tileset.json")), Is.True);
+    }
+
+    [Test]
+    public void AHalvedSideMeetsItselfInTheNextTileAndKeepsItsPictureAndPages() {
+        // One triangle with a side of 1,500 m along the edge, and the same side seen by the tile to the east.
+        StructureMesh At(double x, double far) => new([x, -700.3, 10.2, x, 800.1, 33.7, far, 20, 12], [0, 1, 2, 0, 2, 1], [0, 0, 1, 0, 0, 1], [1, 1], [new AtlasPage(4, 4, new byte[48]), new AtlasPage(4, 4, new byte[48])]);
+        var west = StructureLattice.Snap(At(256, 250), StructureLattice.Step(1)); var east = StructureLattice.Snap(At(0, 6), StructureLattice.Step(1));
+        Assert.That(StructureTextureTests.RimVertices(west, 256), Has.Count.EqualTo(5).And.EqualTo(StructureTextureTests.RimVertices(east, 0)));
+        Assert.That(west.PageTriangles, Is.EqualTo(new[] { west.TriangleCount / 2, west.TriangleCount / 2 }));
+        for (int v = 0; v < west.VertexCount; ++v)
+            if (west.Positions[3 * v] == 256) Assert.That(west.Uvs[2 * v], Is.EqualTo((west.Positions[3 * v + 1] + 700.3) / 1500.4).Within(1e-4), "a point's own place in the picture");
+        Assert.That(StructureLattice.Cut(west).Sum(box => box.Parts.Sum(part => part.Indices.Count)), Is.EqualTo(west.Indices.Length));
     }
 
     [Test]

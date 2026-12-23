@@ -60,7 +60,7 @@ self.onmessage = async ({data: {id, buffer, target}}) => {
     const levels = transcode(x, buffer, target);
     self.postMessage({id, levels}, levels.map(level => level.data.buffer));
   } catch (error) {
-    // After a trap the module's memory may be anything: the page starts another worker.
+    // After a trap the module's memory may be anything: the page ends this worker and gives the next picture to another.
     self.postMessage({id, error: String(error?.message ?? error), broken: typeof WebAssembly === 'object' && error instanceof WebAssembly.RuntimeError});
   }
 };

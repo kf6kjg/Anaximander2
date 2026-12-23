@@ -224,7 +224,8 @@ sprites, density cells, and feed quality indicators.
 with the map's lighting, unlit) with three.js and 3DTilesRendererJS ([ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md);
 it replaces the CesiumJS page of [ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md) in part). It needs `3d/tileset.json` in the map folder
 (`[Tiles3D] Enabled`, on by default) and a browser with WebGL 2; the built-in sample has no tileset and says so. It reads the same folder as the 2D
-tiles, read-only. Besides terrain and water it draws what the tiles carry (structures and panes; the ocean it draws itself), and the Leaflet viewer's directory, region
+tiles, read-only. Paths, floors and other surfaces within 0.25 m of the ground are part of the
+terrain's picture, not structures ([ADR 0097](adr/0097-ground-hugging-surfaces-painted-into-the-ground.md)), so walls under a region's edge take their colour there and the water shows them in its bed. Besides terrain and water it draws what the tiles carry (structures and panes; the ocean it draws itself), and the Leaflet viewer's directory, region
 bounds and labels (see **Directory, bounds and labels**); no live activity yet.
 
 The page is a module shell (`view3d-app.js`) that loads `view3d-page.js`; the engine-free parts (`view3d-logic.js`, `view3d-presets.js`,

@@ -117,6 +117,8 @@ namespace Anaximander {
 		internal Action<IReadOnlyDictionary<NodeKey, TileEntry>> BeforeIndexReplaced { get; set; }
 		/// <summary>Tests only: called in a parent's structure bake, with its deadline token, just before the bake.</summary>
 		internal Action<NodeKey, CancellationToken> BeforeParentBake { get; set; }
+		/// <summary>Tests only: called just before a parent's drape is encoded; it may throw as the encoder does.</summary>
+		internal Action<NodeKey> BeforeParentDrape { get; set; }
 		/// <summary>Tests only: called as a parent's composition starts, with its cancellation token, before its children are read.</summary>
 		internal Action<NodeKey, CancellationToken> BeforeParentCompose { get; set; }
 		/// <summary>The deadline of a parent's structure bake (ADR 0060): the render deadline, as for a region's bake.</summary>
@@ -422,6 +424,23 @@ namespace Anaximander {
 					rgba[to++] = c.Red; rgba[to++] = c.Green; rgba[to++] = c.Blue; rgba[to++] = 255;
 				}
 			return textures.Encode(new RgbaPicture(bitmap.Width, bitmap.Height, rgba), PictureKind.Drape, cancellationToken);
+		}
+
+		/// <summary>
+		/// A parent's drape by <see cref="EncodeDrape(SKBitmap, BasisTextures, CancellationToken)"/>, or as a JPEG, with a warning, when the encoder fails on it: a parent's failure would put off the whole
+		/// 3D commit, and on a first render there would be no tileset at all. The node has its KTX2 picture again when it is next composed. A region's failed picture costs that region alone, which keeps
+		/// its published tile and is tried again, so it has no such way out.
+		/// </summary>
+		private byte[] EncodeParentDrape(NodeKey parent, SKBitmap drape, CancellationToken cancellationToken) {
+			try {
+				BeforeParentDrape?.Invoke(parent);
+				return EncodeDrape(drape, Textures, cancellationToken);
+			}
+			catch (Exception e) when (e is not OperationCanceledException) {
+				cancellationToken.ThrowIfCancellationRequested();
+				LOG.Warn($"The ground picture of 3D node {parent.Zoom}-{parent.X}-{parent.Y} is written as JPEG, which takes four times the graphics memory: the texture encoder failed on it ({e.Message}).", e);
+				return EncodeDrape(drape);
+			}
 		}
 
 		/// <summary>A drape's bytes without the texture encoder (ADR 0067): JPEG at <see cref="DrapeDensity.JpegQuality"/>, by Skia. A drape is opaque, so no alpha is lost. A parent
@@ -1031,9 +1050,9 @@ namespace Anaximander {
 				var inWater = WaterTexels(waterCells, cells, _drapePixels);
 				using var property = WaterImage(pictures.Property, inWater);
 				AddParentPanes(parent, mesh, heights, waterCells, cells, next);
-				bytes = Glb.WriteWater(mesh, EncodeDrape(drape, Textures, cancellationToken), MeanOf(waterColours), WaterProperty.Of(property), depthRange);
+				bytes = Glb.WriteWater(mesh, EncodeParentDrape(parent, drape, cancellationToken), MeanOf(waterColours), WaterProperty.Of(property), depthRange);
 			}
-			else bytes = Glb.Write(mesh, EncodeDrape(drape, Textures, cancellationToken));
+			else bytes = Glb.Write(mesh, EncodeParentDrape(parent, drape, cancellationToken));
 			var composedEntry = WriteContent(parent, mesh, bytes, cancellationToken);
 			if (plants.Count > 0 && Tiles3D.Plants.PlantContent.Compose(plants, parent.Zoom,
 					ParentLimits.IsUnlimited ? int.MaxValue : Tiles3D.Plants.PlantContent.MaxParentInstances) is { InstanceCount: > 0 } parentPlants && parentPlants.Bounds() is { } plantBounds) {

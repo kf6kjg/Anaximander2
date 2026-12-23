@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {TARGETS, chooseTarget, createTranscoder, emptyLevels, ktx2Header, levelBytes, levelStrips} from './view3d-ktx2.js';
+import {MAX_SIDE, TARGETS, chooseTarget, createTranscoder, emptyLevels, ktx2Header, levelBytes, levelStrips} from './view3d-ktx2.js';
 
 // 16 x 8 texels, left half dark blue and right half orange, as the server writes it (UASTC level 1, five levels, Zstandard): Ktx2TileTests.TheBrowserKtx2FixtureIsCurrent.
 const FIXTURE = new URL('./testdata/two-colours.ktx2', import.meta.url);
@@ -29,6 +29,9 @@ test('the header gives a picture\'s size and levels, and nothing for a file that
   const withU32 = (at, value) => { const copy = good.slice(); new DataView(copy.buffer).setUint32(at, value, true); return copy; };
   for (const [at, value] of [[0, 1], [20, 0], [20, 18], [20, 0x7ffffffc], [24, 2], [28, 1], [32, 3], [36, 6], [40, 0], [40, 6], [40, 99999]]) assert.equal(ktx2Header(withU32(at, value)), null, `${value} at ${at}`);
   assert.equal(ktx2Header(good.subarray(0, 90)), null);
+  // No larger than the tiles' own can be (ConfigurationValidation's PixelScale, StructureAtlas.MaxPage): the page makes storage of the size the file states.
+  const sized = (width, height) => { const copy = good.slice(), view = new DataView(copy.buffer); view.setUint32(20, width, true); view.setUint32(24, height, true); return ktx2Header(copy); };
+  assert.deepEqual([MAX_SIDE, sized(MAX_SIDE, MAX_SIDE)?.width, sized(MAX_SIDE + 4, 4), sized(4, MAX_SIDE + 4), sized(16384, 16384)], [4096, 4096, null, null, null]);
   const clear = good.slice();
   clear[new DataView(clear.buffer).getUint32(48, true) + 31] = 3;
   assert.equal(ktx2Header(clear).alpha, true);
@@ -56,23 +59,39 @@ function workers() {
   return {made, make: () => { const worker = {sent: [], ended: false, postMessage(data) { this.sent.push(data); }, terminate() { this.ended = true; }}; made.push(worker); return worker; }};
 }
 
-test('a second worker starts only when the first is busy, and each answer goes to its own picture', async () => {
+test('a second worker starts only when the first is busy, each has one picture at a time, and each answer goes to its own picture', async () => {
   const {made, make} = workers(), transcoder = createTranscoder({make, most: 2});
   assert.equal(made.length, 0, 'none before the first picture');
   const jobs = [1, 2, 3, 4].map(n => transcoder.transcode(new ArrayBuffer(n), 6));
-  assert.deepEqual(made.map(w => w.sent.length), [2, 2]);
-  made[1].onmessage({data: {id: made[1].sent[0].id, levels: ['second']}});
-  made[0].onmessage({data: {id: made[0].sent[0].id, levels: ['first']}});
+  assert.deepEqual(made.map(w => w.sent.map(m => m.buffer.byteLength)), [[1], [2]], 'the others wait on the page');
+  const answer = (worker, data) => worker.onmessage({data: {id: worker.sent.at(-1).id, ...data}});
+  answer(made[1], {levels: ['second']});
+  answer(made[0], {levels: ['first']});
   assert.deepEqual(await Promise.all([jobs[0], jobs[1]]), [['first'], ['second']]);
-  // A picture the transcoder refuses is that picture's alone; a trap ends the worker and the pictures it had, and the next ones get another.
-  made[0].onmessage({data: {id: made[0].sent[1].id, error: 'not ours'}});
+  assert.deepEqual(made.map(w => w.sent.map(m => m.buffer.byteLength)), [[1, 4], [2, 3]]);
+  // A picture the transcoder refuses is that picture's alone, and the worker goes on.
+  answer(made[1], {error: 'not ours'});
   await assert.rejects(jobs[2], /not ours/);
-  const with3 = transcoder.transcode(new ArrayBuffer(1), 6); // to the idle one
-  made[0].onmessage({data: {id: made[0].sent[2].id, error: 'unreachable', broken: true}});
-  await assert.rejects(with3, /unreachable/);
-  assert.deepEqual([made[0].ended, transcoder.workers, transcoder.missing], [true, 1, null]);
-  void transcoder.transcode(new ArrayBuffer(1), 6);
-  assert.equal(made.length, 3);
+  answer(made[0], {levels: ['fourth']});
+  assert.deepEqual([await jobs[3], transcoder.workers, transcoder.missing], [['fourth'], 2, null]);
+});
+
+test('a picture that stops the module costs no other picture anything, and its worker is replaced', async () => {
+  const {made, make} = workers(), transcoder = createTranscoder({make, most: 2});
+  const jobs = [1, 2, 3, 4, 5].map(n => transcoder.transcode(new ArrayBuffer(n), 6));
+  const answer = (worker, data) => worker.onmessage({data: {id: worker.sent.at(-1).id, ...data}});
+  answer(made[0], {error: 'unreachable', broken: true});
+  await assert.rejects(jobs[0], /unreachable/);
+  assert.deepEqual([made[0].ended, transcoder.workers, transcoder.missing, made.length], [true, 2, null, 3]);
+  assert.deepEqual(made.map(w => w.sent.map(m => m.buffer.byteLength)), [[1], [2], [3]]);
+  // Until every worker has met such a one, and the rest still come.
+  answer(made[1], {error: 'unreachable', broken: true});
+  answer(made[2], {levels: ['third']});
+  answer(made[3], {levels: ['fourth']});
+  answer(made[2], {levels: ['fifth']});
+  await assert.rejects(jobs[1], /unreachable/);
+  assert.deepEqual(await Promise.all(jobs.slice(2)), [['third'], ['fourth'], ['fifth']]);
+  assert.equal(transcoder.workers, 2);
 });
 
 test('without WebAssembly, or without the module, every picture is refused and it is said once', async () => {

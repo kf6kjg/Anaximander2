@@ -96,7 +96,7 @@ public class AutoMarginTests {
     }
 
     [Test]
-    public async Task OnlyWhatWasCoarsenedToFourOrEightMetresIsBakedAgainAndOnce() {
+    public async Task ACoarsenedBakesRecordHasAKeyOfItsOwnAndAnEarlierOneIsBakedAgainOnce() {
         var folder = Directory.CreateTempSubdirectory("anax-auto-margin-");
         try {
             using var store = ProcessedRegionStore.TryOpen(folder.FullName, message => { if (!message.Contains("Could not find file")) Assert.Fail(message); });
@@ -119,15 +119,16 @@ public class AutoMarginTests {
             }
             var far = Box(283, 128, 24, 2, 2, 4, EastId); // read by a bake at 4 or 8 m alone
             foreach (double voxel in new[] { 0.25, 0.5, 1, 2, 4, 8 }) {
-                bool wide = voxel >= 4;
+                // Every coarsened bake reads farther than the ordinary key says: from 0.5 m for what lies on the ground (ADR 0097), from 4 m for the whole band along an edge.
+                bool wide = voxel > 0.25, reads = voxel >= 4;
                 File.Delete(Path.Combine(folder.FullName, $"{RegionId:D}.structure3d")); // the lines, lowered here, are no part of a key
                 Assert.That(await Run(voxel, [Middle()]), Is.True);
                 Assert.That(store.LoadStructureRecord(RegionId).Key == OrdinaryKey([Middle()]), Is.EqualTo(!wide), $"{voxel} m");
                 Assert.That(await Run(voxel, [Middle()]), Is.False, "unchanged");
                 Earlier([Middle()]);
                 Assert.That((await Run(voxel, [Middle()]), await Run(voxel, [Middle()])), Is.EqualTo((wide, false)), $"{voxel} m: an earlier build's, and then this one's");
-                Assert.That((await Run(voxel, [Middle(), far]), await Run(voxel, [Middle(), far])), Is.EqualTo((wide, false)), $"{voxel} m: a neighbour's prim 20 m from the edge");
-                Assert.That(await Run(voxel, [Middle()]), Is.EqualTo(wide));
+                Assert.That((await Run(voxel, [Middle(), far]), await Run(voxel, [Middle(), far])), Is.EqualTo((reads, false)), $"{voxel} m: a neighbour's prim 20 m from the edge");
+                Assert.That(await Run(voxel, [Middle()]), Is.EqualTo(reads));
             }
             // A record without a structure cannot say how coarse its bake was, so an earlier build's is made again once, and says so from then on.
             var buried = Of(ShapeRenderTests.Prim(PrimShape.Box with { ProfileCurve = 0 }, new Vector3(100, 100, 10), new Vector3(20, 20, 4), entry: StructureBakeTests.Solid(new Color4(1f, 0f, 0f, 1f))), RegionId);

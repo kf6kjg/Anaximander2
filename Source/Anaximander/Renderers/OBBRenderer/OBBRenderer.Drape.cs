@@ -2,7 +2,8 @@
 //
 // The 3D tileset's drape (ADR 0058): the region's ground as the 2D tile draws it before any prim, through the very same passes. Nothing here
 // decides how ground looks. In order, per texel: (1) the base colour (the terrain pass's unfogged colour), (2) the E2 light grade with the
-// sun's shadow and the local lights and projectors, (3) the E1 water fog for a submerged texel, (4) the E7 water surface. No prim is drawn.
+// sun's shadow and the local lights and projectors, (3) the E1 water fog for a submerged texel, (4) the E7 water surface. No prim is drawn, but
+// for the surfaces that lie on the ground (ADR 0097): given the bake's map of them, they are painted over (2) and under (3) by the 2D tile's own fragments.
 // Only the overhead haze (E3) is skipped, because it models the map's overhead camera and a 3D view looks from any angle. The lighting is
 // baked into these pixels (KHR_materials_unlit). Shadows (ADR 0063, which supersedes 0058's "no prim casts a shadow"): given the structure
 // bake's traced shadows, the sun's share is traced from each texel (the bed from the bed, the water surface from the surface; water never
@@ -62,16 +63,16 @@ namespace Anaximander {
 		}
 
 		/// <summary>The drape of a terrain at a grid location (see the file comment); a null field is the classic MapTileInfo path. A terrain material set
-		/// (ADR 0086) draws PBR terrain, through the same passes as the 2D tile.</summary>
+		/// (ADR 0086) draws PBR terrain, through the same passes as the 2D tile. The surfaces of <paramref name="paint"/> are painted onto it (ADR 0097; null: none).</summary>
 		internal async Task<DirectBitmap> RenderDrapeAsync(Terrain terrain, Vector2 location, DirectBitmap bitmap, CancellationToken cancellationToken,
 				EnvironmentField environment = null, IEnumerable<PrimLight> lights = null, IDrapeShadows traced = null,
-				ViewerTerrain.TerrainMaterialSet terrainMaterials = null) {
+				ViewerTerrain.TerrainMaterialSet terrainMaterials = null, Tiles3D.Structures.GroundPaint paint = null) {
 			var pixels = environment == null ? null : new PixelEnvironment(environment, bitmap.Width, bitmap.Height);
 			var terrainColors = pixels == null ? null : new SkiaSharp.SKColor[checked(bitmap.Width * bitmap.Height)];
 			var pbrTerrain = await LoadPbrTerrainAsync(terrainMaterials, cancellationToken).ConfigureAwait(false);
 			var pbrField = await TerrainToBitmapAsync(terrain, location, bitmap, cancellationToken, pixels, terrainColors, pbrTerrain).ConfigureAwait(false);
 			await DrawObjectsAsync(Array.Empty<Prim>(), terrain, bitmap, cancellationToken, pixels, terrainColors, lights, location, overheadHaze: false, traced,
-				pbrField).ConfigureAwait(false);
+				pbrField, paint).ConfigureAwait(false);
 			return bitmap;
 		}
 	}

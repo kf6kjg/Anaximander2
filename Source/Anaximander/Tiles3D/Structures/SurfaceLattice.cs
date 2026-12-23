@@ -40,6 +40,8 @@ namespace Anaximander.Tiles3D.Structures {
 			double minV = Math.Min(p0v, Math.Min(p1v, p2v)), maxV = Math.Max(p0v, Math.Max(p1v, p2v));
 			long i0 = (long)Math.Ceiling(minU / h - 0.5), i1 = (long)Math.Floor(maxU / h - 0.5);
 			long j0 = (long)Math.Ceiling(minV / h - 0.5), j1 = (long)Math.Floor(maxV / h - 0.5);
+			// A point is worked out in the lattice's frame and then moved into the triangle's, which is exact for whole regions, so neighbours get the same point (ADR 0097).
+			double ax0 = P(0, 0), ax1 = P(1, 0), ax2 = P(2, 0), ay0 = P(0, 1), ay1 = P(1, 1), ay2 = P(2, 1);
 			const double eps = 1e-9;
 			int count = 0;
 			for (long i = i0; i <= i1; ++i) {
@@ -51,12 +53,12 @@ namespace Anaximander.Tiles3D.Structures {
 					double w2 = ((p1u - p0u) * (v - p0v) - (u - p0u) * (p1v - p0v)) / d;
 					double w0 = 1 - w1 - w2;
 					if (w0 < -eps || w1 < -eps || w2 < -eps) continue;
-					visit(w0 * t.Ax + w1 * t.Bx + w2 * t.Cx, w0 * t.Ay + w1 * t.By + w2 * t.Cy, w0 * t.Az + w1 * t.Bz + w2 * t.Cz, w0, w1, w2);
+					visit(w0 * ax0 + w1 * ax1 + w2 * ax2 - offsetX, w0 * ay0 + w1 * ay1 + w2 * ay2 - offsetY, w0 * t.Az + w1 * t.Bz + w2 * t.Cz, w0, w1, w2);
 					++count;
 				}
 			}
 			if (count == 0 && area > 0.15 * s * s)
-				visit((t.Ax + t.Bx + t.Cx) / 3, (t.Ay + t.By + t.Cy) / 3, (t.Az + t.Bz + t.Cz) / 3, 1 / 3d, 1 / 3d, 1 / 3d);
+				visit((ax0 + ax1 + ax2) / 3 - offsetX, (ay0 + ay1 + ay2) / 3 - offsetY, (t.Az + t.Bz + t.Cz) / 3, 1 / 3d, 1 / 3d, 1 / 3d);
 		}
 
 		/// <summary>

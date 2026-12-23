@@ -17,7 +17,7 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>The most vertices of a primitive: 16-bit indices, whose last value WebGL reads as a restart.</summary>
 		internal const int MaxVertices = ushort.MaxValue;
 
-		/// <summary>The mesh with every vertex on the lattice of <paramref name="step"/>; a mesh that is there already is returned as it is.</summary>
+		/// <summary>The mesh with every vertex on the lattice of <paramref name="step"/> and no triangle larger than a box holds; a mesh that is there already is returned as it is.</summary>
 		internal static StructureMesh Snap(StructureMesh mesh, double step) {
 			if (mesh == null || mesh.Step == step) return mesh;
 			var positions = new double[mesh.Positions.Length];
@@ -26,7 +26,55 @@ namespace Anaximander.Tiles3D.Structures {
 				// Beyond 2^30 steps nothing is a place on a map.
 				positions[i] = Math.Abs(at) <= 1 << 30 ? at * step : throw new InvalidDataException("A vertex is not finite.");
 			}
-			return mesh.WithPositions(positions, step);
+			return Split(mesh.WithPositions(positions, step));
+		}
+
+		/// <summary>
+		/// The mesh with every side longer than <see cref="Reach"/> steps on an axis halved until none is, the longest of a triangle first (a mega prim over the void is decimated to a few triangles). Where a side is halved depends on
+		/// its two ends alone, so the triangles on both sides of it, or in two tiles, still meet.
+		/// </summary>
+		private static StructureMesh Split(StructureMesh mesh) {
+			double most = Reach * mesh.Step;
+			static double Length(IReadOnlyList<double> p, int a, int b) =>
+				Math.Max(Math.Abs(p[3 * a] - p[3 * b]), Math.Max(Math.Abs(p[3 * a + 1] - p[3 * b + 1]), Math.Abs(p[3 * a + 2] - p[3 * b + 2])));
+			bool any = false;
+			for (int i = 0; i < mesh.Indices.Length && !any; ++i) any = Length(mesh.Positions, mesh.Indices[i], mesh.Indices[i % 3 == 2 ? i - 2 : i + 1]) > most;
+			if (!any) return mesh;
+			var positions = new List<double>(mesh.Positions);
+			var uvs = mesh.Textured ? new List<double>(mesh.Uvs) : null;
+			var colours = mesh.Textured ? null : new List<byte>(mesh.Colors);
+			var middles = new Dictionary<(int, int), int>();
+			int Middle(int a, int b) {
+				var key = (Math.Min(a, b), Math.Max(a, b));
+				if (middles.TryGetValue(key, out int known)) return known;
+				int id = positions.Count / 3;
+				for (int axis = 0; axis < 3; ++axis) positions.Add(Math.Floor((positions[3 * a + axis] + positions[3 * b + axis]) / (2 * mesh.Step)) * mesh.Step);
+				if (uvs != null) for (int k = 0; k < 2; ++k) uvs.Add((uvs[2 * a + k] + uvs[2 * b + k]) / 2);
+				else for (int k = 0; k < 3; ++k) colours.Add((byte)((colours[3 * a + k] + colours[3 * b + k] + 1) / 2));
+				middles.Add(key, id);
+				return id;
+			}
+			var indices = new List<int>();
+			var waiting = new Stack<(int A, int B, int C)>();
+			int triangle = 0;
+			var pages = mesh.Textured ? new int[mesh.PageTriangles.Length] : null;
+			for (int page = 0; page < (pages?.Length ?? 1); ++page) {
+				int before = indices.Count;
+				for (int n = pages == null ? mesh.TriangleCount : mesh.PageTriangles[page]; n > 0; --n, ++triangle) {
+					waiting.Push((mesh.Indices[3 * triangle], mesh.Indices[3 * triangle + 1], mesh.Indices[3 * triangle + 2]));
+					while (waiting.TryPop(out var t)) {
+						double ab = Length(positions, t.A, t.B), bc = Length(positions, t.B, t.C), ca = Length(positions, t.C, t.A), longest = Math.Max(ab, Math.Max(bc, ca));
+						if (!(longest > most)) { indices.AddRange([t.A, t.B, t.C]); continue; }
+						// Its longest side to the front.
+						if (ab < longest) t = bc == longest ? (t.B, t.C, t.A) : (t.C, t.A, t.B);
+						int middle = Middle(t.A, t.B);
+						waiting.Push((middle, t.B, t.C)); waiting.Push((t.A, middle, t.C));
+					}
+				}
+				if (pages != null) pages[page] = (indices.Count - before) / 3;
+			}
+			return pages == null ? new StructureMesh([.. positions], [.. colours], [.. indices]) { Error = mesh.Error, Step = mesh.Step }
+				: new StructureMesh([.. positions], [.. indices], [.. uvs], pages, mesh.Pages) { Error = mesh.Error, Step = mesh.Step };
 		}
 
 		/// <summary>Part of a page's triangles with vertices of its own: <see cref="Vertices"/> are the mesh's, in the order of their first use.</summary>

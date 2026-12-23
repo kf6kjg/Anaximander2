@@ -11,7 +11,7 @@
   Wasmtime 51.0.2. Page: `view3d-ktx2.js` and `view3d-basis-worker.js` (new), `view3d-pictures.js`, `view3d-tiles.js`, `view3d-page.js`. Tooling: `eng/vendor-basis.py` and
   `third-party/BasisUniversal/` (new), `eng/demo.py` (`WORKER_POLICY`), `eng/demo_export.py`, `eng/release.py` (`check_textures`), `eng/fidelity/fidglb.py`, `mise.toml`, both workflows.
   Tests: `Ktx2TileTests`, `view3d-ktx2.test.js`, `view3d-pictures.test.js`, `eng/test-demo.py` and the ADR 0096 block of `eng/test-demo-browser.mjs --only-3d`. Not run on a phone, in
-  Firefox or in Safari, nor by the hosted workflows
+  Firefox or in Safari, nor by the hosted workflows. Amended 2026-12-22 (the review): `StructureLattice.Split`, `RegionTilesetOutput.EncodeParentDrape`, `view3d-ktx2.js`, `eng/vendor-basis.py`
 - Extends: [0071](0071-best-effort-3d-tiles-compatibility.md) (what another client sees), [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md) (the loading machinery the new pictures go
   through) and [0089](0089-a-published-static-snapshot-of-the-demo.md) (the snapshot carries the worker and its transcoder)
 - Supersedes: in part, [0067](0067-constant-quarter-metre-region-drape-stored-as-jpeg.md): the JPEG drapes, "structure atlas pages stay PNG" and its rejection of KTX2; in part,
@@ -114,6 +114,16 @@ Measured on the showcase render of 2026-12-22 (`DetailCellSize = 0.25`, 121 regi
 - 322 pages are drawn as 502 primitives.
 - The exported snapshot of this render would be 773 MB, of the 1,000 allowed. A larger grid at 0.25 m needs meshopt, or a coarser cell.
 
+### Amended 2026-12-22: the review's findings
+
+- **A triangle longer than a frame.** An island region under a mega prim could keep a triangle longer than the 512 m that 16 bits hold. It could not be stored, and the region lost its whole 3D tile. Every side longer
+  than that is now halved, at a point that depends on its two ends alone, so the triangles on both sides of it, and the tile next door, still meet.
+- **A picture that cannot be encoded.** In a parent it put off the whole 3D commit, and on a first render nothing was published. That one ground picture is now a JPEG, with a warning, until the node is next composed. A
+  region's failed picture, and a parent's failed structure page, cost that tile alone and are tried again, so they stay as they were.
+- **The page.** A picture that stops the transcoder costs only itself: each worker is given one picture at a time, and the next picture gets a new worker. A KTX2 picture with a side over 4,096 texels, the largest a tile can have
+  (`PixelScale`'s limit; a structure page has 2,048), is refused by its header, before storage is made for it.
+- **The download.** One that is cut short counts as a failed download, so `mise run build` goes on without the modules, as it does without a network.
+
 ## Evidence
 
 - **Quality**, CIEDE2000 mean / 95th percentile against the lossless picture, as the card's BC7 shows it, by the trial's script:
@@ -139,3 +149,5 @@ Measured on the showcase render of 2026-12-22 (`DetailCellSize = 0.25`, 121 regi
   the same source gave the same files.
 - **Edges**: the existing tests that neighbours and their parents meet bit for bit pass on the lattice, and `WhatStandsAcrossARegionEdgeMeetsItselfInTheFilesAndInTheParentsFiles` repeats it through the files up to zoom 3.
 - Meshopt estimate: meshoptimizer 0.25.0 on the converted meshes, 296 to 136 MB.
+- Amendment of 2026-12-22: `Ktx2TileTests` (a mega prim of 700 m baked, written and read back closed; a halved side in two tiles; a parent's encoder that fails), `view3d-ktx2.test.js`, `eng/test-demo.py`, and the
+  KTX2 block of the 3D browser check on a graphics card.

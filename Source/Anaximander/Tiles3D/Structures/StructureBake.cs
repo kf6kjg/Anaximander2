@@ -41,6 +41,8 @@ namespace Anaximander.Tiles3D.Structures {
 		internal long AtlasTexels { get; set; }
 		/// <summary>The bytes of the finer texture levels the sources hold (ADR 0093), in every phase that has the sources.</summary>
 		internal long TextureBytes { get; set; }
+		/// <summary>The bytes of the region's map of what is painted into its ground picture (<see cref="GroundPaint.Bytes"/>, ADR 0097), in every phase.</summary>
+		internal long PaintBytes { get; set; }
 		/// <summary>The farthest content reached above or below the lowest ground, metres (<see cref="StructureLimits.HeightAboveGround"/>).</summary>
 		internal double HeightReach { get; set; }
 		/// <summary>The atlas was made with texels larger than the voxel.</summary>
@@ -58,7 +60,7 @@ namespace Anaximander.Tiles3D.Structures {
 		/// The memory a bake with these counts takes at its largest phase, by the figures the stop lines are derived from (<see cref="StructureLimits"/>).
 		/// </summary>
 		internal long PeakBytes() =>
-			Math.Max(Math.Max(Math.Max(EmissionBytes(Sources) + TextureBytes, FloodBytes(MixedBricks, FloodStack)), Math.Max(SamplingBytes(KeptSamples), SurfaceBytes(SurfaceTriangles))),
+			PaintBytes + Math.Max(Math.Max(Math.Max(EmissionBytes(Sources) + TextureBytes, FloodBytes(MixedBricks, FloodStack)), Math.Max(SamplingBytes(KeptSamples), SurfaceBytes(SurfaceTriangles))),
 				AtlasBytes(AtlasTexels));
 
 		// The phases of a bake: what each takes with these counts and, of the one thing that grows in it, as many as its argument says.
@@ -75,7 +77,9 @@ namespace Anaximander.Tiles3D.Structures {
 
 		// What a bake asks before it takes memory (ADR 0091 amended 2026-12-22): each throws BakeMemoryException where the phase it is in, by what is counted
 		// until now, passes MemoryLimit. Every count only grows, so what is refused here would be refused by the finished counts too.
-		internal void Require(long bytes) { if (bytes > MemoryLimit) throw new BakeMemoryException(bytes, MemoryLimit); }
+		internal void Require(long bytes) { bytes += PaintBytes; if (bytes > MemoryLimit) throw new BakeMemoryException(bytes, MemoryLimit); }
+		/// <summary>For this many bytes beside the sources, before the grid (the map of what is painted, ADR 0097).</summary>
+		internal void RequireBesideSources(long bytes) => Require(SourceBytes + bytes);
 		/// <summary>For a grid of this many bytes beside the sources.</summary>
 		internal void RequireGrid(long bytes) => Require(SourceBytes + bytes);
 		/// <summary>For this many mixed bricks, those of <see cref="MixedBricks"/> among them, and a flood stack of this many entries.</summary>
@@ -89,7 +93,7 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <see cref="BakeMemoryException"/>, past the line what the step throws.
 		/// </summary>
 		internal T WithSurfaceLine<T>(int line, Func<int, T> step) {
-			long room = MemoryLimit == long.MaxValue ? line : Math.Max(0, (MemoryLimit - SurfaceBytes(0)) / StructureLimits.BytesPerSurfaceTriangle);
+			long room = MemoryLimit == long.MaxValue ? line : Math.Max(0, (MemoryLimit - PaintBytes - SurfaceBytes(0)) / StructureLimits.BytesPerSurfaceTriangle);
 			if (room >= line) return step(line);
 			try { return step((int)room); }
 			catch (StructureLimitException) { throw new BakeMemoryException(Math.Max(SurfaceBytes(room + 1), MemoryLimit + 1), MemoryLimit); }
@@ -213,6 +217,11 @@ namespace Anaximander.Tiles3D.Structures {
 		internal long AtlasTexels { get; private init; }
 		/// <summary>The occupancy points of a tile, counted at half the voxel of each bake level (a prim that would pass it is omitted whole).</summary>
 		internal double OccupancyPoints { get; private init; } = StructureBake.MaxOccupancyPoints;
+		/// <summary>
+		/// The nodes of the map of what is painted (<see cref="GroundPaint"/>, ADR 0097), which is made beside the sources before the grid is: what the budget leaves there at
+		/// <see cref="GroundPaint.BytesPerNode"/> each, a power of two (8,388,608, about eight surfaces over one another on the ground of a whole region). A region with more is baked with nothing painted.
+		/// </summary>
+		internal int PaintNodes { get; init; }
 		/// <summary>Content farther than this above or below the lowest ground is dropped, metres.</summary>
 		internal double HeightAboveGround { get; private init; } = StructureBake.MaxHeightAboveGround;
 		/// <summary>A parent's vertex clusters.</summary>
@@ -233,6 +242,13 @@ namespace Anaximander.Tiles3D.Structures {
 			? Math.Max(StructureBake.RegionMargin, StructureBake.MarginVoxels * voxel) : StructureBake.RegionMargin;
 
 		/// <summary>
+		/// How far past a region's square a bake at <paramref name="voxel"/> metres reads prims: its margin, and farther where what lies on the ground needs it (ADR 0097). What is paint in the band
+		/// that two neighbours bake alike depends on prims up to <see cref="GroundPaint.Decision"/> metres farther out: 8 m in all at 0.25 m voxels, 9 at 0.5, 11 at 1 and 15 at 2, past which the
+		/// margin is wide enough. Only prims are read there; the grid is no larger.
+		/// </summary>
+		internal double ReadMarginFor(double voxel) => Math.Max(MarginFor(voxel), StructureBake.SeamBandVoxels * voxel + GroundPaint.Decision);
+
+		/// <summary>
 		/// The lines of a bake at a cell size asked for (ADR 0091): no memory budget, so a bake fails or loses a prim only where an array cannot be longer. Those
 		/// are the source triangles' hierarchy (nine coordinates each in one array), the decimator's quadrics (ten numbers a vertex, and a surface has
 		/// fewer vertices than triangles) and the lists of samples and waiting voxels. The height line is where a single-precision coordinate becomes
@@ -241,7 +257,7 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static readonly StructureLimits Unlimited = new() {
 			IsUnlimited = true, BudgetBytes = long.MaxValue, EmittedTriangles = Array.MaxLength / 9, MixedBricks = int.MaxValue, FloodStack = Array.MaxLength,
 			KeptSamples = Array.MaxLength, SurfaceTriangles = Array.MaxLength / 10, GridBytes = long.MaxValue, AtlasTexels = long.MaxValue,
-			OccupancyPoints = double.PositiveInfinity, HeightAboveGround = 8192, ParentClusters = Array.MaxLength / 10,
+			OccupancyPoints = double.PositiveInfinity, PaintNodes = Array.MaxLength, HeightAboveGround = 8192, ParentClusters = Array.MaxLength / 10,
 		};
 
 		/// <summary>
@@ -264,7 +280,8 @@ namespace Anaximander.Tiles3D.Structures {
 			int surface = (int)Math.Max(1, Math.Min(int.MaxValue, (budget - fixedBytes - (long)samples * BytesPerKeptSample) / BytesPerSurfaceTriangle));
 			long atlas = Math.Max(StructureAtlas.MinPage * StructureAtlas.MinPage, Floor2((budget - (long)emitted * perSource - fixedBytes
 				- (long)samples * BytesPerColourSample) / StructureAtlas.BytesPerTexel));
-			return new StructureLimits { BudgetBytes = budget, EmittedTriangles = emitted, MixedBricks = bricks, FloodStack = stack, KeptSamples = samples, SurfaceTriangles = surface,
+			int nodes = Floor2((budget - (long)emitted * BytesPerSourceTriangle - GroundPaint.MostColumnBytes) / GroundPaint.BytesPerNode);
+			return new StructureLimits { BudgetBytes = budget, PaintNodes = nodes, EmittedTriangles = emitted, MixedBricks = bricks, FloodStack = stack, KeptSamples = samples, SurfaceTriangles = surface,
 				GridBytes = grid, AtlasTexels = atlas };
 		}
 
@@ -296,8 +313,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// 10: ADR 0078: a tile has no skirts, no baked water picture and no <c>bed</c> property, its water and panes are one flat colour, and the ocean is one
 		/// plain tile, so every region and parent is baked and drawn again once. 11: ADR 0094: an atlas page whose charts end in its upper half is stored as that
 		/// half, and the water property image is stored as one picture for the depth and one for the shares, so every region and parent is baked and drawn again once. 12: ADR 0096: the vertices lie on
-		/// the tile's lattice and are stored in 16 bits, and the colour pictures are KTX2, so every region and parent is baked and drawn again once.</remarks>
-		internal const int BakeVersion = 12;
+		/// the tile's lattice and are stored in 16 bits, and the colour pictures are KTX2, so every region and parent is baked and drawn again once. 13: the review of ADR 0097: every region works out a
+		/// prim's vertices in its owner's frame, narrow faces and the cubes at an edge keep their support, and what paint ends at stands where it is, so every region and parent is baked and drawn again once.</remarks>
+		internal const int BakeVersion = 13;
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
@@ -437,6 +455,9 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static Task<StructureSources> EmitAsync(OBBRenderer renderer, Terrain terrain, IEnumerable<Prim> prims, CancellationToken cancellationToken) =>
 			EmitAsync(renderer, terrain, prims, RegionVoxel, StructureLimits.Production, cancellationToken);
 
+		/// <summary>The steps of a metre a source's vertices are rounded to in their own region's frame.</summary>
+		private const int VertexUnits = 1 << 20;
+
 		/// <param name="voxel">The voxel the sources are for (the occupancy budget counts points at half of it).</param>
 		/// <param name="ownWhole">The region's own prims are emitted however far they reach (a void edge, ADR 0063).</param>
 		/// <param name="hood">The region's neighbourhood: the altitude rule over its neighbours' squares and the owner of each prim);
@@ -454,14 +475,19 @@ namespace Anaximander.Tiles3D.Structures {
 			var pending = new List<SourceTriangle>();
 			bool foreign = false;
 			byte owner = SourceTriangle.OwnBlock;
+			// A prim is placed in its own region's frame, to a millionth of a metre, and the whole regions between that frame and this one are added in double precision, which is
+			// exact. So every region that reads it has the same vertices, and whatever follows from them (ADR 0097, the review's S2).
+			double east = 0, north = 0;
+			static double Fixed(float metres) => Math.Round(metres * (double)VertexUnits) / VertexUnits;
 			var pass = new OBBRenderer.PrimPass(renderer,
-				(a, b, c, ua, ub, uc, sampler, emissive) => pending.Add(new SourceTriangle(a.X, a.Y, a.Z, b.X, b.Y, b.Z, c.X, c.Y, c.Z, ua, ub, uc, sampler, emissive, foreign, owner)),
+				(a, b, c, ua, ub, uc, sampler, emissive) => pending.Add(new SourceTriangle(Fixed(a.X) + east, Fixed(a.Y) + north, Fixed(a.Z), Fixed(b.X) + east, Fixed(b.Y) + north, Fixed(b.Z),
+					Fixed(c.X) + east, Fixed(c.Y) + north, Fixed(c.Z), ua, ub, uc, sampler, emissive, foreign, owner)),
 				DetailPixels, DetailPixels, regionBounded: true) {
 				AllFacings = true,
 				MeshDetail = MeshSimplifier.BakeDetail,
 				AssetTriangleShare = limits.IsUnlimited ? int.MaxValue : limits.EmittedTriangles,
 				Cell = limits.IsUnlimited ? voxel : 0,
-				RegionMargin = (float)limits.MarginFor(voxel),
+				RegionMargin = (float)limits.ReadMarginFor(voxel),
 				ReadEmissive = true,
 			};
 			double occupancy = 0, spacing = voxel / 2;
@@ -471,7 +497,10 @@ namespace Anaximander.Tiles3D.Structures {
 				foreign = own.HasValue && prim.RegionId != own;
 				owner = !foreign ? SourceTriangle.OwnBlock : hood?.OwnerOf(prim.RegionId, pos) ?? Neighbourhood.CodeAt(pos);
 				pass.Unbounded = ownWhole && own.HasValue && !foreign;
-				await pass.AddAsync(prim, pos, rot, cancellationToken).ConfigureAwait(false);
+				if (!OBBRenderer.TryPlace(prim, true, out var stored, out _)) return;
+				pass.StoredFrame = prim.FrameOffset;
+				(east, north) = (prim.FrameOffset.X, prim.FrameOffset.Y);
+				await pass.AddAsync(prim, stored, rot, cancellationToken).ConfigureAwait(false);
 				double points = 0;
 				foreach (var t in pending)
 					if (t.Normal(out _, out _, out _, out double area)) points += SurfaceLattice.Estimate(area, spacing);
@@ -566,9 +595,11 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <param name="hood">The region's neighbourhood: a neighbour's ground under the margin over its square; null for the
 		/// region's own terrain at its nearest edge.</param>
 		/// <param name="counts">Receives what the bake counted (ADR 0091); null for nobody.</param>
+		/// <param name="paint">What of the sources is painted into the ground picture (ADR 0097) and so not made solid; the bake tells it what can be seen
+		/// (<see cref="GroundPaint.Show"/>), also when nothing solid is left. Null: nothing is.</param>
 		internal static RegionGeometry Geometry(List<SourceTriangle> sources, Func<double, double, double> terrainAt, double waterHeight, int level, int neighbours,
 				StructureLimits limits, CancellationToken cancellationToken, BakeMeasurement measurement = null, (double East, double North) world = default,
-				Neighbourhood hood = null, BakeCounts counts = null) {
+				Neighbourhood hood = null, BakeCounts counts = null, GroundPaint paint = null) {
 			if (level is < 0 or > MaxRegionCoarsening) throw new ArgumentOutOfRangeException(nameof(level));
 			if (sources.Count == 0) return null;
 			counts ??= new BakeCounts();
@@ -700,7 +731,7 @@ namespace Anaximander.Tiles3D.Structures {
 			double brick = VoxelGrid.BrickSide * v;
 			double z0 = (Math.Floor((lowest - v) / brick)) * brick;
 			return Surface(sources, v, level, originX, originY, columnsX, columnsY, ground, bandColumn, strips, xLines, yLines, z0, lowestGround + limits.HeightAboveGround,
-				Visible, Occupies, SolidColumn, Cube, (x, y) => IsDrawn(Block(x), Block(y)), world, limits, cancellationToken, measurement, counts);
+				Visible, Occupies, SolidColumn, Cube, (x, y) => IsDrawn(Block(x), Block(y)), world, limits, cancellationToken, measurement, counts, paint);
 		}
 
 		/// <summary>A child's published structure in its parent's frame: the child's mesh and its offset east and north (metres).</summary>
@@ -1025,7 +1056,7 @@ namespace Anaximander.Tiles3D.Structures {
 				double[] ground, sbyte[] bandSolid, List<(int I0, int J0, int NI, int NJ)> strips, List<int> xLines, List<int> yLines, double z0, double topLine,
 				Func<double, double, double, bool, bool> keep, Func<double, double, bool, bool> occupies,
 				Func<int, int, bool> solidColumn, Func<int, int, bool> cube, Func<double, double, bool> drawn, (double East, double North) world,
-				StructureLimits limits, CancellationToken cancellationToken, BakeMeasurement measurement, BakeCounts counts) {
+				StructureLimits limits, CancellationToken cancellationToken, BakeMeasurement measurement, BakeCounts counts, GroundPaint paint) {
 			var clock = measurement?.Phase != null ? System.Diagnostics.Stopwatch.StartNew() : null;
 			void Done(string phase) { if (clock != null) { measurement.Phase(phase, clock.ElapsedMilliseconds); clock.Restart(); } }
 			double top = z0, farX = originX + columnsX * v, farY = originY + columnsY * v;
@@ -1058,6 +1089,7 @@ namespace Anaximander.Tiles3D.Structures {
 
 			// Occupancy at half a voxel, each point also marking the voxel half a voxel inward.
 			double half = v / 2;
+			var painted = paint == null ? null : new PaintedColumns(paint, grid, columnsX, columnsY);
 			foreach (var t in sources) {
 				cancellationToken.ThrowIfCancellationRequested();
 				if (!t.Normal(out double nx, out double ny, out double nz, out _)) continue;
@@ -1067,12 +1099,14 @@ namespace Anaximander.Tiles3D.Structures {
 				SurfaceLattice.Sample(t, half, (x, y, z, w0, w1, w2) => {
 					// Content above the height stop line is dropped, so the grid keeps air over it for the flood.
 					if (z > top || !occupies(x, y, foreign) || !SurfaceLattice.Colour(t, mip, w0, w1, w2, out _)) return;
+					if (painted != null && painted.Takes(x, y, z, nx, ny, nz, half, owner)) return;
 					var (ax, ay, az) = grid.VoxelOf(x, y, z);
 					grid.MarkOccupied(ax, ay, az, owner);
 					var (bx, by, bz) = grid.VoxelOf(x - nx * half, y - ny * half, z - nz * half);
 					grid.MarkOccupied(bx, by, bz, owner);
 				}, cancellationToken, world.East, world.North);
 			}
+			painted?.Stand();
 			Done("occupancy");
 			// The seam bands' strips: each a grid of its own over the strip, holding this grid's occupancy and ground there
 			// and flooded from its own sides and top. Both neighbours see the same prims and ground over a strip, so they flood it alike; enclosed
@@ -1099,6 +1133,7 @@ namespace Anaximander.Tiles3D.Structures {
 			grid.Flood(cancellationToken);
 			counts.MixedBricks += grid.MixedBricks;
 			counts.FloodStack = Math.Max(counts.FloodStack, grid.PeakFloodStack);
+			paint?.Show(grid, cancellationToken);
 			Done("flood");
 
 			// Coloured samples at one voxel: visible, kept by the caller's test, and facing exterior air.
@@ -1107,7 +1142,7 @@ namespace Anaximander.Tiles3D.Structures {
 			var pbrIndex = new Dictionary<PbrFaceShading, ushort>();
 			foreach (var t in sources) {
 				cancellationToken.ThrowIfCancellationRequested();
-				if (!t.Normal(out double nx, out double ny, out double nz, out _)) continue;
+				if (!t.Normal(out double nx, out double ny, out double nz, out double area)) continue;
 				var mip = SurfaceLattice.Level(t, v);
 				bool foreign = t.Foreign, emissive = t.Emissive;
 				// A PBR face's entry in the side table: the nearest-sample fallback of the transfer lights it as the face is lit. Past 65,534
@@ -1116,11 +1151,22 @@ namespace Anaximander.Tiles3D.Structures {
 				if (t.Sampler?.Pbr is { } face) {
 					if (!pbrIndex.TryGetValue(face, out pbr) && pbrFaces.Count < ushort.MaxValue - 1) { pbrFaces.Add(face); pbrIndex[face] = pbr = (ushort)pbrFaces.Count; }
 				}
-				SurfaceLattice.Sample(t, v, (x, y, z, w0, w1, w2) => {
-					if (z > top || !keep(x, y, z, foreign) || !SurfaceLattice.Colour(t, mip, w0, w1, w2, out int rgb)) return;
+				bool Seen(double x, double y, double z, double w0, double w1, double w2, TextureMip level, out int rgb) {
+					rgb = 0;
+					if (z > top || !keep(x, y, z, foreign) || paint != null && paint.Covers(new Vec3(x, y, z), new Vec3(nx, ny, nz)) || !SurfaceLattice.Colour(t, level, w0, w1, w2, out rgb)) return false;
 					var (ax, ay, az) = grid.VoxelOf(x + nx * 0.75 * v, y + ny * 0.75 * v, z + nz * 0.75 * v);
 					var (bx, by, bz) = grid.VoxelOf(x + nx * 1.5 * v, y + ny * 1.5 * v, z + nz * 1.5 * v);
-					if (!grid.IsExterior(ax, ay, az) && !grid.IsExterior(bx, by, bz)) return;
+					return grid.IsExterior(ax, ay, az) || grid.IsExterior(bx, by, bz);
+				}
+				// Within a voxel of a face's rim, or on a face narrower than that, the occupancy's points, twice as close, may reach a layer of voxels that no sample does: that solid would have
+				// no support, and a thin wall holes along its top. So the rim is looked at where those points were too, for its support alone.
+				var fine = SurfaceLattice.Level(t, half);
+				var (rimA, rimB, rimC) = RimWeights(t, area, v);
+				SurfaceLattice.Sample(t, half, (x, y, z, w0, w1, w2) => {
+					if ((w0 < rimA || w1 < rimB || w2 < rimC) && Seen(x, y, z, w0, w1, w2, fine, out _)) { var (sx, sy, sz) = grid.VoxelOf(x, y, z); grid.MarkSample(sx, sy, sz); }
+				}, cancellationToken, world.East, world.North);
+				SurfaceLattice.Sample(t, v, (x, y, z, w0, w1, w2) => {
+					if (!Seen(x, y, z, w0, w1, w2, mip, out int rgb)) return;
 					var (sx, sy, sz) = grid.VoxelOf(x, y, z);
 					if (!grid.Inside(sx, sy, sz)) return;
 					if (samples.Count >= limits.KeptSamples) throw new StructureLimitException($"more than {limits.KeptSamples} kept surface samples");
@@ -1146,16 +1192,58 @@ namespace Anaximander.Tiles3D.Structures {
 			// The support filter: a triangle stays only with a kept sample in the 3 x 3 x 3 voxels round its centroid's voxel. It runs on the
 			// cubes as meshed, before the cut at the edges, so two neighbours decide a cube they share alike.
 			var supported = new List<int>(indices.Count);
+			(double X, double Y, double Z) Middle(int i) {
+				int a = indices[i], b = indices[i + 1], c = indices[i + 2];
+				return ((positions[3 * a] + positions[3 * b] + positions[3 * c]) / 3, (positions[3 * a + 1] + positions[3 * b + 1] + positions[3 * c + 1]) / 3,
+					(positions[3 * a + 2] + positions[3 * b + 2] + positions[3 * c + 2]) / 3);
+			}
+			bool HasSupport(int i) {
+				var (x, y, z) = Middle(i);
+				var (cx, cy, cz) = grid.VoxelOf(x, y, z);
+				for (int dz = -1; dz <= 1; ++dz)
+					for (int dy = -1; dy <= 1; ++dy)
+						for (int dx = -1; dx <= 1; ++dx) if (grid.HasSample(cx + dx, cy + dy, cz + dz)) return true;
+				return false;
+			}
+			// Whether an edge between two regions cuts through the triangle's cube, which is named by its highest corner's voxel.
+			bool OnEdge(int i, out (int X, int Y, int Z) corner) {
+				var (x, y, z) = Middle(i);
+				corner = grid.VoxelOf(x + v / 2, y + v / 2, z + v / 2);
+				return xLines.Contains(corner.X) || yLines.Contains(corner.Y);
+			}
+			// A cube that an edge cuts keeps all of its triangles or none, and so do the cubes a face in the edge's plane runs through. Otherwise the surface could end exactly in the
+			// edge, on one side of it, and the two regions' rims would differ though they decided alike (ADR 0097, the review's S2).
+			var whole = new HashSet<(int, int, int)>();
+			var inPlane = new Dictionary<(int, int), List<(int, int, int)>>();
+			var edgesOf = new Dictionary<(int, int, int), List<(int, int)>>();
+			bool InPlane(int p, int q) {
+				foreach (int line in xLines) if (originX + line * v is var x && positions[3 * p] == x && positions[3 * q] == x) return true;
+				foreach (int line in yLines) if (originY + line * v is var y && positions[3 * p + 1] == y && positions[3 * q + 1] == y) return true;
+				return false;
+			}
+			if (xLines.Count + yLines.Count > 0)
+				for (int i = 0; i < indices.Count; i += 3) {
+					if ((i & 0x3FFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+					if (!OnEdge(i, out var lined)) continue;
+					if (HasSupport(i)) whole.Add(lined);
+					for (int k = 0; k < 3; ++k) {
+						int p = indices[i + k], q = indices[i + (k + 1) % 3];
+						if (!InPlane(p, q)) continue;
+						var key = (Math.Min(p, q), Math.Max(p, q));
+						if (!inPlane.TryGetValue(key, out var cubes)) inPlane.Add(key, cubes = new(2));
+						cubes.Add(lined);
+						if (!edgesOf.TryGetValue(lined, out var edges)) edgesOf.Add(lined, edges = new(4));
+						edges.Add(key);
+					}
+				}
+			var reached = new Queue<(int, int, int)>(whole);
+			while (reached.TryDequeue(out var from))
+				foreach (var key in edgesOf.GetValueOrDefault(from) ?? [])
+					foreach (var to in inPlane[key]) if (whole.Add(to)) reached.Enqueue(to);
 			for (int i = 0; i < indices.Count; i += 3) {
 				if ((i & 0x3FFF) == 0) cancellationToken.ThrowIfCancellationRequested();
-				int a = indices[i], b = indices[i + 1], c = indices[i + 2];
-				var (cx, cy, cz) = grid.VoxelOf((positions[3 * a] + positions[3 * b] + positions[3 * c]) / 3,
-					(positions[3 * a + 1] + positions[3 * b + 1] + positions[3 * c + 1]) / 3, (positions[3 * a + 2] + positions[3 * b + 2] + positions[3 * c + 2]) / 3);
-				bool found = false;
-				for (int dz = -1; dz <= 1 && !found; ++dz)
-					for (int dy = -1; dy <= 1 && !found; ++dy)
-						for (int dx = -1; dx <= 1 && !found; ++dx) found = grid.HasSample(cx + dx, cy + dy, cz + dz);
-				if (found) { supported.Add(a); supported.Add(b); supported.Add(c); }
+				if (!HasSupport(i) && !(whole.Count > 0 && OnEdge(i, out var lined) && whole.Contains(lined))) continue;
+				supported.Add(indices[i]); supported.Add(indices[i + 1]); supported.Add(indices[i + 2]);
 			}
 			int meshed = indices.Count / 3;
 			counts.SurfaceTriangles = meshed;
@@ -1179,6 +1267,76 @@ namespace Anaximander.Tiles3D.Structures {
 			Done($"decimation ({finalIndices.Length / 3} triangles)");
 			if (finalIndices.Length == 0) return null;
 			return new RegionGeometry { Voxel = v, Level = level, Positions = finalPositions, Indices = finalIndices, Grid = grid, Samples = samples, PbrFaces = pbrFaces, Visible = keep };
+		}
+
+		/// <summary>The barycentric weights of A, B and C under which a point of a source triangle lies within <paramref name="width"/> metres of the side opposite them.</summary>
+		private static (double A, double B, double C) RimWeights(in SourceTriangle t, double area, double width) {
+			static double Length(double x, double y, double z) => Math.Sqrt(x * x + y * y + z * z);
+			double scale = width / (2 * area);
+			return (scale * Length(t.Cx - t.Bx, t.Cy - t.By, t.Cz - t.Bz), scale * Length(t.Ax - t.Cx, t.Ay - t.Cy, t.Az - t.Cz), scale * Length(t.Bx - t.Ax, t.By - t.Ay, t.Bz - t.Az));
+		}
+
+		/// <summary>
+		/// What the painted surfaces' points leave of the solid (ADR 0097). A painted point, or one of a side or an underside no higher, occupies nothing. Its column is
+		/// remembered, and is filled down to the ground afterwards where something else stands: a voxel occupied in the paint's own layer, or in the one above when the sampling can have
+		/// put the foot of what stands there. So a wall or a
+		/// post on a painted floor still meets the ground, a room closed by its floor stays closed, and a slab leaves no edge behind.
+		/// </summary>
+		private sealed class PaintedColumns {
+			private readonly GroundPaint _paint;
+			private readonly VoxelGrid _grid;
+			private readonly int _columnsX, _columnsY;
+			private readonly float[] _height;
+			private readonly byte[] _owner;
+
+			internal PaintedColumns(GroundPaint paint, VoxelGrid grid, int columnsX, int columnsY) {
+				_paint = paint; _grid = grid; _columnsX = columnsX; _columnsY = columnsY;
+				_height = new float[columnsX * columnsY];
+				_owner = new byte[_height.Length];
+				Array.Fill(_height, float.NegativeInfinity);
+				Array.Fill(_owner, byte.MaxValue);
+			}
+
+			private void Remember(double x, double y, double z, byte owner) {
+				var (i, j, k) = _grid.VoxelOf(x, y, z);
+				if (i < 0 || j < 0 || i >= _columnsX || j >= _columnsY || k < 0) return;
+				int column = j * _columnsX + i;
+				_height[column] = Math.Max(_height[column], (float)z);
+				_owner[column] = Math.Min(_owner[column], owner);
+			}
+
+			/// <summary>Whether a point of a source face with unit normal (nx, ny, nz) is dealt with here: painted, or marked by the nearest layer alone. If not, it is the solid's as ever.</summary>
+			internal bool Takes(double x, double y, double z, double nx, double ny, double nz, double half, byte owner) {
+				if (_paint.Covers(new Vec3(x, y, z), new Vec3(nx, ny, nz))) {
+					Remember(x, y, z, owner);
+					Remember(x - nx * half, y - ny * half, z - nz * half, owner);
+					return true;
+				}
+				if (!(nz > 0)) return false;
+				if (_paint.IsFoot(x, y)) Remember(x, y, z, owner);
+				// Next to the paint a surface is made of the layer half a voxel under it alone, which rounds its height to the nearest layer instead of up: the
+				// edge a path rises over to become solid is one voxel high, not two.
+				if (!_paint.IsLip(x, y, z)) return false;
+				var (i, j, k) = _grid.VoxelOf(x - nx * half, y - ny * half, z - nz * half);
+				if (!_grid.Inside(i, j, k) || _grid.Z0 + (k + 0.5) * _grid.Voxel < _paint.GroundAt(x, y)) return false;
+				_grid.MarkOccupied(i, j, k, owner);
+				return true;
+			}
+
+			/// <summary>Fills what stands on paint down to the ground, once every other point is marked.</summary>
+			internal void Stand() {
+				for (int j = 0; j < _columnsY; ++j)
+					for (int i = 0; i < _columnsX; ++i) {
+						int column = j * _columnsX + i;
+						if (!(_height[column] > float.NegativeInfinity)) continue;
+						double x = _grid.OriginX + (i + 0.5) * _grid.Voxel, y = _grid.OriginY + (j + 0.5) * _grid.Voxel, ground = _paint.GroundAt(x, y);
+						// The lowest point sampled of what stands on the paint lies up to half a voxel higher.
+						int top = _grid.VoxelOf(x, y, _height[column]).Z, foot = _grid.VoxelOf(x, y, _height[column] + _grid.Voxel / 2 + 0.02).Z;
+						if (!_grid.IsOccupied(i, j, top) && !(foot > top && _grid.IsOccupied(i, j, foot))) continue;
+						// In the bands along an edge the grid has no ground, so the terrain says where to stop.
+						for (int k = top; k >= 0 && _grid.Z0 + (k + 0.5) * _grid.Voxel >= ground; --k) _grid.MarkOccupied(i, j, k, _owner[column]);
+					}
+			}
 		}
 
 		/// <summary>The cage of the colour transfer (ADR 0063): how far along a texel's normal, each way, it looks for a source face, in voxels.</summary>
@@ -1219,7 +1377,8 @@ namespace Anaximander.Tiles3D.Structures {
 						var source = sources[hit.Index];
 						if (!(sources.Normal(hit.Index).Dot(normal) > 0)) continue;
 						var at = point + normal * hit.T;
-						if (!geometry.Visible(at.X, at.Y, at.Z, source.Foreign)) continue;
+						// What is painted lies in the ground picture and colours no solid: without this a wall's foot took the colour of the paving before it.
+						if (!geometry.Visible(at.X, at.Y, at.Z, source.Foreign) || sources.Paint != null && sources.Paint.Covers(at, sources.Normal(hit.Index))) continue;
 						if (!mipKnown[hit.Index]) { mips[hit.Index] = SurfaceLattice.Level(source, texel); mipKnown[hit.Index] = true; }
 						if (!SurfaceLattice.Colour(source, mips[hit.Index], hit.W0, hit.W1, hit.W2, out int found)) continue;
 						rgb = found; emissive = source.Emissive;

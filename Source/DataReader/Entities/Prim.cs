@@ -260,6 +260,16 @@ namespace DataReader {
 
 		public Vector3? GroupPosition { get; private set; }
 
+		/// <summary>
+		/// The group position as its own region stores it, whichever region reads it. <see cref="GroupPosition"/> is this moved by <see cref="FrameOffset"/> and rounded to single
+		/// precision there, so two regions that read one prim differ in it by up to a few hundred-thousandths of a metre; what both must decide alike starts from this (ADR 0097).
+		/// </summary>
+		public Vector3? StoredGroupPosition => _stored ?? GroupPosition;
+		private Vector3? _stored;
+
+		/// <summary>How far the prim was shifted into the frame of the region that reads it, metres: whole regions, zero for the region's own.</summary>
+		public Vector2 FrameOffset { get; private set; }
+
 		public Quaternion? Rotation { get; private set; }
 
 		public Vector3 Scale { get; private set; }
@@ -325,6 +335,8 @@ namespace DataReader {
 		/// <param name="offset">Offset.</param>
 		internal void Offset(Vector2 offset) {
 			if (GroupPosition != null) {
+				_stored ??= GroupPosition;
+				FrameOffset += offset;
 				var position = (Vector3)GroupPosition;
 				GroupPosition = new Vector3(position.X + offset.X, position.Y + offset.Y, position.Z);
 			}

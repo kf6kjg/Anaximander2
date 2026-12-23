@@ -27,11 +27,15 @@ namespace Anaximander {
 		/// a child composed with its root. False omits the prim. Region-only filters (the altitude bound) are the caller's.
 		/// A posed prim (ADR 0092) stands where its linkset's root does; a mesh read only for its skeleton is nowhere without a pose.
 		/// </summary>
-		internal static bool TryPlace(Prim prim, out Vector3 pos, out Quaternion rot) {
+		internal static bool TryPlace(Prim prim, out Vector3 pos, out Quaternion rot) => TryPlace(prim, false, out pos, out rot);
+
+		/// <param name="stored">In the frame of the region that owns the prim, from the position that region stores (<see cref="Prim.StoredGroupPosition"/>): the same bits
+		/// whichever region reads it. Add <see cref="Prim.FrameOffset"/>, in double precision, for the reader's frame.</param>
+		internal static bool TryPlace(Prim prim, bool stored, out Vector3 pos, out Quaternion rot) {
 			pos = default; rot = default;
 			if (prim.Pose is AnimeshPose pose) {
 				if (pose.Omitted) return false;
-				(pos, rot) = (pose.Position, pose.Rotation);
+				(pos, rot) = (stored ? pose.StoredPosition : pose.Position, pose.Rotation);
 				return true;
 			}
 			if (prim.OnlyWhenPosed) return false;
@@ -39,7 +43,7 @@ namespace Anaximander {
 				|| prim.RootRotation is Quaternion rootRotation && !IsUsable(rootRotation)) return false;
 			// A Linden plant (ADR 0039) is drawn from its species and |scale| alone, so an axis of zero does not make it unusable.
 			bool plant = prim.IsPlant;
-			if (prim.GroupPosition is not Vector3 group || !IsFinite(group) || !IsFinite(prim.Scale)
+			if ((stored ? prim.StoredGroupPosition : prim.GroupPosition) is not Vector3 group || !IsFinite(group) || !IsFinite(prim.Scale)
 				|| (plant ? !(prim.Scale.Length() > 0) : prim.Scale.X <= 0 || prim.Scale.Y <= 0 || prim.Scale.Z <= 0))
 				return false;
 			pos = group;
@@ -146,6 +150,12 @@ namespace Anaximander {
 			/// drawn whole over the void however far they reach, ADR 0063).
 			/// </summary>
 			internal bool Unbounded { get; set; }
+			/// <summary>
+			/// How far the frame of the next prims added lies from the region's, metres: the 3D bake places a neighbour's prims in that neighbour's own frame
+			/// (<see cref="TryPlace(Prim, bool, out Vector3, out Quaternion)"/>) and adds the shift in double precision, so two regions get the same vertices (ADR 0097). It moves the
+			/// region square of <c>regionBounded</c> only; the sink gets the vertices as they were placed.
+			/// </summary>
+			internal Vector2? StoredFrame { get; set; }
 			/// <summary>The mesh detail tier to read (the 3D bake's own tier, ADR 0060); null follows the prim's footprint at this density.</summary>
 			internal int? MeshDetail { get; init; }
 			/// <summary>
@@ -172,6 +182,9 @@ namespace Anaximander {
 			/// <summary>Submits the triangles of one non-plant prim placed by <see cref="TryPlace"/>.</summary>
 			internal async Task AddAsync(Prim prim, Vector3 pos, Quaternion rot, CancellationToken cancellationToken) {
 				if (!ExtraParams.TryRead(prim.ExtraParams, out var assetShape, out _, out _, out var pbrFaces)) return;
+				// The region square with its margin, in the frame the prim is placed in.
+				var shift = StoredFrame ?? default;
+				float west = -RegionMargin - shift.X, east = 256 + RegionMargin - shift.X, south = -RegionMargin - shift.Y, north = 256 + RegionMargin - shift.Y;
 				// Once the share is spent no further asset prim can fit: do not even read its asset.
 				if (assetShape != null && AssetTriangles >= AssetTriangleShare) { ++ShareOmitted; return; }
 				GeometryMesh mesh;
@@ -195,7 +208,7 @@ namespace Anaximander {
 					// A posed mesh reaches where its pose says, which its prim's scale does not (ADR 0092).
 					if (_regionBounded && !Unbounded && (posed != null
 						? posed.Max.X <= -RegionMargin || posed.Min.X >= 256 + RegionMargin || posed.Max.Y <= -RegionMargin || posed.Min.Y >= 256 + RegionMargin
-						: pos.X + meshReach <= -RegionMargin || pos.X - meshReach >= 256 + RegionMargin || pos.Y + meshReach <= -RegionMargin || pos.Y - meshReach >= 256 + RegionMargin)) return;
+						: pos.X + meshReach <= west || pos.X - meshReach >= east || pos.Y + meshReach <= south || pos.Y - meshReach >= north)) return;
 					if (!HasValidTextureEntry(prim.Texture)) return;
 					entry = new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);
 					// Face 0 may legitimately be an empty slot, so only a mesh whose every possible face is invisible skips the read.
@@ -204,7 +217,7 @@ namespace Anaximander {
 						ChargeRead?.Invoke(meshReference.Asset);
 						if (await _owner._textures.GetRiggedMeshAsync(meshReference.Asset, cancellationToken).ConfigureAwait(false) is not { Mesh: { } rigged }) return;
 						mesh = rigged.Mesh;
-						placed = posed.Place(rigged, cancellationToken);
+						placed = posed.Place(rigged, cancellationToken, stored: StoredFrame != null);
 					}
 					else {
 						var meshKey = (meshReference.Asset, MeshDetail ?? MeshSimplifier.DetailForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)));
@@ -224,7 +237,7 @@ namespace Anaximander {
 					// asset read when even that sphere lies wholly outside the region (the exact mesh bounds
 					// below are tighter, so this never changes a rendered result).
 					float reach = prim.Scale.Length() * 0.5f;
-					if (_regionBounded && !Unbounded && (pos.X + reach <= -RegionMargin || pos.X - reach >= 256 + RegionMargin || pos.Y + reach <= -RegionMargin || pos.Y - reach >= 256 + RegionMargin)) return;
+					if (_regionBounded && !Unbounded && (pos.X + reach <= west || pos.X - reach >= east || pos.Y + reach <= south || pos.Y - reach >= north)) return;
 					// Cheap omissions come before the expensive asset read: a malformed texture entry, or a
 					// sculpt face that is invisible (alpha, invisiprim, unusable texture), never loads its map.
 					if (!HasValidTextureEntry(prim.Texture)) return;
@@ -255,7 +268,7 @@ namespace Anaximander {
 				if (Array.Exists(vertices, vertex => !IsFinite(vertex))) return;
 				float minX = vertices.Min(v => v.X), maxX = vertices.Max(v => v.X);
 				float minY = vertices.Min(v => v.Y), maxY = vertices.Max(v => v.Y);
-				if (_regionBounded && !Unbounded && (minX >= 256 + RegionMargin || maxX <= -RegionMargin || minY >= 256 + RegionMargin || maxY <= -RegionMargin)) return;
+				if (_regionBounded && !Unbounded && (minX >= east || maxX <= west || minY >= north || maxY <= south)) return;
 				if (!HasValidTextureEntry(prim.Texture)) return;
 
 				entry ??= new Primitive.TextureEntry(prim.Texture, 0, prim.Texture.Length);

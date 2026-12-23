@@ -111,16 +111,16 @@ namespace Anaximander.Tiles3D.Structures {
 		internal static string CellKey(string key, DetailCell cell) =>
 			cell.IsAuto ? key : Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"anaximander-detail-cell {CellVersion} {cell.Name}\n{key}")));
 
-		/// <summary>The version of what a bake reads that auto coarsens until its margin is wider than 8 m (ADR 0093 amended 2026-12-22). Part of <see cref="WideKey"/>.</summary>
+		/// <summary>The version of what a bake reads that auto coarsens until it reads farther than 8 m (ADR 0093 amended 2026-12-22). Part of <see cref="WideKey"/>.</summary>
 		private const int WideVersion = 1;
 		/// <summary>
-		/// The reuse key of an automatic bake that ended at <paramref name="voxel"/> metres with a margin wider than 8 m, from the key of the inputs in that margin. Its
+		/// The reuse key of an automatic bake that ended at <paramref name="voxel"/> metres and read farther than 8 m (<see cref="StructureLimits.ReadMarginFor"/>), from the key of the inputs as far as it read. Its
 		/// output depends on prims the ordinary key does not hold, and an earlier build lost structures there and wrote the ordinary key.
 		/// </summary>
 		internal static string WideKey(string key, double voxel) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
 			System.Text.Encoding.UTF8.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"anaximander-auto-margin {WideVersion} {voxel}\n{key}"))));
-		/// <summary>Whether a budgeted bake at <paramref name="voxel"/> metres reads farther than the ordinary 8 m.</summary>
-		private bool IsWide(double voxel) => !_exact && Working.MarginFor(voxel) > StructureBake.RegionMargin;
+		/// <summary>Whether a budgeted bake at <paramref name="voxel"/> metres reads farther than the ordinary 8 m: every one but those at 0.25 m.</summary>
+		private bool IsWide(double voxel) => !_exact && Working.ReadMarginFor(voxel) > StructureBake.RegionMargin;
 
 		/// <summary>The lines and the margin this baker works with: the standard ones, or none with a cell size (tests set some, which no array of theirs reaches).</summary>
 		internal StructureLimits Working { get; init; }
@@ -316,8 +316,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// The reuse key (ADR 0060, 0063): the code versions, the position, the terrain, every input prim row and whether it is the region's own,
 		/// the neighbour mask, the adjacent regions' terrains and, for a production bake, the drape's inputs.
 		/// </summary>
-		private static string KeyOf(Guid regionId, int x, int y, Terrain terrain, IEnumerable<Prim> inputs, int neighbours, Neighbourhood hood,
-				Action<StructureInputKey.Writer> drape, CancellationToken cancellationToken) =>
+		/// <param name="margin">How far past the region's square <paramref name="inputs"/> were read, metres.</param>
+		private static string KeyOf(Guid regionId, int x, int y, Terrain terrain, IReadOnlyList<Prim> inputs, int neighbours, Neighbourhood hood,
+				Action<StructureInputKey.Writer> drape, CancellationToken cancellationToken, double margin = StructureBake.RegionMargin) =>
 			StructureInputKey.Compute(StructureInputKey.CodeVersion, x, y, (hx, hy) => terrain.GetBlendedHeight(hx, hy), terrain.WaterHeight, inputs,
 				cancellationToken, prim => prim.RegionId != regionId, w => {
 					w.Int(neighbours);
@@ -325,22 +326,28 @@ namespace Anaximander.Tiles3D.Structures {
 					hood?.WriteKey(w);
 					w.Int(drape == null ? 0 : 1);
 					drape?.Invoke(w);
+					// Surfaces near the ground (ADR 0097): only a region that may have one writes the rule, so any other keeps its key, files and bytes.
+					if (MayPaint(terrain, inputs, neighbours, hood, margin)) { w.Text("ground-paint"); w.Int(GroundPaint.Version); w.Double(GroundPaint.Limit); }
 				});
+
+		/// <summary>Whether anything of <paramref name="inputs"/> may be painted into the ground (<see cref="GroundPaint.May"/>); a bake looks for it only then.</summary>
+		private static bool MayPaint(Terrain terrain, IReadOnlyList<Prim> inputs, int neighbours, Neighbourhood hood, double margin) =>
+			GroundPaint.May(inputs, (x, y) => terrain.GetBlendedHeight(x, y), terrain.WaterHeight, neighbours, hood, margin);
 
 		private async Task<RegionBake> BakeCoreAsync(Guid regionId, int x, int y, Terrain terrain, IReadOnlyList<Prim> prims, int neighbours, DrapeInputs drape,
 				Func<string, bool> publishedTerrain, Func<string, bool> published, BakeMeasurement measurement, CancellationToken cancellationToken,
 				Neighbourhood hood = null, Func<string, bool> publishedPlants = null, Func<bool> keepsStructures = null) {
 			await PoseAsync(regionId, prims, neighbours != StructureBake.AllNeighbours, cancellationToken).ConfigureAwait(false);
 			// Only the prims that can reach the region and its margin are inputs: the key and the bake both use this list.
-			var inputs = InputsOf(regionId, terrain, prims, neighbours, hood, Working.MarginFor(_cell.Metres));
+			var inputs = InputsOf(regionId, terrain, prims, neighbours, hood, Working.ReadMarginFor(_cell.Metres));
 			bool ownWhole = neighbours != StructureBake.AllNeighbours;
 			var world = (East: x * 256d, North: y * 256d);
 			var node = new NodeKey(1, x, y);
 			// The plants (ADR 0080) belong to the production bake: its drape takes their shadows and its environment lights them.
 			var plantRows = drape == null ? new List<Prim>() : Plants.RegionPlants.Inputs(prims, StructureBake.MaxPrimHeight(terrain));
-			string KeyFor(IEnumerable<Prim> read) => KeyOf(regionId, x, y, terrain, read, neighbours, hood,
-				drape == null ? null : w => { WriteDrapeKey(w, terrain, drape); WritePlantKey(w, regionId, plantRows); }, cancellationToken);
-			string key = KeyFor(inputs);
+			string KeyFor(List<Prim> read, double margin) => KeyOf(regionId, x, y, terrain, read, neighbours, hood,
+				drape == null ? null : w => { WriteDrapeKey(w, terrain, drape); WritePlantKey(w, regionId, plantRows); }, cancellationToken, margin);
+			string key = KeyFor(inputs, Working.ReadMarginFor(_cell.Metres));
 			// What auto wrote, under its key, serves a size only when its record says so; what a size wrote has a key of its own. The margin of the largest sizes
 			// is wider, so a region with prims there has other inputs, and another key, than auto's.
 			string cellKey = CellKey(key, _cell);
@@ -350,10 +357,10 @@ namespace Anaximander.Tiles3D.Structures {
 				if (!IsWide(voxel)) return inputs;
 				var near = new HashSet<Prim>(inputs, ReferenceEqualityComparer.Instance);
 				var read = new List<Prim>(inputs);
-				foreach (var prim in InputsOf(regionId, terrain, prims, neighbours, hood, Working.MarginFor(voxel))) if (!near.Contains(prim)) read.Add(prim);
+				foreach (var prim in InputsOf(regionId, terrain, prims, neighbours, hood, Working.ReadMarginFor(voxel))) if (!near.Contains(prim)) read.Add(prim);
 				return read;
 			}
-			string WideKeyAt(double voxel) => WideKey(KeyFor(ReadAt(voxel)), voxel);
+			string WideKeyAt(double voxel) => WideKey(KeyFor(ReadAt(voxel), Working.ReadMarginFor(voxel)), voxel);
 			bool HoldsHere(ProcessedRegionStore.StructureRecord stored) {
 				if (_exact) return stored.Key == cellKey || stored.Key == key && stored.HoldsFor(_cell);
 				bool wide = MayBeWide(stored, inputs.Count > 0);
@@ -425,6 +432,8 @@ namespace Anaximander.Tiles3D.Structures {
 						Done($"plants ({plants.Content.InstanceCount} instances, {plants.Casters.Count} casters)");
 					}
 					ShadowTracer tracer = null;
+					// What lies on the ground (ADR 0097): painted into the drape by it, and left out of the solid.
+					GroundPaint paint = null;
 					string passed = null;
 					long memoryLimit = lease == null ? long.MaxValue : Memory.Limit;
 					// In a method of its own, so that nothing of a bake that is given up stays in memory for the rest of the tile.
@@ -441,6 +450,19 @@ namespace Anaximander.Tiles3D.Structures {
 							counts.Sources = sources.Triangles.Count; counts.OccupancyPoints = sources.OccupancyPoints; counts.AssetTriangles = sources.AssetTriangles;
 							counts.TextureBytes = sources.TextureBytes;
 							limited |= level > _cell.Level || budgetOmitted > 0 || shareOmitted > 0;
+							double margin = limits.ReadMarginFor(voxel);
+							paint = null;
+							if (MayPaint(terrain, read, neighbours, hood, margin))
+								try {
+									paint = GroundPaint.Of(sources.Triangles, new DrawnGround(terrainAt, terrain.WaterHeight, neighbours, hood), margin, world, ct, counts.RequireBesideSources, limits.PaintNodes);
+								}
+								catch (StructureLimitException limit) {
+									// Coarser voxels would not make it smaller, so the region is baked as it was before anything was painted.
+									limited = true;
+									LOG.Warn($"Nothing is painted into the 3D ground of region {regionId}; what lies on it is structure: {limit.Message}, which passes the bake's memory budget.");
+								}
+							counts.PaintBytes = paint?.Bytes ?? 0;
+							if (paint != null) Done($"ground paint ({paint.Painted} columns from {paint.Nodes} nodes)");
 							dependsOnCell |= sources.DependsOnCell;
 							long estimate = 0;
 							if (_exact) {
@@ -454,7 +476,7 @@ namespace Anaximander.Tiles3D.Structures {
 							}
 							try {
 								var geometry = StructureBake.Geometry(sources.Triangles, terrainAt, terrain.WaterHeight, level, neighbours, limits, ct, measurement, world,
-									hood, counts);
+									hood, counts, paint);
 								sources = null;
 								clock?.Restart();
 								// Without structures nothing depends on the cell size (ADR 0093), the plants' light included.
@@ -465,13 +487,15 @@ namespace Anaximander.Tiles3D.Structures {
 									counts.RequireAtlas(0);
 									var again = await StructureBake.EmitAsync(_renderer, terrain, read, voxel, limits, ct, regionId, ownWhole, hood).ConfigureAwait(false);
 									Done("emit again");
-									var index = new SourceIndex(again.Triangles, again.Prims, voxel, ct);
+									var index = new SourceIndex(again.Triangles, again.Prims, voxel, ct) { Paint = paint };
+									paint?.DrawFrom(source => index[source], index.Count);
 									tracer = new ShadowTracer(geometry.Grid, terrainAt, voxel, index, hood);
 									Done("source index");
 									long textureStart = bakeTimer.ElapsedMilliseconds;
 									mesh = StructureBake.Texture(geometry, index, lighting?.Bind(tracer, occluder, packSun: true), limits, ct, measurement, counts);
 									textureMs += bakeTimer.ElapsedMilliseconds - textureStart;
 								}
+								else await PaintAloneAsync(read, voxel).ConfigureAwait(false);
 								clock?.Restart();
 								limited |= counts.Passes(_limits);
 								if (estimate >= LargeBakeBytes)
@@ -494,6 +518,7 @@ namespace Anaximander.Tiles3D.Structures {
 								mesh = null;
 								tracer = new ShadowTracer(null, terrainAt, voxel, hood: hood);
 								limited = true;
+								await PaintAloneAsync(read, voxel).ConfigureAwait(false);
 							}
 							if (budgetOmitted > 0)
 								LOG.Warn($"{budgetOmitted} prim(s) of region {regionId} were left out of its 3D structures: the tile's emitted-triangle or occupancy budget would have been passed.");
@@ -501,6 +526,12 @@ namespace Anaximander.Tiles3D.Structures {
 								LOG.Warn($"{shareOmitted} sculpt/mesh prim(s) of region {regionId} were left out of its 3D structures: the 3D asset share of {limits.EmittedTriangles} triangles was spent.");
 							break;
 						}
+					}
+					// The paint of a region with no solid at all: the sources again, which only the drape reads.
+					async Task PaintAloneAsync(List<Prim> read, double voxel) {
+						if (paint == null || drape == null) return;
+						var again = await StructureBake.EmitAsync(_renderer, terrain, read, voxel, limits, ct, regionId, ownWhole, hood).ConfigureAwait(false);
+						paint.DrawFrom(source => again.Triangles[source], again.Triangles.Count);
 					}
 					// Never more than the limit: past it the bake's own counts end it, and it waits for its turn alone.
 					Task ReserveAsync(long bytes) => lease.ReserveAsync(Math.Min(bytes, memoryLimit), ct, announced: bytes > memoryLimit);
@@ -515,6 +546,7 @@ namespace Anaximander.Tiles3D.Structures {
 							+ (keep ? "Its published 3D tile is kept" : "Its 3D tile shows its terrain and water without them") + ", and its next update or the next start tries again.");
 						if (keep) throw;
 						mesh = null;
+						paint = null;
 						tracer = new ShadowTracer(null, terrainAt, StructureBake.RegionVoxel, hood: hood);
 					}
 					Eep.IDrapeShadows shadows = tracer;
@@ -532,7 +564,7 @@ namespace Anaximander.Tiles3D.Structures {
 						// The drape with the structures' traced shadows (ADR 0063) and the plants' (ADR 0080), at the drape's own size; the grid is released after it.
 						bitmap = new DirectBitmap(_drapeSize, _drapeSize);
 						long drapeStart = bakeTimer.ElapsedMilliseconds;
-						await _renderer.RenderDrapeAsync(terrain, drape.Location, bitmap, ct, drape.Environment, drape.Lights, shadows, drape.TerrainMaterials)
+						await _renderer.RenderDrapeAsync(terrain, drape.Location, bitmap, ct, drape.Environment, drape.Lights, shadows, drape.TerrainMaterials, paint)
 							.ConfigureAwait(false);
 						// The water's side panes follow what lies across each edge; the neighbourhood is in the reuse key.
 						if (bitmap.Water != null) bitmap.Water.Across = DrapeWater.AcrossOf(hood);
@@ -573,11 +605,11 @@ namespace Anaximander.Tiles3D.Structures {
 		}
 
 		/// <summary>
-		/// Whether auto's record may be of a bake that ended at 4 or 8 m, where a build before 2026-12-22 lost structures near shared edges (ADR 0093 amended): its geometric
-		/// error says so and, where nothing was left to have one, only that there was something to bake.
+		/// Whether auto's record is of a bake that ended coarser than 0.25 m and so read farther than the inputs of the ordinary key: its geometric error says so and, where nothing was left to have
+		/// one, only that there was something to bake (ADR 0093 amended).
 		/// </summary>
 		private static bool MayBeWide(ProcessedRegionStore.StructureRecord stored, bool hasInputs) =>
-			stored.Name == null ? hasInputs && stored.Cells == ProcessedRegionStore.AutoCell : stored.Error > StructureBake.CoarseningError(StructureBake.RegionMargin / StructureBake.SeamBandVoxels);
+			stored.Name == null ? hasInputs && stored.Cells == ProcessedRegionStore.AutoCell : stored.Error >= StructureBake.CoarseningError(2 * StructureBake.RegionVoxel);
 
 		/// <summary>
 		/// Poses the prims' animated objects (ADR 0092) before anything asks how far they reach, so the inputs, the key and the bake see one pose. Its reads are bake reads, in
