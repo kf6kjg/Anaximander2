@@ -77,6 +77,7 @@
 - Extended by: [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md): the patterns are traced in a worker
 - Superseded by: in part, [0094](0094-smaller-textures-in-the-3d-tiles.md): the bed's sun share in the water property picture's blue channel and its one fetch at a bed hit (the shares
   now have a picture of their own, read through a mask, and the water shaders bind one sampler more), and a sun page as large as a whole square
+- Extended by: [0098](0098-one-sea-at-a-regions-edge.md): the ocean shows caustics on the ground and the shelf beside a region at its level
 
 ## Context
 

@@ -16,9 +16,10 @@ import {ATLAS_SIDE, CELLS, MAX_COLUMNS, SKY_COLUMNS, SKY_ROWS, SPLIT_BUDGET, SPL
 import {DEPTH_TOLERANCE_GLSL} from './view3d-logic.js';
 import {COAST_METRES, OCEAN_BEND_FAR, OCEAN_BEND_NEAR, OCCUPANCY_SIDE} from './view3d-ocean.js';
 import {MIRROR_REACH, MIRROR_WAVE, PANE_SLOTS} from './view3d-reflect.js';
+import {LEVEL_STEP, LOOK_METRES, MIRROR_DEPTH, SHELF_EASE, SHELF_METRES, SHELF_SLOPE} from './view3d-shelf.js';
 import {CAUSTIC_BIAS, CAUSTIC_BIAS_FEET, CAUSTIC_BRACKETS, CAUSTIC_SLICES, CAUSTIC_SPREAD, FINEST, PROCEDURAL, PROCEDURAL_MEAN, PROCEDURAL_RAMP, PROCEDURAL_WAVELENGTHS,
   causticArrayLayer} from './view3d-caustics.js';
-import {BED_MAX_PATH, BED_MOST_STEPS, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, DOUBT_STEPS, SIDE_AMBIENT, GLINT_LEVELS, GLINT_SLOPE, IOR, OCEAN_DEPTH, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
+import {BED_MAX_PATH, BED_MOST_STEPS, BED_REFINE, BED_STEPS, DEPTH_RANGE, EDGE_FADE, EXIT_FADE, FAR_RIPPLE, FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, DOUBT_STEPS, SIDE_AMBIENT, GLINT_LEVELS, GLINT_SLOPE, IOR, OCEAN_DEPTH, OCEAN_REFINE, LAYERS, MARCH_REACH, MARCH_STEPS, MARCH_THICKNESS, MARCH_THICKNESS_SHARE, MAX_PATH, MENISCUS, MENISCUS_PIXELS,
   MENISCUS_WIDTH, MIN_FORWARD, MIN_THICKNESS, PANE_GLINT, PANE_REFLECT_CAP, PANE_STEP, PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE, REFINE_STEPS, REFRACT_SLOPE, WALK_COLUMNS,
   UNKNOWN_CODE, UNKNOWN_DEPTH, WARP, SIDE_SEEN_TEXELS, SIDE_SEEN_SLANT} from './view3d-water.js';
 
@@ -184,6 +185,12 @@ void main() {
  * waves and no read of the scene, which the opaque pass is drawing into.
  */
 export function fragmentShader(kind) {
+  // The fog over the path lw at the look's terms t0 and t1.
+  const FOG = `  vec3 fogLinear = vec3(w_s2l(t0.r), w_s2l(t0.g), w_s2l(t0.b));
+  float kd = t0.a, ks = 1.0 / max(t1.x, 0.3);
+  float inScatter = pow(min(kd / (kd + ks) * (1.0 - pow(0.98, (kd + ks) * lw)), 1.0), 1.0 / 1.7);
+  float transmittance = pow(0.98, lw * kd);
+`;
   const pane = kind === true || kind === 'pane', ocean = kind === 'ocean' || kind === 'flat', flat = kind === 'flat';
   return `
 precision highp float;
@@ -279,7 +286,7 @@ const float PANE_STEP = ${f(PANE_STEP)};
 const float IOR = ${f(IOR)};
 const int MARCH_STEPS = ${MARCH_STEPS};
 const int REFINE_STEPS = ${REFINE_STEPS};
-const float MARCH_REACH = ${f(MARCH_REACH)};
+${ocean ? `const int OCEAN_REFINE = ${OCEAN_REFINE};\n` : ''}const float MARCH_REACH = ${f(MARCH_REACH)};
 const float MARCH_THICKNESS = ${f(MARCH_THICKNESS)};
 const float MARCH_THICKNESS_SHARE = ${f(MARCH_THICKNESS_SHARE)};
 const float PLANE_TOLERANCE = ${f(PLANE_TOLERANCE)};
@@ -824,7 +831,17 @@ ${ocean ? '' : `// The bed trace: traceBed of view3d-water.js. The tile's drape 
 vec2 bedUv(vec2 xy) { return clamp(vec2((xy.x - u_tile.x) / u_tile.z, 1.0 - (xy.y - u_tile.y) / u_tile.z), 0.0, 1.0); }
 float bedRange() { return u_depthRange > 0.0 ? u_depthRange : DEPTH_RANGE; }
 float bedDepthOf(float c) { return u_depthRange > 0.0 || c < UNKNOWN_CODE ? bedRange() * c * c : UNKNOWN_DEPTH; }
-float bedHeight(vec2 xy, float top) { return top - bedDepthOf(textureLod(u_propTex, bedUv(xy), 0.0).r); }
+// How the bed goes on past the tile's edge for a ray that leaves the tile (ADR 0098; pastEdge of view3d-shelf.js): at the edge's depth (a neighbour's ground
+// follows: the edge fade); as the shelf (shelfFall, shelfShare), the floor under the ocean at the same level; or mirrored, where an open face reflects the ray.
+const int PAST_EDGE = 0, PAST_SHELF = 1, PAST_MIRROR = 2, PAST_OPEN = 3;
+int bedPast = PAST_EDGE;
+vec2 outsideOf(vec2 xy) { return xy - clamp(xy, u_tile.xy, u_tile.xy + u_tile.z); }
+vec2 foldedIn(vec2 xy) { return xy - 2.0 * outsideOf(xy); }
+float shelfFall(float d) { return d < ${f(SHELF_EASE)} ? ${f(SHELF_SLOPE / 2 / SHELF_EASE)} * d * d : ${f(SHELF_SLOPE)} * (d - ${f(SHELF_EASE / 2)}); }
+float bedDepthAt(vec2 xy) {
+  return bedDepthOf(textureLod(u_propTex, bedUv(bedPast == PAST_MIRROR ? foldedIn(xy) : xy), 0.0).r) + (bedPast == PAST_SHELF ? shelfFall(length(outsideOf(xy))) : 0.0);
+}
+float bedHeight(vec2 xy, float top) { return top - bedDepthAt(xy); }
 ${CAUSTIC_GAIN_GLSL}float bedLimit(vec3 start, vec3 dir, float top) {
   return dir.z < 0.0 ? (start.z - (top - bedRange()) + 0.01) / -dir.z : dir.z > 0.0 ? max((top - start.z) / dir.z, 0.0) : NODEPTH;
 }
@@ -1086,7 +1103,37 @@ bool occupied(vec2 region) {
   if (t.x < 0.0 || t.y < 0.0 || t.x >= ${OCCUPANCY_SIDE}.0 || t.y >= ${OCCUPANCY_SIDE}.0) return false;
   return texelFetch(u_occ, ivec2(t), 0).r > 0.5;
 }
-// coastDistance of view3d-ocean.js: the distance in metres from p (camera-region-local) to the nearest region square among the nine cells around its cell
+${flat ? '' : `${CAUSTIC_GAIN_GLSL}// oceanLooks of view3d-shelf.js (ADR 0098): the water looks the ocean is shaded with at p, the grid default's first, and near a region whose water stands at the
+// ocean's level that region's at its nearest point, fading out over ${LOOK_METRES} m; their weights add up to 1. Returns how many; shore is the distance to such a region.
+int oceanLooks(vec2 p, int voidLook, out int looks[3], out float weights[3], out float shore) {
+  looks = int[3](voidLook, voidLook, voidLook);
+  weights = float[3](0.0, 0.0, 0.0);
+  shore = NODEPTH;
+  int count = 1;
+  float sum = 0.0;
+  vec2 cell = floor(p / 256.0);
+  for (int k = 0; k < 9; k++) {
+    vec2 c = cell + vec2(float(k % 3 - 1), float(k / 3 - 1));
+    vec4 r = columnAt(c);
+    if (r.z < -1.5 || abs(r.y - u_oceanHeight) > ${f(LEVEL_STEP)}) continue;
+    vec2 west = c * 256.0;
+    float d = length(max(max(west - p, 0.0), p - (west + 256.0)));
+    if (d >= ${f(LOOK_METRES)}) continue;
+    int look = w_lookAt(vec3(clamp(p, west + 0.5, west + 255.5), u_oceanHeight));
+    float weight = (1.0 - smoothstep(0.0, ${f(LOOK_METRES)}, d)) / (d * d + 0.01);
+    int slot = -1;
+    for (int q = 0; q < count; q++) if (looks[q] == look) slot = q;
+    if (slot < 0) { if (count == 3) continue; slot = count++; looks[slot] = look; }
+    weights[slot] += weight;
+    sum += weight;
+    shore = min(shore, d);
+  }
+  float share = shore < NODEPTH * 0.5 ? 1.0 - smoothstep(0.0, ${f(LOOK_METRES)}, shore) : 0.0;
+  for (int q = 0; q < 3; q++) weights[q] *= sum > 0.0 ? share / sum : 0.0;
+  weights[0] += 1.0 - share;
+  return count;
+}
+`}// coastDistance of view3d-ocean.js: the distance in metres from p (camera-region-local) to the nearest region square among the nine cells around its cell
 // (only those can be nearer than ${COAST_METRES} m), or NODEPTH when none is occupied.
 float coastDistance(vec2 p) {
   vec2 cell = floor(p / 256.0);
@@ -1119,7 +1166,20 @@ ${ocean ? `  // The ocean: each pixel's ray meets the plane at the ocean's heigh
   vec3 v = g / max(dist, 1.0e-6);
   vec3 p = u_camLocal + g;
   vec2 uv = gl_FragCoord.xy / u_res;
-  if (occupied(u_camRegion + floor(p.xy / 256.0))) discard;
+${flat ? '  if (occupied(u_camRegion + floor(p.xy / 256.0))) discard;' : `  vec2 pixel = min(max(abs(dFdx(p.xy)), abs(dFdy(p.xy))), 4.0); // what a pixel covers of the plane (taken before the branch, as derivatives must be)
+  if (occupied(u_camRegion + floor(p.xy / 256.0))) {
+    // Inside a region its own water is drawn. Where that stands at the ocean's level the ocean still fills the pixel the line between them crosses, a hair
+    // behind it, or neither would cover some of its pixels (ADR 0098: a dotted line of what lies under the water).
+    vec2 side = 256.0 * floor(p.xy / 256.0 + 0.5) - p.xy; // to the nearest region lines
+    bvec2 rim = lessThanEqual(abs(side), pixel);
+    if (!any(rim)) discard;
+    vec2 past = p.xy + side + sign(side) * 0.5; // just over them
+    if (!(rim.x && !occupied(u_camRegion + floor(vec2(past.x, p.y) / 256.0)) || rim.y && !occupied(u_camRegion + floor(vec2(p.x, past.y) / 256.0)))) discard;
+    vec4 own = columnAt(floor(p.xy / 256.0));
+    if (own.z < -1.5 || abs(own.y - u_oceanHeight) > ${f(LEVEL_STEP)}) discard;
+    float back = fragZ + 3.0 * depthTolerance(fragZ, u_nearFar, u_reversed);
+    gl_FragDepth = clamp(u_reversed > 0.5 ? (rn * rf / back - rn) / (rf - rn) : ((rf + rn) - 2.0 * rn * rf / back) / (rf - rn) * 0.5 + 0.5, 0.0, 1.0);
+  }`}
 ${flat ? '' : `  // What the opaque pass drew in front of the ocean stays: the ocean is not shaded (and writes nothing) behind it. Where the opaque pass covered the
   // pixel only in part (a silhouette: A's alpha is the covered share), the multisample resolve blended the clear colour into the uncovered share and
   // the resolved depth may be either side's; there the ocean, with nothing behind it, takes the uncovered share's place (bare), drawn at A's depth so
@@ -1159,16 +1219,27 @@ ${ocean ? '' : `  // What the opaque pass drew in front of the water (a bank, a 
   float scene0 = drawn ? max(dist * (sceneZ / max(fragZ, 1.0e-6) - 1.0), 0.0) : NODEPTH;`}
   vec3 q = p + v * PANE_STEP;
   int voidLook = int(u_void + 0.5);
-  int look = ${ocean ? 'voidLook' : 'w_lookAt(q)'};
-  vec4 t0 = w_water(look, 0), t1 = w_water(look, 1), t2 = w_water(look, 2), t3 = w_water(look, 3);
+${ocean || pane ? '' : `  // A surface's look is that of its own column also on the last centimetres before the tile's edge, from where the step along the ray lands
+  // in the next (ADR 0098).
+  if (u_tile.z > 0.0) q.xy = clamp(q.xy, u_tile.xy + 0.5, u_tile.xy + u_tile.z - 0.5);
+`}  int look = ${ocean ? 'voidLook' : 'w_lookAt(q)'};
+${ocean && !flat ? `  float coast = coastDistance(p.xy);
+  // Past the regions' reach the grid default's look alone.
+  int looks[3], lookCount = 1;
+  float weights[3], shore = NODEPTH;
+  looks[0] = voidLook;
+  weights[0] = 1.0;
+  if (coast < ${f(LOOK_METRES)}) lookCount = oceanLooks(p.xy, voidLook, looks, weights, shore);
+  vec2 leans = vec2(0.0);
+  for (int s = 0; s < lookCount; s++) leans += weights[s] * vec2(w_water(looks[s], 2).a, w_water(looks[s], 3).a);
+` : '  vec4 t0 = w_water(look, 0), t1 = w_water(look, 1), t2 = w_water(look, 2), t3 = w_water(look, 3);'}
 #ifdef PANE
   float top = max(waterOf(columnAt(floor(q.xy / 256.0))), p.z);
   vec3 normal = face;
 #else
 ${ocean ? `  // The ripple strength falls from 1 at a region's edge to 0 at ${COAST_METRES} m (OceanRing.Weight), and the waves flatten with it to FAR_RIPPLE (the open sea
   // keeps a faint ripple).
-  float coast = coastDistance(p.xy);
-  float ripple = coast >= NODEPTH * 0.5 ? 0.0 : 1.0 - smoothstep(0.0, ${COAST_METRES}.0, coast);
+${flat ? '  float coast = coastDistance(p.xy);\n' : ''}  float ripple = coast >= NODEPTH * 0.5 ? 0.0 : 1.0 - smoothstep(0.0, ${COAST_METRES}.0, coast);
   if (u_oceanMode > 0.5) { fragColor = vec4(ripple, min(coast / ${COAST_METRES}.0, 1.0), coast < NODEPTH * 0.5 ? 1.0 : 0.0, 1.0); return; }
   float keep = ${f(FAR_RIPPLE)} + ${f(1 - FAR_RIPPLE)} * ripple;
   float depth = ${f(OCEAN_DEPTH)}, lit = 1.0;
@@ -1185,7 +1256,7 @@ ${ocean ? `  // The ripple strength falls from 1 at a region's edge to 0 at ${CO
   vec3 r1 = w1, r2 = w2, r3 = w3;
   float top = p.z;
 `}  vec3 wavef = (w1 + w2 * 0.4 + w3 * 0.6) * 0.5;
-  vec3 n = normalize(vec3(wavef.x * t2.a, wavef.y * t3.a, wavef.z));
+  vec3 n = normalize(vec3(${ocean && !flat ? 'wavef.x * leans.x, wavef.y * leans.y' : 'wavef.x * t2.a, wavef.y * t3.a'}, wavef.z));
   vec3 normal = n;
 #endif
 ${flat ? `  // Drawn flat into the opaque pass (the water pass is off): bottomless water's own deep colour, nothing behind it and no surface terms.
@@ -1227,9 +1298,10 @@ ${ocean ? `  const float refrShare = 0.0; // the bent branch below names it, so 
   vec2 at = uv;
   // Where the bed shows: its colour is the tile's drape at bedXY, not a pixel of the scene.
   bool fromBed = false;
-  vec2 bedXY = p.xy;
+${ocean ? '  float faded = 1.0; // the share of what the ray meets that shows; the rest is the bottomless water\n' : ''}  vec2 bedXY = p.xy;
   float bedShare = 1.0;
   bool bedUnknown = false;
+  bool followed = false; // the ray's whole path to the bed is known (past the tile's edge): it is not walked through the columns
   // Where a structure shows: the field's colour at fieldAt, shaded by the face's normal fieldN, at the grid point fieldQ.
   bool fromField = false;
   ivec4 fieldAt = ivec4(0);
@@ -1249,16 +1321,37 @@ ${ocean ? `  const float refrShare = 0.0; // the bent branch below names it, so 
 ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against the tile's bed and the plane's structure field, the nearer taken; where
     // the bed's trace leaves the tile first, the edge fade.
     if (u_tile.z > 0.0) {
-      float bS, fS, sS;
-      vec3 bQ, fQ, sN;
+      float bS = 0.0, fS = 0.0, sS;
+      vec3 bQ = p, fQ = p, sN;
       ivec4 sT;
       float limit = bedLimit(p, t, top);
-      int bKind = traceBed(p, t, top, limit, true, bS, bQ);
-      int fKind = bKind == B_EXIT ? traceBed(p, t, top, limit, false, fS, fQ) : B_NONE;
+      int bKind = B_NONE, fKind = B_NONE, turns = 1;
+      // First to the tile's edge, then, where the ray leaves the tile, on past it as pastEdge says: one loop, so the trace is in the shader once here.
+      for (int turn = 0; turn < turns; turn++) {
+        float metAt;
+        vec3 met;
+        int kind = traceBed(p, t, top, limit, turn == 0, metAt, met);
+        if (turn == 1) { fKind = kind; fS = metAt; fQ = met; break; }
+        bKind = kind;
+        bS = metAt;
+        bQ = met;
+        if (kind != B_EXIT) break;
+        // What lies across the side the ray leaves through (pastEdge), half a metre on.
+        bool alongX = leaveAt(p.x, t.x, u_tile.x, u_tile.x + u_tile.z) < leaveAt(p.y, t.y, u_tile.y, u_tile.y + u_tile.z);
+        vec4 across = columnAt(floor((bQ.xy + 0.5 * (alongX ? vec2(sign(t.x), 0.0) : vec2(0.0, sign(t.y)))) / 256.0));
+        float beside = waterOf(across), facing = alongX ? t.x : t.y;
+        if (beside > -NODEPTH * 0.5) {
+          bool region = across.z > -1.5;
+          if (!region && abs(top - beside) <= ${f(LEVEL_STEP)}) { bedPast = PAST_SHELF; limit += ${f(SHELF_SLOPE * (SHELF_METRES - SHELF_EASE / 2))} / max(-t.z, 1.0e-3); }
+          else if (u_depthRange <= ${f(MIRROR_DEPTH)} && top - beside > ${f(LEVEL_STEP)} && bQ.z > beside && 1.0 - IOR * IOR * (1.0 - facing * facing) < 0.0) bedPast = PAST_MIRROR;
+          else if (!region) bedPast = PAST_OPEN;
+        }
+        if (bedPast != PAST_OPEN) turns = 2;
+      }
       // A bed of unknown depth (a tile written before depth ranges were stated): the unbent ray, as with refraction off, its exit from the water included.
       if (bKind == B_UNKNOWN || fKind == B_UNKNOWN) { traced = true; bedUnknown = true; }
       // The plane's structure field, traced to the bed's hit (read on past the tile's edge where the trace leaves it), the nearer winning.
-      else if (traceField(p, t, top, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT) {
+      else if (traceField(p, t, top, bKind == B_HIT || bedPast == PAST_MIRROR ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT) {
         traced = true;
         dir = t;
         scene = sS;
@@ -1272,6 +1365,14 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
         scene = bKind == B_HIT ? bS : NODEPTH;
         fromBed = bKind == B_HIT;
         bedXY = bQ.xy;
+      } else if (bedPast == PAST_SHELF || bedPast == PAST_MIRROR) {
+        // On over the shelf (nothing met: the deep colour), or back into the tile from the open face, whose whole path lies in the water.
+        traced = true;
+        dir = t;
+        fromBed = fKind == B_HIT;
+        followed = fromBed || bedPast == PAST_MIRROR;
+        scene = fromBed ? fS : NODEPTH;
+        bedXY = bedPast == PAST_MIRROR ? foldedIn(fQ.xy) : fQ.xy;
       } else {
         // The edge fade (bedRay's 'edge'): the bed read on past the tile's edge, the bend's share falling to the unbent ray EXIT_FADE metres beyond it.
         traced = true;
@@ -1280,7 +1381,7 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
           dir = normalize(mix(v, t, share));
           scene = drawnW ? mix(sceneW0, fS, share) : fS;
           fromBed = true;
-          bedShare = share;
+          bedShare = drawnW ? share : 1.0; // with nothing drawn behind, the bed alone: the clear colour (the sky's) is not in the water
           bedXY = clamp(fQ.xy, u_tile.xy, u_tile.xy + u_tile.z);
         }
       }
@@ -1290,24 +1391,50 @@ ${ocean ? '' : `    // bedRay of view3d-water.js: the bent ray traced against th
       if (t.z > 0.0) span = min(span, max((top - p.z) / t.z, 0.0));
       vec2 hitAt, crossAt;
       float hitZ, cross;
-      int m = marchRay(refrDepth, vEye, fragZ, tEye, rate, span, hitAt, hitZ, cross, crossAt);
+      // Near a shore at the ocean's level (ADR 0098) the ray stays bent up to the screen's edge and past it: there it meets a floor as high as what is drawn at the
+      // screen's nearest pixel to the hit, which goes over into the hit at the edge itself.
+      bool shoal = shore < ${f(SHELF_METRES)} && drawnW && t.z < -0.1;
+      int m = marchWith(refrDepth, vEye, fragZ, tEye, rate, span, MARCH_STEPS, OCEAN_REFINE, hitAt, hitZ, cross, crossAt);
       if (m == M_HIT) {
         if (!(t.z < 0.0 && heightAt(hitAt, hitZ) > top + planeTolerance(hitZ))) {
           // The bend's share (the reference's share times its fade): eased with the plane's source, and faded out toward the screen's edge, where the
           // march would soon leave the screen, so the view slides to the unbent ray instead of switching to it.
-          float w = refrShare * edgeFade(crossAt);
-          dir = normalize(mix(v, t, w));
-          scene = drawnW ? mix(sceneW0, cross, w) : cross;
+          float w = refrShare * (shoal ? 1.0 : edgeFade(crossAt));
           vec3 shownEye = normalize(mix(normalize(vEye), normalize(vEye + tEye * cross), w));
           bool onShown;
           at = screenOf(shownEye, onShown);
+          dir = normalize(mix(v, t, w));
+          scene = drawnW ? mix(sceneW0, cross, w) : cross;
+          if (!drawnW) {
+            // Nothing drawn along the unbent ray to slide to (its pixel holds the clear colour, the sky's): what the bent ray meets fades out instead.
+            dir = t;
+            at = crossAt;
+            faded = w;
+          }
         }
-      } else if (m == M_NOTHING || (m == M_LOST && t.z > 0.0)) { dir = normalize(mix(v, t, refrShare)); scene = NODEPTH; at = mix(uv, hitAt, refrShare); }
+      } else if (m == M_OFFSCREEN && shoal) {
+        cross = max(sceneW0 * v.z / t.z, 0.0);
+        vec2 rim = 0.5 / u_res;
+        for (int k = 0; k < 4; k++) {
+          bool onRim;
+          crossAt = clamp(screenOf(vEye + tEye * cross, onRim), rim, 1.0 - rim);
+          hitZ = depthAt(refrDepth, crossAt);
+          if (!(hitZ < NODEPTH * 0.5)) break;
+          cross = clamp((heightAt(crossAt, hitZ) - p.z) / t.z, 0.0, 2.0 * span);
+        }
+        if (hitZ < NODEPTH * 0.5) {
+          dir = normalize(mix(v, t, refrShare));
+          scene = mix(sceneW0, cross, refrShare);
+          at = mix(uv, crossAt, refrShare);
+        }
+      }
+      else if (m == M_NOTHING || (m == M_LOST && t.z > 0.0)) { dir = normalize(mix(v, t, refrShare)); scene = NODEPTH; at = mix(uv, hitAt, refrShare); }
     }
 ` : ''}  }
   bool seen, sky;
   int exitKind;
   float l = pathInWater(p, dir, top, scene, seen, sky, exitKind);
+  if (followed) { l = scene; exitKind = X_SCENE; }
   float path = l, shownAt = 0.0;
   vec3 shownDir = dir;
   int shows;
@@ -1375,6 +1502,7 @@ ${ocean ? '' : `      // With the bed the reflected ray is traced against it too
         float b2S, s2;
         vec3 b2Q, n2;
         ivec4 t2;
+        bedPast = PAST_EDGE;
         int b2 = traceBed(e, b, top, bedLimit(e, b, top), true, b2S, b2Q);
         // The structure field first, then the bed; the march stands only where the bed's trace leaves the tile.
         if (traceField(e, b, top, b2 == B_HIT ? b2S : bedLimit(e, b, top), s2, t2, n2) == F_HIT) {
@@ -1406,25 +1534,22 @@ ${ocean ? '' : `      // With the bed the reflected ray is traced against it too
   }
   seen = shows != SHOW_NONE;
   float lw = seen ? clamp(path, MIN_THICKNESS, MAX_PATH) : MAX_PATH;
-  vec3 fogLinear = vec3(w_s2l(t0.r), w_s2l(t0.g), w_s2l(t0.b));
-  float kd = t0.a, ks = 1.0 / max(t1.x, 0.3);
-  float inScatter = pow(min(kd / (kd + ks) * (1.0 - pow(0.98, (kd + ks) * lw)), 1.0), 1.0 / 1.7);
-  float transmittance = pow(0.98, lw * kd);
-  // W3: where what is seen under the water is a pixel the opaque pass covered only in part, its covered share is shaded through the water with its own
+${ocean ? '' : FOG}  // Where what is seen under the water is a pixel the opaque pass covered only in part, its covered share is shaded through the water with its own
   // colour (the clear colour taken out), and the rest of the pixel as water with nothing behind; the two are mixed by the covered share below.
   vec4 sampled = airSample ? texture(sceneColor, at) : texture(refrColor, at);
   float cover = shows == SHOW_SAMPLE && !airSample && partlyCovered(sampled.a) ? sampled.a : 1.0;
-  vec3 behind = shows == SHOW_SKY ? w_skyOf(shownDir) : shows == SHOW_SEA ? oceanSeen(voidLook, shownDir, shownAt)
+${ocean ? '  cover *= faded;\n' : ''}  vec3 behind = shows == SHOW_SKY ? w_skyOf(shownDir) : shows == SHOW_SEA ? oceanSeen(voidLook, shownDir, shownAt)
     : cover < 1.0 ? coveredColour(sampled) : sampled.rgb;
 ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fragment's own footprint grown along the path.
   if (shows == SHOW_SAMPLE && fromBed) {
     float grow = (dist + path) / max(dist, 1.0e-3) / u_tile.z;
 #ifdef PANE
     float foot = max(length(gx), length(gy)) * grow;
-    vec3 bedSeen = textureGrad(u_bedTex, bedUv(bedXY), vec2(foot, 0.0), vec2(0.0, foot)).rgb;
+    vec3 bedSeen = textureGrad(u_bedTex, bedUv(foldedIn(bedXY)), vec2(foot, 0.0), vec2(0.0, foot)).rgb;
 #else
-    vec3 bedSeen = textureGrad(u_bedTex, bedUv(bedXY), vec2(gx.x, -gx.y) * grow, vec2(gy.x, -gy.y) * grow).rgb;
+    vec3 bedSeen = textureGrad(u_bedTex, bedUv(foldedIn(bedXY)), vec2(gx.x, -gx.y) * grow, vec2(gy.x, -gy.y) * grow).rgb;
 #endif
+    if (bedPast == PAST_SHELF) bedSeen *= 1.0 - smoothstep(0.0, ${f(SHELF_METRES)}, length(outsideOf(bedXY)));
     behind = mix(behind, bedSeen, bedShare);
     cover = 1.0;
   }
@@ -1440,7 +1565,7 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   bool causticHit = shows == SHOW_SAMPLE && fromBed;
   float causticK = 1.0, causticFade = 0.0, sunShare = 0.0;
   if (causticHit) {
-    float bedCode = textureLod(u_propTex, bedUv(bedXY), 0.0).r, bedDepth = bedRange() * bedCode * bedCode, sunPath;
+    float bedDepth = bedDepthAt(bedXY), sunPath;
     sunShare = clamp(dot(textureLod(u_shareTex, bedUv(bedXY), 0.0), u_sunMask), 0.0, 1.0);
     int bedLook = w_lookAt(vec3(bedXY, top - bedDepth));
     float causticFoot = max(length(gx), length(gy)) * (dist + path) / max(dist, 1.0e-3);
@@ -1513,8 +1638,6 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
     fogShare *= 1.0 - m;
   }
 #else
-  float g1 = w_reflectAt(look, dot(v, w1)), g2 = w_reflectAt(look, dot(v, (w2 + w3) * 0.5)), g3 = w_reflectAt(look, dot(v, w3));
-  float k = min(1.0, g1 * g1 + g2 * g2 + g3 * g3), dy = w_reflectAt(look, dot(v, wavef));
   vec3 rs = reflect(v, n), rLeg = rs;
   vec4 mirrorSeen = vec4(0.0);
   float mirrorAlong = 0.0;
@@ -1542,6 +1665,25 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   if (u_mode > 4.5) { fragColor = vec4(Tn.r, Tf.r, clamp(Af.g, 0.0, 1.0), 1.0); return; }
   // Mode 4 ('mirror'): red the mirror's share in the reflection, green the reflected stretch / 256 m, blue the plane's share of the mirror.
   if (u_mode > 3.5) { fragColor = vec4(mirrorSeen.a * MIRROR_SHARE, min(mirrorAlong / 256.0, 1.0), MIRROR_SHARE, 1.0); return; }
+${ocean ? `  // The bed caustics on what the ocean shows of the ground and the shelf beside a region at its level (ADR 0098), as that region's own water shows them; the
+  // bed's sun share is not known here and taken as 1.
+  float caustic = 1.0;
+#ifdef CAUSTICS
+  if (shows == SHOW_SAMPLE && exitKind == X_SCENE && shore < ${f(SHELF_METRES)}) {
+    vec3 x = p + dir * path;
+    int bedLook = w_lookAt(x);
+    float sunPath, foot = max(length(gx), length(gy)) * (dist + path) / max(dist, 1.0e-3);
+    float gain = w_causticGain(x.xy, top - x.z, w_water(bedLook, 1).xyz, vec2(w_water(bedLook, 2).a, w_water(bedLook, 3).a), foot, sunPath);
+    caustic = 1.0 + (gain - 1.0) * pow(0.98, max(w_water(bedLook, 0).a, 0.0) * sunPath);
+  }
+#endif
+  // The rest is shaded once for each look the ocean has here and mixed by their weights, so at a region's edge it is that region's water.
+  vec3 mixed = vec3(0.0);
+  for (int s = 0; s < lookCount; s++) {
+  look = looks[s];
+  vec4 t0 = w_water(look, 0), t1 = w_water(look, 1), t2 = w_water(look, 2), t3 = w_water(look, 3);
+${FOG}` : ''}  float g1 = w_reflectAt(look, dot(v, w1)), g2 = w_reflectAt(look, dot(v, (w2 + w3) * 0.5)), g3 = w_reflectAt(look, dot(v, w3));
+  float k = min(1.0, g1 * g1 + g2 * g2 + g3 * g3), dy = w_reflectAt(look, dot(v, wavef));
   // The glitter: on the wave normal itself, its lobe widened by the slope the pixel's mip level averaged away. The waves read with the open
   // sea's slope everywhere (GLINT_SLOPE: one bloom, the owner's choice), and the widened lobe given the light of the clamped sharp one (w_glitter).
   vec3 wg = (flatten(r1, GLINT_SLOPE) + flatten(r2, GLINT_SLOPE) * 0.4 + flatten(r3, GLINT_SLOPE) * 0.6) * 0.5;
@@ -1549,7 +1691,7 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   vec3 glint = w_glitter(normalize(wg), -v, t1.xyz, t2.rgb, t1.w, alphaG) * t3.rgb * (lit * u_sun);
   if (u_mode > 2.5) { fragColor = vec4(min(max(glint.r, max(glint.g, glint.b)), 1.0), lit, 1.0 - t1.w / max(alphaG, 1.0e-9), 1.0); return; }
   vec3 extra = fogLinear * (inScatter * (1.0 - k)) + radiance * (k * dy) + glint;
-  float through = transmittance * (1.0 - k);
+  float through = transmittance * (1.0 - k)${ocean ? ' * caustic' : ''};
   float fogShare = 1.0 - k;
 #endif
   if (u_mode > 1.5) {
@@ -1571,7 +1713,10 @@ ${flat ? '' : `  if (cover < 1.0) {
     vec3 deep = vec3(w_displayed(look, throughDeep, 0.0, extraDeep.r), w_displayed(look, throughDeep, 0.0, extraDeep.g), w_displayed(look, throughDeep, 0.0, extraDeep.b));
     fragColor.rgb = mix(deep, fragColor.rgb, cover);
   }
-`}${ocean ? '' : `#ifdef CAUSTICS
+${ocean ? `  mixed += weights[s] * fragColor.rgb;
+  }
+  fragColor.rgb = mixed;
+` : ''}`}${ocean ? '' : `#ifdef CAUSTICS
   // B's alpha (read by nothing else) marks a region's water fragment: 253 with a bed hit, 254 without (anax3d.caustics counts them).
   fragColor.a = causticHit ? 253.0 / 255.0 : 254.0 / 255.0;
 #endif

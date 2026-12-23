@@ -237,7 +237,7 @@ The page is a module shell (`view3d-app.js`) that loads `view3d-page.js`; the en
 preparation), `view3d-input.js` (gestures), `view3d-haze.js` (the haze and sky pass; its GLSL is the engine-free `view3d-aerial-glsl.js`) and
 `view3d-multicontent.js` (the plugin below) are the three.js side, with `view3d-water-pass.js` (the water pass; its GLSL is the engine-free
 `view3d-water-glsl.js`; the bed caustics' photon patterns and tiers are the engine-free `view3d-caustics.js`, Node tests against a photon count; the caustics on structures and plants are `view3d-structure-caustics.js`, which patches their materials with the same GLSL). The ocean's arithmetic, node rule and controller are `view3d-ocean.js` (Node tests with golden vectors). The skirt material's arithmetic is the engine-free `view3d-skirt.js` (Node tests with golden vectors) and its GLSL `view3d-skirt-glsl.js`; the geometry of the walls
-the page builds under every terrain tile (border detection, wall building, the fade-depth rule) is the engine-free `view3d-wall.js` (Node tests with golden vectors).
+the page builds under every terrain tile (border detection, wall building, the fade-depth rule) is the engine-free `view3d-wall.js` (Node tests with golden vectors), and the sea floor outside a region at the ocean's level the engine-free `view3d-shelf.js`.
 
 - **Aerial perspective and sky** ([ADR 0064](adr/0064-aerial-perspective-sky-and-display-step-in-3d.md), on three.js by
   [ADR 0073](adr/0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md)). The look file is read, and the page's last pass draws the haze and the sky
@@ -305,12 +305,13 @@ the page builds under every terrain tile (border detection, wall building, the f
   over the plane's water in view; texels are powers of two of metres on whole texels, so nothing shimmers as the camera moves. A hit through a column's
   top takes its colour, through a side the colour shaded by the side's facing. Nothing marches the screen's depth for structures any more, so they keep
   their shape behind occluders and off the screen (`anax3d.refraction.fields`, `structures`, `stats.structureFields`; `anax3d.readStructureField(height)` reads a field back for
-  checks). Where the trace leaves the tile,
-  the bend fades to the unbent ray over 4 m. A tile that states no range but has a saturated depth code (a bed deeper than 64 m, written before ranges
+  checks). Where the trace leaves the tile
+  toward another region, the bend fades to the unbent ray over 4 m; toward the ocean at the same level it goes on over the **shelf** (below); through an open face over lower water, in a tile up to 64 m deep, it is reflected
+  whole beyond the critical angle, and reads the bed mirrored at the edge (without the structures in it), else unbent ([ADR 0098](adr/0098-one-sea-at-a-regions-edge.md)). A tile that states no range but has a saturated depth code (a bed deeper than 64 m, written before ranges
   were stated) has a bed of unknown depth: the unbent ray is drawn there, as with refraction off, until the region is drawn again. Where the ray reaches the top plane from below it is bent again into the air or totally reflected back into
   the water. Where it leaves the water into the air (through the top or a pane), the leg beyond is hazed from there as the haze pass would haze it.
   The ocean is bottomless and **bends near land**: within 32 m of a region, fading out by 64 m, its bent ray is marched through the scene
-  (what lies under it there is a region's walls and what is seen past them), so it lines up with the bent region water beside it; farther out it is
+  (what lies under it there is a region's walls and shelf and what is seen past them), so it lines up with the bent region water beside it; farther out it is
   unbent. `?refractionPlanes=1` draws its clipped refraction source instead (`view3d-planes.js`, the opaque scene drawn again with a clip plane at its
   height) and bends it everywhere through that (`anax3d.refraction`, `stats.refractionPlanes`). A pane over the void shows the ocean beyond it. The surface
   keeps 0068's waves, sky reflection and glint. A pane is a flat interface with no waves: the bent path's fog over what is behind (nearly clear for a sliver,
@@ -391,9 +392,9 @@ the page builds under every terrain tile (border detection, wall building, the f
   Outside every region the page draws bottomless water at the ocean's `height` itself (`view3d-ocean.js`, GLSL in `view3d-water-glsl.js`): a full-screen
   quad whose fragment shader intersects each pixel's ray with the plane at that height and writes the depth, out to the far plane. With the water pass on, it is drawn in the
   water pass with the water shader's ocean kind, so it has the same waves, Snell's law, Fresnel reflection, fog and glint as a region's water and the same haze,
-  and there is no seam where a region's water meets it; the path in the water is walked through the region columns to what the opaque pass drew (a coast's
+  and near a region at its level that region's look and floor (**One sea**, below), so there is no seam where a region's water meets it; the path in the water is walked through the region columns to what the opaque pass drew (a coast's
   terrain and walls show through near the shore) or to the water's deep colour. It is not drawn inside a region's cell, behind what the opaque pass drew, or with the
-  camera at or below the ocean's height. The look is the void's (the grid default's). **Occupancy:** an R8 texture of 512 by 512 region cells built from the look file's
+  camera at or below the ocean's height. The look is the void's (the grid default's) more than 128 m from a region at its level. **Occupancy:** an R8 texture of 512 by 512 region cells built from the look file's
   `regions`, centred on the region under the view and rebuilt when the view drifts 128 regions from its middle (past its rim the ocean is drawn everywhere).
   **Coast fade:** the waves fade from a region's coast to the open sea: ripple strength `1 - smoothstep(0, 256, d)`, d the distance in metres to the nearest region
   square among the nine cells around the fragment, and each wave layer keeps `0.35 + 0.65 × ripple` of its slope (`OceanRing.Weight` and `Distance`, the C# reference, with golden vectors in
@@ -405,6 +406,13 @@ the page builds under every terrain tile (border detection, wall building, the f
   opaque pass: the water's own deep colour, no waves, reflection or glint. `/3d?ocean=off` or `anax3d.setOcean(false)` draws no ocean (debugging and measurement; the
   skipped tiles stay skipped), `setOcean(true)` restores it and `setOcean('coast')` draws the fade (red the ripple strength, green the distance / 256 m, blue 1 where a region is
   near). `anax3d.ocean` reports `on`, `requested`, `drawn` (`'water'`, `'flat'` or `'none'`), `height`, `origin` (the occupancy texture's first region), `mode` and `skipped`.
+  **One sea** ([ADR 0098](adr/0098-one-sea-at-a-regions-edge.md)): where a region's water stands at the ocean's height (within 0.25 m) the two are drawn as one. *The shelf:* outside such a region's edges the page builds a sea floor with the
+  tile's walls (`buildShelf`; mesh kind `shelf`, a copy of the terrain's material with vertex colours, in the opaque pass): it starts at the edge's own ground (at a dry edge as far under the ocean as the ground stands over
+  it), falls `d² / 128` m to 32 m out and half a metre a metre from there, shows the region's drape mirrored at the edge and fades to black at 64 m; quarter circles round it off at corners and at the ends of a coast.
+  The region's own shader goes on over the same floor by arithmetic. A shelf can be in view while its tile is not, so it is taken out of the tile and drawn beside it (`shownShelves`: those of the tiles in force and, where there is none, the finest loaded). *The look:* within 128 m
+  the ocean is shaded with the looks of the regions beside it too (`oceanLooks`, at most two and the void's) and mixed by `1 - smoothstep(0, 128, d)`. *Caustics* fall on what the ocean shows of that ground.
+  Regions at another level (a column, a pit) have none of it. `/3d?shelf=off` builds no shelves (for comparison); `anax3d.skirts` counts `shelves` and `shelfTriangles` made and `shelvesShown`. `eng/coast-seam.mjs`
+  measures how far such an edge shows, and the browser check holds fixtures to it (`ANAX_DEMO_SHOTS=DIR` keeps their pictures).
   The ocean is also the camera's floor over the void. The side panes read the opaque layer only, so through a pane over the void the page shows the deep colour, not the ocean beyond.
 - **Controls** follow Google Maps ([ADR 0059](adr/0059-3d-demo-page-with-cesiumjs.md), Controls), written directly for three.js:
 

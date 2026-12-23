@@ -463,6 +463,30 @@ namespace UnitTests.Rendering {
 			Assert.That(new TileMesh(256).AddPanes(points, new[] { 20d, 20, 20, 20, 20 }, 20.2), Is.Zero);
 		}
 
+		// The owner's pane rule (2026-12-20, ADR 0098): a wall of water only across the span between two water levels, region to ocean or region to region;
+		// never between equal levels, never where both sides are under water, and the ocean's level never moves.
+		[TestCase(20, 20, null, TestName = "NoPaneBetweenARegionAndTheOceanAtOneLevel")]
+		[TestCase(20.25, 20, null, TestName = "NoPaneOverTheOceanWithinTheThreshold")]
+		[TestCase(19.75, 20, null, TestName = "NoPaneUnderTheOceanWithinTheThreshold")]
+		[TestCase(20.5, 20, 20d, TestName = "APaneOverTheOceanPastTheThreshold")]
+		[TestCase(40, 20, 20d, TestName = "AColumnsPaneStandsOnTheOcean")]
+		[TestCase(10, 20, null, TestName = "NoPaneInAPitUnderTheOcean")]
+		[TestCase(30, 30, null, TestName = "NoPaneBetweenTwoRegionsAtOneLevel")]
+		[TestCase(40, 25, 25d, TestName = "TheHigherRegionsPaneStandsOnTheLowersWater")]
+		[TestCase(25, 40, null, TestName = "TheLowerRegionHasNoPaneTowardTheHigher")]
+		public void PanesSpanOnlyTheStepBetweenTwoWaterLevels(double water, double across, double? foot) {
+			// The bed, 4 m, lies under both waters, so a pane that reached below the lower level would have water on both its sides.
+			var heights = Enumerable.Repeat(4d, TileMesh.GridSize * TileMesh.GridSize).ToArray();
+			var sides = Enumerable.Range(0, 4).Select(_ => Enumerable.Repeat(across, TileMesh.GridSize).ToArray()).ToArray();
+			var mesh = new TileMesh(256);
+			int added = mesh.AddRegionPanes(heights, water, sides);
+			var ups = mesh.Panes.Select(i => mesh.Vertices[i].Up).ToList();
+			Assert.That(added, Is.EqualTo(foot == null ? 0 : 4 * (TileMesh.GridSize - 1)));
+			if (foot == null) { Assert.That(ups, Is.Empty); return; }
+			Assert.That(ups.Min(), Is.EqualTo(foot));
+			Assert.That(ups.Max(), Is.EqualTo(water));
+		}
+
 		[Test]
 		public async Task ARegionTileHasPanesWhereItsWaterStandsAboveItsNeighbours() {
 			var terrain = Fixtures.Terrain(Shore, water: 21);

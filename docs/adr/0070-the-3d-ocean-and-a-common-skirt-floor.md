@@ -1,6 +1,6 @@
 # 0070. The 3D ocean, water fogged along the view path, and a common skirt floor
 
-- Status: Accepted; partly superseded by 0073, 0076 and 0078
+- Status: Accepted; partly superseded by 0073, 0076, 0078 and 0098
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -21,7 +21,8 @@
   only for a region with ground below 0). In part, [0064](0064-aerial-perspective-sky-and-display-step-in-3d.md): "the void has no fog box" (with the 3D
   ocean it has the grid default's). In part, [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md): "fog by the property texture's depth"
   (the view path from the scene depth where there is one, the property depth otherwise) and "the gap at the void stays until the ocean" (closed)
-- Superseded by: in part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it). In part, [0072](0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md): "a region below 0 hangs its skirts 1 m below its own lowest point" (now per edge vertex, `min(0, top - 1)`) and the terrain primitive's double-sided material (now single-sided). In part, [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md): the Cesium scene-depth plumbing the water and the ocean's page code used (rewritten for three.js in a later stage; the ocean, the view-path fog and the skirt floor stand). In part, [0076](0076-water-and-ocean-drawn-by-the-page.md): `bedTrust` and the flat-bed path on the page (what is behind is what the page drew there), and the short path where the view through the water reaches nothing (now infinitely deep). In part, [0078](0078-3d-output-trimmed-for-the-reference-page.md): the ring tiles and the far tile with their pictures and ripple values (one plain flat-coloured ocean tile replaces them), the common skirt floor (the server writes no skirts) and `WaterView.BedTrust`
+- Superseded by: in part, [0071](0071-best-effort-3d-tiles-compatibility.md): the generic-client constraint behind this choice is relaxed to best effort (the implementation stands until a later change replaces it). In part, [0072](0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md): "a region below 0 hangs its skirts 1 m below its own lowest point" (now per edge vertex, `min(0, top - 1)`) and the terrain primitive's double-sided material (now single-sided). In part, [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md): the Cesium scene-depth plumbing the water and the ocean's page code used (rewritten for three.js in a later stage; the ocean, the view-path fog and the skirt floor stand). In part, [0076](0076-water-and-ocean-drawn-by-the-page.md): `bedTrust` and the flat-bed path on the page (what is behind is what the page drew there), and the short path where the view through the water reaches nothing (now infinitely deep). In part, [0078](0078-3d-output-trimmed-for-the-reference-page.md): the ring tiles and the far tile with their pictures and ripple values (one plain flat-coloured ocean tile replaces them), the common skirt floor (the server writes no skirts) and `WaterView.BedTrust`.
+  In part, [0098](0098-one-sea-at-a-regions-edge.md) (2026-12-22): the ocean has the grid default's look everywhere and lies over nothing beside a region at its level (it takes that region's look near it, over a shelf)
 
 ## Context
 
@@ -128,3 +129,8 @@ water-plane and fog-box walk is unchanged.
   clamp, bed trust, golden vectors); `Tiles3DTests`; `view3d-water.test.js` (mirror against golden vectors for water, scene path and ocean); `view3d-aerial.test.js`
   (void box, window states, sightline through the void to the horizon).
 - Pending: a hardware GPU and an owner viewer comparison of the ocean.
+
+## Amendment 2026-12-22: the ocean's height is fixed
+
+The owner's rules of 2026-12-20 and 2026-12-21, recorded in [0098](0098-one-sea-at-a-regions-edge.md): the ocean keeps one height and never follows, curves or steps toward a region's water; a region at another level stands as a column over it or a pit
+under it; and a pane stands only across the span between two different levels. What the ocean looks like beside a region at its own level is that record's.

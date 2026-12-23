@@ -356,7 +356,7 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
       'a region\'s water has no refraction source of its own (the samplers stay within 16)');
     assert.ok(!text.includes('marchRay(refrDepth, vEye, fragZ, tEye, rate, span,') && !text.includes('STRUCTURE_STEPS, STRUCTURE_REFINE') && text.includes('marchRay(sceneDepth, erEye, ez, bEye,')
       && text.includes('marchRay(refrDepth, erEye, ez, bEye,'), 'no screen-space march for what stands in the water');
-    assert.ok(text.includes('traceField(p, t, top, bKind == B_HIT ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT')
+    assert.ok(text.includes('traceField(p, t, top, bKind == B_HIT || bedPast == PAST_MIRROR ? bS : fKind == B_HIT ? fS : limit, sS, sT, sN) == F_HIT')
       && text.includes('traceField(e, b, top, b2 == B_HIT ? b2S : bedLimit(e, b, top), s2, t2, n2) == F_HIT') && text.includes('behind = fieldColour(fieldAt, fieldN, fieldQ);')
       && new RegExp(`const int FIELD_COARSE = ${FIELD_COARSE};`).test(text) && new RegExp(`const int FIELD_CELLS = ${FIELD_CELLS};`).test(text)
       && new RegExp(`const float SIDE_AMBIENT = ${SIDE_AMBIENT};`).test(text) && new RegExp(`const int FIELD_NORMAL_REACH = ${FIELD_NORMAL_REACH};`).test(text), 'the structure field in the bent and the totally reflected ray');
@@ -399,7 +399,7 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
     // The tile's own depth range (ADR 0076 amended 2026-12-21): the bed, the ray's limit, the steps, the caustics' depth and the diagnostic all read it.
     assert.ok(text.includes('float bedRange() { return u_depthRange > 0.0 ? u_depthRange : DEPTH_RANGE; }')
       && text.includes('return u_depthRange > 0.0 || c < UNKNOWN_CODE ? bedRange() * c * c : UNKNOWN_DEPTH;')
-      && text.includes('return top - bedDepthOf(textureLod(u_propTex, bedUv(xy), 0.0).r);') && text.includes('(start.z - (top - bedRange()) + 0.01)'), 'the bed from the depth code');
+      && text.includes('return bedDepthOf(textureLod(u_propTex, bedUv(bedPast == PAST_MIRROR ? foldedIn(xy) : xy), 0.0).r)') && text.includes('float bedHeight(vec2 xy, float top) { return top - bedDepthAt(xy); }') && text.includes('(start.z - (top - bedRange()) + 0.01)'), 'the bed from the depth code');
     assert.equal(text.replace(/\/\/.*/g, '').match(/DEPTH_RANGE/g).length, 3, 'nothing else assumes 64 m: the constant, the default range and the steps\' ratio');
     for (const [name, value] of Object.entries({UNKNOWN_CODE: water.UNKNOWN_CODE, UNKNOWN_DEPTH: `${water.UNKNOWN_DEPTH}.0`, BED_MOST_STEPS: water.BED_MOST_STEPS})) {
       assert.ok(text.includes(` ${name} = ${value};`), name);
@@ -410,11 +410,11 @@ test('the water pass\'s GLSL takes its constants from the mirror and declares wh
       && text.includes('b2 != B_EXIT && b2 != B_UNKNOWN'), 'the unknown bed');
     assert.match(text, /uniform float u_depthRange;/);
     assert.match(text, new RegExp(`const float EXIT_FADE = ${EXIT_FADE}\\.0;`));
-    assert.ok(text.includes('int bKind = traceBed(p, t, top, limit, true, bS, bQ);') && text.includes('traceBed(e, b, top, bedLimit(e, b, top), true, b2S, b2Q)'), 'both rays traced');
+    assert.ok(text.includes('int kind = traceBed(p, t, top, limit, turn == 0, metAt, met);') && text.includes('traceBed(e, b, top, bedLimit(e, b, top), true, b2S, b2Q)'), 'both rays traced');
     // The edge fade: the bed read on past the tile's edge, mixed with the unbent ray's pixel by its share (after the field's trace).
-    assert.ok(text.includes('traceBed(p, t, top, limit, false, fS, fQ)') && text.includes('exitShare(fQ)')
+    assert.ok(text.includes('exitShare(fQ)')
       && text.includes('behind = mix(behind, bedSeen, bedShare);'), 'the edge fade');
-    assert.ok(!text.includes('structureFirst(') && text.includes('textureGrad(u_bedTex, bedUv(bedXY)'), 'the field replaces the nearer-structure rule; the drape');
+    assert.ok(!text.includes('structureFirst(') && text.includes('textureGrad(u_bedTex, bedUv(foldedIn(bedXY))'), 'the field replaces the nearer-structure rule; the drape');
     for (const name of ['u_bedTex', 'u_tile']) assert.match(text, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);
   }
   assert.ok(!fragmentShader('ocean').includes('traceBed') && !fragmentShader('ocean').includes('u_bedTex'), 'the ocean is bottomless: no bed');
@@ -1061,6 +1061,18 @@ function atTier(text, code) {
   return out.join('\n');
 }
 
+test('the ocean\'s march finds a near floor from a far first guess: eight bisections where four lose it (ADR 0098)', () => {
+  // The unbent ray passes the shelf's rim and meets the ground far on, so the march spans hundreds of metres; the bent ray meets the floor 10 m down.
+  const eye = [0, 0, 25], view = [Math.sin(1.2), 0, -Math.cos(1.2)], distance = 25 / Math.cos(1.2), forward = view, floor = 10;
+  const sceneAlong = dir => dir[2] < 0 ? (25 + floor) / -dir[2] * dir.reduce((s, c, k) => s + c * forward[k], 0) : Infinity;
+  const input = {view, distance, forward, normal: [0, 0, 1], pane: false, sceneZ: 600, top: -25};
+  const fine = refractedRay({...input, refine: water.OCEAN_REFINE}, sceneAlong);
+  assert.equal(fine.reason, 'hit');
+  assert.ok(Math.abs(fine.scene - floor / -fine.dir[2]) < 0.6, `met ${fine.scene} m along`);
+  assert.equal(refractedRay(input, sceneAlong).reason, 'lost');
+  assert.ok(fragmentShader('ocean').includes('marchWith(refrDepth, vEye, fragZ, tEye, rate, span, MARCH_STEPS, OCEAN_REFINE, hitAt, hitZ, cross, crossAt);'));
+});
+
 test('the caustic shaders keep the sampler count, read each property picture once at a bed hit and leave the shader without CAUSTICS as it was', () => {
   for (const kind of ['surface', 'pane', 'ocean', 'flat']) {
     const text = fragmentShader(kind), on = withCaustics(text, true), off = withCaustics(text, false);
@@ -1074,7 +1086,7 @@ test('the caustic shaders keep the sampler count, read each property picture onc
   for (const kind of ['surface', 'pane']) {
     const on = withCaustics(fragmentShader(kind), true);
     assert.ok(on.includes('float w_causticGain(vec2 bed, float depth, vec3 sun, vec2 lean, float foot, out float sunPath)'), 'the gain behind one function: bed point and depth in, k out');
-    assert.equal(on.split('textureLod(u_propTex, bedUv(bedXY), 0.0)').length - 1, 1, 'one fetch of the depth at a bed hit');
+    assert.equal(on.split('float bedDepth = bedDepthAt(bedXY), sunPath;').length - 1, 1, 'one fetch of the depth at a bed hit');
     assert.equal(on.split('dot(textureLod(u_shareTex, bedUv(bedXY), 0.0), u_sunMask)').length - 1, 1, 'and one of the shares, the sun share by its mask');
     assert.ok(on.includes('bool causticHit = shows == SHOW_SAMPLE && fromBed;') && on.includes('causticFade = pow(0.98, max(w_water(bedLook, 0).a, 0.0) * sunPath);')
       && on.includes('float caustic = 1.0 + (causticKp - 1.0) * sunShare * bedShare;') && on.includes('through *= caustic;'), 'the fade and the sun share outside the gain, on the bed\'s light');
@@ -1093,10 +1105,10 @@ test('the caustic shaders keep the sampler count, read each property picture onc
     assert.ok(layers.includes(`const float W_SLICES[${CAUSTIC_SLICES.length}]`) && !procedural.includes('W_SLICES'), 'the slices only where a pattern is read');
     for (const tiered of [layers, fine, procedural]) assert.ok(!/#(el)?if\s+CAUSTICS/.test(tiered), 'every tier conditional resolved');
   }
-  // The ocean is bottomless: with CAUSTICS it only reads its waves through the array, and names nothing of the caustics' own (a stray name would not
-  // compile, as the browser found once).
-  for (const kind of ['ocean', 'flat']) {
-    const main = withCaustics(fragmentShader(kind), true).split('\n').filter(line => !/^uniform /.test(line.trim())).join('\n');
-    assert.ok(!/caustic/i.test(main.replace(/\/\/.*$/gm, '')), `${kind}: bottomless, no caustics`);
-  }
+  // The ocean draws them on the ground and the shelf it shows beside a region at its level (ADR 0098), and reads no property picture. The flat ocean is bottomless:
+  // with CAUSTICS it only reads its waves through the array, and names nothing of the caustics' own (a stray name would not compile, as the browser found once).
+  const ocean = withCaustics(fragmentShader('ocean'), true);
+  assert.ok(ocean.includes('float gain = w_causticGain(x.xy, top - x.z,') && ocean.includes('float through = transmittance * (1.0 - k) * caustic;') && !ocean.includes('u_propTex'));
+  const flat = withCaustics(fragmentShader('flat'), true).split('\n').filter(line => !/^uniform /.test(line.trim())).join('\n');
+  assert.ok(!/caustic/i.test(flat.replace(/\/\/.*$/gm, '')), 'flat: bottomless, no caustics');
 });

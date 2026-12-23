@@ -25,6 +25,7 @@
   0058; the outward winding, single-sidedness and the look-salt decision of 0072; the gradient rule of 0074; the whole skirt material of 0075 (the edge colour at a coarse mip,
   the gradient, the strata, `view3d-skirt.js` and its GLSL)
 - Superseded by: None
+- Extended by: [0098](0098-one-sea-at-a-regions-edge.md): a shelf outside a level region's edges, built with the walls from the same border
 
 ## Context
 

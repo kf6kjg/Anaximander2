@@ -1,6 +1,6 @@
 # 0076. Water and ocean drawn by the page
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0098
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -109,7 +109,7 @@
   page, and the opaque pane ramp on this page (the tiles keep both until [0078](0078-3d-output-trimmed-for-the-reference-page.md) removes them). In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): `bedTrust`
   and the flat-bed path on this page (the C# reference keeps them until 0078), and the bright band where the view through the water reaches nothing. In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md) again:
   the baked ocean ring and far tiles as the ocean on this page (the server still writes them until 0078), and the 32 km reach of the far ocean
-- Superseded by: None
+- Superseded by: in part, [0098](0098-one-sea-at-a-regions-edge.md): the edge fade where a ray leaves its tile toward the ocean or through an open face, and "the ocean is bottomless" beside a region at its level
 - Extended by: [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md): the water changes its shaders, and the ladder its tier, only once the programs are ready; frames
   that load something do not move the ladder
 
@@ -727,6 +727,17 @@ lamps down to the city about 240 m below (1000,988).
   608 pixels of 936,960, where a thing floats close over another, one of 1013,987 in 48 and of 1013,1009 in 4, and the other eight in none by more than 1 of 255.
 - **Found, not changed.** The field covers the plane's water in view, not how far the bent rays run on under it: over a deep bed, what stands beyond that
   square's edge is not drawn with refraction on (two towers in the owner's view of Lantern Deep, 18 m past it).
+
+## Amendment 2026-12-22: one sea at one level
+
+Recorded in [0098](0098-one-sea-at-a-regions-edge.md). What changes in this record's design:
+
+- **The edge fade** is left for a ray that leaves its tile toward another region. Toward the ocean at the same level the ray goes on over the shelf; through an open face beyond the critical angle it is mirrored into the
+  tile; through one below it, or under the water of a region at another level, it is the unbent ray. Where nothing is drawn behind the fade the bed shows alone: that pixel holds the clear colour, the sky's, which was the pale
+  band at region edges.
+- **The ocean** has the region's water look at the edge of a region at its level, fading out over 128 m, and a floor beside it. Its bend (`oceanBendShare`, `OCEAN_BEND_NEAR`, `OCEAN_BEND_FAR`) is unchanged; its march refines a
+  crossing 8 times (`OCEAN_REFINE`), and near such a shore the bend no longer fades out at the screen's edge.
+- **The pane contract** stands, with the owner's rule in his words: a wall of water only across the span between two different levels, never where both sides are under water, never between equal levels.
 
 ## Consequences
 

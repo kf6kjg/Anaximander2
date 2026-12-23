@@ -10,7 +10,8 @@ import {buildHeightGrid, terrainClearance} from './view3d-occlusion.js';
 import {isOceanNode, oceanSkipPlugin} from './view3d-ocean.js';
 import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
-import {OLD_FLOOR, buildWalls, wallBoxPlugin} from './view3d-wall.js';
+import {OLD_FLOOR, borderLoops, buildWalls, wallBoxPlugin} from './view3d-wall.js';
+import {SHELF_LAYER, buildShelf, shelfPlugin, shownShelves} from './view3d-shelf.js';
 import {STRUCTURE_LAYER, isPlant} from './view3d-field.js';
 import {fitToBudget, modelBytes, tileWeights} from './view3d-budget.js';
 import {prepareSunPage, sunTextureOf} from './view3d-structure-caustics.js';
@@ -92,6 +93,35 @@ function buildWallMesh(terrain, bottom) {
   return mesh;
 }
 
+/**
+ * The shelf outside a terrain mesh's coasts (ADR 0098, view3d-shelf.js), as a mesh beside it, or null without any. It reads the terrain's drape, mirrored at the
+ * edge, with a copy of its material that takes the vertices' share; it is the sea floor under the page's ocean, so nothing stands on it and no ray test meets it.
+ */
+function buildShelfMesh(terrain, {regions, ocean, bottom, corner}) {
+  const geometry = terrain.geometry, position = geometry.getAttribute('position'), uv = geometry.getAttribute('uv'), index = geometry.getIndex();
+  if (!position || !index || !uv || position.itemSize !== 3 || uv.itemSize !== 2 || !terrain.parent) return null;
+  const shelf = buildShelf({positions: flat(position, 3), uvs: flat(uv, 2), loops: borderLoops(index.array), corner, regions, ocean, bottom});
+  if (!shelf) return null;
+  const made = new THREE.BufferGeometry();
+  made.setAttribute('position', new THREE.BufferAttribute(shelf.positions, 3));
+  made.setAttribute('uv', new THREE.BufferAttribute(shelf.uvs, 2));
+  made.setAttribute('color', new THREE.BufferAttribute(shelf.colours, 3, true));
+  made.setIndex(new THREE.BufferAttribute(shelf.indices, 1));
+  const material = (Array.isArray(terrain.material) ? terrain.material[0] : terrain.material).clone();
+  material.vertexColors = true;
+  material.side = THREE.FrontSide;
+  material.name = 'anax-shelf';
+  const mesh = new THREE.Mesh(made, material);
+  mesh.name = 'anax-shelf';
+  mesh.position.copy(terrain.position);
+  mesh.quaternion.copy(terrain.quaternion);
+  mesh.scale.copy(terrain.scale);
+  mesh.userData.anaxKind = 'shelf';
+  mesh.raycast = () => {};
+  mesh.layers.set(SHELF_LAYER);
+  return mesh;
+}
+
 /** The display value (0..1) of a linear one: the server writes a flat colour as a glTF `baseColorFactor`, which is linear, and the page's materials hold display values. */
 const toDisplay = c => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
 
@@ -101,7 +131,7 @@ const toDisplay = c => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.
  * passes, the server's skirt primitive (the one with `_ANAXSKIRT`) is dropped, and the terrain gets the page's own walls (ADR 0077). The terrain is the
  * first mesh of a tile's first content (the first primitive of the glb), when nothing marks it as water, a pane or the ocean; a tile with no content of
  * its own terrain (the ocean's, a structure's) gets no walls. `options.bottom` is the height the walls hang to (view3d-wall.js `wallBottom`) and
- * `options.walls` an object whose `built`, `dropped` and `triangles` counts the call adds to.
+ * `options.walls` an object whose `built`, `dropped` and `triangles` counts the call adds to; `options.shelf` {regions, ocean} asks for the shelf too (ADR 0098).
  */
 export function prepareModel(root, options = {}, tile = null) {
   const bottom = options.bottom ?? OLD_FLOOR, counts = options.walls ?? {built: 0, dropped: 0, triangles: 0};
@@ -165,6 +195,12 @@ export function prepareModel(root, options = {}, tile = null) {
       counts.built++;
       counts.triangles += wall.geometry.getIndex().count / 3;
     }
+    const shelf = options.shelf ? buildShelfMesh(terrain, {...options.shelf, bottom, corner: tile?.internal?.anaxCorner ?? null}) : null;
+    if (shelf) {
+      terrain.parent.add(shelf);
+      counts.shelves = (counts.shelves ?? 0) + 1;
+      counts.shelfTriangles = (counts.shelfTriangles ?? 0) + shelf.geometry.getIndex().count / 3;
+    }
   }
 }
 
@@ -178,12 +214,13 @@ const measures = {geometryBytes: estimateBytesUsed, textureBytes: ({image, forma
  * renderer recorded the tile's own geometries, materials and textures for disposal: the water pass adopts its meshes there), and
  * `onDispose(root)` when a loaded tile's model is disposed. A parse that is aborted (a tile dropped while it decodes) is never adopted.
  * With `skipOcean` (ADR 0076) the server's ocean nodes (ring, far and plain tiles) keep no content and are never fetched: the page draws the ocean.
+ * `shelf` {regions, ocean} asks for the sea floor outside the regions at the ocean's level (ADR 0098; null: none).
  * `wallBottom` is the height the page's skirt walls hang to (ADR 0077; view3d-wall.js `wallBottom`). `budget` is the most the view's tiles may
  * take (bytes, view3d-budget.js): a view that needs more is drawn with less detail. `pictures` (view3d-pictures.js) decodes and uploads the tiles' pictures, and
  * `prepare(root, alive)` makes a model's programs: a tile counts as loaded, and so takes its parent's place, only once both are done (ADR 0095); `alive()` turns
  * false when the tile is dropped meanwhile.
  */
-export function createTileset({url, origin, budget, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, pictures, prepare = async () => {}, onModel = null, onDispose = null}) {
+export function createTileset({url, origin, budget, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, shelf = null, pictures, prepare = async () => {}, onModel = null, onDispose = null}) {
   const tiles = new TilesRenderer(url);
   const oceanSkip = skipOcean ? oceanSkipPlugin() : null;
   if (oceanSkip) tiles.registerPlugin(oceanSkip);
@@ -200,15 +237,16 @@ export function createTileset({url, origin, budget, rootText = null, loadSibling
     return {name: 'ANAX_IMAGE_LOADER'};
   }, plantLightPlugin(THREE, plantLight)]}));
   // The walls (ADR 0077) hang to `wallBottom`, one height for the whole tileset; `walls` counts what the page built and the server's skirts it dropped.
-  const walls = {built: 0, dropped: 0, triangles: 0};
+  const walls = {built: 0, dropped: 0, triangles: 0, shelves: 0, shelfTriangles: 0};
   // Every node's box reaches down to the walls' bottom: the server's boxes start at the surface since ADR 0078 stopped shipping skirts, and a box
   // that stops there would let the renderer cull a coastal tile whose walls are in view.
   const boxes = wallBoxPlugin(wallBottom);
   tiles.registerPlugin(boxes);
+  if (shelf) tiles.registerPlugin(shelfPlugin(shelf));
   // Each time a tile is dropped its number goes up, so what still works on an earlier load of it can tell.
   const drops = new WeakMap(), dropsOf = tile => drops.get(tile) ?? 0;
   tiles.registerPlugin({name: 'ANAX_MATERIALS', disposeTile: tile => { drops.set(tile, dropsOf(tile) + 1); }, async processTileModel(root, tile) {
-    prepareModel(root, {bottom: wallBottom, walls}, tile);
+    prepareModel(root, {bottom: wallBottom, walls, shelf}, tile);
     const loaded = dropsOf(tile), alive = () => dropsOf(tile) === loaded;
     if (!fitting.arrive(tile, modelBytes(root, measures))) return;
     try {
@@ -222,7 +260,49 @@ export function createTileset({url, origin, budget, rootText = null, loadSibling
   // read, and the renderer makes no second request that could fail or see another index.
   if (rootText !== null) tiles.registerPlugin({name: 'ANAX_ROOT', fetchData: target => target === url ? Promise.resolve(new Response(rootText, {headers: {'Content-Type': 'application/json'}})) : null});
   if (onModel) tiles.addEventListener('load-model', event => onModel(event.scene));
+  // A tile's shelf (below) goes back into its model first, so that whoever lets go of the model lets go of the whole of it.
+  const shelves = {group: new THREE.Group(), loaded: new Map(), shown: new Set()};
+  tiles.addEventListener('dispose-model', ({scene, tile}) => {
+    const mesh = shelves.loaded.get(tile);
+    if (!mesh) return;
+    scene.add(mesh);
+    shelves.loaded.delete(tile);
+    shelves.shown.delete(tile);
+  });
   if (onDispose) tiles.addEventListener('dispose-model', event => onDispose(event.scene));
+  // The shelves (ADR 0098) are drawn beside the tiles, not in them: a tile out of view whose shelf is in it need not be drawn for it. The renderer has recorded
+  // a shelf with its tile's model by the time it is taken out of it, and disposes it with the tile.
+  tiles.group.add(shelves.group);
+  tiles.addEventListener('load-model', ({scene, tile}) => {
+    let mesh = null;
+    scene.traverse(object => { if (object.userData.anaxKind === 'shelf') mesh = object; });
+    if (!mesh) return;
+    // Its place in the group's frame, by the steps from it up to the tile's scene, whose own matrix is the tile's transform.
+    const own = new THREE.Matrix4();
+    for (let object = mesh; object; object = object === scene ? null : object.parent) {
+      if (object.matrixAutoUpdate) object.updateMatrix();
+      own.premultiply(object.matrix);
+    }
+    mesh.removeFromParent();
+    own.decompose(mesh.position, mesh.quaternion, mesh.scale);
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+    mesh.frustumCulled = true; // the renderer turns it off on what it culls itself
+    shelves.loaded.set(tile, mesh);
+  });
+  function showShelves() {
+    const shown = shownShelves(shelves.loaded, tiles.activeTiles);
+    let changed = false;
+    for (const tile of shelves.shown) if (!shown.has(tile)) { shelves.loaded.get(tile)?.removeFromParent(); changed = true; }
+    for (const tile of shown) if (!shelves.shown.has(tile)) {
+      const mesh = shelves.loaded.get(tile);
+      shelves.group.add(mesh);
+      mesh.matrixWorld.multiplyMatrices(tiles.group.matrixWorld, mesh.matrix); // the renderer's group updates its own tiles' alone; it never moves
+      changed = true;
+    }
+    shelves.shown = shown;
+    if (changed) tiles.dispatchEvent({type: 'needs-update'}); // a frame is owed
+  }
   const fitting = fitToBudget(tiles, {budget, base: ERROR_TARGET, ancestors: loadAncestors, weights}); // sets the error target
   // Ancestors are fetched so that coarse tiles draw while the view's own tiles arrive (the progressive first load of ADR 0059), and a parent stays on
   // screen until its children are in (the renderer's own rule). All of them: version 0.5.5 also fetches a needed tile's siblings outside the view whenever
@@ -265,7 +345,7 @@ export function createTileset({url, origin, budget, rootText = null, loadSibling
     /** The server's ocean nodes the page dropped. */
     get oceanSkipped() { return oceanSkip?.skipped ?? 0; },
     /** The skirt walls the page built, the triangles in them and the server's skirt primitives it dropped, since the tileset was made. */
-    get walls() { return {bottom: wallBottom, ...walls, boxesLowered: boxes.lowered}; },
+    get walls() { return {bottom: wallBottom, ...walls, boxesLowered: boxes.lowered, shelvesShown: shelves.group.children.length}; },
     /** The plant contents whose baked light the page read, the plant meshes it lit, the trees' grids and their texture bytes. */
     get plantLight() { return {...plantLight}; },
     /**
@@ -291,6 +371,7 @@ export function createTileset({url, origin, budget, rootText = null, loadSibling
       }
       fitting.update(performance.now());
       tiles.update();
+      if (shelves.loaded.size) showShelves();
     },
     /**
      * A function `anchor => clearance` for the region tags: how far the line from `eye` to `anchor` (grid metres) clears the terrain of the drawn

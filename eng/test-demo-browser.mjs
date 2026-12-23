@@ -10,6 +10,7 @@ import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {WaitTimeout, classify, createWorkspace, guardWorkspace, keepTemp, signOf} from './browser-check-infra.mjs';
+import {seamExpression, seamShows} from './coast-seam.mjs';
 
 // Everything this run makes is under one folder, removed on every way out (success, failure, a signal) unless --keep-temp or
 // ANAX_DEMO_KEEP_TEMP=1 asks for it to stay (eng/browser-check-infra.mjs).
@@ -420,35 +421,45 @@ function skirtTile({color, height, checker = [0, 0, 0]}) {
 // function of the column too. The properties are written as the renderer writes them since ADR 0094: the depth in a grey picture, the shares that vary in a
 // second one (grey for one, red and green for two), and a share that is 0 or 255 everywhere as its class property's `default`; with `packed`, all three in one
 // RGBA picture, as it wrote them before.
-function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0, pane = null, depthRange = null, packed = false}) {
+// `bedHeight` may be a function of (east, north), linear over the tile (its corners are what is stored); `sides` are the edges with a pane ('W' by default) and
+// `paneFrom` the height a pane stands on where that is not the bed (the ocean's, ADR 0098). `across` is the depth picture's width in texels (not `packed`).
+function waterTile({bed, baked, bedHeight, waterHeight, depthCode, lit, sun = 0, pane = null, sides = 'W', paneFrom = null, depthRange = null, packed = false, across = 4}) {
+  const ground = typeof bedHeight === 'function' ? bedHeight : () => bedHeight;
   const shares = Object.entries({lit, sun}).map(([name, share]) => [name, typeof share === 'function' ? share : () => share]);
   const everywhere = Object.fromEntries(packed ? [] : shares.map(([name, share]) => [name, share(0)]).filter(([, value], i) => (value === 0 || value === 255) && [1, 2, 3].every(x => shares[i][1](x) === value)));
   const varying = shares.filter(([name]) => !(name in everywhere));
   const stored = name => ({index: varying.length && name !== 'depth' && !packed ? 2 : 1, texCoord: 0, channels: [name === 'depth' ? 0 : varying.findIndex(([own]) => own === name) + (packed ? 1 : 0)]});
   const images = [typeof bed === 'function' ? png(64, 64, bed) : png(4, 4, () => [...bed, 255]),
     ...(packed ? [png(4, 4, x => [typeof depthCode === 'function' ? depthCode(x) : depthCode, ...shares.map(([, share]) => share(x)), 255])]
-      : [grayPng(4, 4, x => (typeof depthCode === 'function' ? depthCode(x) : depthCode)), ...(varying.length === 1 ? [grayPng(4, 4, varying[0][1])]
+      : [grayPng(across, 4, x => (typeof depthCode === 'function' ? depthCode(x) : depthCode)), ...(varying.length === 1 ? [grayPng(4, 4, varying[0][1])]
         : varying.length === 2 ? [png(4, 4, x => [varying[0][1](x), varying[1][1](x), 0, 255])] : [])])];
   const linear = bytes => [...bytes.map(c => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }), 1];
   const parts = [];
   let offset = 0;
   const views = [];
   const add = (data, target) => { const padded = Buffer.concat([data, Buffer.alloc((4 - data.length % 4) % 4)]); views.push({buffer: 0, byteOffset: offset, byteLength: data.length, ...(target ? {target} : {})}); parts.push(padded); offset += padded.length; return views.length - 1; };
-  const quad = up => { const b = Buffer.alloc(48); [[0, 0], [256, 0], [256, 256], [0, 256]].forEach(([e, n], i) => [e, up, -n].forEach((v, j) => b.writeFloatLE(v, i * 12 + j * 4))); return b; };
+  const quad = up => { const b = Buffer.alloc(48); [[0, 0], [256, 0], [256, 256], [0, 256]].forEach(([e, n], i) => [e, up(e, n), -n].forEach((v, j) => b.writeFloatLE(v, i * 12 + j * 4))); return b; };
   const uv = () => { const b = Buffer.alloc(32); [[0, 1], [1, 1], [1, 0], [0, 0]].flat().forEach((v, i) => b.writeFloatLE(v, i * 4)); return b; };
   const indices = () => { const b = Buffer.alloc(12); [0, 1, 2, 0, 2, 3].forEach((v, i) => b.writeUInt16LE(v, i * 2)); return b; };
   const marker = () => { const b = Buffer.alloc(16); for (let i = 0; i < 4; i++) b.writeFloatLE(1, i * 4); return b; };
   const accessors = [];
   const accessor = (view, count, type, componentType, extra = {}) => { accessors.push({bufferView: view, componentType, count, type, ...extra}); return accessors.length - 1; };
-  const bounds = up => ({min: [0, up, -256], max: [256, up, 0]});
-  const tp = accessor(add(quad(bedHeight), 34962), 4, 'VEC3', 5126, bounds(bedHeight)), tt = accessor(add(uv(), 34962), 4, 'VEC2', 5126), ti = accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
-  const wp = accessor(add(quad(waterHeight), 34962), 4, 'VEC3', 5126, bounds(waterHeight)), wt = accessor(add(uv(), 34962), 4, 'VEC2', 5126);
+  const bounds = up => { const heights = [up(0, 0), up(256, 0), up(256, 256), up(0, 256)]; return {min: [0, Math.min(...heights), -256], max: [256, Math.max(...heights), 0]}; };
+  const surface = () => waterHeight;
+  const tp = accessor(add(quad(ground), 34962), 4, 'VEC3', 5126, bounds(ground)), tt = accessor(add(uv(), 34962), 4, 'VEC2', 5126), ti = accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
+  const wp = accessor(add(quad(surface), 34962), 4, 'VEC3', 5126, bounds(surface)), wt = accessor(add(uv(), 34962), 4, 'VEC2', 5126);
   const wm = accessor(add(marker(), 34962), 4, 'SCALAR', 5126), wi = accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
-  // The pane: east 0, north 0 to 256, from the bed up to the water (y up: east, up, -north).
-  const paneQuad = () => { const b = Buffer.alloc(48); [[0, bedHeight], [256, bedHeight], [256, waterHeight], [0, waterHeight]].forEach(([n, up], i) => [0, up, -n].forEach((v, j) => b.writeFloatLE(v, i * 12 + j * 4))); return b; };
-  const pp = pane && accessor(add(paneQuad(), 34962), 4, 'VEC3', 5126, {min: [0, bedHeight, -256], max: [0, waterHeight, 0]});
-  const pm = pane && accessor(add(marker(), 34962), 4, 'SCALAR', 5126);
-  const pi = pane && accessor(add(indices(), 34963), 6, 'SCALAR', 5123);
+  // The panes, along the tile's sides from the bed (or `paneFrom`) up to the water (y up: east, up, -north).
+  const ends = {W: [[0, 0], [0, 256]], E: [[256, 0], [256, 256]], S: [[0, 0], [256, 0]], N: [[0, 256], [256, 256]]};
+  const paneCorners = [...sides].flatMap(side => { const [a, b] = ends[side], low = ([e, n]) => paneFrom ?? ground(e, n); return [[a, low(a)], [b, low(b)], [b, waterHeight], [a, waterHeight]]; })
+    .map(([[e, n], up]) => [e, up, -n]);
+  const paneBuffer = () => { const b = Buffer.alloc(paneCorners.length * 12); paneCorners.flat().forEach((v, i) => b.writeFloatLE(v, i * 4)); return b; };
+  const paneIndices = () => { const b = Buffer.alloc(sides.length * 12); [...sides].forEach((_, side) => [0, 1, 2, 0, 2, 3].forEach((v, i) => b.writeUInt16LE(side * 4 + v, side * 12 + i * 2))); return b; };
+  const paneMarker = () => { const b = Buffer.alloc(paneCorners.length * 4); paneCorners.forEach((_, i) => b.writeFloatLE(1, i * 4)); return b; };
+  const pp = pane && accessor(add(paneBuffer(), 34962), paneCorners.length, 'VEC3', 5126,
+    {min: [0, 1, 2].map(k => Math.min(...paneCorners.map(c => c[k]))), max: [0, 1, 2].map(k => Math.max(...paneCorners.map(c => c[k])))});
+  const pm = pane && accessor(add(paneMarker(), 34962), paneCorners.length, 'SCALAR', 5126);
+  const pi = pane && accessor(add(paneIndices(), 34963), sides.length * 6, 'SCALAR', 5123);
   const imageViews = images.map(image => add(image));
   const material = (texture, blend) => ({pbrMetallicRoughness: {baseColorTexture: {index: texture}, metallicFactor: 0, roughnessFactor: 1},
     ...(blend ? {alphaMode: 'BLEND'} : {}), doubleSided: true, extensions: {KHR_materials_unlit: {}}});
@@ -2936,7 +2947,8 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
         const mean = a => a.reduce((s, c) => s + c, 0) / Math.max(a.length, 1);
         return JSON.stringify({n, worst, marks: Object.fromEntries(Object.entries(at).map(([key, a]) => [key, [a.length, mean(a)]]))});
       })()`;
-      await goto(base + '/3d?reload=600&camera=998,1000,240,128,500,0,90', "document.body?.dataset.preset === 'custom'");
+      // Without the shelf (ADR 0098), which hides region 1000's wall: the reference below is held to the wall and the deep beyond it.
+      await goto(base + '/3d?reload=600&shelf=off&camera=998,1000,240,128,500,0,90', "document.body?.dataset.preset === 'custom'");
       await until(async () => await field('allTilesLoaded') === 'true', 'the coast view loaded');
       await evaluate("anax3d.setAerial(false); anax3d.setOcean('coast')");
       assert.equal((await evaluate('anax3d.ocean')).mode, 'coast');
@@ -3009,6 +3021,81 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
         `it reached the horizon row ${top} of ${horizon.rows}, the coast fade matched ` +
         `OceanRing.Weight on ${coast.n} pixels (worst ${coast.worst.toFixed(1)} of 255; 0, 128, 256 m: ${[0, 128, 256].map(m => coast.marks[m][1].toFixed(0)).join(', ')}), the open sea matched the water reference ` +
         `on ${shaded.n} pixels (worst ${shaded.worst.toFixed(1)}, mean ${shaded.mean.toFixed(2)}; ${shaded.edges} along the wall's bottom edge, worst ${shaded.edgeWorst.toFixed(1)}), and with the water pass off it was the flat deep colour (${flatDrawn.n} pixels, worst ${flatDrawn.worst.toFixed(1)}).`);
+    }
+    {
+      // The coast (ADR 0098): a region's water and the ocean at the same height are one sea. The row of regions stands in the void: 1000 and 1001 side by side,
+      // level with the ocean over beds 8 m and 16 m deep, the second with a water look of its own; 1004, a column 20 m over the ocean, its panes standing on
+      // the ocean; 1007, a pit 10 m under it; and 1010, whose ground climbs from 12 m to 28 m, from west to east, so its south and north edges cross the shore.
+      const other = {...defaultLook, water: {...defaultLook.water, fog: [90, 600, 640]}}, sand = [150, 140, 110];
+      const coastLooks = Buffer.from(JSON.stringify({format: 'anaximander-aerial', version: 4, void: 0, sky: waterGolden.sky, looks: [defaultLook, other],
+        regions: [[1000, 12, 20, 0], [1001, 4, 20, 1], [1004, 12, 40, 1], [1007, 4, 10, 0], [1010, 12, 20, 1]].map(([x, floor, water, look]) => ({x, y: 1000, floor: floor * 256, water: water * 256, cells: [look, 4096]}))}));
+      const coastLookName = `environment-${createHash('sha256').update(coastLooks).digest('hex').slice(0, 16)}.json`;
+      await writeFile(join(folder, coastLookName), coastLooks);
+      const code = depth => Math.round(255 * Math.sqrt(Math.max(depth, 0) / 64));
+      const coastTiles = {1000: {bedHeight: 12, waterHeight: 20, depthCode: code(8)}, 1001: {bedHeight: 4, waterHeight: 20, depthCode: code(16)},
+        1004: {bedHeight: 12, waterHeight: 40, depthCode: code(28), pane: [40, 60, 200], sides: 'WESN', paneFrom: 20}, 1007: {bedHeight: 4, waterHeight: 10, depthCode: code(6)},
+        1010: {bedHeight: e => 12 + e / 16, waterHeight: 20, depthCode: x => code(8 - (x + 0.5) / 4), depthRange: 64, across: 64}};
+      await writeTileset(folder, Object.keys(coastTiles).map(x => ({x: Number(x), y: 1000, color: green, height: 40})));
+      const coastIndex = JSON.parse(await readFile(join(folder, 'tileset.json'), 'utf8'));
+      for (const [i, [x, tile]] of Object.entries(coastTiles).entries()) {
+        const bytes = waterTile({bed: sand, baked: [0, 0, 255], lit: 255, sun: 255, ...tile});
+        const name = `1-${x}-1000-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.glb`;
+        await writeFile(join(folder, name), bytes);
+        coastIndex.root.children[i].content = {uri: name};
+      }
+      coastIndex.root.extras = {anaximander: {environment: coastLookName, waterNormal: normalName, ocean: {height: 20}}};
+      await writeIndex(coastIndex);
+      const coastEvents = page.events.length;
+      const coastView = async (camera, query = '', reload = 600) => {
+        await goto(base + `/3d?reload=${reload}&camera=${camera}${query}`, "document.body?.dataset.preset === 'custom'");
+        await until(async () => await field('allTilesLoaded') === 'true' && (await evaluate('anax3d.water')).on && (query.includes('caustics=off') || (await evaluate('anax3d.caustics')).layer), 'the coast loaded');
+        await delay(300);
+      };
+      const shots = process.env.ANAX_DEMO_SHOTS ?? null; // a folder for the views' pictures (for a look at them)
+      const keep = async name => { if (shots) { await mkdir(shots, {recursive: true}); await writeFile(join(shots, name + '.png'), Buffer.from((await page.call('Page.captureScreenshot', {format: 'png'})).data, 'base64')); } };
+      const measured = {}, failures = [];
+      const regionsAt = {level: ['1000,1000', '1001,1000', '1010,1000'], others: ['1004,1000', '1007,1000']};
+      for (const [name, camera, far] of [['from the ocean', '999,1000,231,128,45,90,40', 400], ['from inside', '1000,1000,25,128,45,270,40', 400], ['across the corner', '999,999,238,238,45,45,40', 400],
+        ['another look, from the ocean', '1002,1000,25,128,45,270,40', 400], ['another look, from inside', '1001,1000,231,128,45,90,40', 400], ['where two depths meet', '1000,999,250,220,60,0,45', 400],
+        ['beside a beach', '1010,999,40,231,45,0,45', 75], ['straight down', '1000,1000,0,128,90,0,89', 400]]) {
+        await coastView(camera);
+        await keep(name.replaceAll(/[ ,]+/g, '-'));
+        const {profile, ...seen} = JSON.parse(await evaluate(seamExpression({...regionsAt, far})));
+        assert.ok(seen.crossings > 100 && seen.metres > 30, `the edge is in view ${name}: ` + JSON.stringify(seen));
+        measured[name] = seen;
+        const shows = seamShows(seen);
+        if (shows) failures.push(`${name}: ${shows}`);
+      }
+      assert.deepEqual(failures, [], 'region water and ocean at one level are one sea: ' + JSON.stringify(measured));
+      // Shelves stand outside the three level regions and no other, and the ocean beside the column and over the pit is what it is without any.
+      const walls = await evaluate('anax3d.skirts');
+      assert.ok(walls.shelves === 3 && walls.shelvesShown === 3 && walls.shelfTriangles > 0, 'a shelf at each level region: ' + JSON.stringify(walls));
+      // They are drawn beside their tiles, each in its place: 64 m round its region.
+      const places = JSON.parse(await evaluate(`JSON.stringify((() => { const o = anax3d.gridToWorld(0, 0, 0), out = []; anax3d.scene.traverse(m => { if (m.name !== 'anax-shelf') return;
+        m.geometry.computeBoundingBox(); const b = m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld); out.push([b.min.x - o.x, b.min.y - o.y, b.max.x - o.x, b.max.y - o.y].map(Math.round)); }); return out.sort((p, q) => p[0] - q[0]); })())`));
+      assert.deepEqual(places, [[255936, 255936, 256320, 256320], [256192, 255936, 256576, 256320], [258496, 255936, 258880, 256320]], 'the shelves\' places');
+      const FRAME_BYTES = `(async () => { const {renderer} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight; anax3d.bench(1);
+        const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', b))).join(','); })()`;
+      for (const [name, camera] of [['the column', '1003,1000,226,128,60,90,60'], ['the pit', '1006,1000,226,128,50,90,60'], ['the pit from inside', '1007,1000,30,128,45,270,60'], ['the open ocean', '1000,1010,128,128,60,30,20']]) {
+        await coastView(camera);
+        await keep(name.replaceAll(' ', '-'));
+        const withShelf = await evaluate(FRAME_BYTES);
+        await coastView(camera, '&shelf=off');
+        assert.equal(await evaluate(FRAME_BYTES), withShelf, `${name} is drawn as without shelves`);
+      }
+      // The shelves go with their tiles: after rebuilds the GL resources and the shelves drawn are what they were.
+      await coastView('1000,1000,0,128,90,0,89', '', 1);
+      const coastMemory = async () => JSON.parse(await evaluate('(() => { anax3d.bench(2); const m = anax3d.renderer.info.memory; return JSON.stringify({textures: m.textures, geometries: m.geometries, shown: anax3d.skirts.shelvesShown}); })()'));
+      const coastHeld = await coastMemory();
+      for (let turn = 1; turn <= 2; turn++) {
+        await rebuild({...coastIndex, root: {...coastIndex.root, geometricError: 512 + turn}}, `the coast rebuilt (${turn})`);
+        await until(async () => isDeepStrictEqual(await coastMemory(), coastHeld), `the coast's GL resources as before (${turn}): ${JSON.stringify(coastHeld)}`, 10000);
+      }
+      const coastLater = page.events.slice(coastEvents);
+      assert.equal(coastLater.filter(event => event.method === 'Runtime.exceptionThrown').length, 0);
+      assert.deepEqual(coastLater.filter(event => event.method === 'Log.entryAdded' && ['error', 'warning'].includes(event.params.entry.level)).map(event => event.params.entry.text), []);
+      console.log('Region water met the ocean at its level with no edge to see: ' + Object.entries(measured).map(([name, m]) =>
+        `${name} the colour changes by at most ${m.step.toFixed(1)} a metre (${m.beyond.toFixed(1)} farther off), the detail by ${m.detail.toFixed(1)}`).join('; ') + '.');
     }
     {
       // Reflections (ADR 0076): the water mirrors what stands above it. Region 1000 is water at 20 m over a bed at 10 m with a flat normal map (no
@@ -3473,7 +3560,8 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       // The rule: bottom = ocean height - fade depth(kd 2) = 20 - 140.
       const skirts = await until(async () => { const state = await evaluate('anax3d.skirts'); return state.built === 2 && state; }, 'both walls built');
       const {boxesLowered, ...wallCounts} = skirts;
-      assert.deepEqual(wallCounts, {bottom: -120, built: 2, triangles: 16, dropped: 2}, 'two tiles, each wall of four edges and two triangles an edge; both servers\' skirts left out');
+      assert.deepEqual(wallCounts, {bottom: -120, built: 2, triangles: 16, dropped: 2, shelves: 0, shelfTriangles: 0, shelvesShown: 0},
+        'two tiles, each wall of four edges and two triangles an edge; both servers\' skirts left out; no shelf beside water at 0 m');
       // The boxes the renderer culls by reach the walls' bottom: the fixture's boxes start near the terrain, as the server's do once it
       // ships no skirts, and a box that stops there would let a coastal tile, walls and all, be culled from a low view over the void. Every node read so far.
       const boxes = JSON.parse(await evaluate(`JSON.stringify((() => {
