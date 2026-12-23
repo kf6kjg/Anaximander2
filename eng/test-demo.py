@@ -345,6 +345,14 @@ class DemoTests(unittest.TestCase):
             busy.server_close()
             other.server_close()
 
+    def test_host_binds_the_named_address_and_refuses_a_hostname(self):
+        self.assertEqual(demo.bind_address("10.42.0.43"), "10.42.0.43")
+        for bad in ("localhost", "example.com", "::1", "10.42.0", ""):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                demo.bind_address(bad)
+        with demo.listen(demo.MapSource(), 0, None, None, "127.0.0.2") as server:
+            self.assertEqual(server.server_address[0], "127.0.0.2")
+
     def test_vendored_leaflet_hashes(self):
         root = demo.WEB / "vendor/leaflet"
         for entry in json.loads((root / "provenance.json").read_text())["files"]:

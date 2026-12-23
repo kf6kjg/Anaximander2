@@ -774,7 +774,10 @@ tile the renderer replaced is picked up at once; responses are never compressed
 (PNG already is) and the connection is kept alive. A 1024 px tile is about 2 MB,
 so the development grid's overview loads about 20 MB over loopback.
 
-The server binds only to loopback. It serves the demo pages from a fixed asset list,
+The server binds only to loopback unless told otherwise: `--host ADDRESS` (or `ANAX_DEMO_HOST`) names one IPv4
+address to serve on instead, for example `mise run demo -- --host 10.42.0.43` for local and LAN viewing. The demo has
+no authentication, so any address other than loopback is open to everyone who can route to it. The synthetic live
+mode's relay and sprite renderer stay on loopback, so `--live` is only usable from the machine itself. It serves the demo pages from a fixed asset list,
 `/api/demo` (public demo options), `/api/map` (a public tile catalog), `/api/regions` (label fields), recognized public tile filenames, the
 configured ocean image and, under `/3d/`, the 3D tileset index and its content-addressed tiles. No directory listings, arbitrary output files, UUID
 lookups, raw caches or configuration files are exposed. Requests open regular

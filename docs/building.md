@@ -151,7 +151,8 @@ mise run demo -- --relay-url ws://127.0.0.1:6480/live/v1/subscriber
 mise run demo -- --grid-url http://127.0.0.1:8002/
 ```
 
-Open the printed loopback URL to start in Leaflet and use **Demo viewers** to
+Open the printed URL (loopback unless `--host ADDRESS` or `ANAX_DEMO_HOST` names another IPv4 address, see the
+[map demo guide](map-demo.md)) to start in Leaflet and use **Demo viewers** to
 switch to Classic World Map. The demos have bundled browser assets and work
 without an application build. The launcher selects
 existing local/dev output or falls back to a labeled sample. See the

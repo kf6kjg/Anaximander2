@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only, loopback-only 2D map demos."""
+"""Read-only 2D and 3D map demos, on loopback unless --host (or ANAX_DEMO_HOST) names another address."""
 
 import argparse
 import base64
@@ -9,6 +9,7 @@ import collections
 import functools
 import gzip
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -656,17 +657,28 @@ class DemoHandler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
-def listen(source, port, options=None, credits=None):
-    """Bind loopback. Without an explicit port, try 8765 upward so a second demo can run."""
+DEFAULT_HOST = "127.0.0.1"
+
+
+def listen(source, port, options=None, credits=None, host=DEFAULT_HOST):
+    """Bind `host` (loopback unless the operator names an address). Without an explicit port, try 8765 upward so a second demo can run."""
     if port is not None:
-        return DemoServer(("127.0.0.1", port), source, options, credits)
+        return DemoServer((host, port), source, options, credits)
     for candidate in range(8765, 8785):
         try:
-            return DemoServer(("127.0.0.1", candidate), source, options, credits)
+            return DemoServer((host, candidate), source, options, credits)
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
                 raise
-    return DemoServer(("127.0.0.1", 0), source, options, credits)
+    return DemoServer((host, 0), source, options, credits)
+
+
+def bind_address(text):
+    """The IPv4 address to bind, checked; a hostname is refused, nothing is resolved."""
+    try:
+        return str(ipaddress.IPv4Address(text))
+    except ValueError:
+        raise ValueError(f"--host must be an IPv4 address, not {text!r}.") from None
 
 
 def main():
@@ -684,7 +696,10 @@ def main():
     live.add_argument("--live", action="store_true", help="Start a local relay and synthetic activity")
     live.add_argument("--relay-url", help="WebSocket endpoint of an existing relay, ending in /live/v1/subscriber")
     parser.add_argument("--sprites", action="store_true", help="Start the private Anax sprite renderer with --sample --live")
-    parser.add_argument("--port", type=int, help="Loopback port (default 8765, or the next free one); 0 chooses a free port")
+    parser.add_argument("--host", default=os.environ.get("ANAX_DEMO_HOST") or DEFAULT_HOST,
+                        help="IP address to serve on (default 127.0.0.1, or $ANAX_DEMO_HOST). Any other address is reachable by whoever can route to it; "
+                             "the demo has no authentication")
+    parser.add_argument("--port", type=int, help="Port (default 8765, or the next free one); 0 chooses a free port")
     parser.add_argument("--credits", type=Path, help="Credits list (JSON) for the content shown; published as credits.html (ADR 0089)")
     parser.add_argument("--save-regions", action="store_true",
                         help="Read region names and ratings from the database (--config) and save them as regions.json in --maps, for the "
@@ -716,6 +731,10 @@ def main():
         parser.error("--render-commit, --rendered, --data-only and --allow-modified go with --export.")
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("Port must be 0..65535.")
+    try:
+        host = bind_address(args.host)
+    except ValueError as error:
+        parser.error(str(error))
     if args.sample_regions is not None:
         if not 1 <= args.sample_regions <= MAX_SAMPLE_REGIONS:
             parser.error(f"Sample region count must be 1..{MAX_SAMPLE_REGIONS}.")
@@ -774,8 +793,8 @@ def main():
                                 "focus": [{"x": region["x"], "y": region["y"]} for region in regions]}
                 if args.sprites:
                     live_options["sprites"] = sprite_endpoint(endpoint)
-            with listen(source, args.port, {"gridAuthority": grid, "live": live_options}, credits) as server:
-                print(f"Map demo: http://127.0.0.1:{server.server_port}", flush=True)
+            with listen(source, args.port, {"gridAuthority": grid, "live": live_options}, credits, host) as server:
+                print(f"Map demo: http://{host}:{server.server_port}", flush=True)
                 print(f"Read-only tiles: {maps}" if maps else "Built-in synthetic sample; no map output selected.", flush=True)
                 print("Press Ctrl+C to stop.", flush=True)
                 server.serve_forever()
