@@ -34,7 +34,7 @@ public partial class DatabaseTests {
         string configuration = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Name;
         string app = Environment.GetEnvironmentVariable("ANAX_PROCESS_APP_DLL") ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "Anaximander", configuration, "Anaximander.dll"));
         await using var host = new ChildApplication(app, toml, log, _output.FullName, isolated: true);
-        using var client = new HttpClient { BaseAddress = await host.Listening(), Timeout = TimeSpan.FromSeconds(30) };
+        using var client = new HttpClient { BaseAddress = await host.Listening(), Timeout = ChildApplication.Patience };
         client.DefaultRequestHeaders.Add("Authorization", _config.Server.APIKeys);
         string Tile(int x, int y, int z = 1) => Path.Combine(_output.FullName, $"map-{z}-{x}-{y}-objects.png");
         byte[] Read(int x, int y, int z = 1) => File.ReadAllBytes(Tile(x, y, z));

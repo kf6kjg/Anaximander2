@@ -194,9 +194,12 @@ namespace UnitTests.Database {
 					if (match.Success) _listening.TrySetResult(new Uri(match.Groups[1].Value));
 				}
 			}
+			/// <summary>How long a test waits for the application to draw what it was asked to.</summary>
+			internal static readonly TimeSpan Patience = TimeSpan.FromMinutes(3);
 			public async Task<Uri> Listening() {
 				var exit = _process.WaitForExitAsync();
-				var completed = await Task.WhenAny(_listening.Task, exit).WaitAsync(TimeSpan.FromSeconds(30));
+				// It listens once every region is drawn, and compressing the 3D tiles' pictures (ADR 0096) takes most of that: a busy or small machine needs more than half a minute.
+				var completed = await Task.WhenAny(_listening.Task, exit).WaitAsync(Patience);
 				if (completed == exit) {
 					await Task.WhenAll(_stdout, _stderr);
 					Assert.Fail("Application exited before listening: " + Output);
