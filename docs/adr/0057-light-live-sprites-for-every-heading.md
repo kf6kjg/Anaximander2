@@ -7,7 +7,7 @@
 - Historical evidence: Not applicable
 - Implementation: `LightGrade` yaw-averaged grade threaded through `EnvironmentLook` and `PixelEnvironment.BuildLooks`; `OBBRenderer.RenderSpriteAsync`; the `anXs` chunk in `Sprites/SpritePng`; region environment lookup in `SpriteHost` and its wiring in `Program`; `readSpriteLight`, `groundShadow` and the overlay in the map demo. Container-free unit tests and the demo's headless Chrome check (Evidence); not run against an operator grid
 - Supersedes: None
-- Superseded by: None
+- Superseded by: [0099](0099-surfaces-lit-with-their-own-smooth-normals.md), in part: the normal averaged over the headings is the smooth one where the viewer has one, and it is measured in the linkset's metres, not in the picture's stretched ones
 - Extends: [0056](0056-anax-rendered-live-demo-sprites.md)
 - See also: [0088](0088-live-map-orientation-and-the-producer-appearance-snapshot.md): the heading that selects the sprite's rotation is now derived from the full root orientation; the lighting here is unchanged
 

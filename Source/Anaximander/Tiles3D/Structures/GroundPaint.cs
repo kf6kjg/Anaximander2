@@ -581,7 +581,7 @@ namespace Anaximander.Tiles3D.Structures {
 				for (int ty = At(minY); ty <= At(maxY) && !near; ++ty)
 					for (int tx = At(minX); tx <= At(maxX) && !near; ++tx) near = tops[ty * tiles + tx] > Solid && low * Units <= tops[ty * tiles + tx];
 				if (near) rasterizer.AddTriangle(new((float)t.Ax, (float)t.Ay, (float)t.Az), new((float)t.Bx, (float)t.By, (float)t.Bz), new((float)t.Cx, (float)t.Cy, (float)t.Cz),
-					t.Ua, t.Ub, t.Uc, t.Sampler, t.Emissive);
+					t.Ua, t.Ub, t.Uc, t.Sampler, t.Emissive, t.Smooth);
 			}
 		}
 	}

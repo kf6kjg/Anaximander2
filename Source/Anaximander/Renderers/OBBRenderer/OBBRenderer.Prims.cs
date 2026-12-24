@@ -140,6 +140,13 @@ namespace Anaximander {
 			/// the top-down cut: only an upward face reaches the sink.
 			/// </summary>
 			internal bool AllFacings { get; init; }
+			/// <summary>Read the vertex normals of each triangle submitted (<see cref="VertexNormals"/>), for its light (ADR 0099). Not without an environment, where nothing is lit.</summary>
+			internal bool ReadNormals { get; init; }
+			/// <summary>
+			/// With <see cref="ReadNormals"/>, the unit vertex normals of the triangle the sink is being given, in the region's axes, as the viewer has them: the asset's own for a mesh
+			/// or sculpt, <see cref="GeometryMesh.Shading"/> for a parametric prim, the pose's for a mesh posed on a skeleton. Zero for a vertex that has none.
+			/// </summary>
+			internal (Vector3 A, Vector3 B, Vector3 C) VertexNormals { get; private set; }
 			/// <summary>
 			/// Metres the region square is grown by on every side for <c>regionBounded</c> (the 3D bake's margin, ADR 0060); 0 (the 2D picture) is
 			/// the square itself.
@@ -188,6 +195,7 @@ namespace Anaximander {
 				// Once the share is spent no further asset prim can fit: do not even read its asset.
 				if (assetShape != null && AssetTriangles >= AssetTriangleShare) { ++ShareOmitted; return; }
 				GeometryMesh mesh;
+				RiggedMesh posedRig = null;
 				Vector3[] placed = null; // a posed mesh's vertices, already in the region (its texture coordinates stay those of the stored mesh, as in the viewer)
 				Primitive.TextureEntry entry = null;
 				// Legacy materials apply to every prim kind through the one per-face sampler function below.
@@ -216,7 +224,7 @@ namespace Anaximander {
 					if (posed != null) {
 						ChargeRead?.Invoke(meshReference.Asset);
 						if (await _owner._textures.GetRiggedMeshAsync(meshReference.Asset, cancellationToken).ConfigureAwait(false) is not { Mesh: { } rigged }) return;
-						mesh = rigged.Mesh;
+						mesh = rigged.Mesh; posedRig = rigged;
 						placed = posed.Place(rigged, cancellationToken, stored: StoredFrame != null);
 					}
 					else {
@@ -279,6 +287,14 @@ namespace Anaximander {
 					AssetTriangles += counted; ShareChanged?.Invoke();
 				}
 				Placed?.Invoke(vertices);
+				Vector3[] normals = null;
+				if (ReadNormals) {
+					if (placed != null) normals = ((AnimeshPose)prim.Pose).PlaceNormals(posedRig, mesh, cancellationToken);
+					else {
+						normals = new Vector3[mesh.Vertices.Length];
+						for (int i = 0; i < normals.Length; ++i) normals[i] = SmoothNormals.Turn(mesh.NormalForLight(i), prim.Scale, rot);
+					}
+				}
 				var faceEmissive = ReadEmissive ? new Dictionary<int, bool>() : null;
 				var sharpened = new HashSet<int>();
 				// P2: the projectors this prim may shadow (its every drawn face can block one, not only those facing up), or null.
@@ -312,6 +328,7 @@ namespace Anaximander {
 						var texture = entry.GetFace((uint)face);
 						faceEmissive.Add(face, emissive = texture.Fullbright || texture.Glow > 0);
 					}
+					VertexNormals = normals == null ? default : (normals[a], normals[b], normals[c]);
 					_sink(vertices[a], vertices[b], vertices[c],
 						sampler.Transform(mesh.Vertices[a], prim.Scale), sampler.Transform(mesh.Vertices[b], prim.Scale),
 						sampler.Transform(mesh.Vertices[c], prim.Scale), sampler, emissive);

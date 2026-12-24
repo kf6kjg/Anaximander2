@@ -145,6 +145,7 @@ namespace Anaximander.Geometry {
                 s.PathSkew != 0 || s.PathTwist != s.PathTwistBegin || Math.Abs(0.5f*(1-path.holeSizeY)*path.radius) > 0.001f;
             var vertices = ImmutableArray.CreateBuilder<MeshVertex>();
             var triangles = ImmutableArray.CreateBuilder<MeshTriangle>();
+            var corners = new List<(int Surface, int Vertex, int Layer)>(); // of each vertex, for its smooth normal; surface -1 for a flat cap
             var layers = new Vector3[path.pathNodes.Count][];
             for (int layer = 0; layer < layers.Length; layer++) {
                 token.ThrowIfCancellationRequested();
@@ -172,6 +173,11 @@ namespace Anaximander.Geometry {
                 }
             }
             int first = !hasHollow && sides > 4 && !cut ? 1 : 0;
+            var walls = new WallNormals(layers, closedPath: !caps, closedProfile: !cut, poles: circular && sphere);
+            // What a step round the profile is smoothed with (ADR 0099): all of a round outside (0) or of a round hole (1), and nothing else for a flat side, a flat side of a hole, a
+            // cut, or the chord that closes a ball's half circle.
+            int SurfaceOf(int i, int next, bool cutEdge) => cutEdge || !hasHollow && sides > 4 && next == first ? 2 + i
+                : hasHollow && i >= profile.numOuterVerts ? (hollowSides > 4 ? 1 : 2 + i) : sides > 4 ? 0 : 2 + i;
             for (int layer = 1; layer < layers.Length; layer++) {
                 token.ThrowIfCancellationRequested();
                 for (int i = first; i < profile.coords.Count; i++) {
@@ -192,11 +198,21 @@ namespace Anaximander.Geometry {
                     if (sphere && !cutEdge) { u1 = u1*2-1; u2 = u2*2-1; if (i >= profile.numOuterVerts) { u1-=hollow;u2-=hollow; } }
                     // Viewer path TexT is bottom-origin; GeometryMesh uses image rows.
                     float v1 = 1-path.pathNodes[layer].percentOfPath, v0 = 1-path.pathNodes[layer-1].percentOfPath;
-                    if (!Add(layers[layer][i], layers[layer-1][i], layers[layer][next], new Vector2(u1,v1), new Vector2(u1,v0), new Vector2(u2,v1), face) ||
-                        !Add(layers[layer][next], layers[layer-1][i], layers[layer-1][next], new Vector2(u2,v1), new Vector2(u1,v0), new Vector2(u2,v0), face)) return null;
+                    int surface = SurfaceOf(i, next, cutEdge);
+                    walls.AddStep(surface, i, next, layer);
+                    if (!Add(layers[layer][i], layers[layer-1][i], layers[layer][next], new Vector2(u1,v1), new Vector2(u1,v0), new Vector2(u2,v1), face, (surface, i, layer), (surface, i, layer-1), (surface, next, layer)) ||
+                        !Add(layers[layer][next], layers[layer-1][i], layers[layer-1][next], new Vector2(u2,v1), new Vector2(u1,v0), new Vector2(u2,v0), face, (surface, next, layer), (surface, i, layer-1), (surface, next, layer-1))) return null;
                 }
             }
-            return triangles.Count == 0 ? null : new GeometryMesh(vertices.ToImmutable(), triangles.ToImmutable());
+            if (triangles.Count == 0) return null;
+            walls.Finish();
+            var shading = ImmutableArray.CreateBuilder<Vector3>(vertices.Count);
+            for (int i = 0; i < corners.Count; ++i) {
+                var (surface, vertex, layer) = corners[i];
+                var smooth = surface < 0 ? Vector3.Zero : SmoothNormals.Unit(walls.At(surface, vertex, layer));
+                shading.Add(smooth == Vector3.Zero ? vertices[i].Normal : smooth);
+            }
+            return new GeometryMesh(vertices.ToImmutable(), triangles.ToImmutable()) { Shading = shading.MoveToImmutable() };
 
             bool AddCap(int layer, int a, int b, int c, int face, bool flip, bool lowerCap = false, bool circularPath = false) {
                 if ((uint)a >= profile.coords.Count || (uint)b >= profile.coords.Count || (uint)c >= profile.coords.Count) return false;
@@ -213,9 +229,10 @@ namespace Anaximander.Geometry {
                     if (lowerCap) return circularPath ? new Vector2(uv.U, 1 - uv.V) : new Vector2(1 - uv.U, uv.V);
                     return new Vector2(uv.U, uv.V);
                 }
-                return Add(layers[layer][a], layers[layer][b], layers[layer][c], Uv(a), Uv(b), Uv(c), face);
+                return Add(layers[layer][a], layers[layer][b], layers[layer][c], Uv(a), Uv(b), Uv(c), face, (-1, 0, 0), (-1, 0, 0), (-1, 0, 0));
             }
-            bool Add(Vector3 a, Vector3 b, Vector3 c, Vector2 ua, Vector2 ub, Vector2 uc, int face) {
+            bool Add(Vector3 a, Vector3 b, Vector3 c, Vector2 ua, Vector2 ub, Vector2 uc, int face,
+                    (int, int, int) cornerA, (int, int, int) cornerB, (int, int, int) cornerC) {
                 if (!Finite(a) || !Finite(b) || !Finite(c) || !Finite(ua) || !Finite(ub) || !Finite(uc) || face is < 0 or > 31) return false;
                 Vector3 normal = Vector3.Cross(b-a,c-a);
                 float length = normal.Length();
@@ -229,10 +246,55 @@ namespace Anaximander.Geometry {
                 normal /= length;
                 int offset = vertices.Count;
                 vertices.Add(new MeshVertex(a,normal,ua)); vertices.Add(new MeshVertex(b,normal,ub)); vertices.Add(new MeshVertex(c,normal,uc));
+                corners.Add(cornerA); corners.Add(cornerB); corners.Add(cornerC);
                 triangles.Add(new MeshTriangle(offset,offset+1,offset+2,face));
                 return true;
             }
         }
+        /// <summary>
+        /// The smooth normals of a prim's walls (ADR 0099), by the viewer's rule (Firestorm f73fec741f, <c>llvolume.cpp</c>: <c>createVolumeFaces</c> and <c>LLVolumeFace::createSide</c>).
+        /// It has no smoothing angle: every face of a prim is a grid of its own, profile by path, and a vertex takes the sum of the area vectors of the steps round it in that
+        /// grid. So a face is smooth in both directions, along a twisted or curved path too, and an edge between two faces is hard. The flat sides of a hole, one face, do not share their
+        /// vertices either. The grid closes on itself along a closed path and round an uncut profile; and where a half circle's end stays in one place along the path (a ball's poles),
+        /// the normal there is the axis. All of it is in the unscaled prim, before the prim's own scale turns the normals.
+        /// <para>Not followed: the viewer counts one corner of each step more than the others, which leans its normals up to 5 degrees one way, and smooths one corner of a flat hole.</para>
+        /// </summary>
+        private sealed class WallNormals(Vector3[][] layers, bool closedPath, bool closedProfile, bool poles) {
+            private readonly Dictionary<(int Surface, int Vertex), Vector3[]> _sums = new();
+            private readonly Dictionary<int, (int First, int Last)> _ends = new();
+
+            /// <summary>One step along the profile and the path. The steps of a surface come in the order of its profile.</summary>
+            internal void AddStep(int surface, int from, int to, int layer) {
+                Vector3 a = layers[layer][from], b = layers[layer-1][from], c = layers[layer][to], d = layers[layer-1][to];
+                var area = Vector3.Cross(b-a, c-a) + Vector3.Cross(b-c, d-c);
+                Vector3[] left = Sums(surface, from), right = Sums(surface, to);
+                left[layer] += area; left[layer-1] += area; right[layer] += area; right[layer-1] += area;
+                _ends[surface] = _ends.TryGetValue(surface, out var ends) ? (ends.First, layer == 1 ? to : ends.Last) : (from, to);
+            }
+
+            private Vector3[] Sums(int surface, int vertex) {
+                if (!_sums.TryGetValue((surface, vertex), out var sums)) _sums.Add((surface, vertex), sums = new Vector3[layers.Length]);
+                return sums;
+            }
+
+            internal void Finish() {
+                if (closedPath) foreach (var sums in _sums.Values) sums[0] = sums[^1] = sums[0] + sums[^1];
+                foreach (var (surface, (first, last)) in _ends) {
+                    Vector3[] low = _sums[(surface, first)], high = _sums[(surface, last)];
+                    bool lowStays = Stays(first);
+                    // Round surfaces only: a flat side's two ends are not one place.
+                    if (closedProfile && surface < 2 && !lowStays) for (int i = 0; i < layers.Length; ++i) low[i] = high[i] = low[i] + high[i];
+                    if (!poles) continue;
+                    if (lowStays) Array.Fill(low, Vector3.UnitX);
+                    if (Stays(last)) Array.Fill(high, -Vector3.UnitX);
+                }
+            }
+
+            private bool Stays(int vertex) => Array.TrueForAll(layers, layer => (layer[vertex] - layers[0][vertex]).LengthSquared() < 0.000001f);
+
+            internal Vector3 At(int surface, int vertex, int layer) => _sums[(surface, vertex)][layer];
+        }
+
         private static bool Finite(Vector3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z) && Math.Abs(p.X)<=4 && Math.Abs(p.Y)<=4 && Math.Abs(p.Z)<=4;
         private static bool Finite(Vector2 p) => float.IsFinite(p.X) && float.IsFinite(p.Y);
 

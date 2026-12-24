@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Anaximander.Eep;
+using Anaximander.Geometry;
 using DataReader;
 using LibreMetaverse;
 using SkiaSharp;
@@ -72,7 +73,7 @@ namespace Anaximander {
 			Edge Edge0, Edge Edge1, Edge Edge2, double InverseArea,
 			double Z0, double Z1, double Z2, int Left, int Top, int Right, int Bottom, int Order, SKColor Color,
 			TextureCoordinate UV0, TextureCoordinate UV1, TextureCoordinate UV2, FaceTextureSampler Sampler, TextureMip Mip,
-			Vec3 Normal, bool Emissive, PbrTriangleFrame PbrFrame = null);
+			Vec3 Normal, bool Emissive, PbrTriangleFrame PbrFrame = null, SmoothNormals Smooth = default);
 
 		// Index is the fragment's triangle in the sorted triangle list (-1 for the terrain), which E2 reads the face normal and the
 		// emissive flag from; Order is the submission order used only to break depth ties.
@@ -82,17 +83,28 @@ namespace Anaximander {
 
 		// World vertices are counterclockwise when viewed from above.
 		internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, SKColor color) =>
-            AddTriangle(a, b, c, color, default, default, default, null);
+            AddTriangle(a, b, c, color, default, default, default, null, false, (a, b, c), default);
 
         /// <param name="emissive">The face is fullbright or glowing: the environment's light grade does not touch it.</param>
+        /// <param name="normals">The vertex normals the triangle is lit with (ADR 0099), in the order of its vertices; the default for a flat one.</param>
+        /// <param name="surface">The triangle's vertices in metres, for its light, where those given are stretched to the picture (a sprite's); null: they are the same.</param>
         internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, TextureCoordinate uvA, TextureCoordinate uvB,
-                TextureCoordinate uvC, FaceTextureSampler sampler, bool emissive = false) {
+                TextureCoordinate uvC, FaceTextureSampler sampler, bool emissive = false, (Vector3 A, Vector3 B, Vector3 C) normals = default,
+                (Vector3 A, Vector3 B, Vector3 C)? surface = null) {
             if (sampler == null || sampler.IsInvisible || !uvA.IsFinite || !uvB.IsFinite || !uvC.IsFinite) return;
-            AddTriangle(a, b, c, SKColors.White, uvA, uvB, uvC, sampler, emissive);
+            var lit = surface ?? (a, b, c);
+            AddTriangle(a, b, c, SKColors.White, uvA, uvB, uvC, sampler, emissive, lit, normals == default ? default : SmoothNormals.Of(normals, FaceNormal(lit.A, lit.B, lit.C)));
+        }
+
+        /// <summary>As the other, for a triangle whose normals are packed already.</summary>
+        internal void AddTriangle(Vector3 a, Vector3 b, Vector3 c, TextureCoordinate uvA, TextureCoordinate uvB,
+                TextureCoordinate uvC, FaceTextureSampler sampler, bool emissive, SmoothNormals smooth) {
+            if (sampler == null || sampler.IsInvisible || !uvA.IsFinite || !uvB.IsFinite || !uvC.IsFinite) return;
+            AddTriangle(a, b, c, SKColors.White, uvA, uvB, uvC, sampler, emissive, (a, b, c), smooth);
         }
 
         private void AddTriangle(Vector3 a, Vector3 b, Vector3 c, SKColor color,
-                TextureCoordinate uvA, TextureCoordinate uvB, TextureCoordinate uvC, FaceTextureSampler sampler, bool emissive = false) {
+                TextureCoordinate uvA, TextureCoordinate uvB, TextureCoordinate uvC, FaceTextureSampler sampler, bool emissive, (Vector3 A, Vector3 B, Vector3 C) surface, SmoothNormals smooth) {
 			if (color.Alpha <= InvisibleAlpha || !float.IsFinite(a.Z) || !float.IsFinite(b.Z) || !float.IsFinite(c.Z))
 				return;
 
@@ -123,16 +135,16 @@ namespace Anaximander {
             }
 
 			// A PBR face with data textures gets its per-triangle tangent frame and the textures' coordinates and levels once here.
-			var faceNormal = FaceNormal(a, b, c);
+			var faceNormal = FaceNormal(surface.A, surface.B, surface.C);
 			PbrTriangleFrame frame = null;
 			if (sampler?.Pbr?.Data is { } data)
-				frame = PbrTriangleFrame.Create(data, (a.X, a.Y, a.Z), (b.X, b.Y, b.Z), (c.X, c.Y, c.Z), sampler.NativeOf(uvA), sampler.NativeOf(uvB), sampler.NativeOf(uvC), faceNormal,
+				frame = PbrTriangleFrame.Create(data, (surface.A.X, surface.A.Y, surface.A.Z), (surface.B.X, surface.B.Y, surface.B.Z), (surface.C.X, surface.C.Y, surface.C.Z), sampler.NativeOf(uvA), sampler.NativeOf(uvB), sampler.NativeOf(uvC), faceNormal,
 					new PbrTriangleFrame.Point(pa.X, pa.Y), new PbrTriangleFrame.Point(pb.X, pb.Y), new PbrTriangleFrame.Point(pc.X, pc.Y), area);
 
 			_sorted = false;
 			_triangles.Add(new Triangle(new Edge(pb, pc), new Edge(pc, pa), new Edge(pa, pb), 1 / area,
 				a.Z, c.Z, b.Z, (int)left, (int)top, (int)right, (int)bottom, _triangles.Count, color, uvA, uvC, uvB, sampler, mip,
-				faceNormal, emissive, frame));
+				faceNormal, emissive, frame, smooth));
 		}
 
 		// Unit normal of a face wound counterclockwise seen from above, region axes; straight up when the face is degenerate.
@@ -392,25 +404,35 @@ namespace Anaximander {
 			ref readonly var triangle = ref CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
 			double shaded = shadow == null || triangle.Emissive ? 0 : shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
-				triangle.Normal, triangle.Emissive, shaded);
+				NormalAt(triangle, x, y), triangle.Emissive, shaded);
 			return Shade(fragment.Color, triangle, light, point, x, y);
+		}
+
+		// The normal a triangle is lit with at a pixel's centre: between its vertices' normals (stored as A, C, B like the rest), turned toward its own where they disagree, as the
+		// 3D bake lights a texel (ADR 0099); a flat triangle's own.
+		private static Vec3 NormalAt(in Triangle triangle, int x, int y) {
+			if (triangle.Smooth.IsFlat || triangle.Emissive) return triangle.Normal;
+			double a = triangle.Edge0.Evaluate(x + 0.5, y + 0.5) * triangle.InverseArea, c = triangle.Edge1.Evaluate(x + 0.5, y + 0.5) * triangle.InverseArea;
+			return triangle.Smooth.TryAt(a, 1 - a - c, c, out var smooth) ? SmoothNormals.Shading(smooth, triangle.Normal) : triangle.Normal;
 		}
 
 		// The lit colour of a fragment at a surface point. A PBR fragment (ADR 0083) takes the PBR model; its face's factors are the side table its sampler carries.
 		private static SKColor Shade(SKColor color, in Triangle triangle, LightGrade light, in SurfacePoint point, int x, int y) {
 			if (triangle.Sampler?.Pbr is { } pbr)
-				return triangle.PbrFrame != null ? light.ShadePbr(color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbr(color, pbr, point);
+				return triangle.PbrFrame != null ? light.ShadePbr(color, pbr, FragmentData(triangle, pbr, x, y, point.Normal), point) : light.ShadePbr(color, pbr, point);
 			return light.Shade(color, point);
 		}
 
 		// As Shade, in linear light and not clamped, for the water fog.
 		private static Vec3 ShadeLinear(SKColor color, in Triangle triangle, LightGrade light, in SurfacePoint point, int x, int y) => triangle.Sampler?.Pbr is { } pbr
-			? (triangle.PbrFrame != null ? light.ShadePbrLinear(color, pbr, FragmentData(triangle, pbr, x, y), point) : light.ShadePbrLinear(color, pbr, point))
+			? (triangle.PbrFrame != null ? light.ShadePbrLinear(color, pbr, FragmentData(triangle, pbr, x, y, point.Normal), point) : light.ShadePbrLinear(color, pbr, point))
 			: light.ShadeLinear(color, point);
 
-		// The data textures' terms at the pixel centre, from the triangle's own interpolation weights.
-		private static PbrFragmentData FragmentData(in Triangle triangle, PbrFaceShading pbr, int x, int y) =>
-			triangle.PbrFrame.Evaluate(pbr, triangle.Edge0.Evaluate(x + 0.5, y + 0.5) * triangle.InverseArea, triangle.Edge1.Evaluate(x + 0.5, y + 0.5) * triangle.InverseArea);
+		// The data textures' terms at the pixel centre, from the triangle's own interpolation weights; a normal map tilts the normal the triangle is lit with there.
+		private static PbrFragmentData FragmentData(in Triangle triangle, PbrFaceShading pbr, int x, int y, Vec3 normal) {
+			var data = triangle.PbrFrame.Evaluate(pbr, triangle.Edge0.Evaluate(x + 0.5, y + 0.5) * triangle.InverseArea, triangle.Edge1.Evaluate(x + 0.5, y + 0.5) * triangle.InverseArea);
+			return triangle.Smooth.IsFlat ? data : data with { Normal = SmoothNormals.Carry(data.Normal, triangle.Normal, normal) };
+		}
 
 		// E2 then E1 for a submerged fragment in linear light, with no clamp in between (ADR 0049 amendment, L4).
 		private SKColor GradeAndFog(Fragment fragment, LightGrade light, ISunShadow shadow, double waterHeight, EnvironmentFrame frame, int x, int y) {
@@ -423,7 +445,7 @@ namespace Anaximander {
 				: depth > 0 && shadow is IWaterEntryShadow entry ? entry.BedOcclusion(x, y, depth)
 				: shadow.Occlusion(x, y, Math.Max(fragment.Depth, waterHeight));
 			var point = new SurfacePoint((x + 0.5) * (256d / _width), (_height - y - 0.5) * (256d / _height), fragment.Depth,
-				triangle.Normal, triangle.Emissive, shaded, depth);
+				NormalAt(triangle, x, y), triangle.Emissive, shaded, depth);
 			var lit = ShadeLinear(fragment.Color, triangle, light, point, x, y);
 			return WaterFog.Encode(WaterFog.ShadeLinear(lit, waterHeight - fragment.Depth, frame), fragment.Color.Alpha);
 		}

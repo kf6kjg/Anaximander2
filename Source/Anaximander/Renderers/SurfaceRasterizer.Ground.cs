@@ -180,7 +180,7 @@ namespace Anaximander {
 				var color = fragment.Color;
 				if (look == null) return new Texel(SourceOver(submerged ? Reveal(fogged, color, terrain.WaterHeight - ground) : color, below.Picture), SourceOver(color, below.Bed), below.Sun);
 				ref readonly var triangle = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_triangles)[fragment.Index];
-				var point = new SurfacePoint(x * _groundStep, (_height - 1 - y) * _groundStep, fragment.Depth, triangle.Normal, triangle.Emissive, triangle.Emissive ? 0 : shaded, depth);
+				var point = new SurfacePoint(x * _groundStep, (_height - 1 - y) * _groundStep, fragment.Depth, NormalAt(triangle, x, y), triangle.Emissive, triangle.Emissive ? 0 : shaded, depth);
 				if (!submerged) return new Texel(SourceOver(Shade(color, triangle, look.Light, point, x, y), below.Picture), below.Bed, below.Sun);
 				var lit = ShadeLinear(color, triangle, look.Light, point, x, y);
 				var picture = SourceOver(WaterFog.Encode(WaterFog.ShadeLinear(lit, terrain.WaterHeight - ground, look.Frame), color.Alpha), below.Picture);

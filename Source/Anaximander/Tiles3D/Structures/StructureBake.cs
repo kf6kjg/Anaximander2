@@ -320,9 +320,10 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
-		/// change a lit texel or the drape. 2: the display step baked into the drape and the texels.
+		/// change a lit texel or the drape. 2: the display step baked into the drape and the texels. 3: a texel, and a painted surface of the drape,
+		/// is lit with its source's smooth normal, a mesh's, a sculpt's or a round prim's (ADR 0099).
 		/// </summary>
-		internal const int LightingVersion = 2;
+		internal const int LightingVersion = 3;
 		private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(StructureBake));
 		/// <summary>
 		/// The version of the shared per-prim path the bake reads, part of the reuse key: raise it whenever a change to placement,
@@ -480,9 +481,10 @@ namespace Anaximander.Tiles3D.Structures {
 			// exact. So every region that reads it has the same vertices, and whatever follows from them (ADR 0097, the review's S2).
 			double east = 0, north = 0;
 			static double Fixed(float metres) => Math.Round(metres * (double)VertexUnits) / VertexUnits;
-			var pass = new OBBRenderer.PrimPass(renderer,
+			OBBRenderer.PrimPass pass = null;
+			pass = new OBBRenderer.PrimPass(renderer,
 				(a, b, c, ua, ub, uc, sampler, emissive) => pending.Add(new SourceTriangle(Fixed(a.X) + east, Fixed(a.Y) + north, Fixed(a.Z), Fixed(b.X) + east, Fixed(b.Y) + north, Fixed(b.Z),
-					Fixed(c.X) + east, Fixed(c.Y) + north, Fixed(c.Z), ua, ub, uc, sampler, emissive, foreign, owner)),
+					Fixed(c.X) + east, Fixed(c.Y) + north, Fixed(c.Z), ua, ub, uc, sampler, emissive, foreign, owner, pass.VertexNormals)),
 				DetailPixels, DetailPixels, regionBounded: true) {
 				AllFacings = true,
 				MeshDetail = MeshSimplifier.BakeDetail,
@@ -490,6 +492,7 @@ namespace Anaximander.Tiles3D.Structures {
 				Cell = limits.IsUnlimited ? voxel : 0,
 				RegionMargin = (float)limits.ReadMarginFor(voxel),
 				ReadEmissive = true,
+				ReadNormals = true,
 			};
 			double occupancy = 0, spacing = voxel / 2;
 			await OBBRenderer.ForEachRegionPrimAsync(prims, MaxPrimHeight(terrain), (_, _, _) => Task.CompletedTask, async (prim, pos, rot) => {
@@ -1050,8 +1053,13 @@ namespace Anaximander.Tiles3D.Structures {
 		private static Int128 Fixed(double value) => (Int128)Math.Round(value * FixedScale);
 
 		/// <summary>A kept coloured sample: its point, colour, whether its face is emissive and, for a PBR face, one more than its entry's
-		/// index in <see cref="RegionGeometry.PbrFaces"/> (the side table; a 16-bit field in the padding the record already had, so the sample is no larger).</summary>
-		internal readonly record struct Sample(float X, float Y, float Z, int Rgb, bool Emissive, ushort Pbr = 0);
+		/// index in <see cref="RegionGeometry.PbrFaces"/> (the side table), and the smooth normal of a point the viewer shades smoothly (<see cref="SmoothNormals.PackCoarse"/>;
+		/// 0: none). The emissive flag lies over the colour, so the sample is no larger for either.</summary>
+		internal readonly record struct Sample(float X, float Y, float Z, int Packed, ushort Pbr, ushort Smooth) {
+			internal Sample(float x, float y, float z, int rgb, bool emissive, ushort pbr = 0, ushort smooth = 0) : this(x, y, z, rgb & 0xFFFFFF | (emissive ? 1 << 24 : 0), pbr, smooth) { }
+			internal int Rgb => Packed & 0xFFFFFF;
+			internal bool Emissive => Packed >> 24 != 0;
+		}
 
 		private static RegionGeometry Surface(List<SourceTriangle> sources, double v, int level, double originX, double originY, int columnsX, int columnsY,
 				double[] ground, sbyte[] bandSolid, List<(int I0, int J0, int NI, int NJ)> strips, List<int> xLines, List<int> yLines, double z0, double topLine,
@@ -1148,6 +1156,7 @@ namespace Anaximander.Tiles3D.Structures {
 				if (!t.Normal(out double nx, out double ny, out double nz, out double area)) continue;
 				var mip = SurfaceLattice.Level(t, v);
 				bool foreign = t.Foreign, emissive = t.Emissive;
+				var smooth = t.Smooth;
 				// A PBR face's entry in the side table: the nearest-sample fallback of the transfer lights it as the face is lit. Past 65,534
 				// distinct entries a face is kept as a legacy sample (code 0).
 				ushort pbr = 0;
@@ -1175,7 +1184,7 @@ namespace Anaximander.Tiles3D.Structures {
 					if (samples.Count >= limits.KeptSamples) throw new StructureLimitException($"more than {limits.KeptSamples} kept surface samples");
 					if (samples.Count == samples.Capacity) counts.RequireSamples(samples.Count + 1L);
 					grid.MarkSample(sx, sy, sz);
-					samples.Add(new Sample((float)x, (float)y, (float)z, rgb, emissive, pbr));
+					samples.Add(new Sample((float)x, (float)y, (float)z, rgb, emissive, pbr, smooth.TryAt(w0, w1, w2, out var normal) ? SmoothNormals.PackCoarse(normal) : (ushort)0));
 				}, cancellationToken, world.East, world.North);
 			}
 			// The sources are spent: free them before the surface work.
@@ -1376,6 +1385,7 @@ namespace Anaximander.Tiles3D.Structures {
 					int rgb = -1;
 					bool emissive = false;
 					PbrTexel pbr = default;
+					Vec3? shading = null;
 					foreach (var hit in hits) {
 						var source = sources[hit.Index];
 						if (!(sources.Normal(hit.Index).Dot(normal) > 0)) continue;
@@ -1385,6 +1395,7 @@ namespace Anaximander.Tiles3D.Structures {
 						if (!mipKnown[hit.Index]) { mips[hit.Index] = SurfaceLattice.Level(source, texel); mipKnown[hit.Index] = true; }
 						if (!SurfaceLattice.Colour(source, mips[hit.Index], hit.W0, hit.W1, hit.W2, out int found)) continue;
 						rgb = found; emissive = source.Emissive;
+						if (source.Smooth.TryAt(hit.W0, hit.W1, hit.W2, out var smooth)) shading = SmoothNormals.Shading(smooth, normal);
 						if (source.Sampler?.Pbr is { } face) pbr = PbrSampleAt(face, frames, sources, hit.Index, hit.W0, hit.W2, texel);
 						break;
 					}
@@ -1393,11 +1404,13 @@ namespace Anaximander.Tiles3D.Structures {
 						if (nearest >= 0) {
 							var kept = geometry.Samples[nearest];
 							rgb = kept.Rgb; emissive = kept.Emissive;
+							// Its normal comes with its colour: a crown's texels without a hit, a third of them, would otherwise be lit as facets among the smooth ones.
+							if (kept.Smooth != 0) shading = SmoothNormals.Shading(SmoothNormals.UnpackCoarse(kept.Smooth), normal);
 							if (kept.Pbr > 0) pbr = new PbrTexel(geometry.PbrFaces[kept.Pbr - 1], false, default, default);
 						}
 						else rgb = FallbackGrey;
 					}
-					return shade == null ? rgb : shade(rgb, emissive, point, normal, pbr);
+					return shade == null ? rgb : shade(rgb, emissive, point, normal, pbr, shading);
 				}
 				try {
 					var mesh = StructureAtlas.Bake(geometry.Positions, geometry.Indices, texel, limits.AtlasTexels, Colour, cancellationToken, counts == null ? null : counts.RequireAtlas);

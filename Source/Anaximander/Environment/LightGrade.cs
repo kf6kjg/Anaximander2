@@ -275,32 +275,28 @@ internal sealed class LightGrade {
     }
 
     /// <summary>
-    /// A PBR texel of the 3D structure bake (ADR 0083), seen head-on (the view is the texel's own
-    /// unit <paramref name="normal"/>, so a flat roof is lit as its 2D pixel is) and graded as <see cref="ShadePbr(SKColor, PbrFaceShading, in SurfacePoint)"/>
+    /// A PBR texel of the 3D structure bake (ADR 0083), seen head-on (<paramref name="view"/>, the baked face's own
+    /// unit normal, so a flat roof is lit as its 2D pixel is; null: <paramref name="normal"/>) and lit with <paramref name="normal"/>, the same or the surface's smooth one (ADR 0099), and graded as <see cref="ShadePbr(SKColor, PbrFaceShading, in SurfacePoint)"/>
     /// grades one: <paramref name="rgb"/> (0xRRGGBB) is the transfer's base colour, <paramref name="shadow"/> the sun's blocked share (0 lit, 1 shadowed).
-    /// For a face with data textures the fragment's normal-map tilt (its normal against the source triangle's) turns the texel's own normal, so a
+    /// For a face with data textures the fragment's normal-map tilt (its normal against the source triangle's) turns <paramref name="normal"/>, so a
     /// curved or smoothed texel keeps its own geometry. Returns 0xRRGGBB, not displayed (the caller applies its frame's display step).
     /// A texel <paramref name="depth"/> metres under its region's water (ADR 0087; 0: not under it) is lit by the refracted sun through the water.
     /// </summary>
-    internal int ShadePbrTexel(int rgb, in PbrTexel texel, Vec3 point, Vec3 normal, double shadow, double depth = 0) {
-        var linear = ShadePbrTexelLinear(rgb, texel, point, normal, shadow, depth);
+    internal int ShadePbrTexel(int rgb, in PbrTexel texel, Vec3 point, Vec3 normal, double shadow, double depth = 0, Vec3? view = null) {
+        var linear = ShadePbrTexelLinear(rgb, texel, point, normal, shadow, depth, view);
         return Encode(linear.X) << 16 | Encode(linear.Y) << 8 | Encode(linear.Z);
     }
 
     /// <summary>As <see cref="ShadePbrTexel"/>, in linear light and not clamped: the texel graded with its sun share <paramref name="shadow"/> and, with 1, without the
     /// sun's direct term (the sun share of a submerged texel, ADR 0087, <see cref="Underwater.SunShare"/>).</summary>
-    internal Vec3 ShadePbrTexelLinear(int rgb, in PbrTexel texel, Vec3 point, Vec3 normal, double shadow, double depth = 0) {
+    internal Vec3 ShadePbrTexelLinear(int rgb, in PbrTexel texel, Vec3 point, Vec3 normal, double shadow, double depth = 0, Vec3? view = null) {
         var face = texel.Face;
         var baseLinear = new Vec3(ToLinear[(rgb >> 16) & 255], ToLinear[(rgb >> 8) & 255], ToLinear[rgb & 255]);
         PbrSample sample;
-        if (texel.HasData) {
-            var turned = normal + (texel.Data.Normal - texel.SourceNormal);
-            double length = turned.Length;
-            sample = face.Sample(baseLinear, texel.Data with { Normal = length > 1e-9 && double.IsFinite(length) ? turned * (1 / length) : normal });
-        }
+        if (texel.HasData) sample = face.Sample(baseLinear, texel.Data with { Normal = Geometry.SmoothNormals.Carry(texel.Data.Normal, texel.SourceNormal, normal) });
         else sample = face.Sample(baseLinear, normal);
         double lit = 1 - Math.Clamp(double.IsNaN(shadow) ? 0 : shadow, 0, 1);
-        return Pbr.ShadeLinear(sample, normal, lit, point, face.Pass, depth: depth);
+        return Pbr.ShadeLinear(sample, view ?? normal, lit, point, face.Pass, depth: depth);
     }
 
     private static byte Encode(double linear) => DisplayTransform.ToByte(WaterFog.LinearToSrgb(Math.Clamp(double.IsNaN(linear) ? 0 : linear, 0, 1)));

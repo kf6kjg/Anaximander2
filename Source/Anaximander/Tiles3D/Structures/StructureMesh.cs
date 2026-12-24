@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using Anaximander.Eep;
+using Anaximander.Geometry;
+using Vector3 = LibreMetaverse.Vector3;
 
 namespace Anaximander.Tiles3D.Structures {
 	/// <summary>
@@ -150,9 +153,11 @@ namespace Anaximander.Tiles3D.Structures {
 	internal readonly struct SourceTriangle {
 		internal SourceTriangle(double ax, double ay, double az, double bx, double by, double bz, double cx, double cy, double cz,
 				TextureCoordinate ua, TextureCoordinate ub, TextureCoordinate uc, FaceTextureSampler sampler, bool emissive = false, bool foreign = false,
-				byte owner = OwnBlock) {
+				byte owner = OwnBlock, (Vector3 A, Vector3 B, Vector3 C) normals = default) {
 			Ax = ax; Ay = ay; Az = az; Bx = bx; By = by; Bz = bz; Cx = cx; Cy = cy; Cz = cz; Ua = ua; Ub = ub; Uc = uc; Sampler = sampler;
 			ColorA = ColorB = ColorC = 0; Emissive = emissive; Foreign = foreign; Owner = owner;
+			if (sampler == null || normals == default || !Normal(out double nx, out double ny, out double nz, out _)) return;
+			(ColorA, ColorB, ColorC) = SmoothNormals.Of(normals, new Vec3(nx, ny, nz));
 		}
 
 		internal SourceTriangle(double ax, double ay, double az, double bx, double by, double bz, double cx, double cy, double cz,
@@ -167,7 +172,8 @@ namespace Anaximander.Tiles3D.Structures {
 		internal readonly double Ax, Ay, Az, Bx, By, Bz, Cx, Cy, Cz;
 		internal readonly TextureCoordinate Ua, Ub, Uc;
 		internal readonly FaceTextureSampler Sampler;
-		/// <summary>0xRRGGBB per vertex, used when there is no sampler.</summary>
+		/// <summary>0xRRGGBB per vertex when there is no sampler. With one, the packed vertex normals of a triangle the viewer shades smoothly
+		/// (<see cref="Smooth"/>), or 0: they share the room, so a source is no larger for them.</summary>
 		internal readonly int ColorA, ColorB, ColorC;
 		/// <summary>The face is fullbright or glows (the 2D rule, ADR 0049): baked unshaded (ADR 0063).</summary>
 		internal readonly bool Emissive;
@@ -176,6 +182,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>The block code (<see cref="Neighbourhood.Code"/>) of the region that owns the prim: a face lying in a
 		/// region edge's plane goes to it.</summary>
 		internal readonly byte Owner;
+
+		/// <summary>The vertex normals the triangle is lit with; the default for a flat face and for a triangle without a sampler.</summary>
+		internal SmoothNormals Smooth => Sampler == null ? default : new SmoothNormals(ColorA, ColorB, ColorC);
 
 		/// <summary>The area, and the unit normal (counter-clockwise front); false for a degenerate triangle.</summary>
 		internal bool Normal(out double nx, out double ny, out double nz, out double area) {

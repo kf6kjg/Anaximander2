@@ -55,6 +55,27 @@ public class AnimeshPoseTests {
     }
 
     [Test]
+    public void ThePosesNormalsStaySquareToTheSkinItTurnsAndStretches([Values((byte)0, (byte)0x80, (byte)0x40)] byte flags) {
+        // Each vertex is given the normal of a triangle it is a corner of; the pose must turn it to that of the triangle as it is placed (ADR 0099).
+        var mesh = Mesh(CreatureAsset([PelvisBind, new(3, 0, 1)]));
+        var pose = PoseOf(mesh, rotation: Quaternion.CreateFromAxisAngle(new Vector3(0.6f, 0, 0.8f), 0.7f), flags: flags);
+        var placed = pose.Place(mesh, CancellationToken.None);
+        var modified = MeshGeometryBuilder.ApplyModifiers(mesh.Mesh, (flags & 0x80) != 0, (flags & 0x40) != 0);
+        static Vector3 Of(Vector3 a, Vector3 b, Vector3 c) => Vector3.Normalize(Vector3.Cross(b - a, c - a));
+        int checkedTriangles = 0;
+        foreach (var t in modified.Triangles) {
+            Vector3 a = modified.Vertices[t.A].Position, b = modified.Vertices[t.B].Position, c = modified.Vertices[t.C].Position, own = Of(a, b, c);
+            var with = modified with { Vertices = [.. modified.Vertices.Select((v, i) => i == t.A || i == t.B || i == t.C ? v with { Normal = own } : v with { Normal = Vector3.Zero })] };
+            var normals = pose.PlaceNormals(mesh, with, CancellationToken.None);
+            var expected = Of(placed[t.A], placed[t.B], placed[t.C]);
+            foreach (int i in new[] { t.A, t.B, t.C }) Assert.That(Vector3.Dot(normals[i], expected), Is.GreaterThan(0.9999), $"triangle {checkedTriangles}");
+            Assert.That(normals.Where((_, i) => i != t.A && i != t.B && i != t.C), Has.All.EqualTo(Vector3.Zero), "a vertex without a normal gets none");
+            ++checkedTriangles;
+        }
+        Assert.That(checkedTriangles, Is.GreaterThan(10));
+    }
+
+    [Test]
     public void AJointPositionOfTheMeshMovesWhatFollowsTheJoint() {
         // The torso at (3, 0, 1) from its parent, the second spine bone, which is at the pelvis (0.084 - 0.084): (3, 0, 1) from the root instead of (0, 0, 0.084).
         var v = Pose(CreatureAsset([PelvisBind, new(3, 0, 1)]));

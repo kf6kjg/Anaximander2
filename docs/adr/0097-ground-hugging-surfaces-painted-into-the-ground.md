@@ -13,6 +13,7 @@
 - Supersedes: in part, [0060](0060-structure-mesh-in-3d-tiles.md): every opaque surface of a prim is structure; and in part, [0063](0063-textured-lit-structures-and-traced-shadows.md): the drape is drawn
   "with no prim", and every structure casts on it
 - Superseded by: None
+- Extended by: [0099](0099-surfaces-lit-with-their-own-smooth-normals.md): a painted surface is lit with its smooth normals, as in the 2D tile
 
 ## Context
 

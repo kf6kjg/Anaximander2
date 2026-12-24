@@ -16,6 +16,7 @@
 - Supersedes: [0030](0030-meshes-materials-and-processed-geometry.md) in part: the omission of rigged and skinned meshes, and for the meshes of an animated object the
   output cap of 8,192 triangles and 16,384 vertices and the simplification
 - Superseded by: None
+- Extended by: [0099](0099-surfaces-lit-with-their-own-smooth-normals.md): the pose turns the mesh's normals too, for its light
 
 ## Context
 

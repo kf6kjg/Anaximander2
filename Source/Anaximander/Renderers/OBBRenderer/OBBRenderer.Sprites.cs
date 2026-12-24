@@ -26,7 +26,7 @@ namespace Anaximander {
 		internal const double SpriteMaxPixelsPerMeter = 4;
 
 		private readonly record struct SpriteTriangle(Vector3 A, Vector3 B, Vector3 C, TextureCoordinate UvA, TextureCoordinate UvB, TextureCoordinate UvC,
-			FaceTextureSampler Sampler, bool Emissive);
+			FaceTextureSampler Sampler, bool Emissive, (Vector3 A, Vector3 B, Vector3 C) Normals);
 
 		/// <summary>
 		/// Draws one linkset, its root at the origin, as a sprite at the lower of the region tile's density and four pixels per meter, fitted
@@ -45,13 +45,14 @@ namespace Anaximander {
 			// The linkset's lowest point, where it meets the ground: from every placed vertex, as only upward faces are drawn.
 			double floor = double.PositiveInfinity;
 			var triangles = new List<SpriteTriangle>();
-			var pass = new PrimPass(this, (a, b, c, uvA, uvB, uvC, sampler, emissive) => {
+			PrimPass pass = null;
+			pass = new PrimPass(this, (a, b, c, uvA, uvB, uvC, sampler, emissive) => {
 				if (triangles.Count >= SpriteMaxTriangles) throw new InvalidDataException();
-				triangles.Add(new SpriteTriangle(a, b, c, uvA, uvB, uvC, sampler, emissive));
+				triangles.Add(new SpriteTriangle(a, b, c, uvA, uvB, uvC, sampler, emissive, pass.VertexNormals));
 			}, density * 256, density * 256, regionBounded: false) {
 				AssetTriangleShare = SpriteMaxTriangles,
 				Placed = vertices => { foreach (var v in vertices) floor = Math.Min(floor, v.Z); },
-				ChargeRead = Charge,
+				ChargeRead = Charge, ReadNormals = environment != null,
 			};
 			void Charge(Guid id) {
 				cancellationToken.ThrowIfCancellationRequested();
@@ -90,7 +91,8 @@ namespace Anaximander {
 			var raster = new SurfaceRasterizer(width, height);
 			foreach (var t in triangles) {
 				cancellationToken.ThrowIfCancellationRequested();
-				raster.AddTriangle(Project(t.A), Project(t.B), Project(t.C), t.UvA, t.UvB, t.UvC, t.Sampler, t.Emissive);
+				// Lit by the linkset's own metres: the picture's stretch would lay every slope nearly flat.
+				raster.AddTriangle(Project(t.A), Project(t.B), Project(t.C), t.UvA, t.UvB, t.UvC, t.Sampler, t.Emissive, t.Normals, (t.A, t.B, t.C));
 			}
 			// ADR 0057: the light that graded the tile, averaged over headings; no scene lights, cast shadows or water, which belong to places.
 			var look = PixelEnvironment.Uniform(environment, width, height);

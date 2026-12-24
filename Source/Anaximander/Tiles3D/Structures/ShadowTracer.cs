@@ -119,20 +119,23 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <paramref name="spread"/> (ADR 0087) takes the share of the spread's rays that reach the sun, so its shadow's edge is soft: 0 to 1;
 		/// a ray along which the face turns from the light counts as blocked. <paramref name="alsoBlocked"/> adds another caster to every ray (the
 		/// plants): it is asked the ray's origin and its under-water direction (null for a straight ray), and not for a ray the structures block.</summary>
+		/// <param name="shading">The normal the receiver is lit with when it is not its face's: it says whether the face gets direct light at all, while the ray still
+		/// starts off the face along <paramref name="normal"/>.</param>
 		internal double SunVisibility(Vec3 point, Vec3 normal, Vec3 toLight, double waterHeight = double.NegativeInfinity, SunSpread spread = null,
-				Func<Vec3, Vec3?, bool> alsoBlocked = null) {
+				Func<Vec3, Vec3?, bool> alsoBlocked = null, Vec3? shading = null) {
+			var lit = shading ?? normal;
 			// A submerged texel (below its region's water height) is lit and shadowed by the refracted sun (ADR 0087): a face counts as turned toward it
 			// by n . l_r, and the ray is bent at the water's top.
 			var toward = toLight;
 			bool submerged = false;
 			if (point.Z < waterHeight && Underwater.Refract(toLight) is { } water) { toward = water.Direction; submerged = true; }
-			if (!(normal.Dot(toward) > 0) || !(toLight.Z > 0)) return 1;
+			if (!(lit.Dot(toward) > 0) || !(toLight.Z > 0)) return 1;
 			var origin = point + normal * Epsilon;
 			if (submerged && spread != null) {
 				int open = 0;
 				for (int i = 0; i < spread.Count; ++i) {
 					var under = spread[i];
-					if (normal.Dot(under) > 0 && !SunBlockedBent(origin, toLight, waterHeight, under) && !(alsoBlocked?.Invoke(origin, under) ?? false)) ++open;
+					if (lit.Dot(under) > 0 && !SunBlockedBent(origin, toLight, waterHeight, under) && !(alsoBlocked?.Invoke(origin, under) ?? false)) ++open;
 				}
 				return (double)open / spread.Count;
 			}

@@ -1,13 +1,16 @@
 using System;
+using System.Threading;
 using Anaximander.Eep;
+using Anaximander.Geometry;
 using SkiaSharp;
 
 namespace Anaximander.Tiles3D.Structures {
 	/// <summary>
 	/// A lit texel (ADR 0063): the albedo (0xRRGGBB), whether its face is emissive, its point and unit normal; returns 0xRRGGBB. <paramref name="pbr"/>
 	/// is the material sample of a texel whose hit is a PBR face (ADR 0083), which takes the PBR model head-on; the default is a legacy texel.
+	/// <paramref name="shading"/> is the normal the light falls on when it is not the baked face's own (<see cref="SmoothNormals"/>, ADR 0099); shadows are still traced off the face, and a PBR texel is seen along it as far as <see cref="SmoothNormals.ViewOf"/> allows.
 	/// </summary>
-	internal delegate int TexelShade(int rgb, bool emissive, Vec3 point, Vec3 normal, PbrTexel pbr = default);
+	internal delegate int TexelShade(int rgb, bool emissive, Vec3 point, Vec3 normal, PbrTexel pbr = default, Vec3? shading = null);
 
 	/// <summary>
 	/// The light of a region's structure texels (ADR 0063): the one renderer's E2 grade (<see cref="LightGrade.Shade"/>, ADR 0049) under the
@@ -49,9 +52,11 @@ namespace Anaximander.Tiles3D.Structures {
 		internal TexelShade Bind(ShadowTracer tracer, Plants.PlantOccluder plants = null, bool packSun = false) {
 			var structures = tracer.ForStructures();
 			double lift = structures.Epsilon;
+			// The face of the texel being lit, for the projectors' rays, when it is lit with another normal.
+			var face = new ThreadLocal<Vec3?>();
 			IProjectorShadow ShadowOf(Projector projector) {
 				var traced = structures.ProjectorShadowOf(projector);
-				return plants == null ? traced : new WithPlants(traced, plants, projector, lift);
+				return new OffFace(plants == null ? traced : new WithPlants(traced, plants, projector, lift), face);
 			}
 			var lights = _castProjectorShadows ? _lights.WithProjectorShadows(index => ShadowOf(_lights.Lights[index].Projector)) : _lights;
 			int count = _field.Frames.Count;
@@ -71,7 +76,7 @@ namespace Anaximander.Tiles3D.Structures {
 					if (plants != null) plantBlocks[i] = (origin, under) => plants.SunBlocksBent(origin, direction, _waterHeight, 0, under);
 				}
 			}
-			return (rgb, emissive, point, normal, pbr) => {
+			return (rgb, emissive, point, normal, pbr, shading) => {
 				int cx = Math.Clamp((int)Math.Floor(point.X / 4), 0, ParcelBitmap.CellsPerSide - 1), cy = Math.Clamp((int)Math.Floor(point.Y / 4), 0, ParcelBitmap.CellsPerSide - 1);
 				int frame = _field.FrameOfCell(cx, cy);
 				// An emissive texel is unlit, but displayed, as 2D displays every pixel.
@@ -83,22 +88,30 @@ namespace Anaximander.Tiles3D.Structures {
 				// 0087). The plants (ADR 0082) also shade a texel the structures and terrain leave lit: an opaque plant texel on a ray, from one voxel
 				// off its face (along that bent ray under the water).
 				double shadow = 0;
-				if (toLight[frame] is Vec3 sun) shadow = 1 - structures.SunVisibility(point, normal, sun, _waterHeight, submerged ? spreads[frame] : null, plantBlocks[frame]);
+				if (toLight[frame] is Vec3 sun) shadow = 1 - structures.SunVisibility(point, normal, sun, _waterHeight, submerged ? spreads[frame] : null, plantBlocks[frame], shading);
+				var lightOn = shading ?? normal;
+				face.Value = shading.HasValue ? normal : null;
 				if (pbr.Face != null) {
-					int graded = displays[frame].Apply(grades[frame].ShadePbrTexel(rgb, pbr, point, normal, shadow, depth));
+					var view = SmoothNormals.ViewOf(lightOn, normal);
+					int graded = displays[frame].Apply(grades[frame].ShadePbrTexel(rgb, pbr, point, lightOn, shadow, depth, view));
 					if (!packSun || !submerged) return graded;
-					var withSun = grades[frame].ShadePbrTexelLinear(rgb, pbr, point, normal, shadow, depth);
-					var withoutSun = grades[frame].ShadePbrTexelLinear(rgb, pbr, point, normal, 1, depth);
+					var withSun = grades[frame].ShadePbrTexelLinear(rgb, pbr, point, lightOn, shadow, depth, view);
+					var withoutSun = grades[frame].ShadePbrTexelLinear(rgb, pbr, point, lightOn, 1, depth, view);
 					return graded | Underwater.SunShare(withSun, withoutSun) << 24;
 				}
 				var albedo = new SKColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
-				var surface = new SurfacePoint(point.X, point.Y, point.Z, normal, false, shadow, depth);
+				var surface = new SurfacePoint(point.X, point.Y, point.Z, lightOn, false, shadow, depth);
 				var lit = grades[frame].Shade(albedo, surface);
 				// Graded and displayed, no haze, as the drape (OBBRenderer.DrawObjectsAsync): the 3D page hazes per pixel.
 				int shown = displays[frame].Apply(lit.Red << 16 | lit.Green << 8 | lit.Blue);
 				if (!packSun || !submerged) return shown;
 				return shown | Underwater.SunShare(grades[frame].ShadeLinear(albedo, surface), grades[frame].ShadeLinear(albedo, surface with { Shadow = 1 })) << 24;
 			};
+		}
+
+		/// <summary>A projector's shadow traced off the texel's face, whatever normal the texel is lit with.</summary>
+		private sealed class OffFace(IProjectorShadow inner, ThreadLocal<Vec3?> face) : IProjectorShadow {
+			public double Visibility(Vec3 point, Vec3 normal) => inner.Visibility(point, face.Value ?? normal);
 		}
 
 		/// <summary>A projector's traced shadow on a structure texel, the plants on its segment too (from one voxel off the face).</summary>

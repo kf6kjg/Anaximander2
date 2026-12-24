@@ -666,11 +666,11 @@ namespace Anaximander {
 			using var lease = Unlimited ? Memory?.Open($"The 2D tile of the region at {(int)location.X},{(int)location.Y}") : null;
 			// The tile's prims (ADR 0056): the region square, the asset share counted as the rasterizer will count it, emissive faces under an environment.
 			PrimPass objects = null;
-			objects = new PrimPass(this, rasterizer.AddTriangle, mapbmp.Width, mapbmp.Height, regionBounded: true) {
+			objects = new PrimPass(this, (a, b, c, uvA, uvB, uvC, sampler, emissive) => rasterizer.AddTriangle(a, b, c, uvA, uvB, uvC, sampler, emissive, objects.VertexNormals), mapbmp.Width, mapbmp.Height, regionBounded: true) {
 				AssetTriangleShare = AssetTriangleShare,
 				CountAssetTriangles = (drawn, vertices) => CountRasterized(drawn, vertices, mapbmp.Width, mapbmp.Height),
 				ShareChanged = () => LastAssetShare = (objects.AssetTriangles, objects.ShareOmitted),
-				ReadEmissive = environment != null,
+				ReadEmissive = environment != null, ReadNormals = environment != null,
 				Cell = Unlimited ? 256d / mapbmp.Width : 0, // the 2D tile's own cell is its pixel, whatever the 3D one is
 			};
 			var plants = new PlantPass(this, rasterizer, mapbmp, terrain);

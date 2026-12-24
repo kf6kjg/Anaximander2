@@ -15,6 +15,7 @@ using NUnit.Framework;
 using SkiaSharp;
 using Anaximander.Geometry;
 using UnitTests.Eep;
+using UnitTests.Geometry;
 
 namespace UnitTests.Rendering {
 	/// <summary>
@@ -61,7 +62,7 @@ namespace UnitTests.Rendering {
 		}
 
 		/// <summary>The colour of a mesh at the surface point closest to <paramref name="p"/>.</summary>
-		private sealed class Probe {
+		internal sealed class Probe {
 			private readonly StructureMesh _mesh;
 			private readonly TriangleBvh _bvh;
 			private readonly int[] _pages;
@@ -73,6 +74,12 @@ namespace UnitTests.Rendering {
 						for (int c = 0; c < 3; ++c) vertices[9 * t + 3 * k + c] = mesh.Positions[3 * mesh.Indices[3 * t + k] + c];
 				_bvh = new TriangleBvh(vertices, CancellationToken.None);
 				_pages = mesh.Textured ? mesh.TrianglePages() : new int[mesh.TriangleCount];
+			}
+			/// <summary>The colour of the highest surface under (x, y, top), or null where there is none.</summary>
+			internal SKColor? Under(double x, double y, double top) {
+				var hits = new List<(double T, int Index, double W0, double W1, double W2)>();
+				_bvh.Hits(new Vec3(x, y, top), new Vec3(0, 0, -1), 0, 1000, hits);
+				return hits.Count == 0 ? null : At(x, y, top - hits.Min(h => h.T));
 			}
 			internal SKColor At(double x, double y, double z) {
 				int t = _bvh.Closest(new Vec3(x, y, z), out double w0, out double w1, out double w2);
@@ -329,6 +336,85 @@ namespace UnitTests.Rendering {
 			}
 		}
 
+		/// <summary>A mesh asset of an upright prism with <paramref name="sides"/> sides round the unit cube's axis, closed at both ends, with no normals, each side's own (hard) or the round shape's (smooth).</summary>
+		internal static Guid Drum(SculptRenderTests.Assets assets, int sides, bool? smooth, double turn = 0) {
+			var points = new List<(int, int, int)>(); var normals = new List<(int, int, int)>(); var indices = new List<int>();
+			static int Code(double c) => (int)Math.Round((c + 1) / 2 * 65535);
+			void Add(double angle, double radius, double z, double nx, double ny, double nz) {
+				points.Add((Code(radius * Math.Cos(angle)), Code(radius * Math.Sin(angle)), Code(z)));
+				normals.Add((Code(nx), Code(ny), Code(nz)));
+			}
+			for (int i = 0; i < sides; ++i) {
+				double a = turn + 2 * Math.PI * i / sides, b = turn + 2 * Math.PI * (i + 1) / sides, middle = (a + b) / 2;
+				double na = smooth == true ? a : middle, nb = smooth == true ? b : middle;
+				int at = points.Count;
+				foreach (var (angle, normal, z) in new[] { (a, na, -1d), (b, nb, -1d), (b, nb, 1d), (a, na, 1d) }) Add(angle, 1, z, Math.Cos(normal), Math.Sin(normal), 0);
+				indices.AddRange([at, at + 1, at + 2, at, at + 2, at + 3]);
+				foreach (int end in new[] { -1, 1 }) {
+					at = points.Count;
+					Add(0, 0, end, 0, 0, end); Add(end > 0 ? a : b, 1, end, 0, 0, end); Add(end > 0 ? b : a, 1, end, 0, 0, end);
+					indices.AddRange([at, at + 1, at + 2]);
+				}
+			}
+			return assets.Add(MeshTestAssets.Asset([MeshTestAssets.Face(points, indices, normals: smooth == null ? null : normals)]), 49).Id;
+		}
+
+		[Test]
+		public async Task ARoundMeshIsLitByItsOwnNormalsAsOneCurveNotAsItsFacets() {
+			// A drum of 12 sides, stretched to an oval (so its normals turn by the inverse of its scale) and turned: seen as the smooth oval all round.
+			var frame = EnvironmentShadowTests.SunAt(30, 200);
+			var terrain = Fixtures.Terrain((_, _) => 20);
+			var assets = new SculptRenderTests.Assets();
+			var scale = new Vector3(20, 14, 12);
+			const float turned = 0.6f;
+			var lighting = new StructureLighting(EnvironmentField.Uniform(frame), SceneLights.None);
+			async Task<Probe> Of(bool smooth) => new((await BakeAsync(terrain, [MeshRenderTests.MeshPrim(Drum(assets, 12, smooth), 0, new Vector3(128, 128, 25), scale,
+				Quaternion.CreateFromAxisAngle(Vector3.UnitZ, turned), StructureBakeTests.Solid(new Color4(0.6f, 0.6f, 0.6f, 1f)))], lighting, assets: assets)).Mesh);
+			var round = await Of(true); var faceted = await Of(false);
+			var grade = new LightGrade(frame, SceneLights.None); var display = new DisplayStep(frame);
+			int worst = 0, worstFaceted = 0, lit = 0;
+			var sun = grade.Sky.Direction;
+			for (int i = 0; i < 180; ++i) {
+				double angle = 2 * Math.PI * i / 180, x = scale.X / 2 * Math.Cos(angle), y = scale.Y / 2 * Math.Sin(angle), nx = Math.Cos(angle) / scale.X, ny = Math.Sin(angle) / scale.Y;
+				double cos = Math.Cos(turned), sin = Math.Sin(turned), length = Math.Sqrt(nx * nx + ny * ny);
+				(x, y) = (x * cos - y * sin, x * sin + y * cos);
+				var normal = new Vec3((nx * cos - ny * sin) / length, (nx * sin + ny * cos) / length, 0);
+				if (!(normal.Dot(sun) > 0.25)) continue; // the side in the light
+				++lit;
+				var shown = grade.Shade(new SKColor(153, 153, 153), new SurfacePoint(128 + x, 128 + y, 25, normal, false));
+				int expected = display.Apply(shown.Red << 16 | shown.Green << 8 | shown.Blue);
+				var colour = new SKColor((byte)(expected >> 16), (byte)(expected >> 8), (byte)expected);
+				worst = Math.Max(worst, Difference(round.At(128 + x, 128 + y, 25), colour));
+				worstFaceted = Math.Max(worstFaceted, Difference(faceted.At(128 + x, 128 + y, 25), colour));
+			}
+			TestContext.Out.WriteLine($"{lit} points in the light: off the smooth oval by at most {worst}, with the sides' own normals by {worstFaceted}");
+			Assert.That(lit, Is.GreaterThan(40));
+			Assert.That(worst, Is.LessThanOrEqualTo(6), "lit as the smooth oval");
+			Assert.That(worstFaceted, Is.GreaterThan(2 * worst), "and not as its sides are");
+		}
+
+		[Test]
+		public async Task AMeshWithTheNormalsOfItsOwnFlatFacesIsBakedToTheSameBytesAsWithout() {
+			var frame = EnvironmentShadowTests.SunAt(30, 200);
+			var terrain = Fixtures.Terrain((_, _) => 20);
+			var assets = new SculptRenderTests.Assets();
+			async Task<byte[]> Of(bool? smooth) => Glb.WriteStructure((await BakeAsync(terrain, [MeshRenderTests.MeshPrim(Drum(assets, 4, smooth, Math.PI / 4), 0, new Vector3(128, 128, 25), new Vector3(20, 14, 12),
+				Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.3f))], new StructureLighting(EnvironmentField.Uniform(frame), SceneLights.None), assets: assets)).Mesh);
+			Assert.That(await Of(false), Is.EqualTo(await Of(null)));
+		}
+
+		[Test]
+		public void ASmoothNormalTurnsIntoTheBakedFacesOwnAsTheyDisagree() {
+			var up = new Vec3(0, 0, 1);
+			Vec3 Tilted(double degrees) => new(Math.Sin(degrees * Math.PI / 180), 0, Math.Cos(degrees * Math.PI / 180));
+			Assert.That(SmoothNormals.Shading(Tilted(89), up).Dot(Tilted(89)), Is.EqualTo(1).Within(1e-12), "the asset's own up to a right angle");
+			Assert.That(SmoothNormals.Shading(Tilted(120), up).Dot(up), Is.EqualTo(1).Within(1e-9), "at 120 degrees, the face's");
+			Assert.That(SmoothNormals.Shading(Tilted(180), up), Is.EqualTo(up), "and never away from it");
+			for (int i = 0; i < 180; ++i)
+				Assert.That(SmoothNormals.Shading(Tilted(i), up).Dot(SmoothNormals.Shading(Tilted(i + 1), up)), Is.GreaterThan(Math.Cos(10 * Math.PI / 180)), "without a step");
+			Assert.That(System.Runtime.CompilerServices.Unsafe.SizeOf<SourceTriangle>(), Is.LessThanOrEqualTo(StructureLimits.BytesPerSourceTriangle), "a source is counted at its size");
+		}
+
 		[Test]
 		public void AKeptSampleIsNoLargerThanItWasBeforeThePbrSideTable() {
 			// The side table's index lives in the padding the record already had (float x 3, int, bool = 20 bytes with its alignment).
@@ -548,7 +634,7 @@ namespace UnitTests.Rendering {
 
 		// Void edges ------------------------------------------------------------------------------------------------------------------------
 
-		private static Prim Own(Prim prim, Guid region) { Fixtures.Set(prim, "RegionId", (Guid?)region); return prim; }
+		internal static Prim Own(Prim prim, Guid region) { Fixtures.Set(prim, "RegionId", (Guid?)region); return prim; }
 
 		[Test]
 		public async Task AnObjectOverAVoidEdgeIsWholeAndOverANeighbourIsClippedToMeetItsHalf() {
@@ -833,7 +919,7 @@ namespace UnitTests.Rendering {
 				.Order()];
 
 		/// <summary>The neighbourhood of a region at grid (x, 0) with one neighbour at dx = <paramref name="dx"/>.</summary>
-		private static Neighbourhood Hood(Guid own, Terrain terrain, Guid other, Terrain neighbour, int dx) =>
+		internal static Neighbourhood Hood(Guid own, Terrain terrain, Guid other, Terrain neighbour, int dx) =>
 			new Neighbourhood(own, terrain.GetBlendedHeight, terrain.WaterHeight, terrain.TerrainHeightMin)
 				.Add(dx, 0, other, neighbour.GetBlendedHeight, neighbour.WaterHeight, neighbour.TerrainHeightMin);
 

@@ -58,6 +58,32 @@ internal sealed class AnimeshPose : IPrimPose {
         return placed;
     }
 
+    /// <summary>
+    /// The unit normals of <paramref name="modified"/>, the mesh of <paramref name="rigged"/> with its mirror and invert modifiers applied, where the pose turns them: each by the
+    /// cofactors of its vertex's blended matrix, so a joint or bind shape that stretches the skin leaves them square to it. Zero for a vertex without one.
+    /// </summary>
+    internal Vector3[] PlaceNormals(RiggedMesh rigged, GeometryMesh modified, CancellationToken cancellationToken) {
+        var normals = new Vector3[modified.Vertices.Length];
+        Span<double> m = stackalloc double[9];
+        for (int v = 0; v < normals.Length; ++v) {
+            if ((v & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var n = modified.Vertices[v].Normal;
+            if (n == Vector3.Zero) continue;
+            m.Clear();
+            for (int k = v * 4; k < v * 4 + 4; ++k) {
+                double weight = rigged.Weights[k];
+                if (weight == 0) continue;
+                int joint = rigged.Joints[k] * 12;
+                for (int i = 0; i < 9; ++i) m[i] += weight * Palette[joint + i];
+            }
+            normals[v] = SmoothNormals.Unit(new Vector3(
+                (float)(n.X * (m[4] * m[8] - m[5] * m[7]) + n.Y * (m[7] * m[2] - m[8] * m[1]) + n.Z * (m[1] * m[5] - m[2] * m[4])),
+                (float)(n.X * (m[5] * m[6] - m[3] * m[8]) + n.Y * (m[8] * m[0] - m[6] * m[2]) + n.Z * (m[2] * m[3] - m[0] * m[5])),
+                (float)(n.X * (m[3] * m[7] - m[4] * m[6]) + n.Y * (m[6] * m[1] - m[7] * m[0]) + n.Z * (m[0] * m[4] - m[1] * m[3]))));
+        }
+        return normals;
+    }
+
     /// <summary>The pose with the extents of its vertices, for which it places them; <see cref="NotDrawn"/> when the mesh is too small, not finite or out of reach.</summary>
     /// <param name="smallest">As for <see cref="PoseLinkset"/>.</param>
     internal AnimeshPose Measured(RiggedMesh rigged, float smallest, CancellationToken cancellationToken) {

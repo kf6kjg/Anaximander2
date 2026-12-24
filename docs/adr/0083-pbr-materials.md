@@ -26,7 +26,7 @@
   `Source/UnitTests/Rendering/PbrFaceMaterialTests.cs`, `PbrRenderTests.cs` (render goldens) and `PbrScene.cs`, with the first change's tests updated
 - Supersedes: in part, [0030](0030-meshes-materials-and-processed-geometry.md): the source of a PBR identity (the texture entry's render-material
   field, which Halcyon never writes) and "only a legacy material is interpreted" (a PBR material is now read, though not yet drawn)
-- Superseded by: None
+- Superseded by: [0099](0099-surfaces-lit-with-their-own-smooth-normals.md), in part: "The tangent is flat per triangle" stays true of the tangent, but the normal a map tilts, and a 3D texel is lit with, is the smooth one where the viewer has one; a 3D texel is still seen along its baked face, within 45 degrees of that normal
 
 ## Context
 

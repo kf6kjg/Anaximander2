@@ -168,7 +168,7 @@ public class BakeMemoryTests {
         var geometry = StructureBake.Geometry(await Emit(), (_, _) => 20, 0, 2, StructureBake.AllNeighbours, limits, CancellationToken.None);
         var index = new SourceIndex(await Emit(), null, 1, CancellationToken.None);
         int painted = 0;
-        TexelShade shade = (rgb, _, _, _, _) => { ++painted; return rgb; };
+        TexelShade shade = (rgb, _, _, _, _, _) => { ++painted; return rgb; };
         long before = new BakeCounts { KeptSamples = geometry.Samples.Count }.PeakBytes(), texels = 100_000;
         var refused = Assert.Throws<BakeMemoryException>(() => StructureBake.Texture(geometry, index, shade, limits, CancellationToken.None,
             counts: new BakeCounts { KeptSamples = geometry.Samples.Count, MemoryLimit = before + texels * StructureAtlas.BytesPerTexel }));
