@@ -879,7 +879,7 @@ class ExportFixture(unittest.TestCase):
     def export(self, **options):
         import demo_export
         source = demo.MapSource(self.root, metadata=options.pop("metadata", self.metadata))
-        options = {"render_commit": "fdcb3f6", "rendered": "2026-12-20", "log": lambda *_: None, "allow_modified": True, **options}
+        options = {"render_commit": "3a0c3d6", "rendered": "2026-12-20", "log": lambda *_: None, "allow_modified": True, **options}
         return demo_export.export_site(self.out, source, **options)
 
     def snapshot(self, folder):
@@ -959,7 +959,7 @@ class ExportTests(ExportFixture):
                 self.assertNotIn(key, text, name)
         self.assertEqual(json.loads((self.out / "api/demo.json").read_bytes()), {"gridAuthority": None, "live": None, "static": True, "credits": True})
         build = json.loads((self.out / "build.json").read_bytes())
-        self.assertEqual((build["rendered"], build["renderCommit"], build["repository"]), ("2026-12-20", "fdcb3f6", "https://github.com/kf6kjg/Anaximander2"))
+        self.assertEqual((build["rendered"], build["renderCommit"], build["repository"]), ("2026-12-20", "3a0c3d6", "https://github.com/kf6kjg/Anaximander2"))
         # Each page carries the launcher's policy as a meta tag (connect-src 'self', the 3D page's import-map hash, no frame-ancestors), the static
         # marker, relative addresses only, and, with credits, a link to the credits page.
         for page, is_3d in (("index.html", False), ("classic.html", False), ("3d.html", True)):
@@ -1039,7 +1039,7 @@ class ExportTests(ExportFixture):
             self.export(render_commit="main")
 
     def run_export(self, *extra):
-        return subprocess.run([sys.executable, str(Path(demo.__file__)), "--export", str(self.out), "--maps", str(self.root), "--render-commit", "fdcb3f6",
+        return subprocess.run([sys.executable, str(Path(demo.__file__)), "--export", str(self.out), "--maps", str(self.root), "--render-commit", "3a0c3d6",
                                "--rendered", "2026-12-20", "--allow-modified", *extra], capture_output=True, text=True, timeout=120)
 
     def test_a_bad_credits_file_stops_the_export_before_anything_is_written(self):
@@ -1186,7 +1186,7 @@ class ExportTests(ExportFixture):
 
     def test_the_export_names_only_committed_code(self):
         import demo_export
-        head = "fdcb3f6bddc5e168b682ca4b85eaea87f5476e4c"
+        head = "3a0c3d617d79c6be7c53ed1af99d3b26307dd13b"
         def state(status, commit=head):
             return lambda *args: commit if args[0] == "rev-parse" else status
         for label, git in {"an uncommitted change": state(" M eng/map-demo/app.js"), "an untracked file": state("?? eng/map-demo/extra.js"),
@@ -1220,7 +1220,7 @@ class ExportTests(ExportFixture):
         source = demo.MapSource(self.root, pattern="map {Z} {X} {Y}", metadata=self.metadata)
         (self.root / "map 1 1000 1000.png").write_bytes(b"image")
         with self.assertRaisesRegex(demo_export.ExportError, "not a name"):
-            demo_export.export_site(self.out, source, render_commit="fdcb3f6", rendered="2026-12-20", allow_modified=True, log=lambda *_: None)
+            demo_export.export_site(self.out, source, render_commit="3a0c3d6", rendered="2026-12-20", allow_modified=True, log=lambda *_: None)
         self.assert_nothing_written()
 
     def test_the_launcher_serves_the_same_credits_page_only_when_given(self):
@@ -1408,7 +1408,7 @@ class SavedRegionsTests(ExportFixture):
     def test_the_save_command_takes_no_other_mode(self):
         base = ["--save-regions", "--maps", str(self.root), "--config", str(self.config)]
         for argv in (["--save-regions", "--maps", str(self.root)], ["--save-regions", "--config", str(self.config)], base + ["--no-database"],
-                     base + ["--export", str(self.out), "--render-commit", "fdcb3f6"], base + ["--live"], base + ["--sample"], base + ["--port", "0"]):
+                     base + ["--export", str(self.out), "--render-commit", "3a0c3d6"], base + ["--live"], base + ["--sample"], base + ["--port", "0"]):
             with self.subTest(argv):
                 dotnet = FakeDotnet(self.helper)
                 self.assertNotEqual(self.run_main(*argv, dotnet=dotnet)[0], 0)
@@ -1561,7 +1561,7 @@ class SavedRegionsTests(ExportFixture):
     # --- the export: its source of names
 
     def export_cli(self, *argv, dotnet=None):
-        return self.run_main("--export", str(self.out), "--maps", str(self.root), "--render-commit", "fdcb3f6", "--rendered", "2026-12-20",
+        return self.run_main("--export", str(self.out), "--maps", str(self.root), "--render-commit", "3a0c3d6", "--rendered", "2026-12-20",
                              "--data-only", "--allow-modified", *argv, dotnet=dotnet)
 
     def exported_names(self):
@@ -1729,7 +1729,7 @@ class SavedRegionsTests(ExportFixture):
     def test_a_folder_inside_another_repository_is_given_no_commit_of_its_own(self):
         import demo_export
         outer = self.root.parent / "outer"
-        inner = outer / "artifacts/anax-src/3b8931a"  # a `git archive` snapshot: no .git of its own, but inside the showcase's repository
+        inner = outer / "artifacts/anax-src/0bf190c"  # a `git archive` snapshot: no .git of its own, but inside the showcase's repository
         inner.mkdir(parents=True)
 
         def run_git(*args):
@@ -1741,12 +1741,12 @@ class SavedRegionsTests(ExportFixture):
             self.assertEqual(demo_export.git("rev-parse", "HEAD"), showcase_head)  # git looks upward: this is the trap
             self.assertFalse(demo_export.owns_checkout())
             with self.assertRaisesRegex(demo_export.ExportError, "uncommitted changes, or its commit cannot be read"):
-                demo_export.build_record("fdcb3f6", "2026-12-20", demo_export.DEFAULT_REPOSITORY)
-            record = demo_export.build_record("fdcb3f6", "2026-12-20", demo_export.DEFAULT_REPOSITORY, allow_modified=True)
+                demo_export.build_record("3a0c3d6", "2026-12-20", demo_export.DEFAULT_REPOSITORY)
+            record = demo_export.build_record("3a0c3d6", "2026-12-20", demo_export.DEFAULT_REPOSITORY, allow_modified=True)
             self.assertEqual((record["exportCommit"], record["exportModified"]), (None, True))
         with mock.patch.object(demo, "ROOT", outer):  # a checkout that is the top of its own work tree does own its commit
             self.assertTrue(demo_export.owns_checkout())
-            record = demo_export.build_record("fdcb3f6", "2026-12-20", demo_export.DEFAULT_REPOSITORY)
+            record = demo_export.build_record("3a0c3d6", "2026-12-20", demo_export.DEFAULT_REPOSITORY)
             self.assertEqual((record["exportCommit"], record["exportModified"]), (showcase_head, False))
         self.assertTrue(demo_export.owns_checkout())  # and this checkout is its own
 

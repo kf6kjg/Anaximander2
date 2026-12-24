@@ -12,7 +12,7 @@
   `FileIO/OceanRingOutput.cs` and `Program.cs` (`RenderParallelism.Share`; `RenderParallelism.Configure`). Tests: `Source/UnitTests/Rendering/PixelAccessTests.cs` (exhaustive equivalence with Skia, the
   call-site guard), `RowParallelTests.cs` (byte identity at degrees 1, 2 and the processor count), `ParallelCompositionTests.cs` (serial and
   parallel commits identical, two identical parents at once, failure and cancellation drained), with every existing golden unchanged. Verified on
-  the development grid against a disposable render of 5e7832e (Evidence)
+  the development grid against a disposable render of 92bdc36b (Evidence)
 - Supersedes: None
 - Superseded by: None
 
@@ -118,20 +118,20 @@ supported colour and alpha type and pins the call-site rule.
 
 The `Volatile` timing diagnostics are written once per pass, outside the pixel loops.
 
-**Output.** The development grid (15 regions), each run on a fresh disposable folder, the parent commit 5e7832e published from a clean export
+**Output.** The development grid (15 regions), each run on a fresh disposable folder, the parent commit 92bdc36b published from a clean export
 and this change run back to back on the same 32-thread machine (the grid's Docker simulators and the owner's `dotnet watch` idle beside them):
 256 px with 3D off, two pairs, 202 files each, every byte identical; 1024 px with 3D, 336 files (2D, ring, 3D contents and `tileset.json`).
 The first 1024 px pair differed in one region (1001,1000: a 50 x 50 px block of its 2D tile, its 3D tile and structure, and their ancestors),
-but two runs of 5e7832e alone differed the same way and two runs of this change did not; the rerun pair was identical in every byte. Unit
+but two runs of 92bdc36b alone differed the same way and two runs of this change did not; the rerun pair was identical in every byte. Unit
 tests: every existing golden unchanged; `RowParallelTests` (degrees 1, 2 and 32), `ParallelCompositionTests`.
 
 **Timings** (`/usr/bin/time -v`; phases from the log):
 
 | Run | Wall | User CPU | Peak RSS | Region tiles | Ocean ring | 3D ancestors | Zoom tiles and 3D phase |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1024 px with 3D, 5e7832e | 191.4 s | 634 s | 2,122 MiB | 135.2 s | 1.5 s | 47.8 s | 53.9 s |
+| 1024 px with 3D, 92bdc36b | 191.4 s | 634 s | 2,122 MiB | 135.2 s | 1.5 s | 47.8 s | 53.9 s |
 | 1024 px with 3D, this change | 65.9 s | 265 s | 2,287 MiB | 52.3 s | 1.7 s | 4.8 s | 11.0 s |
-| 256 px, 3D off, 5e7832e | 8.6 s | 62 to 68 s | 489 to 508 MiB | 6.5 to 6.6 s | 0.8 to 0.9 s | n/a | 0.3 s |
+| 256 px, 3D off, 92bdc36b | 8.6 s | 62 to 68 s | 489 to 508 MiB | 6.5 to 6.6 s | 0.8 to 0.9 s | n/a | 0.3 s |
 | 256 px, 3D off, this change | 6.2 to 7.3 s | 78 to 102 s | 445 to 575 MiB | 3.2 to 3.6 s | 1.8 to 2.4 s | n/a | 0.3 s |
 
 2.9 times faster at 1024 px (the first pair: 208.2 s to 66.9 s, peak RSS 2,100 to 1,977 MiB). At 256 px the run is short enough that the JIT's

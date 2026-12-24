@@ -2575,7 +2575,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       // each wall along the top's edge, as at the owner's sunken cube). Orbited from the four diagonals, each face it shows is found pixel by pixel
       // (the pixel's ray, bent at the flat surface or straight, meets that face of the box first, before the bed; the face's rim of one pixel left out),
       // with refraction on and off: on, its mean colour is within SIDE_TOLERANCE of off's, and at most a handful of its pixels are darker than off's
-      // darkest by SIDE_DARK. 64ff637 shaded a side hit from the top's colour by its facing, and where the ray came in under a wall's sliver
+      // darkest by SIDE_DARK. The page before shaded a side hit from the top's colour by its facing, and where the ray came in under a wall's sliver
       // from the sliver's colour (at the owner's cube, dark bands): here every side came out 26 to 35 too light; with the fix 6 to 9 apart (the fog
       // over the bent path, which is shorter).
       const faced = {east: [120, 126], north: [120, 126], z: [10, 13.5], open: true, lean: 0.03,

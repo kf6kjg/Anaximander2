@@ -26,7 +26,7 @@ import demo_export  # noqa: E402
 import pages_snapshot  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-HEAD = "fdcb3f6bddc5e168b682ca4b85eaea87f5476e4c"
+HEAD = "3a0c3d617d79c6be7c53ed1af99d3b26307dd13b"
 LOOK = {"format": "anaximander-aerial", "version": 1, "void": 0, "sky": [1, 2, 3], "looks": [], "regions": []}
 CREDITS = [{"title": "Rock", "author": "A. Author", "sourceUrl": "https://example.org/rock", "licence": "CC BY 4.0",
             "licenceUrl": "https://creativecommons.org/licenses/by/4.0/"}]
@@ -65,7 +65,7 @@ class SnapshotTests(unittest.TestCase):
         self.data = self.base / "export" / "data"
         self.data.parent.mkdir()
         with mock.patch.object(demo_export, "git", committed):
-            demo_export.export_site(self.data, self.source, render_commit="fdcb3f6", rendered="2026-12-20", credits=CREDITS, data_only=True,
+            demo_export.export_site(self.data, self.source, render_commit="3a0c3d6", rendered="2026-12-20", credits=CREDITS, data_only=True,
                                     log=lambda *_: None)
         self.archive = self.base / "demo-data.tar.gz"
         self.sha256, self.size = pages_snapshot.pack(self.data, self.archive, log=lambda *_: None)
@@ -110,7 +110,7 @@ class SnapshotTests(unittest.TestCase):
         whole = self.base / "whole" / "Anaximander2"
         whole.parent.mkdir()
         with mock.patch.object(demo_export, "git", committed):
-            demo_export.export_site(whole, self.source, render_commit="fdcb3f6", rendered="2026-12-20", credits=CREDITS, log=lambda *_: None)
+            demo_export.export_site(whole, self.source, render_commit="3a0c3d6", rendered="2026-12-20", credits=CREDITS, log=lambda *_: None)
         def tree(folder):
             return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
         self.assertEqual(tree(self.out), tree(whole))

@@ -25,7 +25,7 @@ for parents too. The owner also compared the page with Firestorm and reported a 
 suspected the terrain's double-sided material (the skirt's back face drawn from inside the region).
 
 **The salt.** Two renders of one grid and configuration, each into its own disposable processed store, differed by one colour level in region 1010,1000's
-water side-pane depth ramp (present at b3f325f, so not caused by 0070). Measured on the development grid with three Release
+water side-pane depth ramp (present before 0070, so not caused by it). Measured on the development grid with three Release
 renders of one tree: two fresh stores differed in the look file and in every file that carries look values (1010,1000's leaf, its ancestors and the index);
 a third fresh store given the first's `.anaximander.look-salt` was identical to the first everywhere except region 1001,1000's family, whose object moves on
 the grid. `PaneRamp.Displayed` is a pure function of the shipped look codes (no clock, ordering or parallel state), so the cause was ADR 0069's salt:
@@ -69,5 +69,5 @@ installations with different configurations ship different values, so averaging 
 - Tests above. Before/after screenshots: `artifacts/skirt-shots/{before,after}/` (not committed: `west-far`, `west-near`, `west-low`, `south-near`,
   `north-near` from inside 1000,1000; `void-west-of-1000`, `void-west-of-1010` from the void).
 - Checks: `mise run build` 0 warnings, `mise run test` 401 + 157 + 1690, `test:demo` Node 99 and Python 27, `test:demo:browser` passed; two fresh-store
-  environment renders have identical 3D output; classic 2D equals the old code's render of the same day; against the 6671d5c baseline env 147 of 168 and
+  environment renders have identical 3D output; classic 2D equals the old code's render of the same day; against the baseline recorded before, env 147 of 168 and
   classic 34 of 50 are identical, the rest from grid drift (the old code rendered the same day gives the same counts).

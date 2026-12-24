@@ -166,10 +166,10 @@ bounded reach (two neighbours see different parts of them); raising `BakeVersion
 - [GroundPaintTests](../../Source/UnitTests/Rendering/GroundPaintTests.cs): every row of the table; the blend and coverage against the 2D tile and by hand; the change-over on two slopes; bumps of 1.5 to 10 m; light, shadows, projectors, PBR and water;
   a mesh and a sculpt; cells of 0.5, 1 and 4 m and a coarsened `auto`; two neighbours' rims and their parents' bit for bit at 0.25, 0.5 and 1 m; the last metre; the void; reuse and keys.
 - [GroundPaintScenes](../../Source/UnitTests/Rendering/GroundPaintScenes.cs): the measured scenes and the writer of the grids they were looked at in.
-- Byte identity: one probe on `e26b37d` and on this build, in Release. Five regions with nothing to paint (empty; 60 towers on the ground, with neighbours and with void edges; platforms and round prims high over hills; a
+- Byte identity: one probe on the build before and on this build, in Release. Five regions with nothing to paint (empty; 60 towers on the ground, with neighbours and with void edges; platforms and round prims high over hills; a
   platform 0.4 m up with a buried slab and a cylinder), lit and unlit, in `auto`, in `auto` coarsened, and at 0.25 and 1 m, each with its parents, and 2D tiles, those of the two painted scenes among them. Of 422 lines of keys, records, names,
   sizes, hashes and 2D pixels 414 are identical. The other 8 are the key of the fifth region, which might have been painted; its files are the same.
 - Amendment of 2026-12-22: [GroundPaintEdgeTests](../../Source/UnitTests/Rendering/GroundPaintEdgeTests.cs) (the paving table, and thin walls' tops), [GroundPaintSeamTests](../../Source/UnitTests/Rendering/GroundPaintSeamTests.cs)
   (the seam test; the suite bakes five scenes at 0.25 m instead of ten; and the band's paint compared column by column, which differs at 1 m when only 8 m are read), `GroundPaintTests.MoreSurfacesNearTheGroundThanTheBudgetHoldsAreStructuresAsBefore`.
-  All but the last two fail on the build before (`73ad49e`), which lacks what those name. Sixteen 2D pictures of the two measured scenes, plain and lit, in `auto` and at 0.25 m, are the same on both builds.
+  All but the last two fail on the build before it, which lacks what those name. Sixteen 2D pictures of the two measured scenes, plain and lit, in `auto` and at 0.25 m, are the same on both builds.
 - Not run: a real grid, the showcase, a phone.

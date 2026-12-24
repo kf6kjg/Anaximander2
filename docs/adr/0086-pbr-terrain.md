@@ -91,9 +91,9 @@ With environments enabled, a region with a complete, readable terrain material s
 - Time (Release, 1024 px, terrain only, medians of ten): the terrain pass 17 ms legacy, 16 ms flat set, 20 ms textured; the whole render
   45, 86 and 98 ms. At 512 px 19, 32 and 34 ms. Development grid batch (14 regions at once, 512 px): 1010,1000 and 1010,1030 render in
   about 2.3 s against 1.0 to 2.0 s before; their grading stage 1.6 s against 0.25 s.
-- Development grid, 2D and 3D, publishes of dc01c5f and of this change back to back from fresh folders: 336 files each; the 2D tiles of
+- Development grid, 2D and 3D, publishes of 44a59644 and of this change back to back from fresh folders: 336 files each; the 2D tiles of
   1010,1000 and 1010,1030 and their 14 ancestors and the same 16 3D nodes change, with `tileset.json`; all else byte-identical. This
-  change run over dc01c5f's output re-baked only those two regions' structures (12 of 14 reused) and matched its fresh run byte for byte.
+  change run over 44a59644's output re-baked only those two regions' structures (12 of 14 reused) and matched its fresh run byte for byte.
 - Map Lab PBR Terrain (1010,1030) against `2026-12-18-1010-1030-terrain-down-samples1.png`, by eye: the green low ground, the sand and the
   dark brown high ground agree in colour and in where each lies; edges differ, as the viewer remeshes by distance.
 
@@ -155,11 +155,11 @@ are terrain chains like a legacy slot's (never dropped; at most 4 per material, 
   it (`IsPbrOnlyDetail` false), the key's term written out with the lighting version, `ConePunctualTerms` bit-identical, the table sky within 4.71/255
   of the exact sky in the worst of 1,728 samples (a mirror metal at the sun disk's edge; mean 0.055/255) and exact at roughness 1, the first pass's
   pixel kept for a pixel with no look.
-- Goldens against 45cad5b: flat default, classic and disabled, textured disabled and the legacy renders are byte-identical; textured default,
+- Goldens against the build before: flat default, classic and disabled, textured disabled and the legacy renders are byte-identical; textured default,
   classic and the drape are recorded again after a side-by-side review: 226, 172 and 249 of 65,536 pixels differ (0.3 to
   0.4%), by 1/255 in one channel (mean 0.000 to 0.003). With (iii) switched off the old goldens come back exactly, so (i) and (ii) change no bit.
-- Development grid, 2D (PNG) and 3D, publishes of 45cad5b and of this change back to back from fresh folders, 336 files each: a build with (iii)
-  off is byte-identical to 45cad5b in all 336 (the fallback, the terrain chains, the key and (i) and (ii) change no dev-grid byte); with (iii) only
+- Development grid, 2D (PNG) and 3D, publishes of the build before and of this change back to back from fresh folders, 336 files each: a build with (iii)
+  off is byte-identical to it in all 336 (the fallback, the terrain chains, the key and (i) and (ii) change no dev-grid byte); with (iii) only
   Map Lab PBR Terrain (1010,1030) changes, its 2D tile and its parent's (3 and 2 pixels of 262,144 differ, by 1/255), its two 3D nodes (drape
   textures: JPEG, at most 3/255 after decoding) and `tileset.json`. Map Lab Terrain (1010,1000), the flat set, is identical. (The grid is live: an
   earlier pair of PNG runs also differed at 1001,1000 and its ancestors, which the later back-to-back pair did not repeat.)

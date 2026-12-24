@@ -404,7 +404,7 @@ lit pages with no relighting, as before.
 - **Key.** `PbrLightingVersion` 2 (it was 1); the reuse key carries it only for a region with a PBR face, so only such regions are baked again.
 - **A texel is 0.25 m,** so the bake cannot resolve a normal map's relief on a panel of 3 m (12 by 12 texels): the 3D page shows a PBR face's diffuse,
   its IBL, its emissive and the sun's specular, not the bricks' bevels (they are in the 2D tile at its full resolution).
-- **Fallback not used.** The stop line (bake time above 125% of f7ca15c's) was not crossed; the dev grid's 3D commit took the same time within 3%.
+- **Fallback not used.** The stop line (bake time above 125% of the build before's) was not crossed; the dev grid's 3D commit took the same time within 3%.
 
 ### The normal map's green axis (the open direction of the data-texture amendment)
 

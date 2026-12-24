@@ -18,7 +18,7 @@
 
 ## Context
 
-ADR 0091 added `DetailLimits = standard | unlimited` (`251ee0a`, never released). The owner, 2026-12-22: "I wouldn't call it unlimited as it still has limits of resolution. Maybe
+ADR 0091 added `DetailLimits = standard | unlimited` (`be40f2cb`, never released). The owner, 2026-12-22: "I wouldn't call it unlimited as it still has limits of resolution. Maybe
 auto vs numbers that specify the resolution of the cell size in meters". The bake already had the sizes: a region past its budget is baked again with voxels twice as large, from
 0.25 m to 8 m (0060).
 
@@ -144,7 +144,7 @@ memory still holds).
 
 - Viewer: phoenix-firestorm `f73fec741ffc02c89923ce05e0e0568bc37ad3e3` (26.5.0), `indra/llmath/`: `llvolume.h` 65 (`MIN_DETAIL_FACES`), `llvolumemgr.cpp` 42 (`mDetailScales`),
   `llvolume.cpp` `LLProfile::generate`, `LLProfile::getNumPoints`, `LLPath::generate`, `LLPath::getNumPoints`.
-- `auto` against `9720fca`: one probe built on both and run in Release. Seven regions (boxes, round and twisted prims, sculpts, meshes, translucent, masked, planar and turned
+- `auto` against the build before: one probe built on both and run in Release. Seven regions (boxes, round and twisted prims, sculpts, meshes, translucent, masked, planar and turned
   textures; one that auto coarsens to 2 m; one whose mesh passes the output cap; one that omits 4 meshes past the 2D share; one with two animated objects; one empty), each as four
   2D tiles (256 and 1024 px, plain and lit) and a 3D bake, with the zoom 2 and 3 parents and the index: 78 lines of 78 with pixel hashes, reuse keys, file names, sizes and hashes are identical, and the new
   build reuses every bake of the old one. `DetailCellTests.StandardLinesAndKeysAreWhatTheyWere` pins a key and the standard lines.
@@ -166,7 +166,7 @@ memory still holds).
   the true curve, 3,000 random shapes, large and stretched pictures, 60 large pictures under a small cache, and reuse between sizes.
   [DetailCellSettingTests](../../Source/UnitTests/Configuration/DetailCellSettingTests.cs): the setting from every source.
 - Amendment of 2026-12-22: [AutoMarginTests](../../Source/UnitTests/Rendering/AutoMarginTests.cs), walls and posts 10 to 28 m inside all four edges and corners at 4 and 8 m, with shared and void
-  edges. One probe on 1ac503c and on this build in Release, seven regions (empty, a town, one with prims over its edges, the same with void and with mixed edges, one with buried prims, a light one)
+  edges. One probe on the build before and on this build in Release, seven regions (empty, a town, one with prims over its edges, the same with void and with mixed edges, one with buried prims, a light one)
   in auto as it is and coarsened to 0.5, 1, 2, 4 and 8 m, and at 0.25, 1, 4 and 8 m, with parents to zoom 3: outside auto's 4 and 8 m, 707 of 711 lines of keys, records, file names, sizes and hashes
   are identical, and the other four are the `narrow` mark of the buried region. At 4 and 8 m only the regions with prims near a shared edge changed. On the old build's
   output the new one bakes those regions at 4 and 8 m and the buried one, and on a second run nothing.

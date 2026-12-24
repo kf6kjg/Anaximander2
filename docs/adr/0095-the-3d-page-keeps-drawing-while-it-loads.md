@@ -102,7 +102,7 @@ before this change first. "Cold" has no stored shader programs, as on a first vi
 
 ## Evidence
 
-- Settled frames compared byte for byte with the page at `1baef4d`, both with a 5,000 MiB tile budget so that the same tiles are held: 12 views at `best`, and 6 at each of
+- Settled frames compared byte for byte with the page at `bf6e74c3`, both with a 5,000 MiB tile budget so that the same tiles are held: 12 views at `best`, and 6 at each of
   `full`, `reduced`, `off`, `water=off` and `caustics=off` with `full`: 42 of 42 identical, and after the last changes to the page 30 of 30 (`best`, `full`, `reduced`, `off`). The reported view has two outcomes in the old page, 2 levels apart in 2,250 pixels,
   depending on what the browser showed before; compared in a fresh browser each, the two pages agree.
 - `eng/test-demo-browser.mjs --only-3d`, ADR 0095 block: no program asked for before the browser reported it done, none made by a draw, the worker used, at most two tasks over a

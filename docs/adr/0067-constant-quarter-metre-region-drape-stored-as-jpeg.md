@@ -86,7 +86,7 @@ the build machine (16 cores). Cesium is the vendored 1.148.1, checked in its sou
 - The CesiumJS page loaded every loadable format in 2.3 to 3.1 s (software WebGL), so load time does not separate them; bytes transferred for the
   1000,1000 view: PNG 6.24 MB, JPEG 3.23 MB.
 
-## Measured with this change (development grid, `57e5441` against this tree, `PixelScale` 512)
+## Measured with this change (development grid, the commit before against this tree, `PixelScale` 512)
 
 - **Bytes of the terrain content glb**, 13 leaves: before (PNG, 512 px) max 870,588, mean 459,236, total 5,970,068; this change (JPEG, 1024 px) max 670,648
   (1010,1000), mean 216,421, total 2,813,476; parents (36) 3,341,864 before and 1,770,592 after (max 202,780). Classic leaves: max 394,128 before, 398,400 after;

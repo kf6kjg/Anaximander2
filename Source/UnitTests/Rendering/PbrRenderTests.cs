@@ -18,9 +18,9 @@ namespace UnitTests.Rendering;
 
 /// <summary>
 /// The render goldens (ADR 0083; re-recorded after the sun's specular became a cone average and data textures were drawn; panels F1 to F11 and the visibility pair): PBR faces drawn from their
-/// material's base colour and factors in 2D and in sprites. The goldens were recorded after the before (0f2f5de, PBR faces omitted) and after
+/// material's base colour and factors in 2D and in sprites. The goldens were recorded after the before (PBR faces omitted) and after
 /// pictures were compared side by side. Pixel checks pin what the pictures must show whatever the hashes.
-/// This file renders through APIs that exist at 0f2f5de, so the same scenes render the before pictures in a disposable export of that commit.
+/// This file renders through APIs that existed before PBR faces were drawn, so the same scenes render the before pictures on such a build.
 /// </summary>
 [TestFixture, Category("Rendering")]
 public class PbrRenderTests {

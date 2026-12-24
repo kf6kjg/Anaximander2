@@ -546,7 +546,7 @@ vectors: the whole-refraction bands reproduced (a side ray under a sliver's heig
 `sideTolerance`, the shader's lookup. Browser check: the whole-refraction cube again with each face its own colour (the sides darker than the top) and its
 walls leaning 3 cm (the fixture's field shows the sliver: edge texels at 11.63 m with the wall's colour), orbited from the four diagonals: each
 side it shows is within 12 (of 255, per channel) of its mean colour with refraction off, and no more than 12 of its pixels are darker than off's
-darkest by 24; against 64ff637's page every side failed (26 to 35 apart), and with the fix they are 6 to 9 apart (the remaining difference is the
+darkest by 24; against the page before every side failed (26 to 35 apart), and with the fix they are 6 to 9 apart (the remaining difference is the
 water's fog over the bent path, which is shorter).
 
 ## Amendment 2026-12-20 (ADR 0087): bed caustics in the pass
@@ -632,7 +632,7 @@ The depth code of [0068](0068-view-dependent-demo-water-over-a-baked-fallback.md
   and a parent with such a child states no range. In a parent of a shallow and a deep region the shallow bed's codes are coarser (0.4 m a step at 10 m
   in a 250 m range, 0.2 m in 64). At 245 m a code is 1.9 m, so what stands less than about a metre over so deep a bed may be hidden by it.
 - **Evidence** (synthetic fixtures and the owner's published render, headless Chrome on SwiftShader). Four shallow regions, one of them exactly 64 m
-  deep, and their parents to zoom 3 get the same content-hashed names as from commit 3b8931a, and dry, 11 m and 64 m regions the same reuse keys; the
+  deep, and their parents to zoom 3 get the same content-hashed names as from commit 0bf190c6, and dry, 11 m and 64 m regions the same reuse keys; the
   245 m region's name and key differ. The browser check's fixture shows the bed 245 m down and a block 225 m down at the reference's path lengths, and the
   same tile without a range equal to refraction off in every pixel. The owner's reported view of the published render, on against off: no pixel differs
   by more than 1 of 255. A re-render was not made: its look was checked on a copy of that render whose property images were worked out again from the

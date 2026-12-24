@@ -20,7 +20,7 @@ namespace UnitTests.Rendering;
 /// ADR 0086: PBR terrain. The weight vectors against the viewer's <c>get_terrain_mix_weights</c> written out
 /// in single precision, the planar mapping and its transform against <c>terrain_texture_transform</c>, the normal map's frame against the face path's
 /// <c>tangent_space_transform</c>, the legacy fallback, the classic path's means, the drape key, and render goldens for a flat and a textured set.
-/// The goldens were recorded after the before (dc01c5f: the legacy textures) and after pictures were compared side by side.
+/// The goldens were recorded after the before (44a59644: the legacy textures) and after pictures were compared side by side.
 /// An amendment re-recorded three after the same comparison and tests the viewer's fallback rule.
 /// </summary>
 [TestFixture, Category("Rendering")]

@@ -122,7 +122,7 @@ metadata.read.return_value = {'regions': [dict(x=1000, y=1000, name='Harbor', on
                                           dict(x=1001, y=1000, name='Reef', online=False, users=0, rating='Mature')]}
 credits = [{'title': 'Test rock', 'author': 'A. Author', 'authorUrl': 'https://example.org/a', 'sourceUrl': 'https://example.org/rock',
             'licence': 'CC BY 4.0', 'licenceUrl': 'https://creativecommons.org/licenses/by/4.0/'}]
-demo_export.export_site(out, demo.MapSource(root, metadata=metadata), render_commit='fdcb3f6', rendered='2026-12-20', credits=credits,
+demo_export.export_site(out, demo.MapSource(root, metadata=metadata), render_commit='3a0c3d6', rendered='2026-12-20', credits=credits,
                         allow_modified=True)  # a test fixture, from whatever state this checkout is in; never published
 `;
 

@@ -24,9 +24,9 @@ test('a snapshot page is classic by its file name, with or without the extension
 });
 
 test('the footer names the render only in static mode, from a well-formed build record', () => {
-  const build = {rendered: '2026-12-20', renderCommit: 'fdcb3f6bddc5e168b682ca4b85eaea87f5476e4c', repository: 'https://github.com/kf6kjg/Anaximander2'};
+  const build = {rendered: '2026-12-20', renderCommit: '3a0c3d617d79c6be7c53ed1af99d3b26307dd13b', repository: 'https://github.com/kf6kjg/Anaximander2'};
   assert.deepEqual(footerParts(build, {static: true, credits: true}), {credits: true,
-    render: {rendered: '2026-12-20', commit: 'fdcb3f6', commitUrl: 'https://github.com/kf6kjg/Anaximander2/commit/fdcb3f6bddc5e168b682ca4b85eaea87f5476e4c'}});
+    render: {rendered: '2026-12-20', commit: '3a0c3d6', commitUrl: 'https://github.com/kf6kjg/Anaximander2/commit/3a0c3d617d79c6be7c53ed1af99d3b26307dd13b'}});
   assert.deepEqual(footerParts(build, {credits: false}), {render: null, credits: false}, 'the launcher shows no render line');
   for (const bad of [{renderCommit: 'main'}, {renderCommit: 'FDCB3F6'}, {rendered: 'yesterday'}, {repository: 'http://example.org'},
     {repository: 'javascript:alert(1)'}, {repository: 'https://example.org/"><script>'}]) {

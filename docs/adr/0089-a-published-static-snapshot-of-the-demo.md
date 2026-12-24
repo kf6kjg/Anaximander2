@@ -257,14 +257,14 @@ export now records a commit only from a checkout that is itself the top of its w
 - `eng/map-demo/site.test.js` (4 tests): the launcher's names, the footer's validation, static mode dropping a feed and a grid address, labels
   without presence.
 - `eng/test-demo-static.mjs` (headless Chrome with SwiftShader, served by `python3 -m http.server`, which sets no headers, at `/Anaximander2/`):
-  the fixture export, and the development grid's saved render of commit `fdcb3f6` (`artifacts/baselines/fdcb3f6/env`, 14 regions, PNG 2D tiles,
+  the fixture export, and the development grid's saved render of commit `3a0c3d61` (14 regions, PNG 2D tiles,
   read-only; exported without names, since the grid's database was down, and with a two-entry test credits list). Both passed: Leaflet, 3D and
   Classic loaded under the subpath; Leaflet to 3D to Classic to Leaflet kept the location within a metre; Refresh, live controls and the hand-off
   were hidden; labels showed no users or online state (on the fixture: `Harbor1000, 1000 · (General)`); the footer named the render and linked the
   commit and the credits; the 3D page with `?reload=1` read its index once in five seconds; and over the visit (180 requests for the fixture, 285 for
   the development grid) no request failed, none left the subpath, none was a WebSocket or `api/regions`, and the console reported no error, so no
   Content-Security-Policy violation.
-- Exported size, development grid render `fdcb3f6` (2026-12-20): **399 files, 159.5 MB**. 2D: 187 files, 77.2 MB (PNG: 14 region tiles 4.4 MB,
+- Exported size, development grid render `3a0c3d61` (2026-12-20): **399 files, 159.5 MB**. 2D: 187 files, 77.2 MB (PNG: 14 region tiles 4.4 MB,
   80 ocean-ring tiles 43.6 MB, parents 28.7 MB, ocean image 0.5 MB). 3D: 134 files, 78.4 MB (the index and the 133 files it names; plants 63.9 MB).
   Viewers and libraries: 3.9 MB. The 2026-12-19 measurement of the same grid with JPEG 2D tiles was 11 MB of 2D.
 - Showcase extrapolation (about 115 regions), scaling per region from these 14: 3D 78.4 / 14 x 115, about **640 MB** (it follows plant density,
@@ -273,7 +273,7 @@ export now records a commit only from a checkout that is itself the top of its w
   little margin); with PNG 2D, or denser planting than the development grid, publish a subset or measure the real render first.
 - Checks, 2026-12-20: `mise run test:demo` (36 Python tests, 289 Node tests), `mise run build` (0 warnings), `mise run test` (438, 160 and
   1975 passed). In `mise run test:demo:browser` the 2D suite passed; its 3D check lost Chrome's GPU process at the structure-caustics
-  block in all three attempts, and the unchanged base commit `fdcb3f6` fails the same way at the same block on this machine, so that failure
+  block in all three attempts, and the unchanged base commit `3a0c3d61` fails the same way at the same block on this machine, so that failure
   predates this change and is not evidence about it.
 - Not verified for the export: a real Pages deployment (whether Pages serves `NAME.html` for `/NAME` is not relied on), a phone, and the showcase render.
 - Export review fixes, with tests in `eng/test-demo.py` (`ExportTests`, now 12 tests). The index and look-file allow-lists refuse an operator's note, a
@@ -301,7 +301,7 @@ export now records a commit only from a checkout that is itself the top of its w
   https; the good pin assembles the site. The workflow, read as text: only `workflow_dispatch`; three actions, each pinned by a 40-digit commit;
   `contents: read` at the top and `pages: write` and `id-token: write` only in the deploy job; no secrets; no `--allow-modified`; no persisted
   checkout credentials.
-- The deployment pipeline on the development grid's render `fdcb3f6` (`--allow-modified`, since the change was uncommitted): the data part is 326 files,
+- The deployment pipeline on the development grid's render `3a0c3d61` (`--allow-modified`, since the change was uncommitted): the data part is 326 files,
   155.6 MB; its archive 139.8 MB, the same SHA-256 when packed twice; `assemble` with that hash wrote 399 files, identical (`diff -r`) to a whole
   `--export` of the same render; without `--allow-modified` it refused the archive as exported from uncommitted code. The assembled site, served by
   `python3 -m http.server` at `/Anaximander2/`, passed `eng/test-demo-static.mjs --credits` (285 requests); the fixture check passed too (180

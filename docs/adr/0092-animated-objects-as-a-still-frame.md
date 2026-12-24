@@ -150,10 +150,10 @@ unchanged. The size rule does not apply to sprites; their budgets (8,192 triangl
 - Viewer: phoenix-firestorm `f73fec741ffc02c89923ce05e0e0568bc37ad3e3` (26.5.0), `indra/`, the files and functions named above, and `llkeyframemotion.cpp` `deserialize` and
   `getValue`, `llmodel.cpp` `LLMeshSkinInfo::fromLLSD`, `llvolume.cpp` `unpackVolumeFacesInternal`. Halcyon `289bd660fc577a89f0301afbd55bc3962d5a6a01`: `docs/animated-mesh.md`,
   `database/halcyon-rdb-base.sql`.
-- Against `251ee0a`, one probe built on both and run in Release: 90 prims a region (boxes, sculpts, meshes, mirrored, translucent, textured, some of the neighbour's, some in marked
+- Against `be40f2cb`, one probe built on both and run in Release: 90 prims a region (boxes, sculpts, meshes, mirrored, translucent, textured, some of the neighbour's, some in marked
   linksets without a rig), eight 2D tiles (256 and 1024 px, plain and lit, both detail modes) and two regions with their zoom 2 and 3 parents in both modes: pixel hashes, reuse keys,
   file names, sizes and hashes are identical, 30 lines of 30, and the new build reuses all four of the old build's bakes.
-- The same probe with a rigged mesh: baked by `251ee0a` (one missed read each, 12 triangles, a hole), the new build bakes the unmarked and the marked region again once and reuses them
+- The same probe with a rigged mesh: baked by `be40f2cb` (one missed read each, 12 triangles, a hole), the new build bakes the unmarked and the marked region again once and reuses them
   after; the region without one is reused at once.
 - Skinning by hand-worked numbers with and without joint positions, blended weights, turned bind shapes, the viewer's limits:
   [AnimeshPoseTests](../../Source/UnitTests/Geometry/AnimeshPoseTests.cs). Truncated, corrupted and hostile skins and animations: [RigParserTests](../../Source/UnitTests/Geometry/RigParserTests.cs).
@@ -165,7 +165,7 @@ unchanged. The size rule does not apply to sprites; their budgets (8,192 triangl
 
 ## Review
 
-An independent review of the first implementation (`9720fca`), 2026-12-22, and what became of its findings. Each fix in the code has a guard test that fails on `9720fca`.
+An independent review of the first implementation, 2026-12-22, and what became of its findings. Each fix in the code has a guard test that fails on it.
 
 | Finding | Disposition |
 | --- | --- |
@@ -181,7 +181,7 @@ An independent review of the first implementation (`9720fca`), 2026-12-22, and w
 Measured before and after, one probe on both builds in Release on a busy machine, assets from memory, meshes of 131,040 triangles and 87,360 vertices; "tile" is a 256 px tile with
 its own posing:
 
-| | `9720fca` | After |
+| | Before | After |
 | --- | --- | --- |
 | 200 marked prims far outside: posing, tile | 850 to 1,200 ms, 850 to 920 ms | 7 to 50 ms, 10 to 90 ms |
 | 100 inside: posing, tile | 410 to 450 ms, 1.2 to 1.8 s | 190 to 200 ms, 1.1 to 1.8 s |

@@ -1,6 +1,6 @@
 // The water pass's shaders (ADR 0076), GLSL ES 3.00 for the three.js page: `march`, `refractedRay`, `leaveWater`, `followWater`, `shadeOverScene`
 // and `waterPath` of view3d-water.js, line for line, which the golden vectors of WaterView pin; eng/test-demo-browser.mjs --only-3d compares drawn pixels with them. The helpers
-// (look, tone table, reflectance table, sky, glitter, waves) are the Cesium-era page's (ADR 0068, recovered from git at a8c89e9^) with its engine names
+// (look, tone table, reflectance table, sky, glitter, waves) are the Cesium-era page's (ADR 0068, recovered from git at 2313722e) with its engine names
 // replaced. Engine-free: only strings, so Node tests can read them. view3d-water-pass.js builds the materials.
 //
 // Inputs. `sceneColor` and `sceneDepth` are the opaque pass's colour and depth (target A); the pass draws over a copy of that colour (target B) and does its

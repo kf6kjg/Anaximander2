@@ -165,7 +165,7 @@ off); redrawing everything at every change of mode (the touched regions are know
 
 ## Evidence
 
-- Standard mode against `aaaf59e`, the same probe built on both and run in Release: four 2D tiles (256 and 1024 px, 7 and 61 meshes, sculpts and boxes,
+- Standard mode against `8675a24e`, the same probe built on both and run in Release: four 2D tiles (256 and 1024 px, 7 and 61 meshes, sculpts and boxes,
   lit and shadowed; one omits 42 prims) and three regions published with their zoom 2 and 3 parents (an ordinary one, the same with void edges, and a
   city that coarsens to 0.5 m): the pixel hashes, reuse keys, file names, sizes and hashes and the index are identical, 40 lines of 40. A reuse key and
   the standard lines are pinned by `UnlimitedDetailTests.StandardLinesAndKeysAreWhatTheyWere`.

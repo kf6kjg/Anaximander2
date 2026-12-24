@@ -96,7 +96,7 @@ The measure (`eng/coast-seam.mjs`) takes the water's pixels by their distance fr
 line stays. It gives the greatest change of a colour channel over a metre, the same for the pixels' detail over two, and the difference across the line itself, all in levels of 255. The bound is the change farther than 28 m off plus 6
 levels, 2.5 levels of detail, and a quarter more than beside the line plus 2.
 
-The showcase's render of 2026-12-22 on an NVIDIA RTX 4070 Ti, commit `ca477cd` and this change:
+The showcase's render of 2026-12-22 on an NVIDIA RTX 4070 Ti, commit `b3185903` and this change:
 
 | View | Greatest change of colour in a metre, before | After | Farther off, after | Change of detail, before | After |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -109,7 +109,7 @@ The showcase's render of 2026-12-22 on an NVIDIA RTX 4070 Ti, commit `ca477cd` a
 | Wreck Shore | 12.3 | 4.1 | 4.1 | 1.5 | 1.2 |
 
 The browser check's fixtures, whose waves are flat, so that nothing hides a step. All eight fail on
-`ca477cd`:
+`b3185903`:
 
 | View | Greatest change of colour in a metre, before | After | Farther off, after | Change of detail, before | After |
 | --- | ---: | ---: | ---: | ---: | ---: |

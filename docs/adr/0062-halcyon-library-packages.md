@@ -101,7 +101,7 @@ Source builds on a Halcyon change wait for a publication.
 
 ## Evidence
 
-Checks run on 2026-12-14 on Linux x64, SDK 11.0.100, from a clean worktree at `4f87631` with these changes, neither `HalcyonLibraryRoot` nor
+Checks run on 2026-12-14 on Linux x64, SDK 11.0.100, from a clean worktree of the commit before with these changes, neither `HalcyonLibraryRoot` nor
 `HalcyonSnapshotId` set, and a fresh NuGet package folder for the restore:
 
 - A restore in locked mode of all 15 lock-file projects (`mise run restore`) with a fresh package folder, then `mise run build` and `mise run build-release`: 0 warnings, 0 errors.
@@ -114,10 +114,10 @@ Checks run on 2026-12-14 on Linux x64, SDK 11.0.100, from a clean worktree at `4
   `third-party/Halcyon` files (BSD-3-Clause StratusAsset header, Chattel and WHIP licences, LibLog header, source headers), the Halcyon nuspecs and the SPDX MIT and
   Apache-2.0 texts, and `release-provenance.json` records the 15 lock-file hashes. The relay process tests are flaky when they run straight after the
   integration suite: of six verify attempts of this change (across two rounds) four failed there, each time in a different timing-bound test that touches no Halcyon code, and the
-  same tests also fail intermittently standalone at `4f87631` with `captured-02`, where the verify run passed once. Only the passing attempts count here.
+  same tests also fail intermittently standalone at the commit before, with `captured-02`, where the verify run passed once. Only the passing attempts count here.
 - JPEG 2000 and native loading: the existing CoreJ2K/texture tests pass in the runs above, and `tests/HalcyonLibraries.Smoke`, published for linux-x64 against
   the packages, persisted and read an asset through Chattel and decoded all 64 lossless JPEG 2000 pixels through AssetTools/CoreJ2K/Skia.
-- Byte identity against a build of `4f87631` with `captured-02`: one disposable MySQL fixture, the same settings and a local Chattel asset store holding a
+- Byte identity against a build of the commit before, with `captured-02`: one disposable MySQL fixture, the same settings and a local Chattel asset store holding a
   JPEG 2000 texture, five textured prims, and one texture left missing. The environment-off run wrote 17 files and the environment-on run 40
   (including the 3D tileset and structure meshes); every file was byte-identical between the two builds. With an empty asset store (the missing-asset
   path) 14 and 37 files were identical too.

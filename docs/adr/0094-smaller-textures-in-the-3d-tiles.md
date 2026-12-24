@@ -106,7 +106,7 @@ Measured on the showcase render of 2026-12-21 (121 regions, 242 nodes), MiB as u
 | All, as the page counts | 998 | 834 | | |
 
 - **Same input, same content.** A synthetic grid of six regions (wet, submerged structures, an animated object, a coarsened and an empty one) was rendered through the whole
-  bake by the build before (1dd06ca) and by this one, parents to zoom 3 included. All 17 tiles hold the same geometry, drapes, property values, page texels, sun shares and
+  bake by the build before and by this one, parents to zoom 3 included. All 17 tiles hold the same geometry, drapes, property values, page texels, sun shares and
   texture coordinates; 5 of the 7 atlas pages are halved; the 2D pictures are byte-identical; a second run reuses every region.
 - **Same pixels.** The showcase's tiles were rewritten in the new layout by a script, and seven views (the reported one, submerged and partly submerged structures near and
   far, a town, a shore) drawn by the page before with the old tiles and by this page with the new ones: 983,040 pixels a view, none different, on software WebGL and on an

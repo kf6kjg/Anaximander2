@@ -51,7 +51,7 @@ public class PlantInstanceTests {
     // ---- 2D stays byte-identical -------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// The 2D tile of the grove, lit (the default environment frame) and classic, at 256 and 512 pixels: the hashes were taken at commit 6d5ec8d, before
+    /// The 2D tile of the grove, lit (the default environment frame) and classic, at 256 and 512 pixels: the hashes were taken at commit eec175c0, before
     /// the plants' 3D path existed, so any change to the 2D plant pass that that refactor could make shows here.
     /// </summary>
     [TestCase(256, true, "AF410EAE4B9DDAC980B445AEDCA511ADB1E2D6CBA481EB919DE5EDA861801E2A")]
@@ -70,7 +70,7 @@ public class PlantInstanceTests {
     // ---- plant-free regions keep their key and bytes -----------------------------------------------------------------------------
 
     /// <summary>
-    /// A plant-free region's production bake: its reuse key, structure content and drape, pinned at commit 6d5ec8d. A region without plants is
+    /// A plant-free region's production bake: its reuse key, structure content and drape, pinned at commit eec175c0. A region without plants is
     /// neither re-baked nor changed by the plants' path.
     /// </summary>
     [Test]

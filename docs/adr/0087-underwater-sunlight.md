@@ -443,7 +443,7 @@ its own sun share, on its tops and on its sun-facing sides alike (a vertical wal
 
 ## Evidence
 
-The bend (2026-12-20, working tree on `1ee84db`):
+The bend (2026-12-20, working tree on `346f2fe0`):
 
 - Unit vectors (`UnderwaterTests`, `UnderwaterShadowTests`; the oracles are written from the formulas, not from the code): Snell's directions at 0,
   16.66, 30, 60, 80 degrees (unit, `sin θi = n sin θr`, the same azimuth) and at a grazing sun (the critical angle, no flux); `T_F` against the
@@ -453,10 +453,10 @@ The bend (2026-12-20, working tree on `1ee84db`):
   (`depth` and `above` known, within one drape pixel); a deck at the surface shading the bed with its edge shifted by `d (tan θi - tan θr)`; a box
   wholly under water casting the straight shadow of `l_r`; a plant's crown shading the bed along the bent ray; dry receivers, and a water height of
   negative infinity, equal to the straight tracer on 400 random rays.
-- Development grid (read-only database, 14 region tiles; two are dry, 1010,1030 and 1040,1010), a render of `1ee84db` against a render of this tree,
-  byte for byte, folders `artifacts/baselines/1ee84db` and the candidate's:
+- Development grid (read-only database, 14 region tiles; two are dry, 1010,1030 and 1040,1010), a render of `346f2fe0` against a render of this tree,
+  byte for byte:
   - 2D: 187 env tiles in the default parallel render, 182 identical; the 5 that differ are the objects layer of region 1001,1000 and its ancestors,
-    the drift an unmodified rerun of `1ee84db` shows too (7 of 187 differ between two renders of it; the 6671d5c record has the same drift). The
+    the drift an unmodified rerun of `346f2fe0` shows too (7 of 187 differ between two renders of it; an earlier record has the same drift). The
     drift is the grid, not the renderer: a few of that region's prims move under script control, so each render reads them where they are at
     the moment (owner, 2026-12-20). A pair rendered with `--Startup.MaxParallelism=1` happened to match in all 187 of 187. Classic: 52 of 58 identical, the 6 that differ the same
     1001,1000 family, exactly the tiles an unmodified classic rerun differs in as well.
@@ -475,7 +475,7 @@ The bend (2026-12-20, working tree on `1ee84db`):
   - Not verified: a wet region's bake time apart from the rest; the processed store's reuse of a dry region's record under the new key rule (the
     development config has no processed store, so no record was reused or re-baked); the page's own water over the new bake beyond the 3D check.
 
-The legs (2026-12-20, working tree on `7326760`):
+The legs (2026-12-20, over the bend):
 
 - Golden vectors, written out independently of the code from the rule as first written (a short script: rule B, `exp(-K d / cos θr)` and
   `0.934 exp(-K 1.193 d)`) for both development-grid waters at 1, 5, 10 and 40 m under the grid's midday sun (73.3 degrees up), pasted into
@@ -490,15 +490,15 @@ The legs (2026-12-20, working tree on `7326760`):
   the code carries 1.193, 0.00003 from the integral).
 - Rule B's floor: the grid's water's red channel, 0.03, is 0.0023 in linear light, under the 1/255 floor the rule states, so its `K` is 0.153, not
   the 0.174 of the earlier table (worked without the floor). The rule's text is followed; the grey fallback was not needed.
-- Development grid, a render of `7326760` against a render of this tree, byte for byte, folders `artifacts/baselines/7326760` and the candidate's:
+- Development grid, a render of the build with the bend alone against a render of this tree, byte for byte:
   - 2D: 182 of 187 env tiles identical; the 5 that differ are region 1001,1000's family, whose scripted prims move between any two renders (an
-    unmodified rerun of `7326760` differs from its baseline in exactly those 5). Classic: 52 of 58 identical, the 6 that differ the same family.
+    unmodified rerun of that build differs from its baseline in exactly those 5). Classic: 52 of 58 identical, the 6 that differ the same family.
   - 3D, environment on (134 files each side): the two dry regions' files and every ancestor holding only dry children (the same eleven as the bend's)
     are identical; the look file, the ocean files and the water normal are identical; every wet region's tile and its wet ancestors changed. All
     nine region plant contents carry `_WATER`, on 7 of their 27 (one of 30) instanced nodes each, the nodes holding a submerged plant; the 19
     parent plant contents carry none and are identical. Two renders of this tree are identical to each other, 187 of 187 and 134 of 134. Classic
     3D: identical except the 1001,1000 family.
-  - Bake time: the full-resolution phase took 49.3 s and 53.2 s in two renders of this tree against 52.3 s for a rerun of `7326760` (50.2 s in
+  - Bake time: the full-resolution phase took 49.3 s and 53.2 s in two renders of this tree against 52.3 s for a rerun of that build (50.2 s in
     its baseline), a ratio of about 1.00: the legs are a few exponentials per submerged sample. No per-region timing is logged, so a wet
     region's own ratio is not measured apart.
   - Unit and fixture checks: `mise run build` (a full rebuild) and `build-release` 0 warnings, `mise run test` 0 failures (LiveMap.Tests 401,
@@ -513,7 +513,7 @@ The legs (2026-12-20, working tree on `7326760`):
     development config has no processed store); one tint per plant against a per-vertex reference; the submerged plants' look on the page
     beyond the page tests and the shots.
 
-Depth softening (2026-12-20, working tree on `07ddc5c`):
+Depth softening (2026-12-20, over the legs):
 
 - Strata (`UnderwaterSpreadTests`, 22 tests; the oracles are the target covariance and the geometry, not the code's tables): the eight, four and
   sixteen slopes have mean zero and a sample covariance equal to the distribution's (map covariance times 0.38 times lean squared over the mean
@@ -528,8 +528,7 @@ Depth softening (2026-12-20, working tree on `07ddc5c`):
   0 (no ray is added or lost); a receiver above the water, or a tile with no spread, gets the binary result; the drape asks for a spread only
   below the water. A drape, structure texels and plant grids baked at `MaxParallelism` 1 and 8 are identical, byte for byte; plant grids differ
   between `spreadRays` 8 and 0, so the plants take the spread.
-- Development grid, a render of `07ddc5c` against a render of this tree (eight rays), byte for byte, folders `artifacts/baselines/07ddc5c` and
-  `artifacts/baselines/candidate`:
+- Development grid, a render with the legs alone against a render of this tree (eight rays), byte for byte:
   - 2D: 182 of 187 env tiles identical; the 5 that differ are region 1001,1000's family (the scripted prims, the drift the bend recorded; excluded
     by rule, not investigated). Classic: 54 of 58, the 4 that differ the same family.
   - 3D, environment on (134 files each side): the two dry regions' files and the eleven ancestors holding only dry children are identical; the
@@ -537,8 +536,8 @@ Depth softening (2026-12-20, working tree on `07ddc5c`):
     is identical and 1001,1000 is in the excluded family; the other ten changed: 1010,1000 in its drape only; 1021,1000 in its plants only; the
     rest in drape and plants, with the structure content of 1020,1000, 1020,1010 and 1021,1001 as well. Wet ancestors changed accordingly. Classic 3D: identical except the 1001,1000 family. A render at
     `MaxParallelism` 1 against one at the default parallelism: 3D identical except the 1001,1000 family.
-  - Bake time, the per-region line `3D bake of region ...` (kept in the tree), a build of `07ddc5c` carrying the same line against this tree,
-    serial (`MaxParallelism` 1), the machine otherwise idle. The twelve wet regions' bake time summed: 114,480 ms at `07ddc5c`, 133,742 ms at
+  - Bake time, the per-region line `3D bake of region ...` (kept in the tree), a build with the legs alone carrying the same line against this tree,
+    serial (`MaxParallelism` 1), the machine otherwise idle. The twelve wet regions' bake time summed: 114,480 ms with the legs alone, 133,742 ms at
     eight rays, a ratio of 1.168 (texel phase 1.040, plant light 0.982, drape phase 1.492); at four rays 1.069 (drape 1.214). With the default
     parallelism 88,469 ms and 95,888 ms, 1.084. The ratio of each wet region's total, eight rays serial: 1000,1000 1.03; 1001,1000 1.04;
     1010,1000 2.84; 1010,1010 1.07; 1010,1020 1.14; 1020,1000 1.12; 1020,1001 1.08; 1020,1010 1.14; 1021,1000 1.08; 1021,1001 1.08; 1022,1001
@@ -557,7 +556,7 @@ Depth softening (2026-12-20, working tree on `07ddc5c`):
     per plant against a per-vertex reference; a per-region bake time with the whole grid under load (the parallel numbers are noisy); the pit's
     own bake time against the stop line, which exceeds it (2.84).
 
-Bed caustics (2026-12-20, working tree on `f5c3385`):
+Bed caustics (2026-12-20, over the depth softening):
 
 - The sun share (`Tiles3DWaterTests`): `SunShare` against `1 - Y(without) / Y(with)` written from Rec. 709 (0 for no light, a clamp at 0 and 1);
   a drape over a submerged bed with a sun and with the sun shadowed keeps `f` in the property PNG's blue (a lit texel near its expected share,
@@ -592,8 +591,7 @@ Bed caustics (2026-12-20, working tree on `f5c3385`):
   against `?caustics=off`): reflections `off`: pit 753 against 794 ms, pond 1,183 against 1,305; reflections `best`: pit 791 against 766 ms
   (+3 %), pond 1,337 against 1,484. Every difference is inside the run-to-run noise of software WebGL (about 10 %; the `off` runs had the busier
   machine); stop line (a), 15 % of the frame, was not reached, and the 10 % budget was not seen to be exceeded. No hardware GPU was measured.
-- Development grid, a render of `f5c3385` against a render of this tree, byte for byte, folders `artifacts/baselines/f5c3385` and
-  `artifacts/baselines/candidate`:
+- Development grid, a render of the build before against a render of this tree, byte for byte:
   - 2D: 182 of 187 env tiles identical; the 5 that differ are region 1001,1000's family (the known drift, excluded). Classic: 54 of 58, the 4
     that differ the same family.
   - 3D, environment on (134 files each side): the two dry regions and the eleven dry-only ancestors identical; the look file, the ocean files
@@ -631,7 +629,7 @@ Review of the bend, the legs, the softening and the bed caustics (a fresh-contex
   of detail, not depth, not a mip bug. A photon-splat pattern tier: cannot match by construction (three incommensurate layers under a
   warp no tileable image holds); the photon-traced pattern is a look-alike, the accurate tier stays on top.
 
-2D lighting (2026-12-20, working tree on `f81bba5`):
+2D lighting (2026-12-20, over the bed caustics):
 
 - Unit tests (`Underwater2DTests`, 18; the oracles are geometry and the 3D path, not the 2D code): the entry point of a bent ray for a receiver 5
   and 15 m under the top at three sun elevations (the receiver's pixel centre plus `d tan θr` along the sun's azimuth) and the covered-entry and
@@ -644,9 +642,8 @@ Review of the bend, the legs, the softening and the bed caustics (a fresh-contex
   threshold at 0 the bay and the threshold tests fail. The existing wet 2D tests' expected points now carry the depth (the substituted light);
   the goldens of the wet 2D scenes (`EnvironmentLightTests`, `EnvironmentShadowTests`, `EnvironmentWaterTests`, `WaterSurfaceRenderTests`,
   `PbrRenderTests`, `PbrTerrainTests`) were re-recorded; every dry-scene golden is unchanged.
-- Development grid (read-only database), a render of `f81bba5` against a render of this tree, byte for byte, folders
-  `artifacts/baselines/f81bba5` and `artifacts/baselines/candidate`:
-  - A rerun of `f81bba5`'s code against its own baseline is identical except region 1001,1000's family (the known drift), in 2D (183 of 188
+- Development grid (read-only database), a render of the build before against a render of this tree, byte for byte:
+  - A rerun of the build before against its own baseline is identical except region 1001,1000's family (the known drift), in 2D (183 of 188
     identical) and in 3D.
   - 2D, env: 153 of 188 tiles identical; 35 differ: the family (5) and 30 tiles holding wet regions: 1000,1000; 1010,1000; 1010,1010; 1010,1020;
     1020,1000; 1020,1001; 1020,1010; 1021,1001; 1022,1001 and their ancestors. Map Lab Fog (1021,1000) and 1030,1010 are unchanged (their fog
@@ -665,7 +662,7 @@ Review of the bend, the legs, the softening and the bed caustics (a fresh-contex
     its tile change, the mean colour (146, 139, 121) to (121, 125, 115)); the pond's disc changes (7,624 pixels) and the tree shadow's gap stays;
     Map Lab Fog changes none.
   - Seam (`eng/measure-3d.mjs --seam`, region mean CIEDE2000 of the page's straight-down water shot against the 2D tile, the bar 1.2):
-    before, `f81bba5`: 1010,1000 12.49, 1000,1000 7.24, 1001,1000 3.88; after: 0.55, 0.89, 0.95. The oblique `water-down-1010-1000` preset went
+    before: 1010,1000 12.49, 1000,1000 7.24, 1001,1000 3.88; after: 0.55, 0.89, 0.95. The oblique `water-down-1010-1000` preset went
     from 10.16 to 2.07. The land seams are unchanged (1040,1010 0.24; 1010,1000's land 0.38 to 0.44, a shore-pixel change not investigated,
     1000,1000's 0.08, 1001,1000's 0.10).
   - Unit and fixture checks: `mise run build` and `build-release` 0 warnings; `mise run test` 0 failures (LiveMap.Tests 401, LiveMap.Relay.Tests
@@ -675,7 +672,7 @@ Review of the bend, the legs, the softening and the bed caustics (a fresh-contex
     reuse of a wet record under the new key (the development config has none); the raw caches' old wet tiles, which are replaced only when the
     region renders again.
 
-Photon-traced caustics (2026-12-20, working tree on `785010e`):
+Photon-traced caustics (2026-12-20, over the 2D lighting):
 
 - The line statistics (`view3d-water.test.js`): the full photon count through all three layers (the bed caustics' counter, region 1010,1000's phases, lean
   1) at 2.5 cm bins over six patches per case against each tier's `causticGain` at the same bins; the share of light in the brightest 10 %
@@ -732,7 +729,7 @@ Photon-traced caustics (2026-12-20, working tree on `785010e`):
 - Not verified: a hardware GPU's cost and look; the patterns' look against photographs beyond the owner's comparison; a second look traced
   (one look is traced, the others scaled by their refraction and lean).
 
-Structure caustics (2026-12-20, working tree on `92f8385`):
+Structure caustics (2026-12-20, over the photon-traced caustics):
 
 - **Route for tops: the field's own top pass (route A).** Chosen over carrying a gain in a spare field channel to the water shader (route B) because B
   changes the water shader's composite (16 of the 16 samplers WebGL2 guarantees) and A does not; the water shader's text for every kind (surface, pane, ocean, flat)
@@ -752,7 +749,7 @@ Structure caustics (2026-12-20, working tree on `92f8385`):
   against 0), and the contents without a sun page change by 0 pixels at `layers`.
 - `mise run build` and `build-release` 0 warnings; `mise run test` 0 failures (LiveMap.Tests 438, LiveMap.Relay.Tests 160, IntegrationTests 1,975, of which 4 are new);
   `mise run test:integration` 61 of 61.
-- Development grid (read-only database; a Release publish of this tree against `baselines/785010e`, byte for byte, `artifacts/baselines/candidate`; the 1001,1000
+- Development grid (read-only database; a Release publish of this tree against the build with the 2D lighting, byte for byte; the 1001,1000
   family excluded as always): 2D env 183 of 188 identical (the 5 differing are the family), classic 53 of 58 (the same 5); no dry region's 2D or 3D byte changed.
   3D env, 322 files each side: 282 identical, among them the look, ocean and water normal files, every plant content, every terrain-and-water glb outside the family
   and both dry regions' files; the changed files are 18 structure contents outside the family (the five wet regions with texels under water, 1020,1000, 1020,1010,
@@ -762,7 +759,7 @@ Structure caustics (2026-12-20, working tree on `92f8385`):
 - Cost (`eng/measure-3d.mjs`, SwiftShader 1600x900, haze on, median frame; the machine's load average 8 to 35 throughout, run-to-run noise 10 % to 15 %; runs in which
   no tile loaded are discarded). Caustics off against `layers` back to back over the same tiles (the page of this tree): pit (no structure content) 755, 771 off and 752 on at
   reflections `off`, 857, 868 and 860, 838 at `best`; pond (1021,1001, the most submerged structure in view): `off` 1,159 and 1,146 against 1,269 (+11 %); `best`
-  1,483 and 1,303 against 1,475 (+6 %). To tell the structures' share from the bed's, the page of `92f8385` (without this change) was run against this tree
+  1,483 and 1,303 against 1,475 (+6 %). To tell the structures' share from the bed's, the page without this change was run against this tree
   on the same tiles at `layers`: reflections `off`, old 1,212, 1,282, 1,310 (median 1,282) against 1,376, 1,444, 1,386, 1,482 (median 1,415, +10 %); `best`,
   old 1,294, 1,490, 1,498, 1,510 (median 1,494) against 1,477, 1,693, 1,513 (median 1,513, +1 %); a later run (load 20 to 35), `off`, old 1,531, 1,552, 1,572, 1,616, 1,752
   (median 1,572) against 1,619, 1,674, 1,694, 1,696, 1,699, 1,720 (median 1,695, +8 %), and with the plants' patch left out 1,535 to 1,861 (median 1,667, +6 %: the
