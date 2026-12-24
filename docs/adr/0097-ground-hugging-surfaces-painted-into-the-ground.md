@@ -173,3 +173,13 @@ bounded reach (two neighbours see different parts of them); raising `BakeVersion
   (the seam test; the suite bakes five scenes at 0.25 m instead of ten; and the band's paint compared column by column, which differs at 1 m when only 8 m are read), `GroundPaintTests.MoreSurfacesNearTheGroundThanTheBudgetHoldsAreStructuresAsBefore`.
   All but the last two fail on the build before it, which lacks what those name. Sixteen 2D pictures of the two measured scenes, plain and lit, in `auto` and at 0.25 m, are the same on both builds.
 - Not run: a real grid, the showcase, a phone.
+
+### Amended 2026-12-23: what floats over the paint is not what stands on it
+
+The owner saw parallel streaks of shadow under the clouds of a showcase region. A column where a painted surface turns solid is filled down to the ground, and the bake took every upward surface of that
+column for the one that turns solid. A cloud 90 m over a path's edge so became a post from the cloud to the path: never drawn, but in the way of the sun. Now only a surface at the height where the paint
+ends counts (`GroundPaint.IsFoot` takes the height, with the joint of 0.1 m), so a bridge, a balcony or a cloud over the edge is left alone.
+
+- `GroundPaintTests.WhatFloatsOverTheEdgeOfAPathCastsNoBeamDownToIt` (a slab 40 m over a path's edge, two suns) fails on the build before; the seam test compares the feet by height too.
+- The region (1013,1009 of the showcase) baked before and after at 0.25 m: the streaks are gone and each cloud casts its own outline.
+- `BakeVersion` 14: every region and parent is baked and drawn again once.

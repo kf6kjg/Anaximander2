@@ -314,8 +314,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// plain tile, so every region and parent is baked and drawn again once. 11: ADR 0094: an atlas page whose charts end in its upper half is stored as that
 		/// half, and the water property image is stored as one picture for the depth and one for the shares, so every region and parent is baked and drawn again once. 12: ADR 0096: the vertices lie on
 		/// the tile's lattice and are stored in 16 bits, and the colour pictures are KTX2, so every region and parent is baked and drawn again once. 13: the review of ADR 0097: every region works out a
-		/// prim's vertices in its owner's frame, narrow faces and the cubes at an edge keep their support, and what paint ends at stands where it is, so every region and parent is baked and drawn again once.</remarks>
-		internal const int BakeVersion = 13;
+		/// prim's vertices in its owner's frame, narrow faces and the cubes at an edge keep their support, and what paint ends at stands where it is, so every region and parent is baked and drawn again once.
+		/// 14: what floats over the edge of paint is no longer joined to it (ADR 0097), and the highest roof of a region has no holes (ADR 0060), so every region and parent is baked and drawn again once.</remarks>
+		internal const int BakeVersion = 14;
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
@@ -1069,6 +1070,8 @@ namespace Anaximander.Tiles3D.Structures {
 			counts.HeightReach = Math.Max(counts.HeightReach, top - (topLine - limits.HeightAboveGround));
 			top = Math.Min(top, topLine);
 			int layers = (int)Math.Ceiling((top - z0) / v) + 2;
+			// A point of a level face at the very top comes out of the sums a hair over it at times. It is not above the content: left out, it is a hole in the highest roof.
+			double ceiling = top + VoxelGrid.Quantum;
 			long bricks = (long)((columnsX + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide) * ((columnsY + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide)
 				* ((layers + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide);
 			static long Padded(int n) => (n + VoxelGrid.BrickSide - 1) / VoxelGrid.BrickSide * (long)VoxelGrid.BrickSide;
@@ -1098,7 +1101,7 @@ namespace Anaximander.Tiles3D.Structures {
 				byte owner = t.Owner;
 				SurfaceLattice.Sample(t, half, (x, y, z, w0, w1, w2) => {
 					// Content above the height stop line is dropped, so the grid keeps air over it for the flood.
-					if (z > top || !occupies(x, y, foreign) || !SurfaceLattice.Colour(t, mip, w0, w1, w2, out _)) return;
+					if (z > ceiling || !occupies(x, y, foreign) || !SurfaceLattice.Colour(t, mip, w0, w1, w2, out _)) return;
 					if (painted != null && painted.Takes(x, y, z, nx, ny, nz, half, owner)) return;
 					var (ax, ay, az) = grid.VoxelOf(x, y, z);
 					grid.MarkOccupied(ax, ay, az, owner);
@@ -1153,7 +1156,7 @@ namespace Anaximander.Tiles3D.Structures {
 				}
 				bool Seen(double x, double y, double z, double w0, double w1, double w2, TextureMip level, out int rgb) {
 					rgb = 0;
-					if (z > top || !keep(x, y, z, foreign) || paint != null && paint.Covers(new Vec3(x, y, z), new Vec3(nx, ny, nz)) || !SurfaceLattice.Colour(t, level, w0, w1, w2, out rgb)) return false;
+					if (z > ceiling || !keep(x, y, z, foreign) || paint != null && paint.Covers(new Vec3(x, y, z), new Vec3(nx, ny, nz)) || !SurfaceLattice.Colour(t, level, w0, w1, w2, out rgb)) return false;
 					var (ax, ay, az) = grid.VoxelOf(x + nx * 0.75 * v, y + ny * 0.75 * v, z + nz * 0.75 * v);
 					var (bx, by, bz) = grid.VoxelOf(x + nx * 1.5 * v, y + ny * 1.5 * v, z + nz * 1.5 * v);
 					return grid.IsExterior(ax, ay, az) || grid.IsExterior(bx, by, bz);
@@ -1313,7 +1316,7 @@ namespace Anaximander.Tiles3D.Structures {
 					return true;
 				}
 				if (!(nz > 0)) return false;
-				if (_paint.IsFoot(x, y)) Remember(x, y, z, owner);
+				if (_paint.IsFoot(x, y, z)) Remember(x, y, z, owner);
 				// Next to the paint a surface is made of the layer half a voxel under it alone, which rounds its height to the nearest layer instead of up: the
 				// edge a path rises over to become solid is one voxel high, not two.
 				if (!_paint.IsLip(x, y, z)) return false;

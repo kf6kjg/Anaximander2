@@ -161,6 +161,22 @@ public class GroundPaintTests {
         Assert.That(bake.At(100, 100).Blue, Is.LessThan(bake.At(100, 115).Blue - 20), "in the bridge's shadow");
     }
 
+    [TestCase(0)]
+    [TestCase(90)]
+    public async Task WhatFloatsOverTheEdgeOfAPathCastsNoBeamDownToIt(double way) {
+        // The path turns solid at x = 61 and that solid is filled down to the ground; a slab 40 m over the edge is not part of it.
+        Prim[] path = [Plank(new(30, 100, 20.02f), new(60, 100, 20.02f), 10), Plank(new(60, 100, 20.02f), new(72, 100, 23.02f), 10)];
+        var sun = EnvironmentShadowTests.SunAt(45, way);
+        using var alone = await BakeAsync(Land(), path, sun);
+        using var under = await BakeAsync(Land(), [.. path, Box(61, 100, 61, 16, 16, 1, Blue)], sun);
+        // The slab's own shadow falls 40 m away; nearer than that the ground is as it was, on every side.
+        int changed = 0;
+        for (double y = 75; y <= 125; y += 0.25)
+            for (double x = 36; x <= 86; x += 0.25)
+                if (Math.Abs(x - 61) < 26 && Math.Abs(y - 100) < 26 && Off(alone.At(x, y), under.At(x, y)) > 2) ++changed;
+        Assert.That(changed, Is.Zero, "no texel between the path and the slab's shadow is darker for the slab");
+    }
+
     [Test]
     public async Task ARugOnASlabIsPaintedOverItAndAPostStandsOnTheGround() {
         using var bake = await BakeAsync(Land(), [Box(100, 100, 20.13, 4, 4, 0.03, Blue), Box(100, 100, 20.1, 12, 12, 0.2), Box(97, 97, 20.12, 3, 3, 0.02, new Color4(0f, 1f, 0f, 0.5f)), Box(104, 104, 22.1, 0.5, 0.5, 2, Green)], twin: true);

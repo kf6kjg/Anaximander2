@@ -62,8 +62,8 @@ namespace Anaximander.Tiles3D.Structures {
 		private readonly double _low;
 		private readonly int _side;
 		private readonly DrawnGround _ground;
-		private readonly int[] _top, _shownTop, _lip;
-		private readonly bool[] _foot, _hidden;
+		private readonly int[] _top, _shownTop, _lip, _foot;
+		private readonly bool[] _hidden;
 		/// <summary>For each column the ways (<see cref="WayOf"/>) that the sides of something standing against paint in it face, and 16 times the ways of every side that starts at the ground.</summary>
 		private readonly byte[] _standing;
 		/// <summary>For each column that paint is carried on into, under what stands there: the way it comes from (0 to 3, <see cref="Ways"/>) and 4 times the columns to go back; 0 for none.</summary>
@@ -74,8 +74,8 @@ namespace Anaximander.Tiles3D.Structures {
 
 		private GroundPaint(double low, int side, DrawnGround ground) {
 			_low = low; _side = side; _ground = ground;
-			_top = New(); _shownTop = New(); _lip = New();
-			_foot = new bool[side * side]; _hidden = new bool[side * side]; _standing = new byte[side * side]; _carried = new byte[side * side];
+			_top = New(); _shownTop = New(); _lip = New(); _foot = New();
+			_hidden = new bool[side * side]; _standing = new byte[side * side]; _carried = new byte[side * side];
 			int[] New() { var a = new int[side * side]; Array.Fill(a, Nothing); return a; }
 		}
 
@@ -401,7 +401,7 @@ namespace Anaximander.Tiles3D.Structures {
 				if (steps[i] == 0) { if (paint._top[column] <= Solid) ++paint.Painted; paint._top[column] = Math.Max(paint._top[column], top); paint._highest = Math.Max(paint._highest, top); }
 				else if (paint._top[column] == Nothing) paint._top[column] = Solid;
 				if (steps[i] <= 2) paint._shownTop[column] = Math.Max(paint._shownTop[column], top);
-				if (steps[i] == 1) paint._foot[column] = true;
+				if (steps[i] == 1) paint._foot[column] = Math.Max(paint._foot[column], top);
 				if (steps[i] is > 0 and <= LipSteps && over[i] <= LimitUnits * 3 / 2) paint._lip[column] = Math.Max(paint._lip[column], top);
 			}
 			return paint;
@@ -451,8 +451,9 @@ namespace Anaximander.Tiles3D.Structures {
 
 		/// <summary>Whether a point lies on a surface's first columns past the paint, low enough that the solid there is made of the nearest layer, not of two (an upward point only).</summary>
 		internal bool IsLip(double x, double y, double z) => ColumnOf(x, y) is >= 0 and var column && _lip[column] > Solid && Round(z) <= _lip[column];
-		/// <summary>Whether a surface that is painted beside this column turns solid in it: that solid reaches down to the ground.</summary>
-		internal bool IsFoot(double x, double y) => ColumnOf(x, y) is >= 0 and var column && _foot[column];
+		/// <summary>Whether a point lies on a surface that is painted beside this column and turns solid in it: that solid reaches down to the ground. What is higher in the column, as a
+		/// bridge or a cloud over the path, is not that surface, and filling down from it would make a post up to it that casts a shadow.</summary>
+		internal bool IsFoot(double x, double y, double z) => ColumnOf(x, y) is >= 0 and var column && _foot[column] > Solid && Round(z) <= _foot[column] + JointUnits;
 
 		/// <summary>
 		/// Leaves out the paint that nothing outside can see, such as the floor of a closed room or under a cupboard: every point above it is inside the solid, and so is

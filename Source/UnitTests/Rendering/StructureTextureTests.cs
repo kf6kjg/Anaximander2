@@ -416,6 +416,26 @@ namespace UnitTests.Rendering {
 			Assert.That(tracer.SunVisibility(new Vec3(99, 100, 25), new Vec3(-1, 0, 0), sun), Is.EqualTo(1), "a face turned from the sun is not traced");
 		}
 
+		[TestCase(40)]
+		[TestCase(110)]
+		public async Task TheHighestRoofOfARegionIsWholeSoTheBuildingUnderItIsSolid(double middle) {
+			// Rounding puts some points of a level top a hair over the region's highest corner; dropped, they let the outside in and the box was hollow.
+			var terrain = Fixtures.Terrain((_, _) => 20);
+			foreach (var size in new[] { new Vector3(40, 18, 10), new Vector3(40.3f, 18.1f, 10.1f), new Vector3(7.7f, 31.3f, 5.3f) }) {
+				var (_, geometry) = await BakeAsync(terrain, [StructureBakeTests.Box(new Vector3(128, 128, (float)middle), size)]);
+				var (x, y, z) = geometry.Grid.VoxelOf(128, 128, middle);
+				Assert.That(geometry.Grid.IsSolid(x, y, z), Is.True, $"closed: {size}");
+				double top = (float)middle + size.Z / 2;
+				int open = 0;
+				for (double u = 128 - size.X / 2 + 0.3; u < 128 + size.X / 2 - 0.3; u += 0.25)
+					for (double w = 128 - size.Y / 2 + 0.3; w < 128 + size.Y / 2 - 0.3; w += 0.25) {
+						var (i, j, k) = geometry.Grid.VoxelOf(u, w, top - 0.02);
+						if (!geometry.Grid.IsSolid(i, j, k)) ++open;
+					}
+				Assert.That(open, Is.Zero, $"no hole in the roof: {size}");
+			}
+		}
+
 		[Test]
 		public async Task AStructureShadesTheGroundOfTheDrape() {
 			var terrain = Fixtures.Terrain((_, _) => 20);

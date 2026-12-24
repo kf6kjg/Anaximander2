@@ -216,3 +216,10 @@ a triangle or byte cap on the output in place of the memory-derived stop lines.
   environment) rendered at the same time by the commit before and this change; timings, fidelity and exposure with the commands; screenshots of
   Region A and `lab-04` in the 3D viewer. Bakes: 79 artist-made prims in 2.7 s and about 210 MB to 4,902 triangles and 74 KB; `lab-04`'s 116 prims in
   6.9 s and 650 MB.
+
+## Amendment 2026-12-23: the highest roof is whole
+
+Points above the region's highest content are dropped, so the grid keeps air over it. Rounding puts some points of a level top a hair over the corners it lies between, and those were dropped too: the
+highest level roof of a region could have holes one voxel wide, the outside flowed in, and the building was hollow, with pinholes in its shadow. A point is now kept up to 2^-10 m over the highest corner
+(`StructureTextureTests.TheHighestRoofOfARegionIsWholeSoTheBuildingUnderItIsSolid`, three boxes at two heights, fails on the build before). `BakeVersion` 14, with the amendment of
+[0097](0097-ground-hugging-surfaces-painted-into-the-ground.md) of the same day.

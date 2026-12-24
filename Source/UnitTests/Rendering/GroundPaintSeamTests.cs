@@ -181,9 +181,10 @@ public class GroundPaintSeamTests {
             for (double y = 0.125; y < 256; y += 0.25)
                 for (double d = -band + 0.125; d < band; d += 0.25) {
                     double ground = d < 0 ? scene.Lands[0].GetBlendedHeight(Math.Min(255, 256 + d), Math.Min(255, y)) : scene.Lands[1].GetBlendedHeight(d, Math.Min(255, y));
-                    bool alike = paints[0].IsFoot(256 + d, y) == paints[1].IsFoot(d, y);
+                    bool alike = true;
                     for (double z = 0; z < 0.8; z += 0.02)
-                        alike &= paints[0].Covers(256 + d, y, ground + z, true) == paints[1].Covers(d, y, ground + z, true) && paints[0].IsLip(256 + d, y, ground + z) == paints[1].IsLip(d, y, ground + z);
+                        alike &= paints[0].Covers(256 + d, y, ground + z, true) == paints[1].Covers(d, y, ground + z, true) && paints[0].IsLip(256 + d, y, ground + z) == paints[1].IsLip(d, y, ground + z)
+                            && paints[0].IsFoot(256 + d, y, ground + z) == paints[1].IsFoot(d, y, ground + z);
                     if (!alike) ++differ;
                 }
             return differ;
