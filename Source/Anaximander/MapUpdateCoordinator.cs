@@ -32,17 +32,37 @@ namespace Anaximander;
 // warning per update names the unknown ones, and every removal is held back while any exists (the dead-tile sweep, the processed-data sweep, the
 // ring's removals and overwrites, the 3D tileset's drops and retention cleanup). A member whose position was known keeps it (RDBMap carries the
 // last snapshot's position over), so it still equals its committed entry and is not treated as removed.
+//
+// Partial updates (ADR 0100): the regions around a notification are compared, not drawn: render says whether it wrote the region's base tile, and only the ancestors of tiles that were
+// written, or whose region moved, came or left, are composed again. Both sets last until an update commits, because a retry finds the tiles a failed attempt wrote to be up to date.
+// A forced notification draws its neighbourhood without comparing, and so does every retry until one succeeds. beginOutput runs before the first write outside render, committed after
+// the last one, with the region positions and the ring's.
 internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer,
-    Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null, Func<CancellationToken, Task> membershipRefreshed = null,
+    Func<Guid, bool, CancellationToken, Task<bool>> render, Action<CancellationToken> cleanupProcessed = null, Func<CancellationToken, Task> membershipRefreshed = null,
     EnvironmentSwitch environment = null, Func<bool, CancellationToken, Task> environmentChanged = null,
     Func<CancellationToken, Task<SkiaSharp.SKColor>> voidOcean = null, OceanRingOutput ring = null,
     Func<CancellationToken, Task<DirectBitmap>> farOcean = null, RegionTilesetOutput tileset = null, Action<string> warn = null,
-    Action rendersDone = null) {
+    Action rendersDone = null, Action beginUpdate = null, Action beginOutput = null,
+    Action<IReadOnlySet<(int X, int Y)>, IReadOnlySet<(int X, int Y)>, CancellationToken> committed = null) {
+    /// <summary>As the primary constructor, with a render that always draws.</summary>
+    internal MapUpdateCoordinator(AppConfiguration config, RDBMap map, TileImageWriter writer, Func<Guid, CancellationToken, Task> render, Action<CancellationToken> cleanupProcessed = null,
+        Func<CancellationToken, Task> membershipRefreshed = null, EnvironmentSwitch environment = null, Func<bool, CancellationToken, Task> environmentChanged = null,
+        Func<CancellationToken, Task<SkiaSharp.SKColor>> voidOcean = null, OceanRingOutput ring = null, Func<CancellationToken, Task<DirectBitmap>> farOcean = null,
+        RegionTilesetOutput tileset = null, Action<string> warn = null, Action rendersDone = null)
+        : this(config, map, writer, async (id, _, ct) => { await render(id, ct).ConfigureAwait(false); return true; }, cleanupProcessed, membershipRefreshed, environment, environmentChanged,
+            voidOcean, ring, farOcean, tileset, warn, rendersDone) { }
+
     private static readonly log4net.ILog LOG = log4net.LogManager.GetLogger(typeof(MapUpdateCoordinator));
     private readonly Action<string> _warn = warn ?? LOG.Warn;
     // Replaced wholesale and never mutated in place, so IsKnown may be read from any thread.
     private volatile Dictionary<Guid, (Vector2? Location, bool Online)> _committed = Capture(map);
     private readonly HashSet<Vector2> _pending = new();
+    // Of the pending positions, those whose neighbourhood is drawn without comparing.
+    private readonly HashSet<Vector2> _forced = new();
+    // Regions notified, and whether drawing was asked for, until their positions are pending: the membership read in between can fail.
+    private readonly Dictionary<Guid, bool> _asked = new();
+    // Where a base tile was written, and where a region came, left or changed, since the last commit: what the ancestors have to be composed from again.
+    private readonly HashSet<Vector2> _written = new();
     // Both the HTTP worker and delayed environment renders (ADR 0037) enter UpdateAsync; one runs at a time.
     private int _tileWork;
     internal bool HasTileWork => Volatile.Read(ref _tileWork) != 0;
@@ -83,23 +103,29 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         return (true, locations.Where(location => location.HasValue).Select(location => location.Value).Distinct().ToArray());
     }
 
-    public async Task UpdateAsync(Guid id, CancellationToken ct) {
+    public Task UpdateAsync(Guid id, CancellationToken ct) => UpdateAsync(id, force: false, ct);
+
+    /// <param name="force">Draw the region and its neighbours without looking whether they changed.</param>
+    public async Task UpdateAsync(Guid id, bool force, CancellationToken ct) {
         Interlocked.Increment(ref _tileWork);
         try {
             await _serial.WaitAsync(ct).ConfigureAwait(false);
-            try { await UpdateSerializedAsync(id, ct).ConfigureAwait(false); }
+            try { await UpdateSerializedAsync(id, force, ct).ConfigureAwait(false); }
             finally { _serial.Release(); }
         } finally { Interlocked.Decrement(ref _tileWork); }
     }
 
-    private async Task UpdateSerializedAsync(Guid id, CancellationToken ct) {
+    private async Task UpdateSerializedAsync(Guid id, bool force, CancellationToken ct) {
         // Region 3D tiles staged by an earlier update that did not commit are not published by this one (ADR 0058).
         tileset?.BeginUpdate();
+        beginUpdate?.Invoke();
+        _asked[id] = force || _asked.GetValueOrDefault(id);
         await map.UpdateMapAsync(ct).ConfigureAwait(false);
         // The members' region databases may have changed: an [Environment] Enabled = auto that could not resolve asks again (ADR 0048).
         if (membershipRefreshed != null) await membershipRefreshed(ct).ConfigureAwait(false);
         var current = Capture(map);
-        if (!current.ContainsKey(id) && !_committed.ContainsKey(id)) throw new InvalidOperationException("Unknown region notification.");
+        foreach (var unknown in _asked.Keys.Where(asked => !current.ContainsKey(asked) && !_committed.ContainsKey(asked)).ToArray()) _asked.Remove(unknown);
+        if (!_asked.ContainsKey(id)) throw new InvalidOperationException("Unknown region notification.");
         // A member with no known position is skipped, not a reason to stop (ADR 0061). One that was located keeps its position: RDBMap carries
         // the last snapshot's location over when its row disappears, so it still compares equal to its committed entry and is not treated as removed.
         var unlocated = map.GetUnlocatedRegionIds();
@@ -107,26 +133,41 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         // Incomplete coordinates must never erase a possibly still occupied quadrant: every removal below waits for a complete snapshot.
         bool cleanup = unlocated.Count == 0;
         if (cleanup && !map.CanAuthorizeCleanup) throw new DatabaseException("Incomplete member coordinates; retaining existing map output.");
-        var changed = new HashSet<Guid> { id };
+        var changed = new HashSet<Guid>(_asked.Keys);
         foreach (var member in current.Keys.Union(_committed.Keys))
             if (!current.TryGetValue(member, out var now) || !_committed.TryGetValue(member, out var old) || now != old) changed.Add(member);
         foreach (var member in changed) {
-            if (_committed.TryGetValue(member, out var old) && old.Location.HasValue) _pending.Add(old.Location.Value);
-            if (current.TryGetValue(member, out var now) && now.Location.HasValue) _pending.Add(now.Location.Value);
+            bool was = _committed.TryGetValue(member, out var old), isNow = current.TryGetValue(member, out var now);
+            foreach (var location in new[] { was ? old.Location : null, isNow ? now.Location : null }) {
+                if (location is not { } position) continue;
+                _pending.Add(position);
+                if (!was || !isNow || old != now) _written.Add(position);
+                if (_asked.GetValueOrDefault(member)) _forced.Add(position);
+            }
         }
-        // Adjacent prim bounds can cross region borders; redraw both old and new neighborhoods.
-        var affected = current.Where(pair => pair.Value.Location is { } location && _pending.Any(p => Math.Abs(p.X - location.X) <= 1 && Math.Abs(p.Y - location.Y) <= 1))
-            .Select(pair => pair.Key).ToArray();
-        foreach (var member in affected) await render(member, ct).ConfigureAwait(false);
+        _asked.Clear();
+        // Adjacent prim bounds can cross region borders; look at both old and new neighborhoods.
+        static bool Near(HashSet<Vector2> positions, Vector2 location) => positions.Any(p => Math.Abs(p.X - location.X) <= 1 && Math.Abs(p.Y - location.Y) <= 1);
+        var affected = current.Where(pair => pair.Value.Location is { } location && Near(_pending, location)).OrderBy(pair => pair.Value.Location.Value.X).ThenBy(pair => pair.Value.Location.Value.Y).Select(pair => pair.Key).ToArray();
+        // Read after the notification, so what it told of is in them; the drawing takes the rows the comparison read.
+        await using (var rows = map.ShareRows(affected, ct))
+        foreach (var member in affected) {
+            var location = current[member].Location.Value;
+            bool written = true; // A render that fails may have written its tile already.
+            try { written = await render(member, Near(_forced, location), ct).ConfigureAwait(false); }
+            finally { if (written) _written.Add(location); rows.Done(member); }
+        }
+        beginOutput?.Invoke();
         bool? enabled = environment?.Enabled;
         // A flip redraws the void ocean: the ocean tile now, and every live ancestor bottom-up (each level is rebuilt before the next reads it).
         var redrawn = await _ocean.PrepareAsync(enabled, current.Values.Select(value => value.Location), ct).ConfigureAwait(false);
         OceanRingOutput.Result ocean = null;
         if (ring != null) ocean = await ring.UpdateAsync(enabled == true, RegionPositions(current.Values.Select(v => v.Location)), ct, cleanup).ConfigureAwait(false);
-        var coordinates = _pending.Concat(affected.Select(member => current[member].Location.Value)).Concat(redrawn)
+        var coordinates = _written.Concat(redrawn)
             .Concat(ocean?.Changed.Select(p => new Vector2(p.X, p.Y)) ?? Array.Empty<Vector2>()).Distinct().ToArray();
-        SkiaSharp.SKColor? fill = enabled == true && voidOcean != null ? await voidOcean(ct).ConfigureAwait(false) : null;
-        using var far = enabled == true && farOcean != null ? await farOcean(ct).ConfigureAwait(false) : null;
+        bool compose = coordinates.Length > 0; // Otherwise the generator only says which tiles are live.
+        SkiaSharp.SKColor? fill = compose && enabled == true && voidOcean != null ? await voidOcean(ct).ConfigureAwait(false) : null;
+        using var far = compose && enabled == true && farOcean != null ? await farOcean(ct).ConfigureAwait(false) : null;
         rendersDone?.Invoke(); // The renderer's one summary of what this batch of renders could not draw as intended.
         using var zoom = new SuperTileGenerator(config, map, enabled, fill, far?.Bitmap, ocean?.Live);
         zoom.RegenerateAncestors(coordinates, ct);
@@ -134,12 +175,17 @@ internal sealed class MapUpdateCoordinator(AppConfiguration config, RDBMap map, 
         if (cleanup) writer.RemoveDeadTiles(map, zoom.LiveNodeIds(), ct, ocean?.Ring);
         // The 3D tileset (ADR 0058): the regions rendered above, their changed ancestors, the index last, then the superseded files past retention.
         // A failed 3D commit is a warning and is retried by the next update; it never fails this 2D update.
-        tileset?.CommitOrDefer(RegionPositions(current.Values.Select(v => v.Location)), authoritative: cleanup, rebuildAll: false, map.AcquireCleanupLease, ct);
+        var positions = RegionPositions(current.Values.Select(v => v.Location));
+        var tiles = tileset?.CommitOrDefer(positions, authoritative: cleanup, rebuildAll: false, map.AcquireCleanupLease, ct);
         if (cleanup) cleanupProcessed?.Invoke(ct);
         _committed = current;
         _ocean.Commit(enabled);
         _pending.Clear();
+        _forced.Clear();
+        _written.Clear();
         ring?.Commit();
+        // A 3D commit that failed is owed: a process that starts before it is made has to look at every ancestor.
+        if (tiles is not { Failed: true }) committed?.Invoke(positions, ocean?.Live, ct);
     }
 }
 

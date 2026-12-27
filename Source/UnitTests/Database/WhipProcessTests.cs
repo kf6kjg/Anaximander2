@@ -110,8 +110,13 @@ public partial class DatabaseTests {
         Rendering.Fixtures.Review("whip-batch-region.png", local);
         Rendering.Fixtures.Review("whip-batch-map.png", parent);
 
-        // Identical source data, now with no upstream: the gray/red pixels must change.
+        // Identical source data, now with no upstream: what was drawn stays (ADR 0100), and drawn anew the gray/red pixels must change.
         _config.AssetsRead.Servers = ""; _config.Upstreams.Clear(); config = ProcessConfig(false);
+        byte[] drawn = File.ReadAllBytes(Tile());
+        await using (var partial = new ChildApplication(PublishedApp, config.Config, config.Log, _output.FullName, isolated: true))
+            Assert.That(await partial.Exit(), Is.Zero, partial.Output);
+        Assert.That(File.ReadAllBytes(Tile()), Is.EqualTo(drawn));
+        _config.Startup.Update = "full"; config = ProcessConfig(false);
         await using (var fallback = new ChildApplication(PublishedApp, config.Config, config.Log, _output.FullName, isolated: true))
             Assert.That(await fallback.Exit(), Is.Zero, fallback.Output);
         using var withoutWhip = SKBitmap.Decode(Tile());

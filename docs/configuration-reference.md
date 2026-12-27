@@ -8,6 +8,8 @@ See [binding, validation, aliases and precedence](configuration-and-lifecycle.md
 | Startup | ServerMode | bool | `false` |
 | Startup | MaxParallelism | int | `-1` |
 | Startup | LogConfig | string | `""` |
+| Startup | Update | string | `"partial"` |
+| Startup | ScriptedRedrawThreshold | double | `0.1` |
 | Database | MasterDatabaseConnectionString | string | `""` |
 | Database | RDBConnectionStringPartial | string | `""` |
 | Database | CommandTimeoutSeconds | int | `30` |

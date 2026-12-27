@@ -10,6 +10,7 @@ worker. The application owns its host and awaits callback completion and shutdow
 | GET /maprules | Global rules, explicit Guid.Empty callback |
 | GET /maprules/{uuid} | Region rules; malformed UUID is 400 |
 | POST /updateregion/{uuid} | Raw Authorization key, JSON changes, 204 after successful completion; 204 on acceptance for an Environment-only body (see below) |
+| POST /updateregion/{uuid}?force=true | The same, but [draws without comparing](#forcing-an-update) |
 
 JSON uses camel case, including pCodesToIgnore, with named string enums,
 null fields and URI strings. All four enum types' names are exercised over HTTP, including `Environment`.
@@ -20,6 +21,19 @@ and the update queue; see [probe semantics](containers.md).
 
 For example, the notification body `{"changes":["TerrainElevation","Prim"]}`
 requests a refresh of the named region after persisted data changes.
+
+## What an update draws
+
+The server compares the named region and the regions around it with what their tiles were drawn
+from, and draws those that [have to be drawn](configuration-and-lifecycle.md#partial-updates). 204 means that the map is up
+to date by that rule, whether or not anything was drawn. So a door opened by a script draws nothing, and neither
+does `RegionStart` of a region that comes back as it was. The categories do not limit what is compared.
+
+### Forcing an update
+
+`?force=true` draws the named region and the regions around it, and bakes their 3D tiles, without comparing. It takes the same key, body and
+queue, and renders at once even when the only category is `Environment`. `force=false` is the same as leaving it out; any other value, or
+giving it twice, returns 400.
 
 ## Change categories and published rules
 
@@ -41,7 +55,7 @@ What the callback does with it depends on the other categories in the request an
   scheduled*: it is returned promptly, not after a render. The first such request for a
   region opens a fixed window of that many seconds; further Environment-only requests for
   the region during the window join it without extending it, and when the window ends the
-  region is re-rendered once through the normal serialized update path. A request that
+  region is updated once through the normal serialized update path. A request that
   arrives while that render is queued or running opens one follow-up window. Windows are
   in memory and are discarded on shutdown. The notifier cannot tell from the 204 when the
   picture will be current; a failed render is logged, not reported.
@@ -116,7 +130,7 @@ does not roll back files already atomically replaced.
 
 Server mode holds .anaximander.server.lock exclusively in MapTilePath until
 updates and assets drain. The empty file remains after release. A competing
-server for the same local output returns exit code 2; separate directories are
+server or batch run for the same local output returns exit code 2; separate directories are
 independent. The application awaits host lifetime and forwards SIGINT/host
 SIGTERM cancellation; cancellation returns 130. See [configuration and lifecycle](configuration-and-lifecycle.md)
 for exit codes and batch output coordination.

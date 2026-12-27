@@ -71,14 +71,55 @@ parallel first-success groups. Definitions live in `[Upstreams.primary]`, etc.
 Only WHIP is supported. Activating Type=CF reports the Cloud Files-to-WHIP migration
 diagnostic. Samples use placeholder credentials and are not deployable server configs.
 
+## Partial updates
+
+A batch run and a server's start draw only the regions that changed since their tiles were
+drawn, and compose only the zoom tiles and 3D ancestors above them
+([ADR 0100](adr/0100-draw-only-the-regions-that-changed.md)). An update notification follows the same rule.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `[Startup] Update` | `"partial"` | `"full"` draws every region and bakes every 3D tile once at this start, whatever is there. Notifications stay partial |
+| `[Startup] ScriptedRedrawThreshold` | `0.1` | Percent, 0 to 100: how much of a region scripted objects have to change before that alone draws it; 0 draws it for any change |
+
+For one full run without editing the file: `--Startup.Update=full`, or `ANAX__Startup__Update=full`.
+
+| What changed since the region was drawn | Drawn again |
+| --- | --- |
+| Terrain, water, the environment, a setting that changes the picture, the application itself | Always |
+| An object without scripts, however little | Always |
+| A scripted object was added or removed, or an object got its first script or lost its last | Always |
+| An asset that could not be used then can be used now, or could not be checked in time | Always |
+| Its tile, or a file of its 3D tile, was deleted, replaced or damaged | Always |
+| Where scripted objects are, or how they look | When the change reaches the threshold; 0.1 % is about 65 m² of the region |
+| Only the lights of scripted objects | No (yes when the threshold is 0) |
+
+An object is scripted when any prim of its linkset holds a script. Small changes by scripts are compared with
+what the tile shows, so a door that opens and closes never adds up to a redraw, while objects that drift away from where they
+were drawn do. Whatever was left out is shown the next time the region is drawn for another reason. The database does
+not say who moved an object, so a builder's small change to a scripted object waits too; a full run or a
+[forced update](http-api.md#forcing-an-update) shows it. Where the region database's `primitems` cannot be read, every object counts as unscripted.
+The 2D tile and the 3D tile of a region always go together: whatever changes one draws both.
+A prim near a border is also drawn on, or casts shadows into, the regions next to it, so those are drawn again as well.
+
+The log says how many regions were drawn, were unchanged, and had only small changes by scripts, and names each drawn or
+skipped region with its reason and score. The largest changes are drawn first.
+
+**Records.** What each region was drawn from is kept in `MapTilePath/.anaximander.regions`, about 31 kB a region. Only the
+owner can read the folder, and the records are encrypted with a key derived from the two
+database connection strings, but a web server has no reason to serve it: leave names that start with a dot out. Changing a
+connection string makes the records unreadable, so everything is drawn once. The same goes for a new version of the application and for the first run
+after an upgrade. Deleting the folder is safe and has the same effect. A record is written after its tiles, and
+one for the whole grid after everything else, so a run that was stopped is completed by the next one.
+
 ## Lifetime, diagnostics and exit codes
 
-Batch renders then returns 0. Server mode acquires an exclusive local filesystem
-lease on MapTilePath/.anaximander.server.lock before discovery/rendering and keeps
-it through shutdown. Independent output directories can run concurrently. The
+Batch renders then returns 0. Batch and server mode both acquire an exclusive local filesystem
+lease on MapTilePath/.anaximander.server.lock before discovery/rendering and keep
+it until they end. A second process on the same output directory draws nothing and exits with code 2.
+Independent output directories can run concurrently. The
 empty lock file remains deliberately; its existence does not mean a process is
-running. File ownership, rather than file deletion, provides exclusion. Batch
-concurrency against a server or another batch remains an operator responsibility;
+running. File ownership, rather than file deletion, provides exclusion;
 this is not a distributed network-filesystem lock.
 
 SIGINT/SIGTERM and console cancellation are installed before startup/database work.
@@ -96,7 +137,7 @@ as required by ADR 0018. There is no hard-kill deadline that permits late writes
 This distinction matters when setting an external service manager's stop timeout.
 
 Exit 0 means successful batch/conversion; 1 means operational/render/service failure;
-2 means configuration validation or competing server lease; 130 means cancellation.
+2 means configuration validation or an output directory in use by another process; 130 means cancellation.
 No Environment.Exit, named EventWaitHandle or thread-priority manipulation remains.
 Decoded images/cache, host and WHIP connectors are disposed, then local logging is
 flushed. Late shared asset reads use SkipWrite and cannot publish cache writes.
@@ -118,14 +159,16 @@ online status; RegionStop does not delete estate membership.
 
 The coordinator retains last successfully rendered locations separately from the
 latest DB snapshot. New/moved/removed members and notified regions affect both old
-and new neighborhoods because adjacent prim bounds can cross region borders. It
+and new neighborhoods because adjacent prim bounds can cross region borders. Each region
+of a neighborhood is compared with its record and drawn only if it [has to be](#partial-updates). The coordinator
 regenerates the union of affected ancestors bottom-up exactly once per coordinate,
 composing all live children onto the ocean (the repeating far tile while environments are enabled). Current child lossless caches avoid another
 JPEG generation in unchanged sibling quadrants; missing/corrupt child caches fall
 back to their public tiles. It never retains a vacated parent raw-cache quadrant.
 Unrelated ancestors are not rewritten. Failed updates retain pending old/intermediate
-coordinates for retry. Startup rebuilds all zooms from current children, even if
-old raw caches exist.
+coordinates for retry. A start composes only the zoom tiles above what it wrote. It composes all of them
+when the last run or update did not finish, when one is missing or empty, and when the
+ocean tile, the application or a setting they depend on changed.
 
 Offline members use previous or persisted by_uuid coordinates. `ignore` preserves a
 previous tile; a new known-coordinate offline member gets ocean if no tile exists.
@@ -216,7 +259,7 @@ space of zoom tiles follow the resolved value; when a membership refresh changes
 region database without the table (Halcyon upgrade 2 not run) renders the default with
 one warning; unusable stored text falls back to the default with a warning and never
 fails a tile; a database read failure fails the tile like terrain and prim reads. Every
-render reads the current row, so an `Environment` notification, or any other update of
+update compares the current row with what the tile was drawn with, so an `Environment` notification, or any other update of
 that region, shows a changed environment; the region's parcels' rows are re-read the same way (and not at all when the
 region's `allow_parcel_override` switch hides them). See [rendering](rendering.md#region-environments)
 and [ADR 0033](adr/0033-region-environment-frame-and-water.md).

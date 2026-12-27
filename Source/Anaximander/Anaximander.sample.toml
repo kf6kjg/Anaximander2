@@ -4,6 +4,10 @@
 ServerMode = false
 MaxParallelism = -1
 LogConfig = ""
+# "partial" draws only the regions that changed since their tiles were drawn; "full" draws every region again.
+Update = "partial"
+# Changes that scripts can make (doors, windows, windsocks) are drawn by themselves only from this much of a region's area, in percent. 0 draws any.
+ScriptedRedrawThreshold = 0.1
 
 # Placeholder connection strings only: replace host/user/password for your grid.
 [Database]

@@ -45,6 +45,10 @@ namespace DataReader {
         private readonly string _lookupFolder;
         private readonly int _timeout = 30;
         private bool _cleanupAllowed;
+        private readonly SharedRows _shared = new();
+        /// <summary>From now until it is disposed, <paramref name="readers"/> and their neighbours are read from the database once, and each reader takes the answer (<see cref="SharedRows"/>).</summary>
+        public SharedRows.Scope ShareRows(IEnumerable<Guid> readers, CancellationToken cancellationToken) =>
+            _shared.Open(readers.Select(GetRegionByUUID).Where(region => region?.Location != null), cancellationToken);
 
         internal const string DiscoverySql = @"SELECT e.RegionID, m.rdb_host_id, h.host_name,
             r.regionName, r.locX, r.locY, r.serverIP, r.serverPort
@@ -67,7 +71,7 @@ namespace DataReader {
         }
 
         // Synthetic/read-only composition snapshots use the same map/adjacency representation.
-        internal RDBMap(IEnumerable<Region> regions) { _snapshot = BuildSnapshot(regions); }
+        internal RDBMap(IEnumerable<Region> regions, bool cleanupAllowed = false) { _snapshot = BuildSnapshot(regions); _cleanupAllowed = cleanupAllowed; }
         public bool CanAuthorizeCleanup { get { lock (_publication) return _cleanupAllowed; } }
         internal void InvalidateCleanup() { lock (_publication) _cleanupAllowed = false; }
 
@@ -156,7 +160,7 @@ namespace DataReader {
             catch (ArgumentException) { throw new DatabaseException("Invalid region database connection options."); }
         }
 
-        private static Snapshot BuildSnapshot(IEnumerable<Region> source) {
+        private Snapshot BuildSnapshot(IEnumerable<Region> source) {
             var regions = new Dictionary<Guid, Region>(); var coordinates = new Dictionary<Vector2, Region>();
             foreach (var region in source) {
                 if (region.Id == Guid.Empty || !regions.TryAdd(region.Id, region)) throw new DatabaseException("Duplicate or empty region UUID.");
@@ -169,6 +173,7 @@ namespace DataReader {
                     for (int y = -1; y <= 1; ++y)
                         if ((x != 0 || y != 0) && coordinates.TryGetValue(region.Location.Value + new Vector2(x, y), out var neighbor)) neighbors.Add(neighbor);
                 region._adjacentRegions = neighbors;
+                region.Shared = _shared;
             }
             return new Snapshot(regions, coordinates);
         }

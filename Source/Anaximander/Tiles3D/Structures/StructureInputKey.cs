@@ -75,6 +75,27 @@ namespace Anaximander.Tiles3D.Structures {
 			writer.Text("pbr"); writer.Int(StructureBake.PbrGeometryVersion); writer.Int(StructureBake.PbrLightingVersion);
 		}
 
+		/// <summary>One row of the light query.</summary>
+		internal static void WriteLight(Writer w, PrimLight light) {
+			w.Guid(light.Id);
+			w.Float(light.GroupPosition.X); w.Float(light.GroupPosition.Y); w.Float(light.GroupPosition.Z);
+			w.Float(light.Position.X); w.Float(light.Position.Y); w.Float(light.Position.Z);
+			void Rotation(Quaternion? q) { w.Int(q.HasValue ? 1 : 0); var r = q ?? default; w.Float(r.X); w.Float(r.Y); w.Float(r.Z); w.Float(r.W); }
+			Rotation(light.RootRotation); Rotation(light.Rotation);
+			w.Int(light.Scale.HasValue ? 1 : 0); var s = light.Scale ?? default; w.Float(s.X); w.Float(s.Y); w.Float(s.Z);
+			w.Bytes(light.ExtraParams);
+		}
+
+		/// <summary>A prim's packed shape, or that it has none.</summary>
+		internal static void WriteShape(Writer w, PrimShape shape) {
+			if (shape is not PrimShape s) { w.Int(0); return; }
+			w.Int(1);
+			foreach (long field in (ReadOnlySpan<long>)[s.PCode, s.PathCurve, s.PathBegin, s.PathEnd, s.PathScaleX, s.PathScaleY, s.PathShearX, s.PathShearY,
+				s.PathSkew, s.PathRadiusOffset, s.PathRevolutions, s.PathTaperX, s.PathTaperY, s.PathTwist, s.PathTwistBegin, s.ProfileCurve,
+				s.ProfileBegin, s.ProfileEnd, s.ProfileHollow])
+				w.Int(field);
+		}
+
 		/// <summary>One prim row of a key, as <see cref="Compute(string, int, int, Func{int, int, double}, double, IEnumerable{Prim}, CancellationToken, Func{Prim, bool}, Action{Writer})"/>
 		/// writes it: a plant region's plant rows (ADR 0080) are written the same way.</summary>
 		/// <param name="foreign">Whether the prim is another region's; null when the key does not say.</param>
@@ -87,14 +108,7 @@ namespace Anaximander.Tiles3D.Structures {
 			OptionalInt(prim.PCode); OptionalInt(prim.ObjectFlags); OptionalInt(prim.State);
 			Vector(prim.GroupPosition); Vector(prim.Position); Vector(prim.Scale);
 			Rotation(prim.Rotation); Rotation(prim.RootRotation);
-			if (prim.Shape is PrimShape s) {
-				w.Int(1);
-				foreach (long field in (ReadOnlySpan<long>)[s.PCode, s.PathCurve, s.PathBegin, s.PathEnd, s.PathScaleX, s.PathScaleY, s.PathShearX, s.PathShearY,
-					s.PathSkew, s.PathRadiusOffset, s.PathRevolutions, s.PathTaperX, s.PathTaperY, s.PathTwist, s.PathTwistBegin, s.ProfileCurve,
-					s.ProfileBegin, s.ProfileEnd, s.ProfileHollow])
-					w.Int(field);
-			}
-			else w.Int(0);
+			WriteShape(w, prim.Shape);
 			w.Bytes(prim.Texture); w.Bytes(prim.ExtraParams); w.Bytes(prim.Materials);
 			if (foreign.HasValue) w.Int(foreign.Value ? 1 : 0);
 			// A shifted prim is placed from what its own region stores (ADR 0097), which its shifted position may have rounded away.

@@ -55,9 +55,8 @@ namespace Anaximander {
 			if (_pixelSize < 1) throw new ArgumentOutOfRangeException("PixelScale");
 			_tileFolder = Directory.CreateDirectory(config.Folders.MapTilePath);
 			_reverseLookupFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.ReverseLookupPath));
-			if (config.Startup.ServerMode)
-				_rawImageFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.RawImagePath,
-					"png-v1", _pixelSize.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+			_rawImageFolder = Directory.CreateDirectory(Path.Combine(_tileFolder.FullName, Constants.RawImagePath,
+				"png-v1", _pixelSize.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 
 		}
 
@@ -109,47 +108,61 @@ namespace Anaximander {
 			WriteLookup(x, y, zoom, regionId, cancellationToken);
 		}
 
-		public void WriteTile(int x, int y, int zoom, Guid regionId, string file, CancellationToken cancellationToken = default) {
-			// Preserve supplied placeholder bytes and public naming, but publish the copy atomically.
-			AtomicFile.Write(TilePath(x, y, zoom), output => {
-				using var input = File.OpenRead(file);
-				input.CopyTo(output);
-			}, cancellationToken);
-			WriteLookup(x, y, zoom, regionId, cancellationToken);
+		/// <summary>
+		/// Writes a region's placeholder, drawn or supplied, unless the tile holds the same bytes already (ADR 0100). Whether it was written, and so whether what is composed
+		/// from it changed. Supplied bytes and the public naming are preserved.
+		/// </summary>
+		internal bool WritePlaceholder(int x, int y, Guid regionId, byte[] bytes, CancellationToken cancellationToken) {
+			bool written = AtomicFile.WriteIfDifferent(TilePath(x, y, 1), bytes, cancellationToken);
+			WriteLookup(x, y, 1, regionId, cancellationToken);
+			return written;
 		}
 
-		private void WriteLookup(int x, int y, int zoom, Guid id, CancellationToken cancellationToken) {
+		/// <summary>A tile's bytes in the configured format.</summary>
+		internal byte[] Encode(SKBitmap bitmap, bool fastPng = false) {
+			using var encoded = new MemoryStream();
+			EncodeTo(encoded, bitmap, _imageFormat == ImageFormats.PNG ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg, fastPng);
+			return encoded.ToArray();
+		}
+
+		/// <summary>The size and time of a base tile's file, or null when there is none.</summary>
+		internal Reuse.FileStamp? StampOf(int x, int y) => Reuse.FileStamp.Of(TilePath(x, y, 1));
+
+		/// <summary>Whether a zoom tile and its lossless cache are both there.</summary>
+		internal bool HasZoomTile(int x, int y, int zoom) => Reuse.FileStamp.Of(TilePath(x, y, zoom)) != null && Reuse.FileStamp.Of(RawPath(x, y, zoom)) != null;
+
+		/// <summary>Writes a region's <c>by_uuid</c> file unless it says the same already.</summary>
+		internal void WriteLookup(int x, int y, int zoom, Guid id, CancellationToken cancellationToken) {
 			if (zoom != 1 || id == Guid.Empty) return;
-			byte[] bytes = Encoding.UTF8.GetBytes($"{x},{y}");
-			AtomicFile.Write(Path.Combine(_reverseLookupFolder.FullName, id.ToString()),
-				stream => stream.Write(bytes), cancellationToken);
+			AtomicFile.WriteIfDifferent(Path.Combine(_reverseLookupFolder.FullName, id.ToString()), Encoding.UTF8.GetBytes($"{x},{y}"), cancellationToken);
 		}
 
 		public void WriteRawTile(int x, int y, int zoom, SKBitmap bitmap, CancellationToken cancellationToken = default, bool fastPng = false) {
-			if (_rawImageFolder == null) throw new InvalidOperationException("Raw caches require server mode.");
 			if (bitmap.Width != _pixelSize * 2 || bitmap.Height != _pixelSize * 2)
 				throw new InvalidDataException("Raw zoom cache dimensions differ from twice PixelScale.");
 			WriteImage(RawPath(x, y, zoom), bitmap, SKEncodedImageFormat.Png, cancellationToken, fastPng);
 		}
 
+		/// <summary>Writes the ocean tile unless it holds the same bytes already.</summary>
 		public void WriteOceanTile(SKBitmap bitmap, CancellationToken cancellationToken = default, bool fastPng = false) =>
-			WriteImage(Path.Combine(_tileFolder.FullName, PrepareTileFilename(_oceanTileName)), bitmap,
-				_imageFormat == ImageFormats.PNG ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg, cancellationToken, fastPng);
+			AtomicFile.WriteIfDifferent(Path.Combine(_tileFolder.FullName, PrepareTileFilename(_oceanTileName)), Encode(bitmap, fastPng), cancellationToken);
 
 		private static void WriteImage(string path, SKBitmap bitmap, SKEncodedImageFormat format, CancellationToken cancellationToken, bool fastPng = false) {
-			AtomicFile.Write(path, output => {
-				if (fastPng && format == SKEncodedImageFormat.Png) {
-					using var pixmap = bitmap.PeekPixels() ?? throw new InvalidDataException("Cannot read the tile's pixels.");
-					using var fast = pixmap.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.Sub, FastPngLevel))
-						?? throw new InvalidDataException("Skia cannot encode PNG.");
-					fast.SaveTo(output);
-					return;
-				}
-				using var image = SKImage.FromBitmap(bitmap);
-				using var encoded = image.Encode(format, format == SKEncodedImageFormat.Jpeg ? 75 : 100)
-					?? throw new InvalidDataException($"Skia cannot encode {format}.");
-				encoded.SaveTo(output);
-			}, cancellationToken);
+			AtomicFile.Write(path, output => EncodeTo(output, bitmap, format, fastPng), cancellationToken);
+		}
+
+		private static void EncodeTo(Stream output, SKBitmap bitmap, SKEncodedImageFormat format, bool fastPng) {
+			if (fastPng && format == SKEncodedImageFormat.Png) {
+				using var pixmap = bitmap.PeekPixels() ?? throw new InvalidDataException("Cannot read the tile's pixels.");
+				using var fast = pixmap.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.Sub, FastPngLevel))
+					?? throw new InvalidDataException("Skia cannot encode PNG.");
+				fast.SaveTo(output);
+				return;
+			}
+			using var image = SKImage.FromBitmap(bitmap);
+			using var encoded = image.Encode(format, format == SKEncodedImageFormat.Jpeg ? 75 : 100)
+				?? throw new InvalidDataException($"Skia cannot encode {format}.");
+			encoded.SaveTo(output);
 		}
 
 		private string TilePath(int x, int y, int zoom) => Path.Combine(_tileFolder.FullName, PrepareTileFilename(x, y, zoom));
@@ -160,7 +173,6 @@ namespace Anaximander {
 
 		public SKBitmap LoadTile(int x, int y, int zoom) => Imaging.Decode(TilePath(x, y, zoom));
 		public SKBitmap LoadRawTile(int x, int y, int zoom) {
-			if (_rawImageFolder == null) return null;
 			string path = RawPath(x, y, zoom);
 			if (!File.Exists(path)) return null;
 			// Check actual encoding, not only the extension. Legacy TIFF is never probed.
@@ -197,12 +209,11 @@ namespace Anaximander {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (Guid.TryParseExact(Path.GetFileName(path), "D", out var id) && map.GetRegionByUUID(id) == null) File.Delete(path);
             }
-            if (_rawImageFolder != null)
-                foreach (string path in Directory.EnumerateFiles(_rawImageFolder.FullName)) {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    string name = Path.GetFileName(path);
-                    if (Regex.IsMatch(name, @"^[0-9]+-[0-9]+-[0-9]+\.png\z") && !live.Contains(Path.GetFileNameWithoutExtension(name))) File.Delete(path);
-                }
+            foreach (string path in Directory.EnumerateFiles(_rawImageFolder.FullName)) {
+                cancellationToken.ThrowIfCancellationRequested();
+                string name = Path.GetFileName(path);
+                if (Regex.IsMatch(name, @"^[0-9]+-[0-9]+-[0-9]+\.png\z") && !live.Contains(Path.GetFileNameWithoutExtension(name))) File.Delete(path);
+            }
         }
     }
 }

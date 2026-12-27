@@ -28,6 +28,8 @@ using System.Collections.Generic;
 namespace RestApi {
 	public class ChangeInfo {
 		public List<ChangeCategory> Changes { get; set; }
+		/// <summary>Draw the region and its neighbours without looking whether they changed: the request's <c>force=true</c>. A field, so that a body cannot hold it.</summary>
+		public bool Force;
 	}
 
 	public enum ChangeCategory {

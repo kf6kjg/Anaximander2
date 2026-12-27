@@ -80,6 +80,7 @@ namespace Anaximander.Tiles3D.Plants {
 				MaskVariant picture = null;
 				try { picture = await renderer.GetPlantPictureAsync(texture, cancellationToken).ConfigureAwait(false); }
 				catch (TextureDecodeException) { }
+				if (picture == null) AssetMisses.Note(AssetMissKind.Texture, texture);
 				levels[texture] = picture?.Levels ?? samplers[texture].Texture.Levels;
 			}
 			var looks = new Dictionary<(Guid Texture, int Frame), PlantLook>();

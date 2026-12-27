@@ -18,6 +18,10 @@ public sealed class StartupOptions {
     public bool ServerMode { get; set; } = false;
     public int MaxParallelism { get; set; } = -1;
     public string LogConfig { get; set; } = "";
+    /// <summary>"partial" draws only the regions that changed since they were drawn; "full" draws every one. The first render of a process only (ADR 0100).</summary>
+    public string Update { get; set; } = "partial";
+    /// <summary>The smallest change, in percent of a region's area, at which what scripts did to their objects is drawn by itself; 0 draws any (ADR 0100).</summary>
+    public double ScriptedRedrawThreshold { get; set; } = 0.1;
 }
 
 public sealed class DatabaseOptions {

@@ -312,4 +312,16 @@ public class EnvironmentRenderSchedulerTests {
         h.Clock.Advance(Window); await Task.Delay(30);
         Assert.That(h.Count, Is.Zero); Assert.That(h.ErrorCount, Is.Zero);
     }
+
+    // ADR 0100: a forced update does not wait, and leaves no window behind to draw the same region again.
+    [Test]
+    public async Task ARenderNowRunsAtOnceAndSatisfiesAnOpenWindow() {
+        await using var harness = new Harness();
+        await harness.Notify(Region, EnvOnly);
+        int now = 0;
+        await harness.Scheduler.RenderNowAsync(Region, (_, _) => { ++now; return Task.CompletedTask; }, CancellationToken.None);
+        await Until(() => harness.Scheduler.PendingRegions == 0);
+        harness.Clock.Advance(Window);
+        Assert.That((now, harness.Count), Is.EqualTo((1, 0)));
+    }
 }

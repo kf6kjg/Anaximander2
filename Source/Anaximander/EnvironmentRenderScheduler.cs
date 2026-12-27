@@ -77,6 +77,14 @@ internal sealed class EnvironmentRenderScheduler : IAsyncDisposable {
         Satisfy(id);
     }
 
+    /// <summary>
+    /// A notification that asked for its region to be drawn whatever it says changed (ADR 0100): <paramref name="render"/> runs at once, without the delay, and satisfies an open window.
+    /// </summary>
+    public async Task RenderNowAsync(Guid id, Func<Guid, CancellationToken, Task> render, CancellationToken ct) {
+        await render(id, ct).ConfigureAwait(false);
+        Satisfy(id);
+    }
+
     private void Schedule(Guid id) {
         lock (_lock) {
             if (_disposed) return;

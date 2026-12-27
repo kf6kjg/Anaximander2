@@ -83,6 +83,7 @@ namespace Anaximander {
 						faults.Add($"the {what} texture {textureId} of terrain material {slot + 1} ({id}) is missing");
 					}
 					catch (TextureDecodeException error) {
+						AssetMisses.Note(AssetMissKind.Texture, textureId);
 						LOG.Debug($"Cannot decode terrain material texture {textureId}.", error);
 						faults.Add($"the {what} texture {textureId} of terrain material {slot + 1} ({id}) cannot be decoded");
 					}

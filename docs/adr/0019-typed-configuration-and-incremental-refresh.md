@@ -6,7 +6,7 @@
 - Kind: Modernization
 - Implementation: typed readers, conversion, executable and MySQL/image tests
 - Supersedes: None; specifies mechanisms left open in 0013, preserving 0011/0018
-- Superseded by: None
+- Superseded by: [0100](0100-draw-only-the-regions-that-changed.md), in part: neighbours of old and new coordinates are compared with what they were drawn from, and drawn only if they changed
 - Partly superseded by: [0061](0061-skip-members-with-unknown-positions.md), only "Unknown member coordinates stop output changes until lookup data is available" (Decision) and "Unknown-coordinate grids require restoring lookup data" (Consequences): a member with an unknown position is now skipped and cleanup is withheld
 
 ## Context

@@ -156,7 +156,21 @@ namespace Anaximander {
 			catch { bitmap.Dispose(); throw; }
 		}
 
-		public async Task<DirectBitmap> RenderRegionTileAsync(DataReader.Region region, CancellationToken cancellationToken = default) {
+		public async Task<DirectBitmap> RenderRegionTileAsync(DataReader.Region region, CancellationToken cancellationToken = default) =>
+			(await RenderRegionAsync(region, adjacentTerrain: false, cancellationToken).ConfigureAwait(false)).Tile;
+
+		/// <summary>
+		/// The rows a region's tiles are drawn from (ADR 0100), under the same deadline as its tile.
+		/// </summary>
+		internal async Task<RegionRows> ReadRegionRowsAsync(DataReader.Region region, bool adjacentTerrain, CancellationToken cancellationToken) {
+			using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			deadline.CancelAfter(_renderTimeout);
+			return await _regionRenderer.ReadRowsAsync(region, adjacentTerrain, deadline.Token).ConfigureAwait(false);
+		}
+
+		/// <summary>A region's 2D tile and the rows it was drawn from, which its change record and its 3D bake take. The caller owns the tile.</summary>
+		/// <param name="adjacentTerrain">Read the adjacent regions' terrains too, for the 3D bake.</param>
+		internal async Task<(DirectBitmap Tile, RegionRows Rows)> RenderRegionAsync(DataReader.Region region, bool adjacentTerrain, CancellationToken cancellationToken) {
 			using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 			deadline.CancelAfter(_renderTimeout);
 			var ct = deadline.Token;
@@ -170,15 +184,17 @@ namespace Anaximander {
 			// Draw the terrain.
 			LOG.Debug($"Rendering region {region.Id}");
 			watch.Restart();
+			RegionRows rows;
 			try {
-				await _regionRenderer.RenderTileFromAsync(region, bitmap, ct).ConfigureAwait(false);
+				rows = await _regionRenderer.ReadRowsAsync(region, adjacentTerrain, ct).ConfigureAwait(false);
+				await _regionRenderer.RenderTileFromAsync(region, rows, bitmap, ct).ConfigureAwait(false);
 				ct.ThrowIfCancellationRequested();
 			}
 			catch { bitmap.Dispose(); throw; }
 			watch.Stop();
 			LOG.Info($"Completed render for {region.Id} in " + (watch.ElapsedMilliseconds) + " ms");
 
-			return bitmap;
+			return (bitmap, rows);
 		}
 		/// <summary>
 		/// The region's 3D drape at the region-leaf density, 0.25 m a texel whatever PixelScale is (ADR 0058, 0067), under the same render deadline as

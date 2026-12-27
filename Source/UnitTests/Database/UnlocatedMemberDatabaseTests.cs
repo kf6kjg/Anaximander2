@@ -243,7 +243,7 @@ public partial class DatabaseTests {
         // Run 2: its lookup file is restored; no position is unknown, there is no warning, and the withheld cleanup runs.
         File.WriteAllText(Path.Combine(lookups, _offlineId.ToString()), "1000,1001");
         string second = await Batch();
-        Assert.That(second, Does.Not.Contain(_offlineId.ToString("D")));
+        Assert.That(second, Does.Not.Contain("by_uuid file is restored").And.Not.Contain("nothing is removed"));
         Assert.That(File.Exists(Path.Combine(maps, "map-1-1000-1001-objects.png")), Is.True, "the offline member now has its place");
         foreach (string file in new[] { stale, staleZoom, staleLookup }) Assert.That(File.Exists(file), Is.False, file);
         Assert.That(File.Exists(Path.Combine(maps, "map-1-1000-1000-objects.png")), Is.True);

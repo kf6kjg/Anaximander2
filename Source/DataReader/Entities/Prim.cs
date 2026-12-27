@@ -301,6 +301,11 @@ namespace DataReader {
 
 		#endregion
 
+		/// <summary>This row as an object of its own, for a reader that shifts or poses it.</summary>
+		internal Prim Copy() => (Prim)MemberwiseClone();
+		/// <summary>About how many bytes the row holds.</summary>
+		internal long Weight => 512 + 2L * (Name?.Length ?? 0) + (Texture?.Length ?? 0) + (ExtraParams?.Length ?? 0) + (Materials?.Length ?? 0) + (RootExtraParams?.Length ?? 0);
+
 		public Vector3? ComputeWorldPosition() {
 			if (RootRotation == null) {
 				// Is a root or childless prim.
@@ -358,6 +363,8 @@ namespace DataReader {
     /// </summary>
     public sealed class PrimLight {
         public Guid Id { get; private init; }
+        /// <summary><c>prims.SceneGroupID</c>: the linkset's root prim; empty for a light that did not come from the database.</summary>
+        public Guid LinksetId { get; internal init; }
         public Vector3 GroupPosition { get; private set; }
         /// <summary>The offset within the linkset (child prims only are rotated by it).</summary>
         public Vector3 Position { get; private init; }
@@ -369,6 +376,10 @@ namespace DataReader {
         /// <summary>The prim's scale, or null when a column is NULL or out of range.</summary>
         public Vector3? Scale { get; private init; }
 
+        /// <summary>This row as an object of its own, for a reader that shifts it.</summary>
+        internal PrimLight Copy() => (PrimLight)MemberwiseClone();
+        internal long Weight => 256 + (ExtraParams?.Length ?? 0);
+
         /// <summary>A light placed by position only, without rotation or scale: enough for a point light, never a projector.</summary>
         internal PrimLight(Guid id, Vector3 groupPosition, Vector3 position, Quaternion? rootRotation, byte[] extraParams)
             : this(id, groupPosition, position, rootRotation, extraParams, null, null) { }
@@ -379,7 +390,8 @@ namespace DataReader {
         }
 
         internal static PrimLight FromRecord(IDataRecord reader) {
-            if (DBHelpers.Id(reader, "SceneGroupID") == Guid.Empty) throw new DatabaseException("Missing prim group UUID.");
+            var linkset = DBHelpers.Id(reader, "SceneGroupID");
+            if (linkset == Guid.Empty) throw new DatabaseException("Missing prim group UUID.");
             Quaternion? root = null;
             if (DBHelpers.Required<int>(reader, "LinkNumber") > 1) {
                 // A child's root row is joined independently of any filter. A light is cosmetic, so a child whose root row is missing (an orphan left by a crash)
@@ -396,7 +408,7 @@ namespace DataReader {
             return new PrimLight(DBHelpers.Id(reader, "UUID"),
                 new Vector3(DBHelpers.Single(reader, "GroupPositionX"), DBHelpers.Single(reader, "GroupPositionY"), DBHelpers.Single(reader, "GroupPositionZ")),
                 new Vector3(DBHelpers.Single(reader, "PositionX"), DBHelpers.Single(reader, "PositionY"), DBHelpers.Single(reader, "PositionZ")),
-                root, reader["ExtraParams"] is byte[] bytes ? bytes : throw new InvalidDataException("Invalid prim ExtraParams blob."), rotation, scale);
+                root, reader["ExtraParams"] is byte[] bytes ? bytes : throw new InvalidDataException("Invalid prim ExtraParams blob."), rotation, scale) { LinksetId = linkset };
         }
 
         private static float? OptionalSingle(IDataRecord reader, string name) {

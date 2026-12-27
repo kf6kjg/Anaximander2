@@ -28,7 +28,7 @@ namespace UnitTests.Rendering {
 				Guid id = Guid.NewGuid(); writer.WriteTile(1, 2, 1, id, bitmap.Bitmap);
 				var tile = Path.Combine(directory.FullName, "map-1-1-2-objects.png");
 				byte[] previous = File.ReadAllBytes(tile);
-				Assert.Throws<FileNotFoundException>(() => writer.WriteTile(1, 2, 1, id, Path.Combine(directory.FullName, "missing.png")));
+				Assert.That(writer.WritePlaceholder(1, 2, id, previous, default), Is.False, "a placeholder that is there already is left alone");
 				Assert.That(File.ReadAllBytes(tile), Is.EqualTo(previous));
 				Assert.That(File.ReadAllText(Path.Combine(directory.FullName, "by_uuid", id.ToString())), Is.EqualTo("1,2"));
 				// A reader holding the old inode keeps its complete version across replacement.

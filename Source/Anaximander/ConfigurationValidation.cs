@@ -10,6 +10,8 @@ internal static class ConfigurationValidation {
     public static void Validate(AppConfiguration c) {
         void Require(bool valid, string message) { if (!valid) throw new ConfigurationException(message); }
         Require(c.Startup.MaxParallelism == -1 || c.Startup.MaxParallelism > 0, "Startup.MaxParallelism must be -1 or positive.");
+        Require(c.Startup.Update?.ToLowerInvariant() is "partial" or "full", "Startup.Update must be partial or full.");
+        Require(c.Startup.ScriptedRedrawThreshold is >= 0 and <= 100, "Startup.ScriptedRedrawThreshold must be 0..100 (percent).");
         Require(c.MapTileInfo.PixelScale >= 2 && c.MapTileInfo.PixelScale <= 4096 && c.MapTileInfo.PixelScale % 2 == 0, "MapTileInfo.PixelScale must be even, 2..4096.");
         Require(c.TileZooming.HighestZoomLevel >= 1 && c.TileZooming.HighestZoomLevel <= 24, "TileZooming.HighestZoomLevel must be 1..24.");
         Require(c.Database.CommandTimeoutSeconds is >= 1 and <= 3600, "Database.CommandTimeoutSeconds must be 1..3600.");

@@ -22,11 +22,11 @@ internal readonly record struct AssetMiss(AssetMissKind Kind, Guid Id, int Arg) 
 }
 
 /// <summary>
-/// The reads of one 3D structure bake (ADR 0060), for the asynchronous flow that set <see cref="Current"/>: every asset read that came back with
+/// The reads of one 3D structure bake (ADR 0060) or one 2D region render (ADR 0100), for the asynchronous flow that set <see cref="Current"/>: every asset read that came back with
 /// nothing (a missing texture, mask, sculpt map or mesh, or one that was there but unusable). Absent and rejected look the same here; the
 /// reuse record lists these reads and a later reuse repeats them: a read that still gives nothing (a known-missing, over-limit or invalid asset)
-/// does not block reuse, one that now gives something (an asset that appeared) does. While set, the flow's own new asset reads also
-/// take the bake's share of the decoder slots. Outside such a flow <see cref="Note"/> does nothing.
+/// does not block reuse, one that now gives something (an asset that appeared) does. While a bake's is set, the flow's own new asset
+/// reads also take the bake's share of the decoder slots. Outside such a flow <see cref="Note"/> does nothing.
 /// </summary>
 internal sealed class AssetMisses {
     /// <summary>The most distinct missed reads a reuse record lists; a bake that met more writes none.</summary>
@@ -34,14 +34,18 @@ internal sealed class AssetMisses {
     private static readonly AsyncLocal<AssetMisses> _current = new();
     private static readonly AsyncLocal<bool> _bakeRead = new();
     private readonly object _gate = new();
+    private readonly bool _bake;
+
+    /// <param name="bake">The flow is a 3D bake, whose reads take the bake's share of the decoder slots. A 2D render only records what it misses (ADR 0100).</param>
+    internal AssetMisses(bool bake = true) => _bake = bake;
     private readonly HashSet<AssetMiss> _misses = new();
     private readonly List<AssetMiss> _ordered = new();
 
-    /// <summary>The bake flow's reads, or null outside a 3D structure bake.</summary>
+    /// <summary>The calling flow's record of missed reads: a 3D structure bake's or a 2D render's; null for any other.</summary>
     internal static AssetMisses Current { get => _current.Value; set => _current.Value = value; }
 
     /// <summary>Whether the calling flow is a 3D structure bake, or shared work one started (<see cref="MarkBakeRead"/>).</summary>
-    internal static bool InBake => _current.Value != null || _bakeRead.Value;
+    internal static bool InBake => _current.Value is { _bake: true } || _bakeRead.Value;
 
     /// <summary>
     /// Marks the calling shared work (a flight that runs without the bake's flow) as started by a bake, so the reads it makes take the bake's
@@ -54,7 +58,7 @@ internal sealed class AssetMisses {
     /// <summary>The distinct missed reads in the order they were met.</summary>
     internal IReadOnlyList<AssetMiss> Misses { get { lock (_gate) return _ordered.ToArray(); } }
 
-    /// <summary>Counts one missed read against the calling flow's bake, if it is one. An empty id is no read and is not counted.</summary>
+    /// <summary>Counts one missed read against the calling flow's bake or render, if it is one. An empty id is no read and is not counted.</summary>
     internal static void Note(AssetMissKind kind, Guid id, int arg = 0) {
         if (id == Guid.Empty || _current.Value is not AssetMisses misses) return;
         var miss = new AssetMiss(kind, id, arg);

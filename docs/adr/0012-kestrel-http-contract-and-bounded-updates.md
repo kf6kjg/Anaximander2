@@ -6,7 +6,7 @@
 - Kind: Modernization
 - Implementation: Kestrel protocol, authentication, TLS and bounded scheduler tested
 - Supersedes: None; historical protocol in 0006 is retained pending implementation
-- Superseded by: None
+- Superseded by: None; extended by [0100](0100-draw-only-the-regions-that-changed.md): `?force=true`, and 204 also when nothing had to be drawn
 
 ## Context
 

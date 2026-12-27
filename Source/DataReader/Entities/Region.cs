@@ -41,6 +41,8 @@ namespace DataReader {
         public Vector2 Size { get; internal set; }
         internal IEnumerable<Region> _adjacentRegions;
         internal string _rdbConnectionString;
+        /// <summary>What the map's regions read once for each other; null for a region without a map.</summary>
+        internal SharedRows Shared;
         internal string ConnectionString => _rdbConnectionString;
         internal Action ReadFailed;
         private readonly int _timeout;
@@ -55,18 +57,33 @@ namespace DataReader {
         public async Task<IReadOnlyList<Prim>> GetPrimsAsync(CancellationToken cancellationToken = default) {
             try {
                 if (!Location.HasValue) throw new DatabaseException("Region has no known coordinates.");
-                var prims = (await Prim.LoadPrimsAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false)).ToList();
-                await ReadAnimationsAsync(_rdbConnectionString, Id, prims, cancellationToken).ConfigureAwait(false);
+                var prims = (await ReadOwnPrimsAsync(cancellationToken).ConfigureAwait(false)).ToList();
                 foreach (var adjacent in _adjacentRegions ?? Array.Empty<Region>()) {
                     if (!adjacent.Location.HasValue) continue;
-                    var neighboring = await Prim.LoadPrimsAsync(adjacent._rdbConnectionString, adjacent.Id, cancellationToken, _timeout).ConfigureAwait(false);
-                    await ReadAnimationsAsync(adjacent._rdbConnectionString, adjacent.Id, neighboring, cancellationToken).ConfigureAwait(false);
-                    foreach (var prim in neighboring) { prim.Offset((adjacent.Location.Value - Location.Value) * Size); prims.Add(prim); }
+                    foreach (var prim in await adjacent.ReadOwnPrimsAsync(cancellationToken).ConfigureAwait(false)) { prim.Offset((adjacent.Location.Value - Location.Value) * Size); prims.Add(prim); }
                 }
                 return prims;
             }
             catch { ReadFailed?.Invoke(); throw; }
         }
+        private Task<T> SharedAsync<T>(Func<CancellationToken, Task<T>> load, Func<T, long> weigh, CancellationToken cancellationToken) =>
+            Shared?.ReadAsync(this, load, weigh, cancellationToken) ?? load(cancellationToken);
+        /// <summary>This region's own prims with their animations, unshifted, as objects the caller may change.</summary>
+        private async Task<IEnumerable<Prim>> ReadOwnPrimsAsync(CancellationToken cancellationToken) => (await SharedAsync(async ct => {
+            var prims = await Prim.LoadPrimsAsync(_rdbConnectionString, Id, ct, _timeout).ConfigureAwait(false);
+            await ReadAnimationsAsync(_rdbConnectionString, Id, prims, ct).ConfigureAwait(false);
+            return prims;
+        }, prims => prims.Sum(prim => prim.Weight), cancellationToken).ConfigureAwait(false)).Select(prim => prim.Copy());
+        private async Task<PrimLightSet> ReadOwnLightsAsync(CancellationToken cancellationToken) {
+            var read = await SharedAsync(ct => Prim.LoadLightsAsync(_rdbConnectionString, Id, ct, _timeout), set => set.Lights.Sum(light => light.Weight), cancellationToken).ConfigureAwait(false);
+            return new PrimLightSet(read.Lights.Select(light => light.Copy()).ToList(), read.Truncated);
+        }
+        // Nothing changes a terrain after it was read, so its readers have the same one.
+        private Task<Terrain> ReadOwnTerrainAsync(CancellationToken cancellationToken) =>
+            SharedAsync(ct => Terrain.LoadAsync(_rdbConnectionString, Id, ct, _timeout), _ => 256 * 256 * sizeof(double), cancellationToken);
+        // A failure is asked again by the next region, as it was without sharing.
+        private Task<ScriptedObjects> ReadOwnScriptedAsync(CancellationToken cancellationToken) =>
+            SharedAsync(ct => ScriptedObjects.LoadAsync(_rdbConnectionString, Id, ct, _timeout), read => read.Failure != null ? -1 : 64L * (read.Linksets.Count + read.OwnPrims.Count), cancellationToken);
         /// <summary>
         /// Gives each prim of an animated linkset what the linkset's inventories say about its animation (ADR 0092). A region without such a linkset asks nothing. The read
         /// comes after the prims' and is apart from it: all it can cost is poses, so its failure is an answer (<see cref="LinksetAnimationStatus.Unreadable"/>).
@@ -85,12 +102,12 @@ namespace DataReader {
         public async Task<PrimLightSet> GetLightPrimsAsync(CancellationToken cancellationToken = default) {
             try {
                 if (!Location.HasValue) throw new DatabaseException("Region has no known coordinates.");
-                var own = await Prim.LoadLightsAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false);
+                var own = await ReadOwnLightsAsync(cancellationToken).ConfigureAwait(false);
                 var lights = own.Lights.ToList();
                 int truncated = own.Truncated;
                 foreach (var adjacent in _adjacentRegions ?? Array.Empty<Region>()) {
                     if (!adjacent.Location.HasValue) continue;
-                    var neighboring = await Prim.LoadLightsAsync(adjacent._rdbConnectionString, adjacent.Id, cancellationToken, _timeout).ConfigureAwait(false);
+                    var neighboring = await adjacent.ReadOwnLightsAsync(cancellationToken).ConfigureAwait(false);
                     truncated += neighboring.Truncated;
                     foreach (var light in neighboring.Lights) { light.Offset((adjacent.Location.Value - Location.Value) * Size); lights.Add(light); }
                 }
@@ -111,7 +128,7 @@ namespace DataReader {
                 foreach (var adjacent in _adjacentRegions ?? Array.Empty<Region>()) {
                     if (!adjacent.Location.HasValue) continue;
                     var offset = adjacent.Location.Value - Location.Value;
-                    var terrain = await Terrain.LoadAsync(adjacent._rdbConnectionString, adjacent.Id, cancellationToken, _timeout).ConfigureAwait(false);
+                    var terrain = await adjacent.ReadOwnTerrainAsync(cancellationToken).ConfigureAwait(false);
                     if (terrain == null) continue;
                     terrains.Add(new AdjacentTerrain(adjacent.Id, (int)offset.X, (int)offset.Y, terrain));
                 }
@@ -119,10 +136,28 @@ namespace DataReader {
             }
             catch { ReadFailed?.Invoke(); throw; }
         }
+        /// <summary>
+        /// The scripted linksets of this region and its adjacent regions, and this region's own prims in them (ADR 0100). When any of the inventories cannot be read, nothing
+        /// at all is scripted and <see cref="ScriptedObjects.Failure"/> says why: the read decides only how small a change may be left undrawn, so its failure fails no render and
+        /// takes no cleanup authority.
+        /// </summary>
+        public async Task<ScriptedObjects> GetScriptedObjectsAsync(CancellationToken cancellationToken = default) {
+            if (!Location.HasValue) return ScriptedObjects.None;
+            var own = await ReadOwnScriptedAsync(cancellationToken).ConfigureAwait(false);
+            if (own.Failure != null) return own;
+            var linksets = new HashSet<Guid>(own.Linksets);
+            foreach (var adjacent in _adjacentRegions ?? Array.Empty<Region>()) {
+                if (!adjacent.Location.HasValue) continue;
+                var theirs = await adjacent.ReadOwnScriptedAsync(cancellationToken).ConfigureAwait(false);
+                if (theirs.Failure != null) return theirs;
+                linksets.UnionWith(theirs.Linksets);
+            }
+            return new ScriptedObjects(linksets, own.OwnPrims);
+        }
         public Terrain GetTerrain() => GetTerrainAsync().GetAwaiter().GetResult();
         public async Task<Terrain> GetTerrainAsync(CancellationToken cancellationToken = default) {
             try {
-                return await Terrain.LoadAsync(_rdbConnectionString, Id, cancellationToken, _timeout).ConfigureAwait(false)
+                return await ReadOwnTerrainAsync(cancellationToken).ConfigureAwait(false)
                     ?? throw new DatabaseException("Region terrain/settings row is missing.");
             }
             catch { ReadFailed?.Invoke(); throw; }

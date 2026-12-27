@@ -20,6 +20,7 @@ public class EnvironmentNotificationApiTests {
         public readonly ManualClock Clock = new();
         public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Renders;
+        public readonly System.Collections.Generic.List<bool> Forced = new();
         public readonly EnvironmentRenderScheduler Scheduler;
         public readonly RestApi.RestAPI Host;
         public HttpClient Client;
@@ -27,7 +28,7 @@ public class EnvironmentNotificationApiTests {
             Scheduler = new EnvironmentRenderScheduler(TimeSpan.FromSeconds(600), true, id => id == Region,
                 async (_, ct) => { Interlocked.Increment(ref Renders); await Release.Task.WaitAsync(ct); }, CancellationToken.None, Clock);
             Host = new RestApi.RestAPI(new HostOptions { Domain = "127.0.0.1", Port = 0, ApiKeys = new[] { Key }, UpdateQueueCapacity = capacity, MaxRequestBodyBytes = 16384 },
-                new Handlers { UpdateRegion = (id, changes, ct) => Scheduler.NotifyAsync(id, changes.Changes, ct) });
+                new Handlers { UpdateRegion = (id, changes, ct) => { Forced.Add(changes.Force); return Scheduler.NotifyAsync(id, changes.Changes, ct); } });
         }
         public async ValueTask DisposeAsync() {
             Release.TrySetResult(); Client?.Dispose();
@@ -99,5 +100,19 @@ public class EnvironmentNotificationApiTests {
         using var one = await first; using var two = await second;
         Assert.That(one.StatusCode, Is.EqualTo(HttpStatusCode.NoContent)); Assert.That(two.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
         Assert.That(rig.Scheduler.PendingRegions, Is.EqualTo(1), "the queued Environment notification scheduled its window");
+    }
+
+    // ADR 0100: force is a query parameter with the same key, queue and body.
+    [Test]
+    public async Task ForceIsTakenFromTheQueryAndNowhereElse() {
+        await using var rig = await Start();
+        rig.Release.SetResult();
+        foreach (var (query, status) in new[] { ("", 204), ("?force=true", 204), ("?force=false", 204), ("?force=True", 204), ("?force=1", 400), ("?force=", 400), ("?force=true&force=true", 400) }) {
+            using var response = await Post(rig.Client, "{\"changes\":[\"Prim\"]}", uuid: Region + query);
+            Assert.That((int)response.StatusCode, Is.EqualTo(status), query);
+        }
+        Assert.That(rig.Forced, Is.EqualTo(new[] { false, true, false, true }));
+        using (var body = await Post(rig.Client, "{\"changes\":[\"Prim\"],\"force\":true}")) Assert.That(body.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+        using (var denied = await Post(rig.Client, "{\"changes\":[\"Prim\"]}", key: "wrong", uuid: Region + "?force=true")) Assert.That(denied.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
     }
 }

@@ -36,7 +36,10 @@ namespace Anaximander.Tiles3D.Structures {
 	/// <summary>A region's production 3D bake (ADR 0063): its drape (null when reused; the caller owns it), the terrain read and the structures.</summary>
 	/// <param name="Environment">The environment field the region was baked with, reused or not (ADR 0064: its look file entry); null when
 	/// environments are disabled.</param>
-	internal sealed record RegionBake(DirectBitmap Drape, Terrain Terrain, RegionStructure Structure, Eep.EnvironmentField Environment = null);
+	/// <param name="Misses">The asset reads that gave nothing (ADR 0100), a reused bake's as recorded; null when the bake must be made again whatever they say
+	/// (it was given up for want of memory).</param>
+	internal sealed record RegionBake(DirectBitmap Drape, Terrain Terrain, RegionStructure Structure, Eep.EnvironmentField Environment = null,
+		IReadOnlyList<AssetMiss> Misses = null);
 
 	/// <summary>
 	/// Bakes or reuses a region's structures (ADR 0060) and, in production, its drape with them (ADR 0063: the drape takes the structures'
@@ -191,6 +194,15 @@ namespace Anaximander.Tiles3D.Structures {
 				keepsStructures: keepsStructures).ConfigureAwait(false);
 		}
 
+		/// <summary>As the production overload, from the rows the region's 2D tile was drawn from (ADR 0100).</summary>
+		/// <param name="drawnFrom">Everything the region's two tiles are drawn from (<see cref="Reuse.RegionState.Whole"/>), as part of the reuse key: whatever draws the 2D tile
+		/// again bakes this one too, and only a bake from the very same state, by the same code, is taken again. Null leaves the key to the bake's own inputs.</param>
+		/// <param name="fresh">Bake even when the published contents could be reused.</param>
+		internal Task<RegionBake> BakeRegionAsync(Region region, int x, int y, int neighbours, RegionRows rows, Func<string, bool> publishedStructure,
+				Func<string, bool> publishedTerrain, CancellationToken cancellationToken, Func<string, bool> publishedPlants = null, Func<bool> keepsStructures = null, byte[] drawnFrom = null, bool fresh = false) =>
+			BakeCoreAsync(region.Id, x, y, rows.Terrain, rows.Prims, neighbours, new DrapeInputs(region.Location.Value, rows.Environment, rows.Lights, rows.TerrainMaterials),
+				publishedTerrain, publishedStructure, null, cancellationToken, Neighbourhood.Of(region.Id, rows.Terrain, rows.Adjacent), publishedPlants, keepsStructures, drawnFrom, fresh);
+
 		/// <summary>As the production overload, from rows already read (tests and the measurement harness).</summary>
 		/// <param name="environment">The region's resolved environment field; null when environments are disabled.</param>
 		/// <param name="hood">The region's and its adjacent regions' terrains; null for the region's own terrain only.</param>
@@ -227,15 +239,7 @@ namespace Anaximander.Tiles3D.Structures {
 				if (LookSalt != null) w.Text(LookSalt.Fingerprint);
 			}
 			w.Int(drape.Lights?.Count ?? -1);
-			foreach (var light in drape.Lights ?? Array.Empty<PrimLight>()) {
-				w.Guid(light.Id);
-				w.Float(light.GroupPosition.X); w.Float(light.GroupPosition.Y); w.Float(light.GroupPosition.Z);
-				w.Float(light.Position.X); w.Float(light.Position.Y); w.Float(light.Position.Z);
-				void Rotation(LibreMetaverse.Quaternion? q) { w.Int(q.HasValue ? 1 : 0); var r = q ?? default; w.Float(r.X); w.Float(r.Y); w.Float(r.Z); w.Float(r.W); }
-				Rotation(light.RootRotation); Rotation(light.Rotation);
-				w.Int(light.Scale.HasValue ? 1 : 0); var s = light.Scale ?? default; w.Float(s.X); w.Float(s.Y); w.Float(s.Z);
-				w.Bytes(light.ExtraParams);
-			}
+			foreach (var light in drape.Lights ?? Array.Empty<PrimLight>()) StructureInputKey.WriteLight(w, light);
 			w.Guid(terrain.TerrainTexture1); w.Guid(terrain.TerrainTexture2); w.Guid(terrain.TerrainTexture3); w.Guid(terrain.TerrainTexture4);
 			foreach (double e in (ReadOnlySpan<double>)[terrain.ElevationNWLow, terrain.ElevationNWHigh, terrain.ElevationNELow, terrain.ElevationNEHigh,
 				terrain.ElevationSWLow, terrain.ElevationSWHigh, terrain.ElevationSELow, terrain.ElevationSEHigh, terrain.TerrainHeightMin])
@@ -336,7 +340,7 @@ namespace Anaximander.Tiles3D.Structures {
 
 		private async Task<RegionBake> BakeCoreAsync(Guid regionId, int x, int y, Terrain terrain, IReadOnlyList<Prim> prims, int neighbours, DrapeInputs drape,
 				Func<string, bool> publishedTerrain, Func<string, bool> published, BakeMeasurement measurement, CancellationToken cancellationToken,
-				Neighbourhood hood = null, Func<string, bool> publishedPlants = null, Func<bool> keepsStructures = null) {
+				Neighbourhood hood = null, Func<string, bool> publishedPlants = null, Func<bool> keepsStructures = null, byte[] drawnFrom = null, bool fresh = false) {
 			await PoseAsync(regionId, prims, neighbours != StructureBake.AllNeighbours, cancellationToken).ConfigureAwait(false);
 			// Only the prims that can reach the region and its margin are inputs: the key and the bake both use this list.
 			var inputs = InputsOf(regionId, terrain, prims, neighbours, hood, Working.ReadMarginFor(_cell.Metres));
@@ -345,8 +349,10 @@ namespace Anaximander.Tiles3D.Structures {
 			var node = new NodeKey(1, x, y);
 			// The plants (ADR 0080) belong to the production bake: its drape takes their shadows and its environment lights them.
 			var plantRows = drape == null ? new List<Prim>() : Plants.RegionPlants.Inputs(prims, StructureBake.MaxPrimHeight(terrain));
-			string KeyFor(List<Prim> read, double margin) => KeyOf(regionId, x, y, terrain, read, neighbours, hood,
-				drape == null ? null : w => { WriteDrapeKey(w, terrain, drape); WritePlantKey(w, regionId, plantRows); }, cancellationToken, margin);
+			string KeyFor(List<Prim> read, double margin) => KeyOf(regionId, x, y, terrain, read, neighbours, hood, drape == null ? null : w => {
+				WriteDrapeKey(w, terrain, drape); WritePlantKey(w, regionId, plantRows);
+				if (drawnFrom != null) { w.Text("drawn-from"); w.Bytes(drawnFrom); }
+			}, cancellationToken, margin);
 			string key = KeyFor(inputs, Working.ReadMarginFor(_cell.Metres));
 			// What auto wrote, under its key, serves a size only when its record says so; what a size wrote has a key of its own. The margin of the largest sizes
 			// is wider, so a region with prims there has other inputs, and another key, than auto's.
@@ -371,7 +377,7 @@ namespace Anaximander.Tiles3D.Structures {
 				return false;
 			}
 			var last = _store?.LoadStructureRecord(regionId, cancellationToken);
-			if (last is { } stored && HoldsHere(stored)
+			if (!fresh && last is { } stored && HoldsHere(stored)
 				&& (stored.Name == null || stored.Bounds != null && Tileset.ParseStructureName(stored.Name) == node && published(stored.Name))
 				&& (drape == null || stored.Terrain != null && Tileset.ParseName(stored.Terrain) == node && publishedTerrain(stored.Terrain))
 				&& (stored.Plants == null || stored.PlantsBounds != null && Tileset.ParsePlantsName(stored.Plants) == node && publishedPlants?.Invoke(stored.Plants) == true)
@@ -379,7 +385,7 @@ namespace Anaximander.Tiles3D.Structures {
 				return new RegionBake(null, terrain, new RegionStructure(null, true, stored.Name, null) {
 					ReusedTerrain = drape == null ? null : stored.Terrain, ReusedBounds = stored.Bounds, ReusedError = stored.Error,
 					ReusedPlants = drape == null ? null : stored.Plants, ReusedPlantsBounds = drape == null ? null : stored.PlantsBounds,
-				}, drape?.Environment);
+				}, drape?.Environment, stored.Misses);
 
 			await Slots.WaitAsync(cancellationToken).ConfigureAwait(false);
 			var misses = new AssetMisses();
@@ -601,7 +607,7 @@ namespace Anaximander.Tiles3D.Structures {
 				// Record (no plant content named) stays for a caller that publishes no plants; Commit uses RecordWithPlants.
 				record == null ? null : (terrainName, name, ct) => record(terrainName, name, null, ct)) {
 				RecordWithPlants = record, Plants = plantBytes, PlantsBounds = plantBounds },
-				drape?.Environment);
+				drape?.Environment, skipped ? null : missed);
 		}
 
 		/// <summary>

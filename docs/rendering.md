@@ -133,14 +133,13 @@ download, decode and draw, which a phone or an old graphics card may not manage.
 - **Time.** No deadline ends a tile or a bake. Cancellation does, as always, and database commands and asset reads keep their timeouts.
 - **What stays.** Guards against damaged and hostile assets, the size of one array or file, visibility rules such as the altitude rule, the viewer's own finest shapes, and the terrain
   drape's 0.25 m. What a remaining limit cuts is named in the log; a structure that cannot be made at the size is left out, never made coarser.
-- **Switching.** Almost every region with objects is baked again, since round shapes and pictures depend on the size; regions without any keep their 3D tiles. Every 3D parent and all 2D tiles
-  are drawn again.
+- **Switching.** Every 2D tile, region bake and 3D parent is made again.
 
 ## PNG zoom caches and atomic output
 
 [ADR 0017](adr/0017-skia-ownership-and-png-zoom-caches.md) supersedes only the
 old TIFF intermediate choice. The selected Skia API has no TIFF encoder.
-Server caches live in `raw/png-v1/<PixelScale>/<zoom>-<x>-<y>.png`, with PNG
+The caches, of batch runs and servers alike, live in `raw/png-v1/<PixelScale>/<zoom>-<x>-<y>.png`, with PNG
 signature and twice-PixelScale dimensions checked on load. Old `raw/*.tiff`
 files are never read, renamed, converted or deleted by this migration. Public
 JPEG/PNG filenames and by_uuid X,Y text remain unchanged.
@@ -153,8 +152,8 @@ cache lost after preload aborts that update; retry preloads and reconstructs it.
 Raw-cache presence never authorizes public cleanup. Membership-driven cleanup
 requires a successful [authoritative database snapshot](database-compatibility.md).
 
-Safe regeneration: run a full batch to regenerate base tiles and zoom trees, or
-let the next server preload reconstruct zoom trees from existing base tiles.
+Safe regeneration: run once with `[Startup] Update = "full"` to regenerate base tiles, 3D tiles and zoom trees. A zoom
+tile that was deleted is composed again at the next start from the existing base tiles.
 Changing PixelScale selects a new cache directory and likewise reconstructs it.
 No owner-data sweep is required. Retained TIFFs permit historical inspection;
 rollback to an older binary requires a full rebuild because those TIFFs may be
@@ -335,7 +334,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   up) composes its children's plants with the cheaper models (bark at 3 sides on segments at least a quarter of the trunk's width), keeping those
   at least `GeometricError(zoom) / 4` tall (grass never), at most 4,096, the tallest first, with their light grids. A region with plants takes the plant rows, the plant
   version, the 2D size and the shares into its reuse key and writes reuse record format 5 (with the plant content's name and extent); a region
-  without plants keeps its key and format 4 record, so it is not baked again.
+  without plants has a format 4 record.
 - **Structures.** A node with structures lists two contents, terrain first, and the second is `3d/<z>-<x>-<y>-structure-<hash>.glb`: one
   unlit mesh with a texture atlas (KTX2 pages up to 2048 texels, square, or a square's upper half where the charts end there, 0.25 m texels at a region tile, the parent's cell at a parent) whose colour
   is the source surface's own, graded by the 2D map's light code at each texel's 3D point and the source's own smooth normal ([ADR 0099](adr/0099-surfaces-lit-with-their-own-smooth-normals.md); sun or moon, night, prim lights,
@@ -359,7 +358,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   that implies published on its node; such a tile meets only neighbours baked with the same voxels at the seam), and a failed region bake keeps the region's published
   tile; a failed parent keeps its last structure once and then has terrain only until a bake succeeds. A region's drape and structures are
   one bake: a region whose inputs (prims, terrain, environment, lights, neighbours) are unchanged reuses both published files at startup (an
-  input key in the processed store's `<region>.structure3d`), and a neighbour appearing or leaving, or a neighbour's terrain changing, bakes it again (so every update reads the eight neighbours'
+  input key in the processed store's `<region>.structure3d`, which since ADR 0100 holds all the 2D tile is drawn from as well, the code included; without that store, a region that did not [change](configuration-and-lifecycle.md#partial-updates) keeps them), and a neighbour appearing or leaving, or a neighbour's terrain changing, bakes it again (so every update reads the eight neighbours'
   terrains before it can reuse, an accepted cost). A file an operator puts in `3d/` that
   matches the structure name is treated as owned, and a downgrade to a build without structures leaves structure files in place.
   Measured on the geometry fixtures, drape included: Region A 5.0 s and about 0.29 GB, 202 KB; `lab-04` 12.5 s and 0.75 GB, 0.86 MB.

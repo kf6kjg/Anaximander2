@@ -6,7 +6,7 @@
 - Kind: Modernization
 - Implementation: isolated Kestrel, overlap, cancellation and ownership tests
 - Supersedes: None; specifies open mechanisms in 0012 and 0013
-- Superseded by: None
+- Superseded by: [0100](0100-draw-only-the-regions-that-changed.md), in part: a notification compares and draws only what changed, and batch runs hold the output lease too
 
 ## Context
 

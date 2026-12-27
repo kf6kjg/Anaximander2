@@ -152,6 +152,8 @@ namespace RestApi {
 			if (!Authorized(context)) return Results.StatusCode(403);
 			if (_stopping || !_ready) return Results.StatusCode(503);
 			if (_handlers.UpdateRegion == null) return Unavailable();
+			bool force = false;
+			if (context.Request.Query.TryGetValue("force", out var asked) && (asked.Count != 1 || !bool.TryParse(asked[0], out force))) return Invalid();
 			ChangeInfo changes;
 			try {
 				if (context.Request.ContentLength > _options.MaxRequestBodyBytes) return Results.StatusCode(413);
@@ -169,6 +171,7 @@ namespace RestApi {
 				changes = body.RootElement.Deserialize<ChangeInfo>(Json);
 				if (changes?.Changes == null || changes.Changes.Count == 0 || changes.Changes.Any(c => !Enum.IsDefined(c))) return Invalid();
 				changes.Changes = changes.Changes.Distinct().ToList();
+				changes.Force = force;
 			}
 			catch (JsonException) { return Invalid(); }
 			catch (BadHttpRequestException error) { return Results.StatusCode(error.StatusCode == 413 ? 413 : 400); }

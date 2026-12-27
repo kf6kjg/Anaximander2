@@ -46,6 +46,8 @@ namespace Anaximander {
 		private readonly int _maxZoom;
 		private readonly int _drapePixels;
 		private readonly ConcurrentDictionary<(int X, int Y), TileEntry> _staged = new();
+		// What each region staged since BeginUpdate is made of, for its change record (ADR 0100).
+		private readonly ConcurrentDictionary<(int X, int Y), Reuse.RegionContents> _stagedContents = new();
 		private readonly TimeSpan _retain;
 		private readonly TimeProvider _clock;
 		// Owned names the published index does not name, each with the monotonic timestamp (TimeProvider.GetTimestamp) of when this process
@@ -56,6 +58,8 @@ namespace Anaximander {
 		private readonly Dictionary<(int X, int Y), TileEntry> _unpublished = new();
 		// A failed full rebuild is owed to the next commit.
 		private bool _rebuildPending;
+		// As for a rebuild: the checks of a process's first commit.
+		private bool _verifyPending;
 		// Monotonic timestamp of the last failed commit, null when none is deferred, and whether a skipped retry has warned since.
 		private long? _deferredAt;
 		private bool _stillDeferredWarned;
@@ -237,7 +241,24 @@ namespace Anaximander {
 		}
 
 		/// <summary>Forgets the regions staged by an earlier update that did not commit; every coordinator update starts with this.</summary>
-		internal void BeginUpdate() => _staged.Clear();
+		internal void BeginUpdate() { _staged.Clear(); _stagedContents.Clear(); }
+
+		/// <summary>What the region tile staged at a position since <see cref="BeginUpdate"/> is made of, or null when none is.</summary>
+		internal Reuse.RegionContents StagedContents(int x, int y) => _stagedContents.GetValueOrDefault((x, y));
+
+		/// <summary>
+		/// Whether a region tile of just these contents, with its looks when it has an environment, is published, staged, or waits for a failed commit to be made again (ADR 0100): then nothing needs to be done
+		/// for the region, whose files are still in place.
+		/// </summary>
+		internal bool Holds(int x, int y, Reuse.RegionContents contents, bool looks) {
+			TileEntry entry;
+			if (!_staged.TryGetValue((x, y), out entry) && !_unpublished.TryGetValue((x, y), out entry) && !_current.TryGetValue(new NodeKey(1, x, y), out entry)) return false;
+			return entry.Name == contents.Terrain && entry.Structure == contents.Structure && entry.Plants == contents.Plants && (entry.Aerial != null) == looks;
+		}
+
+		/// <summary>Whether every file of <paramref name="contents"/> is in the folder and holds what its name says.</summary>
+		internal bool HasFiles(Reuse.RegionContents contents) => IsPublishedTerrain(contents.Terrain)
+			&& (contents.Structure == null || IsPublishedStructure(contents.Structure)) && (contents.Plants == null || IsPublishedPlants(contents.Plants));
 
 		/// <summary>
 		/// Writes a region's tile from the terrain and drape it was rendered with and stages it for the next <see cref="Commit"/>. Safe to call from
@@ -298,9 +319,11 @@ namespace Anaximander {
 			if (bounds is { } b) entry = WithStructure(entry, key, structureName, b, structureError);
 			// The region's plants (ADR 0080): a fresh content is written under its own name; a reused one is the published one its bake recorded.
 			string plantsName = null;
+			StructureBounds? plantsExtent = null;
 			if (structure?.Plants != null) {
 				if (structure.PlantsBounds is not { } plantBounds) throw new ArgumentException("A plant content needs its extent.", nameof(structure));
 				plantsName = WriteOwned(Tileset.PlantsNameFor(key, structure.Plants), structure.Plants, "plant content", cancellationToken);
+				plantsExtent = plantBounds;
 				entry = WithPlants(entry, key, plantsName, plantBounds);
 			}
 			else if (structure is { Reused: true, ReusedPlants: string reusedPlants }) {
@@ -308,11 +331,13 @@ namespace Anaximander {
 				if (structure.ReusedPlantsBounds is not { } recorded) throw new IOException($"The reused 3D plant content {reusedPlants} has no recorded extent.");
 				if (!IsPublishedPlants(reusedPlants)) throw new IOException($"The reused 3D plant content {reusedPlants} is no longer published.");
 				plantsName = reusedPlants;
+				plantsExtent = recorded;
 				entry = WithPlants(entry, key, plantsName, recorded);
 			}
 			entry = entry with { Aerial = aerial };
 			cancellationToken.ThrowIfCancellationRequested();
 			_staged[(x, y)] = entry;
+			_stagedContents[(x, y)] = new Reuse.RegionContents(entry.Name, structureName, bounds, structureError, plantsName, plantsExtent);
 			// The tile is staged now: a record that cannot be written costs only a bake at the next run.
 			try { structure?.Commit(entry.Name, structureName, plantsName, cancellationToken); }
 			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
@@ -667,11 +692,14 @@ namespace Anaximander {
 		/// <param name="members">The positions of every current member with a known location, offline members too.</param>
 		/// <param name="authoritative">The membership snapshot may drop absent positions and authorize removals.</param>
 		/// <param name="cleanupLease">Takes the database's cleanup lease (ADR 0011) for the removals.</param>
+		/// <param name="verify">Check every published file this commit would keep (the first commit of a process, ADR 0100): a region tile that is damaged is left out of the tree
+		/// as in a full rebuild, and a parent that is damaged, or whose structures an earlier commit could not bake, is composed again. With parents of another version all are.</param>
 		internal Result Commit(IReadOnlySet<(int X, int Y)> members, bool authoritative, bool rebuildAll, Func<IDisposable> cleanupLease,
-				CancellationToken cancellationToken) {
+				CancellationToken cancellationToken, bool verify = false) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (!Usable()) return new Result(true, _current.Count, 0, 0, 0);
-			rebuildAll |= _rebuildPending;
+			verify |= _verifyPending;
+			rebuildAll |= _rebuildPending || verify && !ParentStructuresCurrent;
 			var old = _current;
 			var next = new Dictionary<NodeKey, TileEntry>();
 			// Region tiles: staged now, else left unpublished by a failed commit, else as published; without an authoritative snapshot nothing
@@ -689,7 +717,7 @@ namespace Anaximander {
 			foreach (var (key, entry) in old) {
 				if (key.Zoom != 1 || next.ContainsKey(key) || (authoritative && !members.Contains((key.X, key.Y)))) continue;
 				// A full rebuild re-verifies carried-over region tiles too, so damage from outside never stays published.
-				if (rebuildAll && !Verified(entry)) {
+				if ((rebuildAll || verify) && !Verified(entry)) {
 					LOG.Warn($"3D tile {entry.Name} is missing or damaged; it is left out of the tree until its region is drawn again.");
 					continue;
 				}
@@ -705,7 +733,7 @@ namespace Anaximander {
 				var parents = next.Keys.Where(k => k.Zoom == zoom - 1).Select(k => k.Parent).ToHashSet().OrderBy(k => k).ToList();
 				// A changed region just outside the parent changes the panes along its edge. Whether a parent is recomposed
 				// depends only on the levels below, which are finished, so it is known for the whole level at once.
-				var recompose = parents.Select(parent => rebuildAll || !old.ContainsKey(parent) || parent.Children().Any(dirty.Contains) || RingChanged(parent, dirtyRegions)).ToArray();
+				var recompose = parents.Select(parent => rebuildAll || !old.TryGetValue(parent, out var was) || verify && (was.StaleStructure || was.StructureFailures > 0 || !Verified(was)) || parent.Children().Any(dirty.Contains) || RingChanged(parent, dirtyRegions)).ToArray();
 				// ADR 0085: the level's compositions run at once, then merge here in this order, so the tree, the names and the index are a serial run's.
 				var composedAhead = RenderParallelism.Degree > 1 && recompose.Count(r => r) > 1 ? ComposeLevel(parents, recompose, old, next, dirty, fresh, cancellationToken) : null;
 				var invalid = new bool[parents.Count];
@@ -744,7 +772,7 @@ namespace Anaximander {
 			Directory.CreateDirectory(_folder);
 			BeforeIndexReplaced?.Invoke(next);
 			// Parent last: every file it names is complete on disk.
-			AtomicFile.Write(_index, stream => stream.Write(index), cancellationToken);
+			AtomicFile.WriteIfDifferent(_index, index, cancellationToken);
 			string oldEnvironment = _environment, oldWaterNormal = _waterNormal;
 			var oldOcean = _oceanNamed;
 			_oceanCurrent = ocean ?? new List<OceanTile>();
@@ -753,9 +781,9 @@ namespace Anaximander {
 			_environment = environment;
 			_waterNormal = waterNormal;
 			_publishedVersion = IndexVersion;
-			_staged.Clear();
+			BeginUpdate();
 			_unpublished.Clear();
-			_rebuildPending = false;
+			_rebuildPending = _verifyPending = false;
 			// Retention clock: what the new index names is protected; what it superseded starts its clock now.
 			long now = _clock.GetTimestamp();
 			var named = Named(next, environment, waterNormal, _oceanNamed);
@@ -814,7 +842,7 @@ namespace Anaximander {
 		/// </para>
 		/// </summary>
 		internal Result CommitOrDefer(IReadOnlySet<(int X, int Y)> members, bool authoritative, bool rebuildAll, Func<IDisposable> cleanupLease,
-				CancellationToken cancellationToken) {
+				CancellationToken cancellationToken, bool verify = false) {
 			cancellationToken.ThrowIfCancellationRequested();
 			if (_deferredAt is long failedAt && _staged.IsEmpty && _clock.GetElapsedTime(failedAt) < RetryInterval) {
 				if (!_stillDeferredWarned) {
@@ -822,17 +850,19 @@ namespace Anaximander {
 					LOG.Warn($"3D commit still deferred; it is retried when a region is drawn or {RetryInterval.TotalMinutes:0} minutes after the failure.");
 				}
 				_rebuildPending |= rebuildAll;
+				_verifyPending |= verify;
 				return new Result(false, _current.Count, 0, 0, 0, Failed: true);
 			}
 			try {
-				var result = Commit(members, authoritative, rebuildAll, cleanupLease, cancellationToken);
+				var result = Commit(members, authoritative, rebuildAll, cleanupLease, cancellationToken, verify);
 				_deferredAt = null;
 				return result;
 			}
 			catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
 				foreach (var (position, entry) in _staged) _unpublished[position] = entry;
-				_staged.Clear();
+				BeginUpdate();
 				_rebuildPending |= rebuildAll;
+				_verifyPending |= verify;
 				_deferredAt = _clock.GetTimestamp();
 				_stillDeferredWarned = false;
 				LOG.Warn($"3D tileset not updated; the published one is kept and the next update or run retries the 3D commit: {e.Message}", e);

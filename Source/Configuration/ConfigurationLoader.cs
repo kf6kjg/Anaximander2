@@ -154,7 +154,7 @@ public static class ConfigurationLoader {
             section = property?.GetValue(config);
         } else section = null;
         var target = section?.GetType().GetProperty(parts[^1], BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-        if (target == null || target.PropertyType != typeof(string) && target.PropertyType != typeof(int) && target.PropertyType != typeof(bool) && target.PropertyType != typeof(AutoBool)) {
+        if (target == null || target.PropertyType != typeof(string) && target.PropertyType != typeof(int) && target.PropertyType != typeof(double) && target.PropertyType != typeof(bool) && target.PropertyType != typeof(AutoBool)) {
             if (IsRemoved(key, out string advice))
                 throw new ConfigurationException($"{location}: {key} was removed; {advice}");
             throw new ConfigurationException($"{location}: unknown configuration setting (expected Section.Key or Upstreams.Name.Key).");
@@ -174,11 +174,16 @@ public static class ConfigurationLoader {
                 else if (value is string text && (!strict || text.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase)) && AutoBool.TryParse(text, out var parsed)) converted = parsed;
                 else throw new FormatException();
             }
+            else if (target.PropertyType == typeof(double)) converted = value switch {
+                long whole => (double)whole, double real => real,
+                string text when !strict => double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture),
+                _ => throw new FormatException()
+            };
             else converted = value is long number ? checked((int)number) : !strict ? int.Parse((string)value, CultureInfo.InvariantCulture) : throw new FormatException();
             target.SetValue(section, converted);
         } catch (Exception error) when (error is FormatException or OverflowException or InvalidCastException) {
             throw new ConfigurationException($"{location}: invalid value for {target.Name}; expected " +
-                (target.PropertyType == typeof(AutoBool) ? "true, false or \"auto\"." : $"{target.PropertyType.Name}."));
+                (target.PropertyType == typeof(AutoBool) ? "true, false or \"auto\"." : target.PropertyType == typeof(double) ? "a number." : $"{target.PropertyType.Name}."));
         }
     }
 

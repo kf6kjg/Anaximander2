@@ -114,6 +114,24 @@ namespace Anaximander {
 		internal static double EstimatedBytes(int tiles, int pixelScale, string format) =>
 			tiles * (double)pixelScale * pixelScale * (format == "PNG" ? PngBytesPerPixel : JpegBytesPerPixel);
 
+		/// <summary>The key of an entry whose tile is yet to be drawn: no tile's, so a run that stops in between leaves nothing that looks up to date.</summary>
+		private const string Undrawn = "0";
+
+		/// <summary>
+		/// A region's own tile is about to replace the ring's at (<paramref name="x"/>, <paramref name="y"/>): forget the entry, so that the file is not taken for the ring's
+		/// when the region goes again, or stops answering, before the next update of the ring. Safe among parallel renders, not during <see cref="UpdateAsync"/>.
+		/// </summary>
+		internal void Disown(int x, int y, CancellationToken cancellationToken) {
+			string name = _writer.TileFileName(x, y, 1);
+			lock (_warned) {
+				if (!_owned.ContainsKey(name)) return;
+				var left = new Dictionary<string, Entry>(_owned, StringComparer.Ordinal);
+				left.Remove(name);
+				WriteManifest(left, cancellationToken);
+				_owned = left;
+			}
+		}
+
 		private enum Kind { Missing, Regular, Other }
 
 		/// <summary>Missing; a non-empty regular file; or anything else (a link, a directory, an empty file, a FIFO, socket or device, which .NET shows
@@ -149,7 +167,8 @@ namespace Anaximander {
 		/// as it is instead of being drawn over, since it may be the last tile of the member whose position is unknown.
 		/// </para>
 		/// </summary>
-		internal async Task<Result> UpdateAsync(bool enabled, IReadOnlySet<(int X, int Y)> regions, CancellationToken cancellationToken, bool cleanup = true) {
+		/// <param name="redraw">Draw every ring tile, changed or not.</param>
+		internal async Task<Result> UpdateAsync(bool enabled, IReadOnlySet<(int X, int Y)> regions, CancellationToken cancellationToken, bool cleanup = true, bool redraw = false) {
 			ArgumentNullException.ThrowIfNull(regions);
 			cancellationToken.ThrowIfCancellationRequested();
 			var old = ReadManifest();
@@ -188,12 +207,12 @@ namespace Anaximander {
 					continue;
 				}
 				var entry = new Entry(p.X, p.Y, mask, scheme, format, key);
-				if (kind == Kind.Regular && old.TryGetValue(name, out var known) && known == entry) keep.Add(entry);
+				if (!redraw && kind == Kind.Regular && old.TryGetValue(name, out var known) && known == entry) keep.Add(entry);
 				else writes.Add(entry);
 			}
 			var pending = new Dictionary<string, Entry>(old, StringComparer.Ordinal);
 			foreach (string name in foreign) pending.Remove(name);
-			foreach (var entry in writes) pending[entry.Name] = entry;
+			foreach (var entry in writes) pending[entry.Name] = entry with { Key = Undrawn };
 			// Stale: listed, but not a current ring tile name (no longer ring, or named by an earlier scheme or format).
 			var stale = pending.Where(e => !ringNames.ContainsKey(e.Key)).ToArray();
 			var onDisk = old;
@@ -215,6 +234,7 @@ namespace Anaximander {
 			var protectedNames = new HashSet<string>(regions.Select(r => _writer.TileFileName(r.X, r.Y, 1)), StringComparer.OrdinalIgnoreCase);
 			protectedNames.UnionWith(ringNames.Keys);
 			var final = new Dictionary<string, Entry>(pending, StringComparer.Ordinal);
+			foreach (var entry in writes) final[entry.Name] = entry;
 			foreach (var (name, entry) in stale) {
 				cancellationToken.ThrowIfCancellationRequested();
 				// Held back: the file and its manifest entry stay until every position is known (ADR 0061). A region's own tile is the one exception

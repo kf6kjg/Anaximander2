@@ -50,7 +50,6 @@ namespace Anaximander {
 
 		private readonly Color _oceanColor;
 
-		private readonly bool _serverMode;
 		private bool _rebuildAll;
 
 		// ADR 0051: the base positions holding a ring tile of ours (leaves like regions), and the far ocean tile's fill per level (index 1: one
@@ -84,7 +83,6 @@ namespace Anaximander {
 			bool enabled = environmentEnabled ?? config.Environment.Enabled.Explicit == true;
 			_oceanColor = OceanFill(_tileInfo, enabled, voidOcean);
 
-			_serverMode = config.Startup.ServerMode;
 			_ring = enabled && ringTiles != null ? ringTiles.ToHashSet() : new HashSet<(int X, int Y)>();
 			_fastPng = enabled && farOcean != null;
 			if (enabled && farOcean != null) {
@@ -125,18 +123,19 @@ namespace Anaximander {
 
         // Build from current membership, never a stale raw quadrant. Each affected
         // ancestor is generated once, bottom-up, with all of its live siblings.
-        public IEnumerable<string> LiveNodeIds() {
-            var live = new HashSet<string>();
-            foreach (var id in _rdbMap.GetRegionUUIDs()) {
-                var location = _rdbMap.GetRegionByUUID(id).Location;
-                if (!location.HasValue) continue;
-                for (int z = 1; z <= _maxZoomLevel; z++)
-                    live.Add(TileTreeNode.MakeId(((int)location.Value.X >> (z - 1)) << (z - 1), ((int)location.Value.Y >> (z - 1)) << (z - 1), z));
-            }
-            foreach (var (x, y) in _ring)
-                for (int z = 1; z <= _maxZoomLevel; z++) live.Add(TileTreeNode.MakeId((x >> (z - 1)) << (z - 1), (y >> (z - 1)) << (z - 1), z));
+        public IEnumerable<string> LiveNodeIds() => LiveNodes().Select(node => TileTreeNode.MakeId(node.X, node.Y, node.Zoom)).ToHashSet();
+
+        private HashSet<(int X, int Y, int Zoom)> LiveNodes() {
+            var live = new HashSet<(int, int, int)>();
+            var regions = _rdbMap.GetRegionUUIDs().Select(id => _rdbMap.GetRegionByUUID(id).Location).Where(location => location.HasValue)
+                .Select(location => ((int)location.Value.X, (int)location.Value.Y));
+            foreach (var (x, y) in regions.Concat(_ring))
+                for (int z = 1; z <= _maxZoomLevel; z++) live.Add(((x >> (z - 1)) << (z - 1), (y >> (z - 1)) << (z - 1), z));
             return live;
         }
+
+        /// <summary>Whether every zoom tile above the current leaves has its public file and its lossless cache, so that some of them can be composed from the others (ADR 0100).</summary>
+        internal bool HasEveryZoomTile() => LiveNodes().Where(node => node.Zoom > 1).All(node => _imageWriter.HasZoomTile(node.X, node.Y, node.Zoom));
 
         public void RegenerateAncestors(IEnumerable<LibreMetaverse.Vector2> changed, CancellationToken ct) {
             var live = new HashSet<string>(LiveNodeIds());
@@ -156,7 +155,7 @@ namespace Anaximander {
                         using var child = LoadCurrentChild(x, y, z - 1);
                         Imaging.Composite(image, child, new SKRect(dx * _tilePixelSize, (1 - dy) * _tilePixelSize, (dx + 1) * _tilePixelSize, (2 - dy) * _tilePixelSize));
                     }
-                    if (_serverMode) _imageWriter.WriteRawTile(parent.X, parent.Y, z, image, ct, _fastPng);
+                    _imageWriter.WriteRawTile(parent.X, parent.Y, z, image, ct, _fastPng);
                     using var reduced = Imaging.Resize(image, _tilePixelSize, _tilePixelSize);
                     _imageWriter.WriteTile(parent.X, parent.Y, z, Guid.Empty, reduced, ct, _fastPng);
                 }
@@ -166,7 +165,7 @@ namespace Anaximander {
         private SKBitmap LoadCurrentChild(int x, int y, int zoom) {
             // Current child caches avoid introducing another JPEG generation into
             // unchanged sibling quadrants. Never reuse the parent being recomposed.
-            if (_serverMode && zoom > 1) {
+            if (zoom > 1) {
                 try {
                     using var raw = _imageWriter.LoadRawTile(x, y, zoom);
                     if (raw != null) return Imaging.Resize(raw, _tilePixelSize, _tilePixelSize);
@@ -180,7 +179,7 @@ namespace Anaximander {
 		public void PreloadTileTrees(IEnumerable<Guid> region_ids, bool rebuildAll = false) {
 			_rebuildAll = rebuildAll;
 			BuildTrees(region_ids);
-			if (!_serverMode || rebuildAll) return;
+			if (rebuildAll) return;
 			foreach (var node in _allNodesById.Values.Where(n => n.Zoom > 1)) {
 				bool valid;
 				try { using var cached = _imageWriter.LoadRawTile(node.X, node.Y, node.Zoom); valid = cached != null; }
@@ -349,9 +348,7 @@ namespace Anaximander {
 						// But if you are a leaf (region tile) then we'll let you slide...
 						else { //if (branch.Zoom > 1) {
 						  // Save off fullres uncompressed bitmaps of the super tile for helping with future partial updates.
-							if (_serverMode) {
-								_imageWriter.WriteRawTile(branch.X, branch.Y, branch.Zoom, branch.Image, cancellationToken, _fastPng);
-							}
+							_imageWriter.WriteRawTile(branch.X, branch.Y, branch.Zoom, branch.Image, cancellationToken, _fastPng);
 
 							// Scale down to _tilePixelSize
 							branch.CreateImage(_tilePixelSize, _tilePixelSize, branch.Image);
@@ -365,14 +362,14 @@ namespace Anaximander {
 							var parent = _allNodesById[branch.ParentNodeId];
 
 							if (parent.Image == null) {
-								// if this is server mode, attempt to load from disk and update it instead of just wiping out all the data during partial updates.
-								using var image = _serverMode && !_rebuildAll ? _imageWriter.LoadRawTile(parent.X, parent.Y, parent.Zoom) : null;
+								// Attempt to load from disk and update it instead of just wiping out all the data during partial updates.
+								using var image = !_rebuildAll ? _imageWriter.LoadRawTile(parent.X, parent.Y, parent.Zoom) : null;
 
 								if (image != null) {
 									parent.CreateImage(_tilePixelSize * 2, _tilePixelSize * 2, image); // In theory there won't be any scaling - unless the resolution was changed between runs.
 								}
 								else {
-									if (_serverMode && !_rebuildAll)
+									if (!_rebuildAll)
 										throw new InvalidDataException($"Raw cache disappeared during partial update: {parent.Id}. Retry to rebuild all zoom trees.");
 									// Full rebuilds visit every known child; empty grid quadrants remain ocean.
 									parent.CreateImage(_tilePixelSize * 2, _tilePixelSize * 2, _oceanColor);

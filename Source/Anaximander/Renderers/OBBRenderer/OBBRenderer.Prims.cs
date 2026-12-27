@@ -98,6 +98,7 @@ namespace Anaximander {
 					default: return false;
 				}
 			}
+			catch (TextureDecodeException) { return true; } // There, and as unusable as it was.
 			catch (Exception) when (!cancellationToken.IsCancellationRequested) { return false; }
 		}
 
@@ -223,7 +224,11 @@ namespace Anaximander {
 					if (AllMeshFacesInvisible(entry, materials)) return;
 					if (posed != null) {
 						ChargeRead?.Invoke(meshReference.Asset);
-						if (await _owner._textures.GetRiggedMeshAsync(meshReference.Asset, cancellationToken).ConfigureAwait(false) is not { Mesh: { } rigged }) return;
+						if (await _owner._textures.GetRiggedMeshAsync(meshReference.Asset, cancellationToken).ConfigureAwait(false) is not { Mesh: { } rigged }) {
+							// It was there when the object was posed.
+							AssetMisses.Note(AssetMissKind.Mesh, meshReference.Asset, MeshDetail ?? MeshSimplifier.DetailForFootprint(FootprintPixels(prim.Scale, rot, _width, _height)));
+							return;
+						}
 						mesh = rigged.Mesh; posedRig = rigged;
 						placed = posed.Place(rigged, cancellationToken, stored: StoredFrame != null);
 					}
@@ -364,6 +369,7 @@ namespace Anaximander {
 					SharpTexture read;
 					try { read = await _owner._textures.GetSharpAsync(source, width, height, cancellationToken).ConfigureAwait(false); }
 					catch (TextureDecodeException error) {
+						AssetMisses.Note(AssetMissKind.Texture, source.Id);
 						LOG.Warn($"Texture {source.Id} on face {face} of prim {prim.Id} is drawn from {top.Width} x {top.Height} texels: it cannot be decoded again.", error);
 						return texture;
 					}

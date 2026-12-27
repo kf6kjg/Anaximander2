@@ -373,7 +373,30 @@ namespace UnitTests.Rendering {
 			_beforeDraw = null;
 			var done = await output.UpdateAsync(true, Set((10, 10)), default);
 			Assert.That(done.Live, Has.Count.EqualTo(8));
-			Assert.That(done.Drawn, Is.EqualTo(8 - written));
+			Assert.That(done.Drawn, Is.EqualTo(8), "a tile of a stopped update is not trusted");
+		}
+
+		[Test]
+		public async Task ARegionsPictureLeftByAStoppedUpdateIsNotTakenForTheRings() {
+			// The region at 10,10 goes, which makes its position one of the ring, beside the one that stays.
+			var output = Output();
+			Region(10, 10);
+			await output.UpdateAsync(true, Set((10, 10), (11, 10)), default);
+			_beforeDraw = (_, _) => throw new IOException("disk full");
+			await Assert.CatchAsync<IOException>(async () => await output.UpdateAsync(true, Set((11, 10)), default));
+			_beforeDraw = null;
+			Assert.That(IsLand(10, 10), Is.True);
+			await Output().UpdateAsync(true, Set((11, 10)), default);
+			Assert.That(IsLand(10, 10), Is.False);
+			// A region is drawn over a ring tile, and goes again before the ring is next looked at.
+			output = Output();
+			output.Disown(10, 10, default); output.Disown(50, 50, default);
+			Region(10, 10);
+			Assert.That(output.IsOwnedTile(10, 10), Is.False);
+			Assert.That((await Output().UpdateAsync(true, Set((11, 10)), default)).Drawn, Is.EqualTo(1));
+			Assert.That(IsLand(10, 10), Is.False);
+			// Everything is drawn when that is asked for.
+			Assert.That((await Output().UpdateAsync(true, Set((11, 10)), default, redraw: true)).Drawn, Is.EqualTo(8));
 		}
 
 		[Test]

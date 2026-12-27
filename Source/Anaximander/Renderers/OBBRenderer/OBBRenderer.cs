@@ -220,19 +220,8 @@ namespace Anaximander {
 		private Color[,] OverlayFor(int width) =>
 			_waterOverlayDrape != null && width == _waterOverlayDrape.GetLength(0) ? _waterOverlayDrape : _waterOverlay;
 
-		public async Task<DirectBitmap> RenderTileFromAsync(Region region, DirectBitmap bitmap, CancellationToken cancellationToken = default) {
-			cancellationToken.ThrowIfCancellationRequested();
-			var terrain = await region.GetTerrainAsync(cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Terrain read failed for {region.Id}.");
-			cancellationToken.ThrowIfCancellationRequested();
-			var prims = await region.GetPrimsAsync(cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"Prim read failed for {region.Id}.");
-			cancellationToken.ThrowIfCancellationRequested();
-			var environment = await ResolveEnvironmentFieldAsync(region, cancellationToken).ConfigureAwait(false);
-			cancellationToken.ThrowIfCancellationRequested();
-			NotePaths(region.Id, environment);
-			var lights = await ResolveFieldLightsAsync(region, environment, cancellationToken).ConfigureAwait(false);
-			var terrainMaterials = await ReadTerrainMaterialsAsync(region, cancellationToken).ConfigureAwait(false);
-			return await RenderAsync(terrain, region.Location.Value, prims, bitmap, cancellationToken, environment, lights, terrainMaterials).ConfigureAwait(false);
-		}
+		public async Task<DirectBitmap> RenderTileFromAsync(Region region, DirectBitmap bitmap, CancellationToken cancellationToken = default) =>
+			await RenderTileFromAsync(region, await ReadRowsAsync(region, adjacentTerrain: false, cancellationToken).ConfigureAwait(false), bitmap, cancellationToken).ConfigureAwait(false);
 
 		/// <summary>
 		/// Names, once per renderer, region and path, a region whose sky (or a parcel's) takes the viewer's classic mode (no
@@ -455,6 +444,7 @@ namespace Anaximander {
 				catch (TextureDecodeException error) {
 					LOG.Warn($"Corrupt terrain texture {ids[i]}; using fallback color without caching the failure.", error);
 					textures[i] = new Texture(defaults[i]);
+					AssetMisses.Note(AssetMissKind.Texture, ids[i]);
 				}
 			}
 
@@ -573,6 +563,7 @@ namespace Anaximander {
 				catch (TextureDecodeException error) {
 					LOG.Warn($"Corrupt terrain texture {ids[i]}; using fallback color without caching the failure.", error);
 					textures[i] = new Texture(TerrainDefaults[i]);
+					AssetMisses.Note(AssetMissKind.Texture, ids[i]);
 				}
 			}
 			int width = mapbmp.Width, height = mapbmp.Height;
@@ -944,6 +935,7 @@ namespace Anaximander {
 				catch (TextureDecodeException error) {
 					LOG.Warn($"Cannot decode projector texture {id}; projecting the viewer's grey without caching the failure.", error);
 					images.Add(id, ProjectorTexture.Grey);
+					AssetMisses.Note(AssetMissKind.Texture, id);
 					continue;
 				}
 				if (texture == null) {
@@ -1037,6 +1029,7 @@ namespace Anaximander {
 				return texture == null ? WaterNormalMap.Grey : WaterNormalMap.From(texture);
 			}
 			catch (TextureDecodeException error) {
+				AssetMisses.Note(AssetMissKind.Texture, id);
 				if (_waterMapWarned.TryAdd(id, true))
 					LOG.Warn($"Cannot decode water normal map {id}; drawing its water with the viewer's default grey image without caching the failure.", error);
 				return WaterNormalMap.Grey;
@@ -1438,6 +1431,8 @@ namespace Anaximander {
 				LOG.Warn(prim == null
 					? $"Cannot decode texture {id} on sprite face {face}; omitting the face."
 					: $"Cannot decode texture {id} on face {face} of prim {prim.Id} in region {prim.RegionId}; omitting the face.", error);
+				if (material.Kind == FaceMaterialKind.Mask) AssetMisses.Note(AssetMissKind.Mask, id, PrimMaterials.EffectiveThreshold(material.Cutoff));
+				else AssetMisses.Note(AssetMissKind.Texture, id);
 				return default;
 			}
 
@@ -1504,6 +1499,8 @@ namespace Anaximander {
 					}
 				}
 				catch (TextureDecodeException error) {
+					if (drawable.AlphaMode == PbrMaterialValues.AlphaMask) AssetMisses.Note(AssetMissKind.Mask, id, drawable.Threshold);
+					else AssetMisses.Note(AssetMissKind.Texture, id);
 					LOG.Warn($"Cannot decode the base colour texture {id} of PBR {Where()}{(prim == null ? "" : $" in region {prim.RegionId}")}; omitting the face.", error);
 					return default;
 				}
@@ -1529,6 +1526,7 @@ namespace Anaximander {
 						return (true, loaded);
 					}
 					catch (TextureDecodeException error) {
+						AssetMisses.Note(AssetMissKind.Texture, dataId);
 						LOG.Warn($"Cannot decode the {what} texture {dataId} of PBR {Where()}{(prim == null ? "" : $" in region {prim.RegionId}")}; omitting the face.", error);
 						return (false, null);
 					}

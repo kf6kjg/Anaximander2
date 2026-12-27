@@ -19,9 +19,10 @@ occlusion and depth-ordered alpha. Unknown visibility and undecodable geometry
 are omitted. See [ADR 0026](adr/0026-coarse-prim-meshes-and-depth.md).
 
 TileImageWriter atomically replaces each public JPEG/PNG and UUID lookup.
-SuperTileGenerator composes north-up ancestors; server raw caches are versioned
+SuperTileGenerator composes north-up ancestors; its raw caches are versioned
 lossless PNG, never legacy TIFF. Incremental refresh tracks committed and pending
-coordinates, redraws affected neighbors and recomposes old/new ancestor chains.
+coordinates, compares affected neighbors with the records of what they were drawn from, draws those that changed
+([ADR 0100](adr/0100-draw-only-the-regions-that-changed.md)) and recomposes old/new ancestor chains. Batch runs and server starts do the same for the whole grid.
 Only authoritative successful work cleans recognized owned filenames. Atomicity
 is per file, not a transaction over an entire map.
 

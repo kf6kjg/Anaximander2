@@ -55,7 +55,7 @@ Server mode exposes unauthenticated, sanitized JSON `{ "status": "Healthy" }`
 | Endpoint | Meaning |
 | --- | --- |
 | /health/live | Listener responds and update worker has not terminated. |
-| /health/startup | Initial authoritative render/zoom/cleanup completed; latched success. |
+| /health/startup | The map was brought up to date once: changed regions, zoom tiles, cleanup; latched success. |
 | /health/ready | Initialized, update worker running, and not shutting down. |
 
 Kestrel starts after configuration validation and output lease acquisition,
@@ -69,7 +69,8 @@ then listener connections close. Batch mode has no probes/listener.
 
 [Kubernetes example](../deploy/kubernetes.yaml) uses a single Recreate replica
 and persistent data because independent map writers must not share output.
-Its startup budget is 30 minutes; tune to grid size and render speed. Its
+Its startup budget is 30 minutes; tune to grid size and render speed. Allow for a start that
+draws everything, as the first one and every new version do. Its
 120-second termination budget is an operator example, not a guarantee that
 arbitrary native/disk work can always finish; increase it for your workload.
 No actual Kubernetes cluster deployment is claimed. The PVC and Secret must

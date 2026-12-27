@@ -34,6 +34,17 @@
    representative grid styling manually; synthetic integration is not a live-grid
    acceptance review. Remote telemetry was retired; forward local logs if desired.
 
+Partial updates, from the version that has them ([ADR 0100](adr/0100-draw-only-the-regions-that-changed.md)):
+
+- The first run draws everything once, and later ones only
+  [what changed](configuration-and-lifecycle.md#partial-updates). `[Startup] Update = "full"` keeps the old behaviour.
+- A batch run now needs the output directory to itself. Started on the directory of a running server or another batch run, it draws nothing and
+  exits with code 2. Schedules that refreshed a live server's directory by batch should send that server a notification or restart it.
+- Batch runs now keep the lossless zoom caches (`raw/png-v1`) that servers keep, which take additional disk space.
+- With `ProcessedDataPath` set, a new version now bakes every 3D tile again along with the 2D tiles; before, a bake was kept unless its own version had changed.
+- `MapTilePath` gets a hidden folder, `.anaximander.regions`. Do not serve it.
+- A notification no longer draws a region that did not change. Use `?force=true` where one was sent to draw a region anew.
+
 Rollback: stop/drain the new service, switch the web server and launcher back to
 preserved old binaries/runtime/config/maps and restart. Do not feed regenerated
 PNG cache state or converted TOML to the old executable. Keep the old installation

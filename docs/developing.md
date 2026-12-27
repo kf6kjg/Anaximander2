@@ -31,9 +31,9 @@ mise run dev -- --parallelism 2
 
 `dotnet watch` builds Debug and watches the executable and referenced projects.
 Supported edits, usually method bodies, apply live; unsupported edits rebuild and
-restart automatically without an input prompt. A restart performs the full initial
-render again. Hot reload does not itself schedule a render: send an authenticated
-region notification to exercise a changed renderer, or restart for a full render.
+restart automatically without an input prompt. A rebuilt
+application draws every region again when it starts. Hot reload does not itself schedule a render, and the running process does not count it as
+new code: send an authenticated region notification with `?force=true` to exercise a changed renderer, or restart after a rebuild.
 See [the .NET watch contract](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-watch).
 
 The launcher always runs in server mode, listening on `127.0.0.1:6473`. Set

@@ -5,8 +5,9 @@ and region MySQL databases and WHIP texture assets, renders each region from
 above, and writes tiles for individual regions and the zoom levels above them.
 It runs independently of the simulator.
 
-Use **batch mode** for a complete render, or **server mode** to render once and
-then accept authenticated change notifications. Serve the generated map files
+Use **batch mode** to bring the map up to date once, or **server mode** to do that and
+then accept authenticated change notifications. Only regions that
+[changed](docs/configuration-and-lifecycle.md#partial-updates) are drawn again. Serve the generated map files
 with a separate web server. The renderer draws prims as their shapes (parametric
 prims, sculpts and meshes) through a top-down depth buffer, so terrain and prims
 intersect and translucent faces blend. Linden trees and grass are drawn too. On grids
