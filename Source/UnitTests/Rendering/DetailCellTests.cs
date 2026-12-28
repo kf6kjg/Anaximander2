@@ -278,11 +278,11 @@ public class DetailCellTests {
         Assert.That((p.OccupancyPoints, p.HeightAboveGround, p.ParentClusters, p.IsUnlimited), Is.EqualTo((67_108_864d, 1024d, 2_097_152, false)));
         var u = StructureLimits.Unlimited;
         Assert.That((u.GridBytes, u.AtlasTexels, u.BudgetBytes, u.OccupancyPoints), Is.EqualTo((long.MaxValue, long.MaxValue, long.MaxValue, double.PositiveInfinity)));
-        // Pinned since the build before ADR 0091 (8675a24e), at BakeVersion 14 since the amendment of ADR 0097 of 2026-12-23 and LightingVersion 3 since ADR 0099: a region is not baked again for having been given a mode.
+        // Pinned since the build before ADR 0091 (8675a24e), at BakeVersion 15 and LightingVersion 3 since ADR 0099: a region is not baked again for having been given a mode.
         var prims = new[] { StructureBakeTests.Box(new Vector3(100, 100, 24), new Vector3(6, 6, 8)) };
         Assert.That(RegionStructureBaker.StructuresKey(RegionId, 3, 4, Fixtures.Terrain((_, _) => 20), prims), Is.EqualTo(PinnedKey));
     }
-    private const string PinnedKey = "3a5d16b697b027b12297fe4effa4e43eeb4569e29065582ec0638ddf3b049111";
+    private const string PinnedKey = "3c2d86bc501327f1e3c3607b2c1391152bf52ba3f0923b526ef3f4250451d2f3";
 
     [Test]
     public async Task AParentKeepsItsOwnCellAndEachModeMakesItsParentsAgain() {
@@ -291,7 +291,7 @@ public class DetailCellTests {
         var region = await Bake(new RegionStructureBaker(Renderer(cache, true), null, TimeSpan.FromMinutes(5)),
             Enumerable.Range(0, 5).Select(i => StructureBakeTests.Box(new Vector3(40 + 30 * i, 100, 28), new Vector3(9, 9, 16), null, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.4f))).ToArray());
         var part = new StructureBake.ParentPart(region.Mesh, 0, 0);
-        var low = StructureLimits.For(region.Mesh.Bytes() + (1 << 20));
+        var low = StructureLimits.For(region.Mesh.Bytes() + (1 << 19));
         Assert.That(StructureBake.BakeParent([part], 2, low, CancellationToken.None).Cell, Is.GreaterThan(0.5));
         var fine = StructureBake.BakeParent([part], 2, StructureLimits.Unlimited, CancellationToken.None);
         Assert.That((fine.Cell, fine.Passed, fine.Mesh.Error), Is.EqualTo((0.5, (string)null, 0d)));

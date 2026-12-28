@@ -293,8 +293,9 @@ see **Structures** below). Linden plants are a third content, instanced species 
   opacity and left out of the structures, sides and undersides included. The height is measured over the higher of the terrain and the simplified mesh drawn for it. It is decided for each 0.25 m
   column, so a path is painted while it is low and a structure once it lifts off, for example onto a bridge. Near the limit a column goes with its own surface round it, so a flat slab over bumps does not
   break into patches. Several surfaces are painted from the lowest up; under water they go into the bed; a floor nobody can see is not painted. What stands on paint reaches down to the ground, and where
-  paint ends at something standing it goes on a little way under it, so no bare ground shows between the two. Paint casts no
-  shadow and lies in those of everything else. Kerbs, steps and platforms up to 0.25 m high become flat. The limit is the constant `GroundPaint.Limit`, the same at every cell size.
+  a path turns into structure the structure goes on under the paint for two columns and sinks into the ground, and where paint ends at something standing it goes on a little way under it, so no bare ground shows between the two. Paint casts no
+  shadow and lies in those of everything else. Kerbs, steps and platforms up to 0.25 m high become flat. An opaque surface that comes up out of the ground and leaves it, such as
+  the flank of a mound or a rock, stays a structure down into the ground ([ADR 0102](adr/0102-structures-meshed-on-into-the-ground.md)), and nothing more than 1 m over the ground is painted. The limit is the constant `GroundPaint.Limit`, the same at every cell size.
 - **Parents.** One per 2D zoom tile: the children's visible surfaces (the higher of terrain and water) resampled at the parent's spacing
   and simplified with a proportionally larger tolerance; the children's decoded drapes scaled into its quadrants (area-averaged when the reduction is more than 2 : 1) in a drape of `PixelScale` pixels, also KTX2. Empty quadrants have no geometry.
   When a child has view-dependent water (ADR 0068) the parent's surface is its terrain only, textured with the composed beds, and each
@@ -344,7 +345,7 @@ see **Structures** below). Linden plants are a third content, instanced species 
   static surface (the same prim loop, face sampler and omission rules as 2D, every facing, an 8 m margin, 9 to 64 m with voxels from 0.5 m up, plants skipped, and of the
   neighbours' prims only those that can reach that margin, each placed in its own region's frame so that both regions get the same points) is sampled,
   (but for what is painted into the drape, **Ground paint** above) turned into 0.25 m voxels with thin sheets thickened to two voxels, cut at the terrain (not at the water plane since ADR 0068: what is under
-  water is published and the page's water draws over it; bake version 6), its enclosed interiors filled,
+  water is published and the page's water draws over it; bake version 6) but meshed on for two voxels under it, so that no rim hangs over the ground (ADR 0102), its enclosed interiors filled,
   remeshed by marching cubes and simplified to within half a voxel (0.125 m). Parents cluster their children's structure files on a
   grid of 0.25 m doubled per zoom (mean positions, a light simplification), textured from the children's pages (not relit), and are kept
   when those files are unchanged. Along an edge or corner with a neighbour region both regions bake the same solid near the edge and cut

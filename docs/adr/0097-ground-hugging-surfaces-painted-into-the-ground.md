@@ -12,7 +12,7 @@
 - Extends: [0067](0067-constant-quarter-metre-region-drape-stored-as-jpeg.md) (what the drape shows)
 - Supersedes: in part, [0060](0060-structure-mesh-in-3d-tiles.md): every opaque surface of a prim is structure; and in part, [0063](0063-textured-lit-structures-and-traced-shadows.md): the drape is drawn
   "with no prim", and every structure casts on it
-- Superseded by: None
+- Superseded by: in part, [0102](0102-structures-meshed-on-into-the-ground.md): an opaque surface that comes up out of the ground and leaves it stays solid; where paint turns solid the solid goes on under it and sinks; nothing more than 1 m over the ground is painted
 - Extended by: [0099](0099-surfaces-lit-with-their-own-smooth-normals.md): a painted surface is lit with its smooth normals, as in the 2D tile
 
 ## Context

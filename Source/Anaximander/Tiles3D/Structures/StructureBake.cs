@@ -315,8 +315,9 @@ namespace Anaximander.Tiles3D.Structures {
 		/// half, and the water property image is stored as one picture for the depth and one for the shares, so every region and parent is baked and drawn again once. 12: ADR 0096: the vertices lie on
 		/// the tile's lattice and are stored in 16 bits, and the colour pictures are KTX2, so every region and parent is baked and drawn again once. 13: the review of ADR 0097: every region works out a
 		/// prim's vertices in its owner's frame, narrow faces and the cubes at an edge keep their support, and what paint ends at stands where it is, so every region and parent is baked and drawn again once.
-		/// 14: what floats over the edge of paint is no longer joined to it (ADR 0097), and the highest roof of a region has no holes (ADR 0060), so every region and parent is baked and drawn again once.</remarks>
-		internal const int BakeVersion = 14;
+		/// 14: what floats over the edge of paint is no longer joined to it (ADR 0097), and the highest roof of a region has no holes (ADR 0060), so every region and parent is baked and drawn again once.
+		/// 15: what goes into the ground is meshed on under it, and a surface that goes through it is not painted, so every region and parent is baked and drawn again once.</remarks>
+		internal const int BakeVersion = 15;
 		/// <summary>
 		/// The version of the lighting a bake reads (ADR 0063), part of the reuse key: raise it whenever a change to the shared lighting code
 		/// (<see cref="LightGrade"/>, <see cref="SceneLights"/>, <see cref="Projector"/>, the environment frames) or the shadow tracer can
@@ -370,6 +371,11 @@ namespace Anaximander.Tiles3D.Structures {
 		internal const int MaxRegionCoarsening = 5;
 		/// <summary>How far under the terrain a coloured sample may lie and still count (metres).</summary>
 		private const double TerrainSlack = 0.01;
+		/// <summary>
+		/// How many voxels deep a structure goes on under the ground it stands in. The page draws a terrain that lies up to <see cref="TileMesh.BaseMaxError"/> under the bake's, whose voxels end up to half a one
+		/// off it, so a structure that ended at the ground could hang over what is drawn. Two are deeper than both at every voxel size. No deeper: what lies further down is nobody's to see.
+		/// </summary>
+		internal const int BurialLayers = 2;
 		/// <summary>The farthest a vertex looks for its colour sample, in voxels.</summary>
 		private const int ColourReach = 16;
 		private const int FallbackGrey = 0x808080;
@@ -568,6 +574,10 @@ namespace Anaximander.Tiles3D.Structures {
 			internal List<PbrFaceShading> PbrFaces { get; init; }
 			/// <summary>Whether a point of a source triangle (foreign or not) is visible: in a column the region draws, above the ground and water.</summary>
 			internal Func<double, double, double, bool, bool> Visible { get; init; }
+			/// <summary>Whether a point lies in the ground the region draws, no deeper than its structures go on under it (<see cref="BurialLayers"/>).</summary>
+			internal Func<double, double, double, bool> Buried { get; init; }
+			/// <summary>The terrain's height at a point where there is ground.</summary>
+			internal Func<double, double, double> GroundAt { get; init; }
 		}
 
 		/// <summary>The region square's 3 x 3 block (0 west or south of it, 1 inside, 2 east or north) of a coordinate (metres).</summary>
@@ -712,6 +722,8 @@ namespace Anaximander.Tiles3D.Structures {
 				if (bx == 1 && by == 1) return z >= terrainAt(Math.Min(x, 255), Math.Min(y, 255)) - TerrainSlack;
 				return !foreign && !IsMember(bx, by);
 			}
+			double OwnGround(double x, double y) => terrainAt(Math.Clamp(x, 0, 255), Math.Clamp(y, 0, 255));
+			bool Buried(double x, double y, double z) => Block(x) == 1 && Block(y) == 1 && !Band(x, y) && OwnGround(x, y) - z is > TerrainSlack and var depth && depth <= (BurialLayers + 0.5) * v;
 			// Over the void only the region's own prims occupy (ADR 0063), so another region's prim never closes or shapes what this one draws there.
 			bool Occupies(double x, double y, bool foreign) => !foreign || IsMember(Block(x), Block(y));
 			int BlockOfColumn(int c, int edge, int count) => c < edge ? 0 : c < edge + inner ? 1 : 2;
@@ -733,9 +745,9 @@ namespace Anaximander.Tiles3D.Structures {
 			double lowest = Math.Max(Math.Min(lowestGround, lowestOpen), lowestGround - limits.HeightAboveGround);
 			if (double.IsFinite(lowestOpen)) counts.HeightReach = Math.Max(0, lowestGround - lowestOpen);
 			double brick = VoxelGrid.BrickSide * v;
-			double z0 = (Math.Floor((lowest - v) / brick)) * brick;
+			double z0 = (Math.Floor((lowest - (1 + BurialLayers) * v) / brick)) * brick;
 			return Surface(sources, v, level, originX, originY, columnsX, columnsY, ground, bandColumn, strips, xLines, yLines, z0, lowestGround + limits.HeightAboveGround,
-				Visible, Occupies, SolidColumn, Cube, (x, y) => IsDrawn(Block(x), Block(y)), world, limits, cancellationToken, measurement, counts, paint);
+				Visible, Buried, OwnGround, Occupies, SolidColumn, Cube, (x, y) => IsDrawn(Block(x), Block(y)), world, limits, cancellationToken, measurement, counts, paint);
 		}
 
 		/// <summary>A child's published structure in its parent's frame: the child's mesh and its offset east and north (metres).</summary>
@@ -1063,7 +1075,7 @@ namespace Anaximander.Tiles3D.Structures {
 
 		private static RegionGeometry Surface(List<SourceTriangle> sources, double v, int level, double originX, double originY, int columnsX, int columnsY,
 				double[] ground, sbyte[] bandSolid, List<(int I0, int J0, int NI, int NJ)> strips, List<int> xLines, List<int> yLines, double z0, double topLine,
-				Func<double, double, double, bool, bool> keep, Func<double, double, bool, bool> occupies,
+				Func<double, double, double, bool, bool> keep, Func<double, double, double, bool> buried, Func<double, double, double> groundAt, Func<double, double, bool, bool> occupies,
 				Func<int, int, bool> solidColumn, Func<int, int, bool> cube, Func<double, double, bool> drawn, (double East, double North) world,
 				StructureLimits limits, CancellationToken cancellationToken, BakeMeasurement measurement, BakeCounts counts, GroundPaint paint) {
 			var clock = measurement?.Phase != null ? System.Diagnostics.Stopwatch.StartNew() : null;
@@ -1095,7 +1107,7 @@ namespace Anaximander.Tiles3D.Structures {
 			counts.RequireGrid(gridBytes);
 			// The grid says what it holds as it grows; counts.MixedBricks are the bricks of the strips flooded until then.
 			var grid = new VoxelGrid(v, originX, originY, columnsX, columnsY, z0, layers, ground, limits.MixedBricks, cancellationToken, limits.FloodStack,
-				(bricks, stack) => counts.RequireFlood(counts.MixedBricks + bricks, stack));
+				(bricks, stack) => counts.RequireFlood(counts.MixedBricks + bricks, stack)) { BurialLayers = BurialLayers };
 			if (xLines.Count + yLines.Count > 0) grid.KeepOwners(xLines, yLines);
 
 			// Occupancy at half a voxel, each point also marking the voxel half a voxel inward.
@@ -1142,6 +1154,9 @@ namespace Anaximander.Tiles3D.Structures {
 				Done($"strips ({strips.Count})");
 			}
 			grid.Flood(cancellationToken);
+			grid.Bury(cancellationToken);
+			// With as much again for the samples kept there: a few megabytes at most, one or two bricks deep under the lines where things enter the ground.
+			counts.GridBytes += 2 * grid.BuriedBytes;
 			counts.MixedBricks += grid.MixedBricks;
 			counts.FloodStack = Math.Max(counts.FloodStack, grid.PeakFloodStack);
 			paint?.Show(grid, cancellationToken);
@@ -1170,6 +1185,13 @@ namespace Anaximander.Tiles3D.Structures {
 					var (bx, by, bz) = grid.VoxelOf(x + nx * 1.5 * v, y + ny * 1.5 * v, z + nz * 1.5 * v);
 					return grid.IsExterior(ax, ay, az) || grid.IsExterior(bx, by, bz);
 				}
+				// Under the ground a face supports the solid it bounds, as over it, and is nobody's nearest colour.
+				bool SeenBuried(double x, double y, double z, double w0, double w1, double w2) {
+					if (!buried(x, y, z) || paint != null && paint.Covers(new Vec3(x, y, z), new Vec3(nx, ny, nz)) || !SurfaceLattice.Colour(t, mip, w0, w1, w2, out _)) return false;
+					var (ax, ay, az) = grid.VoxelOf(x + nx * 0.75 * v, y + ny * 0.75 * v, z + nz * 0.75 * v);
+					var (bx, by, bz) = grid.VoxelOf(x + nx * 1.5 * v, y + ny * 1.5 * v, z + nz * 1.5 * v);
+					return !grid.IsMeshed(ax, ay, az) || !grid.IsMeshed(bx, by, bz);
+				}
 				// Within a voxel of a face's rim, or on a face narrower than that, the occupancy's points, twice as close, may reach a layer of voxels that no sample does: that solid would have
 				// no support, and a thin wall holes along its top. So the rim is looked at where those points were too, for its support alone.
 				var fine = SurfaceLattice.Level(t, half);
@@ -1178,8 +1200,16 @@ namespace Anaximander.Tiles3D.Structures {
 					if ((w0 < rimA || w1 < rimB || w2 < rimC) && Seen(x, y, z, w0, w1, w2, fine, out _)) { var (sx, sy, sz) = grid.VoxelOf(x, y, z); grid.MarkSample(sx, sy, sz); }
 				}, cancellationToken, world.East, world.North);
 				SurfaceLattice.Sample(t, v, (x, y, z, w0, w1, w2) => {
-					if (!Seen(x, y, z, w0, w1, w2, mip, out int rgb)) return;
 					var (sx, sy, sz) = grid.VoxelOf(x, y, z);
+					// What goes on under the paint is held by the painted surface over it.
+					if (painted != null && nz > 0 && paint.LapAt(x, y, z) is > 0 and var lap && paint.Covers(new Vec3(x, y, z), new Vec3(nx, ny, nz)) && SurfaceLattice.Colour(t, mip, w0, w1, w2, out _)) {
+						var (lx, ly, lz) = painted.LapVoxel(x, y, z, lap);
+						grid.MarkSample(lx, ly, lz);
+					}
+					if (!Seen(x, y, z, w0, w1, w2, mip, out int rgb)) {
+						if (SeenBuried(x, y, z, w0, w1, w2)) grid.MarkSample(sx, sy, sz);
+						return;
+					}
 					if (!grid.Inside(sx, sy, sz)) return;
 					if (samples.Count >= limits.KeptSamples) throw new StructureLimitException($"more than {limits.KeptSamples} kept surface samples");
 					if (samples.Count == samples.Capacity) counts.RequireSamples(samples.Count + 1L);
@@ -1209,10 +1239,24 @@ namespace Anaximander.Tiles3D.Structures {
 				return ((positions[3 * a] + positions[3 * b] + positions[3 * c]) / 3, (positions[3 * a + 1] + positions[3 * b + 1] + positions[3 * c + 1]) / 3,
 					(positions[3 * a + 2] + positions[3 * b + 2] + positions[3 * c + 2]) / 3);
 			}
+			bool FacesDown(int i) {
+				int a = 3 * indices[i], b = 3 * indices[i + 1], c = 3 * indices[i + 2];
+				double ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+				double wx = positions[c] - positions[a], wy = positions[c + 1] - positions[a + 1], wz = positions[c + 2] - positions[a + 2];
+				double x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx;
+				return z < 0 && z * z > 0.25 * (x * x + y * y + z * z);
+			}
 			bool HasSupport(int i) {
 				var (x, y, z) = Middle(i);
 				var (cx, cy, cz) = grid.VoxelOf(x, y, z);
-				for (int dz = -1; dz <= 1; ++dz)
+				// What is buried is held by what stands over it too: a side that was filled down to the ground has no face of its own there, and would end at it.
+				// Its underside is left out: nobody sees it, and it would close a thin wall into a sheet that simplification folds.
+				int over = 1;
+				if (grid.Inside(cx, cy, cz) && grid.IsGround(cx, cy, cz)) {
+					if (FacesDown(i)) return false;
+					over += BurialLayers;
+				}
+				for (int dz = -1; dz <= over; ++dz)
 					for (int dy = -1; dy <= 1; ++dy)
 						for (int dx = -1; dx <= 1; ++dx) if (grid.HasSample(cx + dx, cy + dy, cz + dz)) return true;
 				return false;
@@ -1278,7 +1322,7 @@ namespace Anaximander.Tiles3D.Structures {
 			var (finalPositions, finalIndices) = Decimator.Decimate(positions, cut, v / 2, 256, cancellationToken);
 			Done($"decimation ({finalIndices.Length / 3} triangles)");
 			if (finalIndices.Length == 0) return null;
-			return new RegionGeometry { Voxel = v, Level = level, Positions = finalPositions, Indices = finalIndices, Grid = grid, Samples = samples, PbrFaces = pbrFaces, Visible = keep };
+			return new RegionGeometry { Voxel = v, Level = level, Positions = finalPositions, Indices = finalIndices, Grid = grid, Samples = samples, PbrFaces = pbrFaces, Visible = keep, Buried = buried, GroundAt = groundAt };
 		}
 
 		/// <summary>The barycentric weights of A, B and C under which a point of a source triangle lies within <paramref name="width"/> metres of the side opposite them.</summary>
@@ -1295,6 +1339,8 @@ namespace Anaximander.Tiles3D.Structures {
 		/// post on a painted floor still meets the ground, a room closed by its floor stays closed, and a slab leaves no edge behind.
 		/// </summary>
 		private sealed class PaintedColumns {
+			/// <summary>The least upward part of the normal of a face that one layer of voxels closes: about 37 degrees.</summary>
+			private const double Shallow = 0.8;
 			private readonly GroundPaint _paint;
 			private readonly VoxelGrid _grid;
 			private readonly int _columnsX, _columnsY;
@@ -1322,10 +1368,21 @@ namespace Anaximander.Tiles3D.Structures {
 				if (_paint.Covers(new Vec3(x, y, z), new Vec3(nx, ny, nz))) {
 					Remember(x, y, z, owner);
 					Remember(x - nx * half, y - ny * half, z - nz * half, owner);
+					if (nz > 0 && _paint.LapAt(x, y, z) is > 0 and var lap) {
+						var (li, lj, lk) = LapVoxel(x, y, z, lap);
+						_grid.MarkOccupied(li, lj, lk, owner);
+					}
 					return true;
 				}
 				if (!(nz > 0)) return false;
 				if (_paint.IsFoot(x, y, z)) Remember(x, y, z, owner);
+				// What goes through the ground is made of the nearest layer too, so that it comes out of the ground where it should, and goes on under it.
+				// Only where it is shallow: there half a voxel of height moves the line it comes out along by metres. One layer of a steep face can miss a voxel, and the outside would flow in.
+				if (nz > Shallow && _paint.IsThrough(x, y, z)) {
+					var (ti, tj, tk) = _grid.VoxelOf(x - nx * half, y - ny * half, z - nz * half);
+					_grid.MarkOccupied(ti, tj, tk, owner);
+					return true;
+				}
 				// Next to the paint a surface is made of the layer half a voxel under it alone, which rounds its height to the nearest layer instead of up: the
 				// edge a path rises over to become solid is one voxel high, not two.
 				if (!_paint.IsLip(x, y, z)) return false;
@@ -1334,6 +1391,9 @@ namespace Anaximander.Tiles3D.Structures {
 				_grid.MarkOccupied(i, j, k, owner);
 				return true;
 			}
+
+			/// <summary>The voxel of the solid that goes on under a painted point, <paramref name="lap"/> columns from where it turns solid: each a voxel lower than the last.</summary>
+			internal (int X, int Y, int Z) LapVoxel(double x, double y, double z, int lap) => _grid.VoxelOf(x, y, z - (lap - 0.5) * _grid.Voxel);
 
 			/// <summary>Fills what stands on paint down to the ground, once every other point is marked.</summary>
 			internal void Stand() {
@@ -1391,7 +1451,8 @@ namespace Anaximander.Tiles3D.Structures {
 						if (!(sources.Normal(hit.Index).Dot(normal) > 0)) continue;
 						var at = point + normal * hit.T;
 						// What is painted lies in the ground picture and colours no solid: without this a wall's foot took the colour of the paving before it.
-						if (!geometry.Visible(at.X, at.Y, at.Z, source.Foreign) || sources.Paint != null && sources.Paint.Covers(at, sources.Normal(hit.Index))) continue;
+						// Close under the ground a face still colours what is meshed there (a texel over the ground by it is the same face's).
+						if (!geometry.Visible(at.X, at.Y, at.Z, source.Foreign) && !(Math.Abs(hit.T) <= 1.5 * v && geometry.Buried(at.X, at.Y, at.Z)) || sources.Paint != null && sources.Paint.Covers(at, sources.Normal(hit.Index)) && !(sources.Normal(hit.Index).Z > 0 && sources.Paint.LapAt(at.X, at.Y, at.Z) > 0)) continue;
 						if (!mipKnown[hit.Index]) { mips[hit.Index] = SurfaceLattice.Level(source, texel); mipKnown[hit.Index] = true; }
 						if (!SurfaceLattice.Colour(source, mips[hit.Index], hit.W0, hit.W1, hit.W2, out int found)) continue;
 						rgb = found; emissive = source.Emissive;
@@ -1410,7 +1471,10 @@ namespace Anaximander.Tiles3D.Structures {
 						}
 						else rgb = FallbackGrey;
 					}
-					return shade == null ? rgb : shade(rgb, emissive, point, normal, pbr, shading);
+					if (shade == null) return rgb;
+					// A buried texel is lit as at the ground over it: in the dark down there, it would darken the texels along the line where the structure comes out.
+					if (geometry.Buried(point.X, point.Y, point.Z)) point = new Vec3(point.X, point.Y, geometry.GroundAt(point.X, point.Y) + TerrainSlack);
+					return shade(rgb, emissive, point, normal, pbr, shading);
 				}
 				try {
 					var mesh = StructureAtlas.Bake(geometry.Positions, geometry.Indices, texel, limits.AtlasTexels, Colour, cancellationToken, counts == null ? null : counts.RequireAtlas);

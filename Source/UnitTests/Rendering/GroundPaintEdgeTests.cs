@@ -146,7 +146,9 @@ public class GroundPaintEdgeTests {
         var baker = new RegionStructureBaker(new OBBRenderer(config, cache), null, TimeSpan.FromMinutes(5));
         var mesh = (await baker.BakeAsync(GroundPaintScenes.West, 0, 0, Fixtures.Terrain((_, _) => 22), prims, _ => false, CancellationToken.None)).Mesh;
         var tree = new TriangleBvh([.. mesh.Indices.SelectMany(v => new[] { mesh.Positions[3 * v], mesh.Positions[3 * v + 1], mesh.Positions[3 * v + 2] })], CancellationToken.None);
-        // A line steeply down through the top from either side meets a face turned towards it first; through a hole it meets the inside of a side.
+        // A line steeply down through the top from either side meets a face turned towards it first; through a hole it meets the inside of a side. The two sides of a wall one voxel thick may cross by a few
+        // centimetres when they are simplified, each within its tolerance: there the inside of one side lies just before the outside of the other, and nothing is open. The fault above had 1,500 lines with
+        // nothing turned towards them within 10 cm.
         int open = 0;
         foreach (var (x, y, top) in walls)
             for (double along = -2.4; along < 2.5; along += 0.2)
@@ -156,7 +158,7 @@ public class GroundPaintEdgeTests {
                     tree.Hits(new Vec3(x, y + along, top) - down * 3, down, 0, 6, hits);
                     if (hits.Count == 0) continue; // beside a wall that came out as thin as a sheet
                     double first = hits.Min(h => h.T);
-                    if (!hits.Where(h => h.T < first + 1e-4).Any(h => FaceOf(mesh, h.Index).Dot(down) < 0)) ++open;
+                    if (!hits.Where(h => h.T < first + 0.05).Any(h => FaceOf(mesh, h.Index).Dot(down) < 0)) ++open;
                 }
         static Vec3 FaceOf(StructureMesh mesh, int triangle) {
             Vec3 At(int k) { int v = 3 * mesh.Indices[3 * triangle + k]; return new Vec3(mesh.Positions[v], mesh.Positions[v + 1], mesh.Positions[v + 2]); }

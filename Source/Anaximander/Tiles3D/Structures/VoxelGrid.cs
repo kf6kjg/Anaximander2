@@ -131,7 +131,11 @@ namespace Anaximander.Tiles3D.Structures {
 		/// <summary>Marks a voxel occupied by a prim of the region with block code <paramref name="owner"/> (<see cref="Neighbourhood.Code"/>);
 		/// outside the grid or in the ground it changes nothing.</summary>
 		internal void MarkOccupied(int x, int y, int z, byte owner = SourceTriangle.OwnBlock) {
-			if (!Inside(x, y, z) || IsGround(x, y, z)) return;
+			if (!Inside(x, y, z)) return;
+			if (IsGround(x, y, z)) {
+				if (z >= _groundCount[y * _nx + x] - BurialLayers) Put(ref _buried, x, y, z);
+				return;
+			}
 			int b = Brick(x >> Shift, y >> Shift, z >> Shift);
 			int slot = _slot[b];
 			if (slot < 0) slot = Allocate(b);
@@ -143,6 +147,49 @@ namespace Anaximander.Tiles3D.Structures {
 				foreach (var (line, owners) in _yLines)
 					if (y == line - 1 || y == line) LowerOwner(owners, (long)z * _nx + x, owner);
 		}
+
+		/// <summary>
+		/// The layers under the ground's top in which what occupies them is remembered (<see cref="IsBuried"/>), so that a surface that goes into the ground is meshed on under it. 0: none. The
+		/// flood, the solid (<see cref="IsSolid"/>) and the shadows cast through it know nothing of them: there the ground is ground. To be set before any occupancy is marked.
+		/// </summary>
+		internal int BurialLayers { get; init; }
+		/// <summary>The buried voxels, and the kept samples in bricks of ground alone, by brick: they lie along the lines where something enters the ground, so few bricks have any.</summary>
+		private Dictionary<int, ulong[]> _buried, _groundSamples;
+
+		/// <summary>What the buried voxels take, bytes: a brick's bits with their array and their entry in the dictionary.</summary>
+		internal long BuriedBytes => (_buried?.Count ?? 0) * (Words * 8L + 24 + 48);
+
+		private void Put(ref Dictionary<int, ulong[]> bits, int x, int y, int z) {
+			bits ??= new();
+			int b = Brick(x >> Shift, y >> Shift, z >> Shift);
+			if (!bits.TryGetValue(b, out var words)) bits.Add(b, words = new ulong[Words]);
+			Set(words, Local(x, y, z));
+		}
+
+		/// <summary>Fills the buried layers under everything solid that reaches the ground, so what goes into it ends under it and not at it. After <see cref="Flood"/>. The bands along an
+		/// edge have no ground, and their solid goes on down as it is.</summary>
+		internal void Bury(CancellationToken cancellationToken) {
+			if (BurialLayers == 0) return;
+			for (int y = 0; y < _ny; ++y) {
+				cancellationToken.ThrowIfCancellationRequested();
+				for (int x = 0; x < _nx; ++x) {
+					int top = _groundCount[y * _nx + x];
+					if (top == 0 || BandOf(x, y) >= 0) continue;
+					bool above = IsSolid(x, y, top);
+					for (int z = top - 1; z >= Math.Max(0, top - BurialLayers); --z) {
+						if (above) Put(ref _buried, x, y, z);
+						else above = IsBuried(x, y, z);
+					}
+				}
+			}
+		}
+
+		/// <summary>Whether a voxel of the ground belongs to something that goes into it, near the ground's top.</summary>
+		internal bool IsBuried(int x, int y, int z) =>
+			_buried != null && Inside(x, y, z) && _buried.TryGetValue(Brick(x >> Shift, y >> Shift, z >> Shift), out var words) && Get(words, Local(x, y, z));
+
+		/// <summary>The solid as it is meshed: the structure solid and what of it is buried.</summary>
+		internal bool IsMeshed(int x, int y, int z) => IsSolid(x, y, z) || IsBuried(x, y, z);
 
 		/// <summary>Lowers the 4-bit owner entry <paramref name="i"/> of <paramref name="owners"/> (15: none) to <paramref name="owner"/>.</summary>
 		private static void LowerOwner(byte[] owners, long i, byte owner) {
@@ -219,7 +266,10 @@ namespace Anaximander.Tiles3D.Structures {
 			int slot = _slot[b];
 			if (slot < 0) {
 				// A kept sample is exterior-visible next to occupied voxels, so its own brick is nearly always mixed already.
-				if (_flooded) return;
+				if (_flooded) {
+					if (_groundBrick[b] && BurialLayers > 0) Put(ref _groundSamples, x, y, z);
+					return;
+				}
 				slot = Allocate(b);
 			}
 			(_samples[slot] ??= new ulong[Words])[Local(x, y, z) >> 6] |= 1UL << (Local(x, y, z) & 63);
@@ -227,8 +277,9 @@ namespace Anaximander.Tiles3D.Structures {
 
 		internal bool HasSample(int x, int y, int z) {
 			if (!Inside(x, y, z)) return false;
-			int slot = _slot[Brick(x >> Shift, y >> Shift, z >> Shift)];
-			return slot >= 0 && _samples[slot] is ulong[] bits && Get(bits, Local(x, y, z));
+			int b = Brick(x >> Shift, y >> Shift, z >> Shift), slot = _slot[b];
+			if (slot < 0) return _groundSamples != null && _groundSamples.TryGetValue(b, out var words) && Get(words, Local(x, y, z));
+			return _samples[slot] is ulong[] bits && Get(bits, Local(x, y, z));
 		}
 
 		/// <summary>
@@ -417,6 +468,7 @@ namespace Anaximander.Tiles3D.Structures {
 				bool solid = slot >= 0 ? HasSolid(slot) : !_groundBrick[b] && !_airExterior[b];
 				int bz = b / (_bx * _by), by = b / _bx % _by, bx = b % _bx;
 				if (!solid && _bandBrick != null && _bandBrick[by * _bx + bx]) solid = slot >= 0 || BandStripSolid(bx, by, bz);
+				solid |= _buried != null && _buried.ContainsKey(b);
 				if (!solid) continue;
 				for (int dz = 0; dz < 2; ++dz)
 					for (int dy = 0; dy < 2; ++dy)

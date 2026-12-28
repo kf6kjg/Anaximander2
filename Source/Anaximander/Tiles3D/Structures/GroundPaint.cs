@@ -19,6 +19,10 @@ namespace Anaximander.Tiles3D.Structures {
 	/// at the limit. Within a quarter of the limit a node is always ground, past twice the limit never.</item>
 	/// <item><b>What is left between.</b> A node voted over the limit by less than half goes with paint found on its surface within <see cref="Join"/> metres, unless the surface rises
 	/// higher within the same way: a hollow under a slab leaves no block standing in the paint, and a ramp steeper than 1 in 16 is not touched.</item>
+	/// <item><b>What goes through the ground.</b> An opaque surface that comes up out of the ground and goes on past twice the limit, each within <see cref="Through"/> metres of the node, is a mound's or a
+	/// rock's flank and does not lie on anything: it stays solid down into the ground, and is painted under itself so that no other ground shows beside it. It leaves the ground all along the way: a cover
+		/// that follows the ground for a stretch, and only dips into it at its rim or passes over a hole in it, lies on it and is painted.</item>
+		/// <item><b>Where paint turns solid.</b> The solid goes on for <see cref="LapSteps"/> columns under the painted surface, sinking into the ground, so that no gap shows between the two.</item>
 	/// </list>
 	/// All in whole numbers of 2^-10 m, from vertices that are the same in every region's frame, and no farther than <see cref="Decision"/>, so two neighbouring regions, which both read the
 	/// strip along their edge that far (<see cref="StructureLimits.ReadMarginFor"/>), decide it alike. Not changed after <see cref="Show"/>; any number of threads may then ask it.
@@ -30,7 +34,7 @@ namespace Anaximander.Tiles3D.Structures {
 		/// </summary>
 		internal const double Limit = 0.25;
 		/// <summary>The version of the rule and of how paint is drawn, in the same key term as <see cref="Limit"/>: raise it when either can change a tile.</summary>
-		internal const int Version = 1;
+		internal const int Version = 3;
 		/// <summary>The side of a column the decision is made for, metres: a texel of the drape and the finest voxel.</summary>
 		internal const double Cell = DrapeDensity.MetresPerTexel;
 		/// <summary>The farthest part of its own surface that a node's vote takes in, along each axis, metres: two rounds of a mean over 1.5 m each way.</summary>
@@ -42,13 +46,16 @@ namespace Anaximander.Tiles3D.Structures {
 		/// low edge, which begins up to 2 m from the last painted column.
 		/// </summary>
 		internal const double Decision = Reach + Join + LipSteps * Cell;
+		/// <summary>How far along its surface, each way, a node looks for the place where the surface goes into the ground and for the height at which it is no longer near it, metres. With the low edge no farther than
+		/// the vote and the way to paint.</summary>
+		internal const double Through = ThroughSteps * Cell;
 		/// <summary>The largest difference, metres, between where a surface's slope leads and the next column's surface, for the two to be one.</summary>
 		internal const double Joint = 0.1;
 		/// <summary>The least upward part of a face's normal that is a surface to stand on; anything steeper is a side.</summary>
 		private const double Upward = 0.02;
 
 		private const int Units = 1024, CellUnits = (int)(Cell * Units), LimitUnits = (int)(Limit * Units), JointUnits = (int)(Joint * Units);
-		private const int HalfWindow = 6, JoinSteps = 8, LipSteps = 8, BinShift = 7;
+		private const int HalfWindow = 6, JoinSteps = 8, LipSteps = 8, ThroughSteps = 2 * HalfWindow + JoinSteps, BinShift = 7;
 		/// <summary>The farthest a node may lie under and over the ground, in units: twice and four times the limit.</summary>
 		private const int Deepest = -2 * LimitUnits, Highest = 4 * LimitUnits;
 		/// <summary>Allowed over a height that is compared, in units: neighbours' frames give the same surface up to a unit apart.</summary>
@@ -62,7 +69,7 @@ namespace Anaximander.Tiles3D.Structures {
 		private readonly double _low;
 		private readonly int _side;
 		private readonly DrawnGround _ground;
-		private readonly int[] _top, _shownTop, _lip, _foot;
+		private readonly int[] _top, _shownTop, _lip, _foot, _through, _lap, _lapEnd;
 		private readonly bool[] _hidden;
 		/// <summary>For each column the ways (<see cref="WayOf"/>) that the sides of something standing against paint in it face, and 16 times the ways of every side that starts at the ground.</summary>
 		private readonly byte[] _standing;
@@ -74,7 +81,7 @@ namespace Anaximander.Tiles3D.Structures {
 
 		private GroundPaint(double low, int side, DrawnGround ground) {
 			_low = low; _side = side; _ground = ground;
-			_top = New(); _shownTop = New(); _lip = New(); _foot = New();
+			_top = New(); _shownTop = New(); _lip = New(); _foot = New(); _through = New(); _lap = New(); _lapEnd = New();
 			_hidden = new bool[side * side]; _standing = new byte[side * side]; _carried = new byte[side * side];
 			int[] New() { var a = new int[side * side]; Array.Fill(a, Nothing); return a; }
 		}
@@ -168,16 +175,16 @@ namespace Anaximander.Tiles3D.Structures {
 		// ---- the decision ----------------------------------------------------------------------------------------------------------------
 
 		private struct Node {
-			internal int Next, Column, Bin, Count, Afloat, Top;
+			internal int Next, Column, Bin, Count, Afloat, Top, Opaque;
 			internal long Z, Over;
 			internal int X, Y, SlopeX, SlopeY;
 			internal const int Bytes = 64;
 		}
 
 		/// <summary>What the decision holds for a node at most: the node and what is worked out for it, or its array while that doubles.</summary>
-		internal const int BytesPerNode = 118;
+		internal const int BytesPerNode = 119;
 		/// <summary>What a column takes: its first node, the heights, the marks and the ways.</summary>
-		private const int BytesPerColumn = 21;
+		private const int BytesPerColumn = 33;
 		/// <summary>The columns of a budgeted bake at 0.25 m to 2 m, which reads up to 15 m past the region's square, bytes.</summary>
 		internal const long MostColumnBytes = 1144L * 1144 * BytesPerColumn;
 
@@ -207,7 +214,8 @@ namespace Anaximander.Tiles3D.Structures {
 					nodes = new Node[4096];
 				}
 				int slopeX = (int)Math.Round(Math.Clamp(-nx / nz, -8, 8) * Units), slopeY = (int)Math.Round(Math.Clamp(-ny / nz, -8, 8) * Units);
-				SurfaceLattice.Sample(t, Cell / 2, (x, y, z, _, _, _) => {
+				var mip = SurfaceLattice.Level(t, Cell / 2);
+				SurfaceLattice.Sample(t, Cell / 2, (x, y, z, w0, w1, w2) => {
 					long px = Round(x + margin), py = Round(y + margin);
 					if (px < 0 || py < 0 || px >= (long)side * CellUnits || py >= (long)side * CellUnits || !ground.Has(x, y)) return;
 					// Beyond the farthest the drawn mesh may lie from the terrain nothing needs asking of the mesh.
@@ -230,6 +238,7 @@ namespace Anaximander.Tiles3D.Structures {
 					}
 					ref var node = ref nodes[at];
 					++node.Count;
+					if (SurfaceLattice.Colour(t, mip, w0, w1, w2, out _)) ++node.Opaque;
 					node.Z += height; node.Over += over;
 					node.X += (int)(px % CellUnits); node.Y += (int)(py % CellUnits);
 					node.SlopeX += slopeX; node.SlopeY += slopeY;
@@ -240,7 +249,7 @@ namespace Anaximander.Tiles3D.Structures {
 				}, cancellationToken, world.East, world.North);
 			}
 			if (count == 0) return null;
-			holding?.Invoke((long)side * side * BytesPerColumn + (long)nodes.Length * Node.Bytes + (long)count * 54);
+			holding?.Invoke((long)side * side * BytesPerColumn + (long)nodes.Length * Node.Bytes + (long)count * 55);
 			var paint = Decide(nodes, first, count, new GroundPaint(-margin, side, ground) { Nodes = count }, cancellationToken);
 			paint?.FindStanding(sources, tops, world, cancellationToken);
 			return paint;
@@ -301,6 +310,66 @@ namespace Anaximander.Tiles3D.Structures {
 					if (column >= 0) _standing[column] |= way;
 				}
 			}
+		}
+
+		/// <summary>How far under the ground a surface must go to be one that goes into it, and how far it may turn back on its way there or up, units.</summary>
+		private const int Under = 32, Turn = 64;
+		/// <summary>What a surface that leaves the ground gains on it, units, over every stretch of so many columns between the ground and twice the limit: 1 in 32, over 2 m.</summary>
+		private const int Gain = 64, GainSteps = 8;
+		/// <summary>The columns of a painted surface that the solid it turns into goes on under.</summary>
+		private const int LapSteps = 2;
+		/// <summary>The step count of a node that goes through the ground.</summary>
+		private const int Crosses = int.MaxValue - 1;
+
+		/// <summary>Whether the surface of node <paramref name="i"/> comes up out of the ground on one side of it and rises past twice the limit on the other, along either axis, and leaves the ground all the way
+		/// between: one that lies along it for a stretch is a cover on it, whatever its rim does and wherever the ground falls away from under it.</summary>
+		private static bool GoesThrough(int i, int[] over, int[][] links) {
+			// The nodes to the first one past twice the limit, or under the ground; none when the surface turns back or ends before.
+			int Rises(int[] link, Span<int> way) {
+				int high = over[i];
+				for (int k = 0, j = i; j >= 0 && k <= ThroughSteps; ++k, j = link[j]) {
+					way[k] = over[j];
+					if (over[j] > 2 * LimitUnits) return k + 1;
+					if (over[j] < high - Turn) return 0;
+					high = Math.Max(high, over[j]);
+				}
+				return 0;
+			}
+			int Sinks(int[] link, Span<int> way) {
+				int low = over[i];
+				for (int k = 0, j = i; j >= 0 && k <= ThroughSteps; ++k, j = link[j]) {
+					way[k] = over[j];
+					if (over[j] < -Under) return k + 1;
+					if (over[j] > low + Turn) return 0;
+					low = Math.Min(low, over[j]);
+				}
+				return 0;
+			}
+			Span<int> up = stackalloc int[ThroughSteps + 1], down = stackalloc int[ThroughSteps + 1], whole = stackalloc int[2 * ThroughSteps + 1];
+			for (int way = 0; way < 4; ++way) {
+				int rise = Rises(links[way], up), sink = rise == 0 ? 0 : Sinks(links[way ^ 1], down);
+				if (sink == 0) continue;
+				int length = 0;
+				for (int k = sink - 1; k > 0; --k) whole[length++] = down[k];
+				for (int k = 0; k < rise; ++k) whole[length++] = up[k];
+				bool leaves = true;
+				for (int k = 0; k + GainSteps < length && leaves; ++k) leaves = whole[k + GainSteps] - whole[k] >= Gain;
+				if (leaves) return true;
+			}
+			return false;
+		}
+
+		/// <summary>Whether the ground drops from under a painted surface towards a way, so far that the surface, going on as it leads, is past what is looked at (<see cref="Highest"/>) and has no node there: at the edge
+		/// of a pit that a roof of turf spans.</summary>
+		private bool FallsAway(in Node node, int way) {
+			var (dx, dy) = Ways[way];
+			double x = _low + (node.Column % _side + dx + 0.5) * Cell, y = _low + (node.Column / _side + dy + 0.5) * Cell;
+			if (!_ground.Has(x, y)) return false;
+			// The ground must drop, not the surface rise: a blade of grass is no roof.
+			double here = _ground.Height(x - dx * Cell, y - dy * Cell);
+			if (here - _ground.Height(x, y) <= 2 * Limit) return false;
+			long leads = node.Z + ((long)node.SlopeX * dx + (long)node.SlopeY * dy) * CellUnits / Units;
+			return leads - Round(_ground.Height(x, y)) > 2 * LimitUnits;
 		}
 
 		private static long Round(double metres) => (long)Math.Round(metres * Units);
@@ -384,6 +453,10 @@ namespace Anaximander.Tiles3D.Structures {
 				for (int n = 0; n < open.Count; ++n) reached[open[n]] |= found[n];
 			}
 			for (int i = 0; i < count; ++i) steps[i] = kind[i] == ground || kind[i] == near && reached[i] == 1 ? 0 : int.MaxValue;
+			RenderParallelism.For(0, Chunks(count), cancellationToken, chunk => {
+				for (int i = chunk * Chunk; i < Math.Min(count, (chunk + 1) * Chunk); ++i)
+					if (nodes[i].Opaque * 2 > nodes[i].Count && GoesThrough(i, over, links)) steps[i] = Crosses;
+			});
 			for (int step = 1; step <= LipSteps; ++step) {
 				cancellationToken.ThrowIfCancellationRequested();
 				for (int i = 0; i < count; ++i) {
@@ -395,11 +468,27 @@ namespace Anaximander.Tiles3D.Structures {
 					}
 				}
 			}
+			// The painted nodes next to solid ones of their surface, and those next to them.
+			var laps = new byte[count];
+			for (int lap = 1; lap <= LapSteps; ++lap)
+				for (int i = 0; i < count; ++i) {
+					if (steps[i] != 0 || laps[i] != 0 || nodes[i].Opaque * 2 <= nodes[i].Count) continue;
+					for (int way = 0; way < 4 && laps[i] == 0; ++way)
+						if (links[way][i] is >= 0 and var j ? lap == 1 ? steps[j] is 1 or Crosses : laps[j] == lap - 1 : lap == 1 && paint.FallsAway(nodes[i], way)) laps[i] = (byte)lap;
+				}
 			for (int i = 0; i < count; ++i) {
 				ref readonly var n = ref nodes[i];
 				int column = n.Column, top = n.Top + 10;
+				if (laps[i] == 1) paint._lap[column] = Math.Max(paint._lap[column], top);
+				else if (laps[i] > 1) paint._lapEnd[column] = Math.Max(paint._lapEnd[column], top);
 				if (steps[i] == 0) { if (paint._top[column] <= Solid) ++paint.Painted; paint._top[column] = Math.Max(paint._top[column], top); paint._highest = Math.Max(paint._highest, top); }
 				else if (paint._top[column] == Nothing) paint._top[column] = Solid;
+				if (steps[i] == Crosses) {
+					paint._through[column] = Math.Max(paint._through[column], top);
+					if (over[i] <= 2 * LimitUnits) paint._shownTop[column] = Math.Max(paint._shownTop[column], top);
+					// Where the paint begins beside it the solid reaches down to the ground, as where a path turns solid.
+					foreach (var link in links) if (link[i] is >= 0 and var j && steps[j] == 0) { paint._foot[column] = Math.Max(paint._foot[column], top); break; }
+				}
 				if (steps[i] <= 2) paint._shownTop[column] = Math.Max(paint._shownTop[column], top);
 				if (steps[i] == 1) paint._foot[column] = Math.Max(paint._foot[column], top);
 				if (steps[i] is > 0 and <= LipSteps && over[i] <= LimitUnits * 3 / 2) paint._lip[column] = Math.Max(paint._lip[column], top);
@@ -438,6 +527,8 @@ namespace Anaximander.Tiles3D.Structures {
 			int column = ColumnOf(x, y);
 			if (column < 0 || !_ground.Has(x, y) || (_standing[column] & way) != 0) return false;
 			int height = (int)Round(z), top = _top[column];
+			// Paint's height is absolute, and at the edge of a pit the ground drops by metres within a column or two: what spans the pit is no higher than the paint beside it, and is not on the ground.
+			if (height - (int)Round(_ground.Height(x, y)) > Highest) return false;
 			if (top > Solid && height <= top) return true;
 			// A surface too narrow for the columns' lattice goes with its neighbours.
 			return (!upward || top == Nothing) && height <= Beside(column);
@@ -451,6 +542,15 @@ namespace Anaximander.Tiles3D.Structures {
 
 		/// <summary>Whether a point lies on a surface's first columns past the paint, low enough that the solid there is made of the nearest layer, not of two (an upward point only).</summary>
 		internal bool IsLip(double x, double y, double z) => ColumnOf(x, y) is >= 0 and var column && _lip[column] > Solid && Round(z) <= _lip[column];
+		/// <summary>Whether a point lies on a surface that goes through the ground here (an upward point only): the solid is made of the nearest layer, above the ground and under it.</summary>
+		internal bool IsThrough(double x, double y, double z) => ColumnOf(x, y) is >= 0 and var column && _through[column] > Solid && Round(z) <= _through[column];
+		/// <summary>How far a painted surface lies from where it turns solid, columns, where the solid goes on under it (an upward point only); 0 where it does not.</summary>
+		internal int LapAt(double x, double y, double z) {
+			int column = ColumnOf(x, y);
+			if (column < 0) return 0;
+			long height = Round(z);
+			return _lap[column] > Solid && height <= _lap[column] ? 1 : _lapEnd[column] > Solid && height <= _lapEnd[column] ? LapSteps : 0;
+		}
 		/// <summary>Whether a point lies on a surface that is painted beside this column and turns solid in it: that solid reaches down to the ground. What is higher in the column, as a
 		/// bridge or a cloud over the path, is not that surface, and filling down from it would make a post up to it that casts a shadow.</summary>
 		internal bool IsFoot(double x, double y, double z) => ColumnOf(x, y) is >= 0 and var column && _foot[column] > Solid && Round(z) <= _foot[column] + JointUnits;

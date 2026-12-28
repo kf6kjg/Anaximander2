@@ -116,7 +116,7 @@ namespace Anaximander.Tiles3D.Structures {
 					for (int j = 0; j < span; ++j)
 						for (int i = 0; i < span; ++i) {
 							int gx = ox + i, gy = oy + j, gz = oz + k;
-							bool s = gx >= 0 && gx < grid.SizeX && gy >= 0 && gy < grid.SizeY && drawn[gy * grid.SizeX + gx] && grid.IsSolid(gx, gy, gz);
+							bool s = gx >= 0 && gx < grid.SizeX && gy >= 0 && gy < grid.SizeY && drawn[gy * grid.SizeX + gx] && grid.IsMeshed(gx, gy, gz);
 							solid[i + span * (j + span * k)] = s;
 							if (s) ++count;
 						}

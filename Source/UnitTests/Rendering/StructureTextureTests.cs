@@ -1141,11 +1141,11 @@ namespace UnitTests.Rendering {
 				neighbours: 0, own: RegionId);
 			var xs = Enumerable.Range(0, baked.Mesh.VertexCount).Select(v => baked.Mesh.Positions[3 * v]).ToList();
 			Assert.That(xs.Min(), Is.EqualTo(-46).Within(0.4), "the pier reaches 46 m west, the box under the water 42 m");
-			// Closed over the void: the only open edges are where the pier rests on the region's own ground (21 m, within the decimator's
+			// Closed over the void: the only open edges are under the region's own ground, where the pier goes on two voxels deep (about 20.5 m, within the decimator's
 			// tolerance of half a voxel), which is not drawn.
 			var open = UnpairedEdges(baked.Mesh);
 			Assert.That(open, Is.Not.Empty, "the pier is open on the ground");
-			Assert.That(open.Where(e => !(e.A.X >= 0 && e.B.X >= 0 && Math.Abs(e.A.Z - 21) <= 0.125 && Math.Abs(e.B.Z - 21) <= 0.125)), Is.Empty, "closed over the void");
+			Assert.That(open.Where(e => !(e.A.X >= -0.02 && e.B.X >= -0.02 && e.A.Z is > 20.3 and < 21 && e.B.Z is > 20.3 and < 21)), Is.Empty, "closed over the void");
 			var submerged = Enumerable.Range(0, baked.Mesh.VertexCount).Where(v => baked.Mesh.Positions[3 * v] < -38 && baked.Mesh.Positions[3 * v + 1] > 115).ToList();
 			Assert.That(submerged.Select(v => baked.Mesh.Positions[3 * v + 2]).Min(), Is.EqualTo(15).Within(0.4), "drawn under the water");
 		}
