@@ -10,8 +10,6 @@
 // bend eases in and out over PLANE_EASE_MS as it gains or loses its source, so the change is smooth; a plane that has just come into view starts at
 // its share at once (it was not on the screen to change). The logic (`choosePlanes`, `easeShares`) is engine-free for Node tests.
 
-import {SHELF_LAYER} from './view3d-shelf.js';
-
 /** The most planes given a clipped source in a frame. */
 export const MAX_PLANES = 4;
 /** The source's size as a share of the drawing buffer (the owner allows less than full size; full size keeps the bed as sharp as A). */
@@ -183,7 +181,6 @@ export function createPlanePasses({THREE, engine, keep = 'below', mirror = false
       planesOf.clear();
       const layers = camera.layers.mask;
       camera.layers.set(0);
-      if (keep === 'below') camera.layers.enable(SHELF_LAYER); // under the ocean: the shelves (ADR 0098), which no mirror sees
       renderer.setClearColor(mirror ? clear.setRGB(0, 0, 0) : clear.setRGB(...engine.clearColour), 0);
       if (slots > 1 && keys.size) {
         // One target for every plane, cleared whole, each plane drawn into its own slot.

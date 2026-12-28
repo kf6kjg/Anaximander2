@@ -865,7 +865,6 @@ async function buildTileset(wait, rootText) {
   const skipOcean = Boolean(look.parsed?.water && look.parsed.ocean !== null);
   const layer = createTileset({url: TILESET_URL, origin, budget: tileBudget.bytes, rootText, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full', skipOcean,
     wallBottom: wallBottom(look.parsed),
-    shelf: skipOcean && params.get('shelf') !== 'off' ? {regions: look.parsed.regions, ocean: look.parsed.ocean} : null,
     pictures, prepare: prepareTile,
     onModel(root) {
       structureCaustics.adopt(root);

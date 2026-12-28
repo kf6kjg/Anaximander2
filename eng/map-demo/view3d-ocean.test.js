@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {COAST_METRES, OCCUPANCY_SIDE, OCEAN_MODES, coastDistance, createOcean, isOceanNode, needsRebuild, occupancyOrigin, occupancyTable, oceanRipple, oceanSkipPlugin,
-  OCEAN_BEND_FAR, OCEAN_BEND_NEAR, oceanBendShare, oceanWeight, waveKeep} from './view3d-ocean.js';
+  oceanWeight, waveKeep} from './view3d-ocean.js';
 import {FAR_RIPPLE, flatten} from './view3d-water.js';
+import {OVERHANG} from './view3d-water-ray.js';
 import {OCEAN_VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
 
 // Made by the C# reference (UnitTests.Eep.OceanRingTests): OceanRing.Weight and the ripple strength of the server's ring tiles (OceanMesh.Ring).
@@ -127,8 +128,8 @@ test('the ocean\'s GLSL is the water shader with a plane for its surface: the sa
   }
   const shaded = fragmentShader('ocean'), flat = fragmentShader('flat');
   // Over the scene: it reads the opaque colour and depth, follows the bent ray through them and drops fragments behind the opaque scene.
-  assert.ok(shaded.includes('uniform sampler2D sceneDepth;') && shaded.includes('pathInWater(p, dir, top, scene, seen, sky, exitKind)')
-    && shaded.includes('vec4 sampled = airSample ? texture(sceneColor, at) : texture(refrColor, at);'));
+  assert.ok(shaded.includes('uniform sampler2D sceneDepth;') && shaded.includes('followRay(p, v, bentAt,')
+    && shaded.includes('vec4 sampled = r_air ? texture(sceneColor, r_at) : texture(refrColor, r_at);'));
   // Its own plane's refraction source; where its pixel is a silhouette over land, nothing behind it in the water.
   assert.ok(shaded.includes('uniform sampler2D refrDepth;') && shaded.includes('bool drawnW = zW < NODEPTH * 0.5 && !front;'));
   assert.ok(shaded.includes('bool front = drawn && sceneZ < fragZ - depthTolerance(fragZ, u_nearFar, u_reversed);') && shaded.includes('if (front && sceneSeen.a > 254.5 / 255.0) discard;'));
@@ -137,7 +138,7 @@ test('the ocean\'s GLSL is the water shader with a plane for its surface: the sa
     && shaded.includes('if (bare) fragColor.rgb = clamp(sceneSeen.rgb + (1.0 - sceneSeen.a) * (fragColor.rgb - u_background), 0.0, 1.0);'));
   assert.ok(!flat.includes('if (bare)'), 'the flat ocean is multisampled with the opaque pass');
   // Flat, into the opaque pass: no read of what it is drawing into, no refraction and no surface terms.
-  assert.ok(!/sceneColor|sceneDepth|refrColor|refrDepth|pathInWater\(p/.test(flat.slice(flat.indexOf('void main()'))), 'the flat ocean reads nothing it draws into');
+  assert.ok(!/sceneColor|sceneDepth|refrColor|refrDepth|followRay\(/.test(flat.slice(flat.indexOf('void main()'))), 'the flat ocean reads nothing it draws into');
   assert.ok(!flat.includes('uniform sampler2D sceneColor') && !flat.includes('uniform sampler2D sceneDepth'));
   assert.ok(flat.includes('float lw = MAX_PATH;'), 'bottomless: the deep colour');
   // The surface and the pane shaders have none of this, and still kill no fragment.
@@ -198,31 +199,20 @@ test('the ocean controller builds the occupancy square around the view, follows 
   assert.ok(made.every(m => m.gone));
 });
 
-// The ocean bends near land: fully within OCEAN_BEND_NEAR of a region, fading to none by OCEAN_BEND_FAR; its shader marches the scene there
-// (the opaque pass's own target, no clipped source unless ?refractionPlanes=1 asks for it).
-test('the ocean bends near land and not far out, and its shader marches only where it bends', () => {
-  assert.equal(oceanBendShare(0), 1);
-  assert.equal(oceanBendShare(OCEAN_BEND_NEAR), 1);
-  assert.equal(oceanBendShare(OCEAN_BEND_FAR), 0);
-  assert.equal(oceanBendShare(Infinity), 0);
-  const mid = oceanBendShare((OCEAN_BEND_NEAR + OCEAN_BEND_FAR) / 2);
-  assert.ok(mid > 0.4 && mid < 0.6 && OCEAN_BEND_NEAR < OCEAN_BEND_FAR && OCEAN_BEND_FAR <= COAST_METRES);
+// The ocean bends its ray everywhere, as a region's water does (ADR 0101); it marches only where the ray gets as far as a region.
+test('the ocean bends wherever a region\'s water does, and marches only where the ray gets as far as a region', () => {
   const text = fragmentShader('ocean');
-  assert.ok(text.includes(`1.0 - smoothstep(${OCEAN_BEND_NEAR}.0, ${OCEAN_BEND_FAR}.0, coast)`) && text.includes('bool on = u_refract > 0.0 && refrShare > 0.0;'));
-  assert.ok(text.includes('uniform sampler2D refrColor;') && !text.includes('u_fieldTop'), 'the ocean reads no structure field');
+  assert.ok(text.includes(`followRay(p, v, bentAt, dist, top, uv, unbent, clearLength, gx, gy, coast);`) && text.includes(`from = leg == 0 && land > ${OVERHANG}.0 ? max(left, landAt - 1.0) : left;`));
+  assert.ok(text.includes('uniform sampler2D refrColor;') && !text.includes('u_fieldTop') && !text.includes('u_refrOn'), 'the ocean reads no structure field');
 });
 
-// With refraction off (REFRACT undefined) the water's shaders still compile. The ocean's bent branch named `refrShare`, declared only
-// under REFRACT, so `?refraction=off` left the ocean's program unlinked ("useProgram: program not valid") and no ocean was drawn. Each name the REFRACT
-// branch declares and the shader names after the switch is declared in its #else branch too.
-test('every name the refraction switch declares is declared with refraction off too', () => {
+// With refraction off (REFRACT undefined) the water's shaders still compile: a name declared only under it once left the ocean's program unlinked
+// ("useProgram: program not valid") and no ocean was drawn. The switch now stands inside one function, whose results are declared outside it.
+test('the refraction switch stands inside followRay, and around the caustics, which declare nothing under it', () => {
   for (const kind of ['surface', 'pane', 'ocean']) {
-    const text = fragmentShader(kind);
-    const start = text.indexOf('#ifdef REFRACT'), middle = text.indexOf('#else', start), end = text.indexOf('#endif', middle);
-    assert.ok(start >= 0 && middle > start && end > middle, kind);
-    const declared = part => new Set([...part.matchAll(/(?:^|[\s;(])(?:const\s+)?(?:float|bool|int|vec[234]|ivec[234])\s+([A-Za-z_]\w*)\s*=/g)].map(m => m[1]));
-    const on = declared(text.slice(start, middle)), off = declared(text.slice(middle, end)), after = text.slice(end);
-    assert.ok(on.has('on') && off.has('on'), kind);
-    for (const name of on) if (new RegExp(`\\b${name}\\b`).test(after)) assert.ok(off.has(name), `${kind}: ${name} is declared only with refraction on`);
+    const text = fragmentShader(kind), start = text.indexOf('void followRay('), end = text.indexOf('\n}\n', start), at = [...text.matchAll(/^#if.*\bREFRACT\b/gm)].map(m => m.index);
+    assert.equal(at.length, 2, kind);
+    assert.ok(at[0] > start && at[0] < end && text.lastIndexOf('#endif', end) > at[0], kind);
+    assert.match(text.slice(at[1]), /^#ifdef REFRACT\n  if \(r_shows == SHOW_BED .*\{\n(?:    .*\n)*  \}\n#endif\n/, kind);
   }
 });

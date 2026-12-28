@@ -6,6 +6,7 @@ import * as fieldModule from './view3d-field.js';
 import {FIELD_DEPTH, FIELD_FLUSH, FIELD_GAP, FIELD_MIN_TEXEL, FIELD_REACH, FIELD_SAMPLES, FIELD_SIZE, FIELD_TALL, columnOf, createFieldPasses, crossesPlane, cutByPlane, fieldFrame, footprint, isPlant, nearFrame, nearness, overlap, structureBox} from './view3d-field.js';
 import {FIELD_CELLS, FIELD_COARSE, FIELD_NORMAL_REACH, FIELD_PLANE_TOLERANCE, IOR, SIDE_AMBIENT, bedRay, coarseCell, fieldFor, fieldNormal, fieldSpan, fieldTexel,
   followWater, gridWalk, inColumn, shadedColour, SIDE_SEEN_SLANT, SIDE_SEEN_TEXELS, sideSeen, sideTolerance, soundAt, structureShade, traceField} from './view3d-water.js';
+import {waterRay} from './view3d-water-ray.js';
 import {fragmentShader} from './view3d-water-glsl.js';
 
 const unit = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
@@ -295,30 +296,32 @@ test('the bent ray takes a submerged structure the field holds, behind anything 
   assert.equal(none.reason, 'bed');
   const f = followWater(input, {sceneAlong: wall, sceneBelow: wall, bed, field, waterIn: () => 10, exitNormal: () => [0, 0, 1], voidAt: () => false});
   assert.ok(f.behind.structure && f.behind.structure.face === 'side', JSON.stringify(f.behind));
+  // The page's ray (ADR 0101) takes it alike, with the same path.
+  const page = waterRay(input, {sceneAlong: wall, bed, field, waterIn: () => 10, exitNormal: () => [0, 0, 1]});
+  assert.deepEqual([page.ends, page.behind.structure.face, page.path], ['structure', 'side', f.path]);
 });
 
 // The leg in the air beyond where the ray leaves the water is hazed from there; the haze pass hazes the eye's stretch to the
 // water. The followed ray's three stretches (eye to water, in the water, in the air) meet end to end, so each metre is hazed once.
 test('the leg in the air starts where the ray leaves the water and the three stretches meet end to end', () => {
   const eye = [230, 128, 30], view = unit([1, 0, -0.5]), distance = 10 * Math.hypot(1, 0.5);
-  const input = {view, distance, forward: view, normal: [0, 0, 1], pane: false, sceneZ: Infinity, eye, top: 20, ocean: 0};
-  const scene = {sceneAlong: () => Infinity, waterIn: (cx, cy) => (cx === 0 && cy === 0 ? 20 : null), exitNormal: () => [0, 0, 1],
-    voidAt: (cx, cy) => !(cx === 0 && cy === 0)};
-  const f = followWater(input, scene);
-  assert.ok(f.behind?.ocean && f.air, JSON.stringify(f));
+  const input = {view, distance, forward: view, normal: [0, 0, 1], pane: false, sceneZ: Infinity, eye, top: 20};
+  const scene = {sceneAlong: () => Infinity, waterIn: (cx, cy) => (cx === 0 && cy === 0 ? 20 : 0), exitNormal: () => [0, 0, 1], ocean: 0};
+  const f = waterRay(input, scene);
+  assert.ok(f.behind?.water && f.air, JSON.stringify(f));
   assert.ok(near(f.air.from[0], 256, 1e-6), 'it leaves through the pane at the region edge');
   const water = eye.map((c, k) => c + view[k] * distance);
-  for (let k = 0; k < 3; k++) assert.ok(near(f.air.from[k], water[k] + f.ray.dir[k] * f.path, 1e-9));
-  assert.ok(near(distance + f.path + f.air.length, f.behind.ocean.distance, 1e-9), 'eye to water, in the water and the leg in the air add up');
+  for (let k = 0; k < 3; k++) assert.ok(near(f.air.from[k], water[k] + f.legs[0].dir[k] * f.path, 1e-9));
+  assert.ok(near(distance + f.path + f.air.length, f.behind.water.distance, 1e-9), 'eye to water, in the water and the leg in the air add up');
   // The page: a pane's one walk's code, run a second time for the leg in the air (from where the ray leaves, with the eye's own view of its direction) only
   // with the haze (LEGS), the reflected leg's walk otherwise unchanged; the walk is called once per kind.
   for (const kind of [false, true, 'ocean']) {
     const text = fragmentShader(kind);
-    assert.ok(text.includes('int walks = airLeg >= 0.0 && shows != SHOW_NONE ? 2 : 1;') && text.includes('legWalk(air ? airFrom : p, air ? airDir : rDir,')
-      && text.includes('air ? transpose(u_eyeToGrid) * airDir : rEye'), String(kind));
+    assert.ok(text.includes('int walks = r_airLeg >= 0.0 ? 2 : 1;') && text.includes('legWalk(air ? r_from : p, air ? r_dir : rDir,')
+      && text.includes('air ? transpose(u_eyeToGrid) * r_dir : rEye'), String(kind));
     assert.equal(text.split('  WALKS(').length, 2, 'the panes walk the leg in the air; the surfaces and the ocean keep the one walk');
     assert.equal(text.split('legWalk(').length, 5, 'the definition, the panes\' walks with and without the haze, the surfaces\' walk');
-    assert.ok(text.includes('airFrom = p + dir * l;') && text.includes('airFrom = e;') && text.includes('airFrom = e + b * l2;'));
+    assert.ok(text.includes('inAir(o, d, m == M_HIT ? crossed : NODEPTH);') && text.includes('inAir(p + v * l, v,'), 'from where the ray leaves');
   }
 });
 

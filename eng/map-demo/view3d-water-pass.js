@@ -14,6 +14,7 @@ import {OCEAN_VERTEX_SHADER, VERTEX_SHADER, fragmentShader} from './view3d-water
 import {CAUSTIC_ARRAY_LAYERS, CAUSTIC_BRACKETS, CAUSTIC_CODES, CAUSTIC_TIERS, causticArrayBytes, causticArrayLayer, causticUniforms, ladderCaustics} from './view3d-caustics.js';
 import {planeKey} from './view3d-planes.js';
 import {PANE_SLOTS, paneKey, panePlanesOf, viewShare} from './view3d-reflect.js';
+import {wallBottom} from './view3d-wall.js';
 
 /** The camera layer the water and panes are drawn on while the pass is on (the opaque pass draws layer 0). */
 export const WATER_LAYER = 1;
@@ -250,7 +251,7 @@ export function createWaterPass({haze, THREE, gate = null}) {
     u_normal: U(null), u_nearFar: U(new THREE.Vector2(0.3, 150000)), u_reversed: U(0), u_res: U(new THREE.Vector2(1, 1)), u_tan: U(new THREE.Vector2(1, 1)),
     u_eyeToGrid: U(new THREE.Matrix3()), u_camLocal: U(new THREE.Vector3()), u_camRegion: U(new THREE.Vector2()), u_window: U(new THREE.Vector2()),
     u_void: U(0), u_voidCol: U(new THREE.Vector3(-2, 0, 0)), u_phase: U(new THREE.Vector2()), u_layer0: U(new THREE.Vector2()),
-    u_layer1: U(new THREE.Vector2()), u_layer2: U(new THREE.Vector2()), u_refract: U(REFRACTION_ON), u_mode: U(1), u_background: U(new THREE.Vector3()),
+    u_layer1: U(new THREE.Vector2()), u_layer2: U(new THREE.Vector2()), u_refract: U(REFRACTION_ON), u_bottom: U(0), u_mode: U(1), u_background: U(new THREE.Vector3()),
     u_glintVar: U(new Array(GLINT_LEVELS).fill(0)), u_glintLevels: U(0), u_sun: U(1),
     // The drawn tier's pattern uniforms (causticUniforms of view3d-caustics.js; read while CAUSTICS is defined). u_causticTrace.x 0: none.
     u_causticCode: U(new THREE.Vector3(1, 1, 1)), u_causticFocal: U(new THREE.Vector3()), u_causticSpread: U(new THREE.Vector3()),
@@ -460,6 +461,7 @@ export function createWaterPass({haze, THREE, gate = null}) {
         waterTexture.needsUpdate = true;
       }
       shared.u_void.value = parsed?.void ?? 0;
+      shared.u_bottom.value = wallBottom(parsed);
     }
     shared.u_waterTex.value = waterTexture;
     shared.u_lookTex.value = textures?.look ?? null;

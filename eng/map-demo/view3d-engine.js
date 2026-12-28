@@ -9,7 +9,6 @@
 import * as THREE from 'three';
 import {basis, cameraPosition} from './view3d-controls.js';
 import {DEPTH_TOLERANCE_GLSL, nearFar, viewDepth} from './view3d-logic.js';
-import {SHELF_LAYER} from './view3d-shelf.js';
 
 THREE.ColorManagement.enabled = false;
 
@@ -142,9 +141,7 @@ void main() {
     renderer.setClearColor(background, 0);
     renderer.clear(true, true, true);
     camera.layers.set(0);
-    camera.layers.enable(SHELF_LAYER);
     renderer.render(scene, camera);
-    camera.layers.disable(SHELF_LAYER);
     let colour = target.texture;
     waterDrawn = Boolean(water);
     if (water) {

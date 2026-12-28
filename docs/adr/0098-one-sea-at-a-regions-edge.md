@@ -1,6 +1,6 @@
 # 0098. One sea where region water and ocean stand at one level
 
-- Status: Accepted
+- Status: Accepted; partly superseded by 0101
 - Date: 2026-12-22
 - Recorded: 2026-12-22
 - Kind: Change
@@ -14,7 +14,8 @@
 - Supersedes: in part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): the ocean has the grid default's water look everywhere, and lies over nothing beside a region at its level. In part,
   [0076](0076-water-and-ocean-drawn-by-the-page.md): the edge fade where the ray leaves toward the ocean or through an open face, "the ocean is bottomless", and "a pane over the void shows
   the ocean" for a ray the face reflects whole
-- Superseded by: None
+- Superseded by: in part, [0101](0101-a-ray-in-water-ends-at-what-is-there.md) (2026-12-27): it misread the owner. The shelf, the bed mirrored in an open face and the measure of an invisible edge are gone; the ocean's change of water look
+  (`oceanLooks`), the filled line and the rules of the owner on levels and panes stand
 
 ## Context
 

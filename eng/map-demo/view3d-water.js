@@ -7,7 +7,6 @@
 // (ADR 0076) the water is drawn by its own pass over the colour and depth of the opaque pass: `shadeOverScene` (WaterView.ShadeOverScene)
 // and `waterPath` are what its GLSL (view3d-water-glsl.js) computes; `shade` with its blend is the 2D water's straight-down reference, kept with its vectors. Values come only from the look file's integer codes (schema 3) and the tile's property texture; no environment setting.
 
-import {SHELF_METRES, pastEdge, shelfFall, shelfShare} from './view3d-shelf.js';
 import {ATLAS_SIDE, CELLS, SKY_COLUMNS, SKY_ROWS, WINDOW, linearToSrgb, lookTable, regionWindow, skyTable, srgbToLinear, toneForward,
   toneInverse} from './view3d-aerial.js';
 
@@ -241,6 +240,8 @@ export function shade(input, look, water, voidLook, sky) {
   return {target, alpha, color: [0, 1, 2].map(i => clamp((target[i] - slope * b0[i]) / alpha, 0, 1))};
 }
 
+// The single-tile ray of the C# reference (WaterView), whose golden vectors hold it. The page's shaders follow `waterRay` of view3d-water-ray.js instead (ADR 0101), which goes
+// on past the tile and through the water's open sides; of what follows they use the constants, `traceBed`, `traceField` and Snell's law.
 // The three.js page's water pass (ADR 0076, amended 2026-12-16) reads the colour and depth the opaque pass
 // drew. The view ray is bent by Snell's law where it enters the water (IOR: the surface at its leaned wave normal, a pane at its face), and the
 // bent ray is marched through the scene depth to its first true hit (`march`: MARCH_STEPS linear steps over MARCH_REACH times the first
@@ -276,9 +277,6 @@ export const EXIT_FADE = 4;
 // The march (owner 2026-12-16): the linear steps, the bisections that refine the first crossing, and the span of the linear steps
 // as a multiple of the first guess (where the bent ray reaches as far beyond the interface as the unbent ray's scene point).
 export const MARCH_STEPS = 8, REFINE_STEPS = 4, MARCH_REACH = 3;
-/** The page's ocean refines its crossing further (ADR 0098): its unbent ray may end at the far side of a shelf, whose long first guess four halvings leave metres
- * wide, and a crossing behind the depth by more than the thickness is lost. */
-export const OCEAN_REFINE = 8;
 // A crossing is a true hit when the ray lies behind the depth read by at most max(MARCH_THICKNESS, MARCH_THICKNESS_SHARE x the depth) metres and
 // that depth is no nearer than the ray's start (the ray only gains depth: anything nearer stands in front of all of it, as a plank lying on the
 // water does); else it passes behind something standing in front of it (a pit's rim, a post) and the march goes on.
@@ -387,10 +385,8 @@ export function march(origin, originZ, dir, rate, span, sceneAlong, steps = MARC
  * nothing), top (the height of the water's top plane above the eye, metres; when absent the fragment's own height for the above-plane rule and no
  * limit for a climbing ray), on (REFRACTION_ON), share (the plane's eased share of the bend, 0..1; 1 when absent) and fade(sample) (the screen-edge
  * fade at the camera ray `sample`, `edgeFade`; 1 when absent): the bent ray is mixed with the unbent one by share x fade (direction, scene distance
- * and the camera ray shown) and refine (the bisections, REFINE_STEPS when absent; the page's ocean OCEAN_REFINE)};
- * `sceneAlong(dir)` as for `march`. The page's ocean departs from this in two places that only a screen has (ADR 0098): with nothing drawn along the unbent ray
- * what the bent ray meets fades into the deep colour instead of sliding to that ray's pixel, and near a shore at the ocean's level the ray stays bent at the
- * screen's edge, past which it meets a floor as high as what the nearest pixel on the screen shows. The march spans MARCH_REACH times the first guess (where the bent ray reaches as far beyond the interface as the
+ * and the camera ray shown)};
+ * `sceneAlong(dir)` as for `march`. The march spans MARCH_REACH times the first guess (where the bent ray reaches as far beyond the interface as the
  * unbent ray's scene point; the fragment's own distance where nothing was drawn), and a climbing ray only up to the top plane. Returns {dir, scene
  * (metres along `dir` from the fragment to what is drawn, Infinity for nothing within the water), sample (the camera ray whose pixel shows),
  * refracted, reason}: the bent ray to its hit ('hit'), with nothing behind ('nothing'), or climbing to the top plane past what it did not hit
@@ -411,7 +407,7 @@ export function refractedRay(input, sceneAlong) {
   // The first guess keeps the unbent ray's reach beyond the interface (exact for a bed parallel to the surface, or a wall parallel to the pane).
   let span = MARCH_REACH * (Number.isFinite(scene0) ? scene0 * dot(v, n) / dot(t, n) : d);
   if (t[2] > 0 && Number.isFinite(input.top)) span = Math.min(span, Math.max((top - p[2]) / t[2], 0));
-  const m = march(p, fragZ, t, rate, span, sceneAlong, MARCH_STEPS, input.refine ?? REFINE_STEPS);
+  const m = march(p, fragZ, t, rate, span, sceneAlong);
   const share = Number.isFinite(input.share) ? clamp(input.share, 0, 1) : 1;
   const mixed = (a, b, w) => w >= 1 ? b : unit(add(scale(a, 1 - w), scale(b, w)));
   if (m.kind === 'hit') {
@@ -436,18 +432,17 @@ export function refractedRay(input, sceneAlong) {
  * one). n = `bedSteps` steps at limit x (k / n)^2 (and never past where the ray leaves the tile's square, nor `bedMaxPath`); the first under the bed is refined by BED_REFINE bisections and the crossing
  * interpolated between the bracket's two gaps. Returns {kind: 'hit' | 'exit' | 'none' | 'unknown', s, point}: the hit (s metres along, the grid point),
  * the ray leaving the tile's square first ('exit', s there), or running its limit ('none'; 'unknown' where the bed there is of UNKNOWN_DEPTH). With `bounded` false the square does not stop the ray: the bed
- * beyond it is read at its edge (the edge fade of `bedRay`), or as `past` says (ADR 0098, `pastEdge` of view3d-shelf.js): 'shelf', the shelf's fall under that;
- * 'mirror', the bed mirrored at the edge.
+ * beyond it is read at its edge (the edge fade of `bedRay`).
  */
-export function traceBed(start, dir, bed, limit, bounded = true, past = 'edge') {
+export function traceBed(start, dir, bed, limit, bounded = true) {
   const leave = (o, d, lo, hi) => d > 0 ? (hi - o) / d : d < 0 ? (lo - o) / d : Infinity;
   const out = bounded ? Math.max(0, Math.min(leave(start[0], dir[0], bed.x0, bed.x0 + bed.size), leave(start[1], dir[1], bed.y0, bed.y0 + bed.size))) : Infinity;
   const reach = Math.min(Number.isFinite(limit) ? Math.max(limit, 0) : Infinity, bedMaxPath(bed.range ?? DEPTH_RANGE));
   const end = Math.min(reach, out);
   const point = s => add(start, scale(dir, s));
   const gap = s => {
-    const q = point(s), {near, fold, d} = outside(q, bed), at = past === 'mirror' ? fold : near;
-    return q[2] - bed.heightAt(...at) + (past === 'shelf' ? shelfFall(d) : 0);
+    const q = point(s);
+    return q[2] - bed.heightAt(clamp(q[0], bed.x0, bed.x0 + bed.size), clamp(q[1], bed.y0, bed.y0 + bed.size));
   };
   let lo = 0, gLo = gap(0);
   const steps = bedSteps(bed.range ?? DEPTH_RANGE);
@@ -463,12 +458,6 @@ export function traceBed(start, dir, bed, limit, bounded = true, past = 'edge') 
     return {kind: 'hit', s: cross, point: point(cross)};
   }
   return {kind: out < reach ? 'exit' : gLo > UNKNOWN_DEPTH / 2 ? 'unknown' : 'none', s: end, point: point(end)};
-}
-
-/** A grid point against a tile's square: its nearest point there, the point mirrored at the edge it lies beyond (itself inside) and its distance from it. */
-export function outside(q, bed) {
-  const near = [clamp(q[0], bed.x0, bed.x0 + bed.size), clamp(q[1], bed.y0, bed.y0 + bed.size)];
-  return {near, fold: near.map((c, k) => 2 * c - q[k]), d: Math.hypot(q[0] - near[0], q[1] - near[1])};
 }
 
 /** How far a ray from `start` (grid metres) along the unit `dir` may run in water whose top plane is at `top`: to the tile's depth range under the top
@@ -788,11 +777,7 @@ export function sideSeen(hitZ, sceneZ, coverage, size, cosine) {
  * all). Where the bed trace leaves the tile's square before it meets the bed (`traced` 'exit'), the edge fade: the reason 'edge', the bent ray to
  * the bed read on past the edge at its height, mixed with the unbent ray by `share` (`exitShare`): `dir` and `scene` mixed, `sample` the unbent
  * camera ray (its pixel) and `bed` the hit's nearest point of the tile, whose colours the shown colour mixes by the share; a share of 0 is the
- * unbent ray alone. With `bed.across(x, y)` (the column at a grid point: {water, region}, its water's height or null and whether a region stands there; ADR 0098) that
- * is only what a ray does that leaves toward another region: toward the ocean at the same level it goes on over the shelf (the reason 'shelf': `bed` the point
- * met, `fold` where its colour is read and `share` the share of it the shelf keeps), an open face beyond the critical angle turns it back into the tile
- * ('mirror': `bed` the point met there), both with `whole` true (the path to the hit is all water), and any other way out is the unbent ray's ('edge' with a
- * share of 0). Where the bent ray ends over a bed of unknown depth (UNKNOWN_DEPTH: a tile written before depth ranges were stated), the reason
+ * unbent ray alone. Where the bent ray ends over a bed of unknown depth (UNKNOWN_DEPTH: a tile written before depth ranges were stated), the reason
  * 'unknown': the unbent ray, as with refraction off, whatever the structure field holds (what stands on such a bed is then drawn whole, with no seam
  * where the known depth ends).
  */
@@ -808,28 +793,14 @@ export function bedRay(input, sceneAlong, bed, field = null) {
   const t = refract(v, n), p = scale(v, d), start = add(eye, p);
   const limit = bedLimit(start, t, input.top, bed.range);
   const b = traceBed(start, t, bed, limit);
-  let past = 'edge';
-  if (b.kind === 'exit' && bed.across) {
-    const run = k => t[k] > 0 ? ((k ? bed.y0 : bed.x0) + bed.size - start[k]) / t[k] : t[k] < 0 ? ((k ? bed.y0 : bed.x0) - start[k]) / t[k] : Infinity;
-    const axis = run(0) < run(1) ? 0 : 1, beside = [b.point[0], b.point[1]];
-    beside[axis] += 0.5 * Math.sign(t[axis]);
-    past = pastEdge({top: input.top, across: bed.across(...beside), z: b.point[2], facing: t[axis], ior: IOR, range: bed.range});
-  }
-  const reach = past === 'shelf' ? limit + shelfFall(SHELF_METRES) / Math.max(-t[2], 1e-3) : limit;
-  const far = b.kind === 'exit' ? past === 'open' ? {kind: 'none'} : traceBed(start, t, bed, reach, false, past) : null;
+  const far = b.kind === 'exit' ? traceBed(start, t, bed, limit, false) : null;
   if (b.kind === 'unknown' || far?.kind === 'unknown') return {dir: v, scene: scene0, sample: v, refracted: false, reason: 'unknown', traced: 'unknown', share: 0};
   if (field) {
     // The structure field, traced to the bed's hit (read on past the tile's edge where the trace leaves it), the nearer hit winning. The
     // field spans the plane's tiles in view, so a structure beyond the tile's edge is met as it is (no edge fade).
-    const end = b.kind === 'hit' || past === 'mirror' ? b.s : far?.kind === 'hit' ? far.s : reach;
+    const end = b.kind === 'hit' ? b.s : far?.kind === 'hit' ? far.s : limit;
     const f = traceField(start, t, field, end, soundBy(sceneAlong, eye, forward));
     if (f.kind === 'hit') return {dir: t, scene: f.s, sample: unit(add(f.point, scale(eye, -1))), structure: f, refracted: true, reason: 'structure', traced: b.kind};
-  }
-  if (past === 'shelf' || past === 'mirror') {
-    const met = {dir: t, sample: v, refracted: true, reason: past, traced: 'exit'};
-    if (far.kind !== 'hit') return {...met, scene: Infinity, whole: past === 'mirror'};
-    const {fold, d} = outside(far.point, bed);
-    return {...met, scene: far.s, whole: true, ...(past === 'shelf' ? {bed: far.point, fold, share: shelfShare(d)} : {bed: [...fold, far.point[2]], share: 1})};
   }
   if (b.kind === 'exit') {
     const share = far.kind === 'hit' ? exitShare(far.point, bed) : 0;
@@ -931,9 +902,6 @@ export function followWater(input, scene) {
   // The edge fade (bedRay's 'edge'): the bed's colour mixed with the unbent ray's pixel by the share.
   // Where nothing was drawn there the bed's colour shows alone: such a pixel holds the clear colour, the sky's (ADR 0098).
   const edgeOr = what => ray.reason === 'edge' ? {...what, sample: ray.sample, share: ray.share, alone: !Number.isFinite(input.sceneZ)} : what;
-  // Past the tile's edge over the shelf, or mirrored in an open face, the whole path is known to lie in the water (ADR 0098).
-  if (ray.whole) return Number.isFinite(ray.scene) ? {path: ray.scene, seen: true, behind: {bed: ray.bed, share: ray.share}, ray, bend: null}
-    : {path: Infinity, seen: false, behind: null, ray, bend: null};
   const walk = waterPath(start, ray.dir, input.top, ray.scene, waterIn);
   // Over a bed of unknown depth the ray is the one drawn with refraction off, its exit from the water included.
   const off = input.on === false || input.on === 0 || ray.reason === 'unknown';

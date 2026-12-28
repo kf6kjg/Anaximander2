@@ -1,6 +1,6 @@
 # 0076. Water and ocean drawn by the page
 
-- Status: Accepted; partly superseded by 0098
+- Status: Accepted; partly superseded by 0098 and 0101
 - Date: 2026-12-16
 - Recorded: 2026-12-16
 - Kind: Change
@@ -109,7 +109,8 @@
   page, and the opaque pane ramp on this page (the tiles keep both until [0078](0078-3d-output-trimmed-for-the-reference-page.md) removes them). In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md): `bedTrust`
   and the flat-bed path on this page (the C# reference keeps them until 0078), and the bright band where the view through the water reaches nothing. In part, [0070](0070-the-3d-ocean-and-a-common-skirt-floor.md) again:
   the baked ocean ring and far tiles as the ocean on this page (the server still writes them until 0078), and the 32 km reach of the far ocean
-- Superseded by: in part, [0098](0098-one-sea-at-a-regions-edge.md): the edge fade where a ray leaves its tile toward the ocean or through an open face, and "the ocean is bottomless" beside a region at its level
+- Superseded by: in part, [0098](0098-one-sea-at-a-regions-edge.md): the edge fade where a ray leaves its tile toward the ocean or through an open face, and "the ocean is bottomless" beside a region at its level;
+  in part, [0101](0101-a-ray-in-water-ends-at-what-is-there.md): the edge fade wholly, the ocean's bend only near land, and a ray that leaves an open face unbent (one path for every water)
 - Extended by: [0095](0095-the-3d-page-keeps-drawing-while-it-loads.md): the water changes its shaders, and the ladder its tier, only once the programs are ready; frames
   that load something do not move the ladder
 
@@ -738,6 +739,15 @@ Recorded in [0098](0098-one-sea-at-a-regions-edge.md). What changes in this reco
 - **The ocean** has the region's water look at the edge of a region at its level, fading out over 128 m, and a floor beside it. Its bend (`oceanBendShare`, `OCEAN_BEND_NEAR`, `OCEAN_BEND_FAR`) is unchanged; its march refines a
   crossing 8 times (`OCEAN_REFINE`), and near such a shore the bend no longer fades out at the screen's edge.
 - **The pane contract** stands, with the owner's rule in his words: a wall of water only across the span between two different levels, never where both sides are under water, never between equal levels.
+
+## Amendment 2026-12-27: one path for every water
+
+Recorded in [0101](0101-a-ray-in-water-ends-at-what-is-there.md). What changes in this record's design:
+
+- **No floor outside a region.** The shelf of the amendment above is gone, and with it the bed mirrored in an open face.
+- **No edge fade.** A ray that leaves its tile under water is marched on through what the opaque pass drew, into a neighbour or the ocean alike.
+- **The ocean bends everywhere** and marches where the bent ray gets as far as a region.
+- **An open face bends the ray** by Snell's law as the surface does, or reflects it whole; what it then meets in the air may be land, a building, the next water or the sky.
 
 ## Consequences
 
