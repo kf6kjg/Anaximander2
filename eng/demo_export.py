@@ -1,9 +1,9 @@
 """Static export of the map demo (ADR 0089): `python3 eng/demo.py --export DIR --maps MAPS ...` writes the three viewers and one map folder's
-public output to an empty directory that any static host (GitHub Pages) can serve, at its root or under a subpath.
+public output to an empty directory that any static host can serve, at its root or under a subpath.
 
 What is written, and nothing else:
 
-- the pages (index.html, classic.html, 3d.html), each with the launcher's Content-Security-Policy as a <meta http-equiv> tag and the static-site
+- the viewers' pages (map.html, classic.html, 3d.html; index.html is the 2D map again, unless --pages gives the site a front page), each with the launcher's Content-Security-Policy as a <meta http-equiv> tag and the static-site
   marker, and the scripts, styles and vendored libraries of the launcher's static list (less the live-activity modules), each library with its
   licence and notice beside it;
 - api/demo.json (`static: true`), api/map.json and api/regions.json, built by the launcher's own catalog code (ocean-ring tiles are imagery, the
@@ -13,12 +13,13 @@ What is written, and nothing else:
 - 3d/: tileset.json and exactly the files it (and the look file it names) references, so superseded content-addressed files stay behind; the
   index and the look file are published byte for byte, so each must hold only the fields and values the renderer writes;
 - build.json: the render's date, the commit that rendered it, the commit that exported it;
-- with `--credits FILE`: credits.json (the file as checked) and credits.html.
+- with `--credits FILE`: credits.json (the file as checked) and credits.html;
+- with `--pages FOLDER` (demo_pages.py, ADR 0104): the publisher's front page as index.html and its update pages, pages.css and pages.js, pages.json (the text
+  as checked) and pictures/, exactly the pictures the pages show.
 
-`--data-only` writes the data part alone (api/, tiles/, 3d/, build.json, credits.json): the snapshot attached to a prerelease and combined with
-the viewer files of a commit by eng/pages_snapshot.py (the Pages workflow). The export refuses to run from a checkout whose own source
+eng/demo_publish.py puts the folder on the public host (ADR 0103). The export refuses to run from a checkout whose own source
 (the launcher, the export, the viewers, the vendored notices) has uncommitted changes, because build.json names the export's commit;
-`--allow-modified` is for local tests, and the snapshot it writes is refused by the publishing step.
+`--allow-modified` is for local tests, and the site it writes is refused by eng/demo_publish.py.
 
 The map folder is read through the launcher's no-follow opener and never written. The tree is built in a hidden sibling folder, checked, and
 renamed into place, so a refused or failed export leaves the output directory as it was.
@@ -36,10 +37,11 @@ import tempfile
 
 import demo
 from demo_credits import credits_html, credits_json
+from demo_pages import PICTURE, check_pictures, pages_json, pages_plan
 
 # The modules only a live feed loads (app.js imports them dynamically when /api/demo names one). A snapshot has no feed, so they are not published.
 LIVE_ONLY = frozenset({"live-overlay.js", "live-subscriber.js", "live-wire.js", "demo-sprites.js", "server-sprites.js"})
-PAGES = {"index.html": ("index.html", False), "classic.html": ("index.html", False), "3d.html": ("view3d.html", True)}
+PAGES = {"map.html": ("index.html", False), "classic.html": ("index.html", False), "3d.html": ("view3d.html", True)}
 # Each library's notice beside its files (the licence is in the launcher's static list already).
 NOTICES = {"vendor/three/NOTICE.md": "third-party/ThreeJS/NOTICE.md",
            "vendor/3d-tiles-renderer/NOTICE.md": "third-party/3DTilesRendererJS/NOTICE.md",
@@ -77,13 +79,14 @@ TILESET_STRINGS = {"version": re.compile(r"1\.[01]\Z"), "tilesetVersion": re.com
 LOOK_KEYS = frozenset({"format", "version", "void", "sky", "looks", "ext", "scatter", "reach", "light", "tone", "hdr", "water", "fog", "thick",
                        "reflect", "lean", "sun", "glint", "regions", "x", "y", "floor", "cells"})
 LOOK_STRINGS = {"format": re.compile(r"anaximander-aerial\Z")}
-# The data part of a snapshot (--data-only, and the archive the Pages workflow verifies): these names and nothing else.
-DATA_FILES = frozenset({"api/demo.json", "api/map.json", "api/regions.json", "build.json", "credits.json"})
-DATA_FOLDERS = frozenset({"api", "tiles", "3d"})
+# The data part of a snapshot: these names and nothing else.
+DATA_FILES = frozenset({"api/demo.json", "api/map.json", "api/regions.json", "build.json", "credits.json", "pages.json"})
+DATA_FOLDERS = frozenset({"api", "tiles", "3d", "pictures"})
+PAGE_FILES = ("pages.css", "pages.js")  # published only with a publisher's own pages (ADR 0104)
 TILE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,200}\.(?:png|jpe?g)\Z", re.IGNORECASE | re.ASCII)
 # The export's own source: build.json names its commit, so it must be the committed state (untracked files included; ignored ones, the vendored
 # libraries, are checked against their recorded hashes instead).
-WATCHED = ("eng/demo.py", "eng/demo_export.py", "eng/demo_credits.py", "eng/demo_regions.py", "eng/pages_snapshot.py", "eng/map-demo", "third-party")
+WATCHED = ("eng/demo.py", "eng/demo_export.py", "eng/demo_credits.py", "eng/demo_pages.py", "eng/demo_regions.py", "eng/demo_publish.py", "eng/map-demo", "third-party")
 
 
 class ExportError(ValueError):
@@ -293,7 +296,8 @@ def data_name(relative):
     if relative in DATA_FILES:
         return True
     folder, _, name = relative.partition("/")
-    return "/" not in name and bool(folder == "tiles" and TILE_FILE.fullmatch(name) or folder == "3d" and demo.TILES3D.fullmatch(name))
+    return "/" not in name and bool(folder == "tiles" and TILE_FILE.fullmatch(name) or folder == "3d" and demo.TILES3D.fullmatch(name)
+                                    or folder == "pictures" and PICTURE.fullmatch(name))
 
 
 def verify_tree(folder, expected):
@@ -331,8 +335,10 @@ def check_out(out, forbidden=None):
     return out
 
 
-def viewer_plan(credits):
-    """The viewer part of a snapshot, from this checkout: the pages, scripts, styles, vendored libraries and notices, and the credits page."""
+def viewer_plan(credits, pages=None, sizes=None, repository=DEFAULT_REPOSITORY):
+    """The viewer part of a snapshot, from this checkout: the pages, scripts, styles, vendored libraries and notices, and the credits page. With a
+    publisher's checked `pages` and their pictures' `sizes` (demo_pages.py), also those pages, the front one as index.html; without, index.html is the
+    2D map, as map.html is."""
     check_engine()
     plan = {}
     for name in sorted(demo.STATIC - LIVE_ONLY - {"index.html", "view3d.html"}):
@@ -340,6 +346,11 @@ def viewer_plan(credits):
     for name, (page, is_3d) in PAGES.items():
         with demo.open_public(demo.WEB, page) as stream:
             plan[name] = static_page(stream.read(), is_3d, credits is not None)
+    if pages is None:
+        plan["index.html"] = plan["map.html"]
+    else:
+        plan.update({name: ("web", name) for name in PAGE_FILES})
+        plan.update(pages_plan(pages, sizes, repository, credits is not None))
     for name, notice in NOTICES.items():
         plan[name] = (demo.ROOT / notice).read_bytes()
     if credits is not None:
@@ -405,8 +416,8 @@ def write_tree(out, plan, openers, log=print):
 
 
 def export_site(out, source, *, render_commit, rendered=None, title="Grid snapshot", repository=DEFAULT_REPOSITORY, credits=None,
-                data_only=False, allow_modified=False, log=print):
-    """Write the static site to `out` (absent, or an empty directory); `data_only`: its data part alone. Returns {files, bytes}. Raises
+                pages=None, pictures=None, allow_modified=False, log=print):
+    """Write the static site to `out` (absent, or an empty directory), with the publisher's `pages` and `pictures` (load_pages) if given. Returns {files, bytes}. Raises
     ExportError (nothing written) or OSError."""
     if source.root is None:
         raise ExportError("The export needs a map folder (--maps), not the built-in sample.")
@@ -419,6 +430,8 @@ def export_site(out, source, *, render_commit, rendered=None, title="Grid snapsh
     out = check_out(out, Path(source.root).resolve())
     plan = data_plan(source, render_commit=render_commit, rendered=rendered, title=title, repository=repository, credits=credits,
                      allow_modified=allow_modified)
-    if not data_only:
-        plan.update(viewer_plan(credits))
+    if pages is not None:
+        plan["pages.json"] = pages_json(pages)
+        plan.update({f"pictures/{name}": data for name, data in pictures.items()})
+    plan.update(viewer_plan(credits, pages, check_pictures(pages, pictures.__getitem__) if pages is not None else None, repository))
     return write_tree(out, plan, {"tiles": source.image, "3d": source.tiles3d, "web": lambda name: demo.open_public(demo.WEB, name)}, log)

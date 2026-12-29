@@ -24,8 +24,9 @@
   only; a separate export produces a site that is published
 - Extends: [0052](0052-linked-2d-map-demos.md) (the linked viewers, their links and the launcher's loopback boundary) and
   [0073](0073-threejs-and-3dtilesrendererjs-replace-cesiumjs.md) (the 3D page and its Content-Security-Policy)
-- Superseded by: None
-- Extended by: [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md): the snapshot also carries the texture worker and its transcoder with their notices, checked against the recorded hashes
+- Superseded by: in part, [0103](0103-the-public-demo-on-cloudflare-r2.md) (2026-12-28): "Deployment", "Release trigger", the data-only export and the public address. The site is published to Cloudflare R2, not GitHub Pages, and
+  by a command, not a workflow. In part, [0104](0104-a-front-page-and-update-pages-for-the-public-demo.md) (2026-12-28): the 2D map is `map.html`, and `index.html` only when the site has no front page
+- Extended by: [0096](0096-ktx2-pictures-and-quantized-structure-meshes.md): the snapshot also carries the texture worker and its transcoder with their notices, checked against the recorded hashes; [0104](0104-a-front-page-and-update-pages-for-the-public-demo.md): a site can have the publisher's own front page and update pages
 
 ## Context
 

@@ -131,12 +131,12 @@ def _link(url, text):
 
 def credits_html(entries, static_site):
     """The credits page. `static_site`: link the viewers by their exported file names (classic.html, 3d.html) rather than the launcher's routes."""
-    paths = (("./", "classic.html", "3d.html") if static_site else ("/", "/classic", "/3d"))
+    paths = (("map.html", "classic.html", "3d.html") if static_site else ("/", "/classic", "/3d"))
     items = []
     for entry in entries:
         author = _link(entry["authorUrl"], entry["author"]) if "authorUrl" in entry else html.escape(entry["author"])
         parts = [f'<cite>{html.escape(entry["title"])}</cite> by {author}',
-                 f'{_link(entry["sourceUrl"], "Source")} · Licence: {_link(entry["licenceUrl"], entry["licence"])}']
+                 f'{_link(entry["sourceUrl"], "Source")} · License: {_link(entry["licenceUrl"], entry["licence"])}']
         if "changes" in entry:
             parts.append(f'Changes: {html.escape(entry["changes"])}')
         items.append("    <li>" + "<br>".join(parts) + "</li>")
@@ -154,13 +154,13 @@ def credits_html(entries, static_site):
 </head>
 <body class="credits-page">
   <header>
-    <a class="brand" href="{paths[0]}" aria-label="Anaximander map explorer"><span class="brand-icon" aria-hidden="true">a</span><span>Anaximander<small>MAP EXPLORER</small></span></a>
+    <a class="brand" href="{"./" if static_site else "/"}" aria-label="Anaximander map explorer"><span class="brand-icon" aria-hidden="true">a</span><span>Anaximander<small>MAP EXPLORER</small></span></a>
     <nav aria-label="Demo viewers" id="viewer-links">{nav}</nav>
   </header>
   <main>
     <article class="credits">
     <h1>Credits</h1>
-    <p class="intro">The map shows these works, used under the licences named. The list is supplied by whoever published this render.</p>
+    <p class="intro">The map shows these works, used under the licenses named. The list is supplied by whoever published this render.</p>
     <ul class="credit-list">
 {chr(10).join(items)}
     </ul>

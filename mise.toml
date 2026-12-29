@@ -137,9 +137,9 @@ depends = ["demo:vendor"]
 run = "python3 eng/demo.py"
 
 [tasks."test:demo"]
-description = "Check demo HTTP isolation, view coordinates, destination links, live protocol, the static export and the Pages snapshot verification (no .NET or Docker; fetches three.js and 3DTilesRendererJS once)"
+description = "Check demo HTTP isolation, view coordinates, destination links, live protocol, the static export and its publisher (no .NET or Docker; fetches three.js and 3DTilesRendererJS once)"
 depends = ["demo:vendor"]
-run = ["python3 eng/test-demo.py", "python3 eng/test-pages-snapshot.py", "node --experimental-default-type=module --test eng/map-demo/*.test.js eng/*.test.mjs"]
+run = ["python3 eng/test-demo.py", "python3 eng/test-demo-publish.py", "node --experimental-default-type=module --test eng/map-demo/*.test.js eng/*.test.mjs"]
 
 [tasks."test:fidelity"]
 description = "Check the terrain and water fidelity measurement scripts (CIEDE2000 against published values, synthetic fixtures; no grid, Pillow and numpy)"

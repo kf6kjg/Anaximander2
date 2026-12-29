@@ -1,7 +1,7 @@
 // Where the viewers run (ADR 0089). The same pages are served by the local launcher (eng/demo.py) at `/`, and published as files of a static
-// snapshot (`demo.py --export DIR`) that a static host serves at its root or under a subpath (GitHub Pages: `/Anaximander2/`). Every URL the pages
+// snapshot (`demo.py --export DIR`) that a static host serves at its root or under a subpath. Every URL the pages
 // use is relative to the page, so both work; the two hosts differ only in names: the launcher answers `api/map` and the routes `/classic` and
-// `/3d`, a snapshot has the files `api/map.json`, `classic.html` and `3d.html`. The export marks each page it writes with
+// `/3d`, a snapshot has the files `api/map.json`, `map.html`, `classic.html` and `3d.html`. The export marks each page it writes with
 // <meta name="anaximander-static-site">, which is how a page knows the names before it has fetched anything.
 //
 // `static: true` in the snapshot's `api/demo.json` is static mode: no polls, no Refresh, no live activity, no viewer hand-off, and no user counts or
@@ -13,10 +13,10 @@ export const staticSite = Boolean(globalThis.document?.querySelector?.('meta[nam
 export const apiUrl = name => staticSite ? `api/${name}.json` : `api/${name}`;
 
 /** The viewers' addresses: the launcher's routes, or the snapshot's files (relative, so they keep a subpath). */
-export const viewerPaths = staticSite ? {leaflet: './', classic: 'classic.html', '3d': '3d.html'} : {leaflet: '/', classic: '/classic', '3d': '/3d'};
+export const viewerPaths = staticSite ? {leaflet: 'map.html', classic: 'classic.html', '3d': '3d.html'} : {leaflet: '/', classic: '/classic', '3d': '/3d'};
 
-/** True when the page is the Classic World Map: the launcher's `/classic`, or the snapshot's `classic.html`, which GitHub Pages also serves
- * without its extension (`/Anaximander2/classic`). */
+/** True when the page is the Classic World Map: the launcher's `/classic`, or the snapshot's `classic.html`, which some static
+ * hosts also serve without its extension (`/SUBPATH/classic`). */
 export const isClassicPath = (pathname, isStatic = staticSite) => pathname === '/classic' || (isStatic && /\/classic(?:\.html)?$/.test(pathname));
 
 /** The launcher's options (`api/demo`): `{gridAuthority, live, static?, credits?}`. A snapshot page that cannot read its options stays static. */

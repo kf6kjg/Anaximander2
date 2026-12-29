@@ -710,10 +710,9 @@ def main():
     export.add_argument("--rendered", help="With --export: the render's date, YYYY-MM-DD (default: the newest tile's local date)")
     parser.add_argument("--title", help="The map title the viewers show (default: the grid's name saved with the render, else the name the grid at "
                                          "--grid-url gives itself, else 'Local grid', or 'Grid snapshot' with --export); with --save-regions, the name to save")
-    export.add_argument("--data-only", action="store_true",
-                        help="With --export: write only the data part (api/, tiles/, 3d/, build.json, credits.json), to pack with eng/pages_snapshot.py")
+    parser.add_argument("--pages", type=Path, metavar="FOLDER", help="With --export: the publisher's own front page and update pages, with their pictures (ADR 0104)")
     export.add_argument("--allow-modified", action="store_true",
-                        help="With --export: allow uncommitted changes to the export's own source (local tests only; the Pages workflow refuses the result)")
+                        help="With --export: allow uncommitted changes to the export's own source (local tests only; eng/demo_publish.py refuses the result)")
     args = parser.parse_args()
     credits = None
     if args.credits is not None:
@@ -721,14 +720,16 @@ def main():
             credits = load_credits(args.credits)
         except (CreditsError, OSError) as error:
             parser.error(f"--credits: {error}")
+    if args.pages is not None and args.export is None:
+        parser.error("--pages goes with --export.")
     if args.save_regions:
         save_regions_main(parser, args)
         return
     if args.export is not None:
         export_main(parser, args, credits)
         return
-    if args.render_commit or args.rendered or args.data_only or args.allow_modified:
-        parser.error("--render-commit, --rendered, --data-only and --allow-modified go with --export.")
+    if args.render_commit or args.rendered or args.allow_modified:
+        parser.error("--render-commit, --rendered and --allow-modified go with --export.")
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("Port must be 0..65535.")
     try:
@@ -810,7 +811,7 @@ def save_regions_main(parser, args):
     if args.maps is None or args.config is None or args.no_database:
         parser.error("--save-regions needs --maps (the render's folder) and --config, and not --no-database.")
     if (args.export is not None or args.sample or args.sample_regions is not None or args.live or args.relay_url or args.sprites
-            or args.port is not None or args.credits is not None or args.render_commit or args.rendered or args.data_only or args.allow_modified):
+            or args.port is not None or args.credits is not None or args.render_commit or args.rendered or args.allow_modified):
         parser.error("--save-regions only reads the database and writes regions.json: drop the other modes and options.")
     maps = args.maps.expanduser().absolute()
     if not maps.is_dir() or maps.is_symlink():
@@ -858,10 +859,11 @@ def export_main(parser, args, credits):
     maps = args.maps.expanduser().absolute()
     if not maps.is_dir() or maps.is_symlink():
         parser.error("Map directory must exist and must not be a symlink.")
-    import demo_export  # only an export needs it
+    import demo_export, demo_pages  # only an export needs them
     try:
         if args.title is not None and plain_title(args.title) is None:
             raise ValueError("--title must be 1 to 100 visible characters.")
+        pages, pictures = demo_pages.load_pages(args.pages.expanduser()) if args.pages is not None else (None, None)
         grid = None
         if args.config and not args.no_database:
             metadata = MetadataReader(args.config.expanduser().absolute())
@@ -877,7 +879,7 @@ def export_main(parser, args, credits):
                   else "No --config and no saved region details: the snapshot has no region names (positions and tiles only).", flush=True)
         source = MapSource(maps, args.tile_name, args.ocean_name, metadata)
         demo_export.export_site(args.export, source, render_commit=args.render_commit, rendered=args.rendered, title=plain_title(args.title) or grid or "Grid snapshot", credits=credits,
-                                data_only=args.data_only, allow_modified=args.allow_modified)
+                                pages=pages, pictures=pictures, allow_modified=args.allow_modified)
     except (OSError, ValueError) as error:
         sys.exit(f"Export refused: {error}")
 

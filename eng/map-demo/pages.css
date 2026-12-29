@@ -1,0 +1,124 @@
+/* The front page and the update pages of a published snapshot (ADR 0104, eng/demo_pages.py). One palette, day and night: the pictures bring the color. */
+:root {
+  color-scheme: dark;
+  --ground: #06191d;
+  --raised: #0c262b;
+  --line: #21444a;
+  --ink: #eaf5f2;
+  --soft: #a9c5c2;
+  --aurora: #46e08c;
+  --display: Optima, Candara, "Noto Sans", "Segoe UI", system-ui, sans-serif;
+  --gutter: max(5vw, 18px);
+}
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.6 "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif; overflow-x: clip; }
+img { display: block; width: 100%; height: auto; }
+figure { margin: 0; }
+h1, h2, h3 { font-family: var(--display); font-weight: 500; line-height: 1.08; margin: 0; text-wrap: balance; }
+a { color: inherit; text-underline-offset: .22em; text-decoration-thickness: 1px; }
+a:focus-visible, input:focus-visible ~ .line, .four input:focus-visible ~ .knob, .compare input:focus-visible { outline: 3px solid var(--aurora); outline-offset: 3px; }
+
+/* The first screen */
+header { position: relative; display: grid; min-height: min(100svh, 62.5vw); }
+header > * { grid-area: 1 / 1; }
+header.update { min-height: min(82svh, 56vw); }
+.hero { position: relative; overflow: hidden; }
+.hero img { position: absolute; inset: 0; height: 100%; object-fit: cover; object-position: 50% 30%; }
+.hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, #06191dcc 0, #06191d00 22%, #06191d00 46%, #06191de6 88%, var(--ground)); }
+.hero figcaption { position: absolute; right: var(--gutter); bottom: 22px; z-index: 1; text-align: right; }
+nav { position: relative; z-index: 2; align-self: start; display: flex; flex-wrap: wrap; gap: 4px 26px; align-items: center; padding: 20px var(--gutter); }
+nav a { text-decoration: none; padding: 8px 0; }
+nav a:hover { text-decoration: underline; }
+nav .name { display: flex; align-items: center; gap: 12px; font-family: var(--display); font-size: 21px; margin-right: auto; }
+nav .name:hover { text-decoration: none; }
+/* The map pages' logo (.brand-icon in style.css), its letter a shade lighter for the dark ground. */
+.mark { display: grid; place-items: center; box-sizing: border-box; width: 42px; height: 42px; padding-bottom: 6px; border: 1px solid #d9886d; border-radius: 50%; background: #06191d80; color: #e98a6d; font: italic 36px/1 Georgia, serif; }
+.title { position: relative; z-index: 1; align-self: end; padding: 120px var(--gutter) clamp(28px, 5vw, 72px); max-width: calc(760px + 2 * var(--gutter)); }
+h1 { font-size: clamp(44px, 8.4vw, 116px); letter-spacing: -.02em; }
+.update h1 { font-size: clamp(38px, 6vw, 80px); }
+.title time { display: block; color: var(--soft); margin-top: 14px; }
+.title p { font-size: clamp(18px, 1.7vw, 22px); line-height: 1.5; margin: 16px 0 0; max-width: 58ch; }
+.title .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; font-size: 17px; }
+.actions a { background: var(--aurora); color: #04211a; font-weight: 600; text-decoration: none; padding: 12px 22px; border-radius: 3px; }
+.actions a:hover { background: #7beeb0; }
+.actions .quiet { background: #06191db3; color: var(--ink); font-weight: 500; box-shadow: inset 0 0 0 1px #eaf5f266; }
+.actions .quiet:hover { background: var(--raised); }
+
+/* Sections: a few words, then pictures as large as the window lets them be */
+section { padding: clamp(52px, 8vw, 120px) 0 0; }
+.words { padding: 0 var(--gutter); max-width: calc(66ch + 2 * var(--gutter)); margin: 0 auto; text-align: center; }
+h2 { font-size: clamp(30px, 4vw, 54px); }
+.words p { color: var(--soft); margin: 18px 0 0; }
+.pictures, .compare { margin-top: clamp(26px, 3.4vw, 48px); }
+.pictures { display: grid; gap: clamp(8px, 1vw, 16px); }
+.n1 img { max-height: 92svh; object-fit: cover; }
+.n2, .n3, .n4 { padding: 0 clamp(8px, 1vw, 16px); }
+.n2, .n4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+figcaption { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 10px clamp(8px, 1vw, 16px) 0; color: var(--soft); font-size: 15px; }
+.n1 figcaption, .compare figcaption { justify-content: center; padding-inline: var(--gutter); }
+figcaption a, .words a, .faq a, .notes a { color: var(--aurora); }
+
+/* The slider: a range input over two pictures of one view. pages.js moves --cut; without it the cut stays in the middle. */
+.pair { --cut: 50%; position: relative; overflow: hidden; width: fit-content; max-width: 100%; margin: 0 auto; }
+.pair > img { width: auto; max-width: 100%; max-height: 94svh; }
+.after { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--cut)); }
+.after img { height: 100%; }
+.line { position: absolute; inset: 0 auto 0 var(--cut); width: 2px; margin-left: -1px; background: #fff; pointer-events: none; }
+.line::after { content: "◂ ▸"; position: absolute; top: 50%; left: 50%; width: 52px; height: 52px; margin: -26px; display: grid; place-items: center; border-radius: 50%; background: #fff; color: #06191d; font-size: 16px; }
+.label { position: absolute; bottom: 14px; padding: 5px 12px; background: #06191dd9; font-size: 15px; pointer-events: none; }
+.left { left: 14px; }
+.right { right: 14px; }
+
+/* Four pictures: the cut also moves up and down, and a knob where the two cuts cross follows a finger or the mouse. */
+.four { --level: 50%; cursor: move; touch-action: pan-y; user-select: none; }
+.below { position: absolute; inset: 0; clip-path: inset(var(--level) 0 0 0); }
+.below img { height: 100%; }
+.after.below { clip-path: inset(var(--level) 0 0 var(--cut)); }
+.level { inset: var(--level) 0 auto 0; width: auto; height: 2px; margin: -1px 0 0; }
+.four .line::after { content: none; }
+.knob { position: absolute; left: var(--cut); top: var(--level); width: 60px; height: 60px; margin: -30px; display: grid; place-items: center; border-radius: 50%; background: #fff; color: #06191d; touch-action: none; }
+.knob::after { content: "\25B4\A\25C2\2002\25B8\A\25BE"; white-space: pre; text-align: center; font-size: 15px; line-height: 0.95; }
+.top, .bottom { left: 50%; transform: translateX(-50%); }
+.label.top { top: 14px; bottom: auto; }
+.four .label { z-index: 1; }
+.pair input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+.four input { pointer-events: none; }
+
+/* What changed, and the other updates */
+.notes, .updates, .faq { padding-inline: var(--gutter); max-width: calc(1240px + 2 * var(--gutter)); margin: 0 auto; }
+.groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 34px 56px; margin-top: 34px; }
+h3 { font-size: 23px; }
+.groups ul { margin: 12px 0 0; padding: 0; list-style: none; }
+.groups li { padding: 11px 0; border-top: 1px solid var(--line); color: var(--soft); }
+.updates ul { margin: 26px 0 0; padding: 0; list-style: none; }
+.faq { max-width: calc(76ch + 2 * var(--gutter)); }
+.faq details { border-top: 1px solid var(--line); padding: 4px 0; }
+.faq h2 { margin-bottom: 26px; }
+.faq summary { cursor: pointer; padding: 14px 0; font: 500 clamp(19px, 1.8vw, 23px)/1.3 var(--display); }
+.faq summary:hover { color: var(--aurora); }
+.faq summary:focus-visible { outline: 3px solid var(--aurora); outline-offset: 3px; }
+.faq p { color: var(--soft); margin: 0 0 16px; }
+.updates a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 24px; padding: 20px 0; border-top: 1px solid var(--line); text-decoration: none; }
+.updates strong { font: 500 clamp(21px, 2.2vw, 28px)/1.2 var(--display); }
+.updates a:hover strong { color: var(--aurora); }
+.updates span { grid-column: 1 / -1; color: var(--soft); max-width: 70ch; }
+.updates time { color: var(--soft); }
+footer { margin-top: clamp(60px, 9vw, 130px); padding: 26px var(--gutter) 40px; background: var(--raised); color: var(--soft); }
+footer p { margin: 0; }
+
+@media (max-width: 720px) {
+  header, header.update { min-height: 0; grid-template-rows: auto auto; }
+  header > .hero { grid-area: 1 / 1; height: 74svh; }
+  header > nav { grid-area: 1 / 1; }
+  header > .title { grid-area: 2 / 1; padding-top: 0; margin-top: -13svh; }
+  .hero figcaption { display: none; }
+  nav { gap: 0 18px; font-size: 16px; }
+  nav .name { flex-basis: 100%; }
+  .n3 { grid-template-columns: minmax(0, 1fr); }
+  .label { font-size: 14px; bottom: 8px; padding: 3px 8px; }
+  .left { left: 8px; }
+  .right { right: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

@@ -939,10 +939,10 @@ class ExportTests(ExportFixture):
         named |= {exported_index["root"]["extras"]["anaximander"][k] for k in ("environment", "waterNormal")}
         self.assertEqual({n for n in files if n.startswith("3d/")}, {"3d/tileset.json"} | {f"3d/{n}" for n in named})
         self.assertEqual(named, self.current)
-        # The web files: the launcher's static list less the live modules, the three pages, the notices, the API files, the build record, the credits.
+        # The web files: the launcher's static list less the live modules, the pages, the notices, the API files, the build record, the credits.
         web = {n for n in files if not n.startswith(("tiles/", "3d/", "api/"))}
         expected_web = (demo.STATIC - {"index.html", "view3d.html"} - {"live-overlay.js", "live-subscriber.js", "live-wire.js", "demo-sprites.js", "server-sprites.js"}
-                        | {"index.html", "classic.html", "3d.html", "build.json", "credits.json", "credits.html", "vendor/three/NOTICE.md",
+                        | {"index.html", "map.html", "classic.html", "3d.html", "build.json", "credits.json", "credits.html", "vendor/three/NOTICE.md",
                            "vendor/3d-tiles-renderer/NOTICE.md", "vendor/basis/NOTICE.md", "vendor/leaflet/provenance.json"})
         self.assertEqual(web, expected_web)
         self.assertEqual({n for n in files if n.startswith("api/")}, {"api/demo.json", "api/map.json", "api/regions.json"})
@@ -962,7 +962,7 @@ class ExportTests(ExportFixture):
         self.assertEqual((build["rendered"], build["renderCommit"], build["repository"]), ("2026-12-20", "3a0c3d6", "https://github.com/kf6kjg/Anaximander2"))
         # Each page carries the launcher's policy as a meta tag (connect-src 'self', the 3D page's import-map hash, no frame-ancestors), the static
         # marker, relative addresses only, and, with credits, a link to the credits page.
-        for page, is_3d in (("index.html", False), ("classic.html", False), ("3d.html", True)):
+        for page, is_3d in (("map.html", False), ("classic.html", False), ("3d.html", True)):
             text = (self.out / page).read_text()
             policy = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)">', text)[1]
             self.assertEqual(policy, demo.page_policy(is_3d, meta=True, page=text.encode()))
@@ -977,7 +977,8 @@ class ExportTests(ExportFixture):
             self.assertIn("snapshot", description[0])
             self.assertNotIn("local", description[0].lower(), page)
             self.assertIsNone(re.search(r'(?:href|src)="/(?!/)', text), page)
-        self.assertEqual((self.out / "index.html").read_bytes(), (self.out / "classic.html").read_bytes())
+        for page in ("index.html", "classic.html"):  # the 2D page reads its own address to know which view it is; without a front page it is the front page too
+            self.assertEqual((self.out / page).read_bytes(), (self.out / "map.html").read_bytes())
         # The credits as checked, every value escaped, every link without opener or referrer.
         self.assertEqual(json.loads((self.out / "credits.json").read_bytes()), self.credits)
         page = (self.out / "credits.html").read_text()
@@ -992,7 +993,7 @@ class ExportTests(ExportFixture):
         self.export(metadata=None)
         files = self.files()
         self.assertFalse({"credits.html", "credits.json"} & files)
-        for page in ("index.html", "classic.html", "3d.html"):
+        for page in ("index.html", "map.html", "classic.html", "3d.html"):
             self.assertNotIn("credits.html", (self.out / page).read_text())
         self.assertFalse(json.loads((self.out / "api/demo.json").read_bytes())["credits"])
         self.assertTrue(all(r["name"] is None for r in json.loads((self.out / "api/map.json").read_bytes())["regions"]))
@@ -1193,7 +1194,7 @@ class ExportTests(ExportFixture):
                            "no readable commit": state("", None), "no git at all": lambda *args: None}.items():
             with self.subTest(label), mock.patch.object(demo_export, "git", git):
                 self.refused("uncommitted", allow_modified=False)
-                self.export(allow_modified=True, data_only=True)
+                self.export(allow_modified=True)
                 record = json.loads((self.out / "build.json").read_bytes())
                 self.assertTrue(record["exportModified"])
                 shutil.rmtree(self.out)
@@ -1207,15 +1208,15 @@ class ExportTests(ExportFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("go with --export", result.stderr)
 
-    def test_the_data_part_alone_is_the_snapshot_the_pages_workflow_verifies(self):
+    def test_the_data_files_have_only_names_the_publisher_takes(self):
         import demo_export
-        self.export(data_only=True, credits=self.credits)
-        files = self.files()
+        self.export(credits=self.credits)
+        files = self.files() - set(demo_export.viewer_plan(self.credits))
         self.assertTrue(all(demo_export.data_name(name) for name in files), files)
         self.assertEqual({name for name in files if not name.startswith(("tiles/", "3d/"))},
                          {"api/demo.json", "api/map.json", "api/regions.json", "build.json", "credits.json"})
         self.assertIn("3d/tileset.json", files)
-        # A tile name outside the published character set (a space here) is refused rather than packed.
+        # A tile name outside the published character set (a space here) is refused.
         shutil.rmtree(self.out)
         source = demo.MapSource(self.root, pattern="map {Z} {X} {Y}", metadata=self.metadata)
         (self.root / "map 1 1000 1000.png").write_bytes(b"image")
@@ -1245,6 +1246,173 @@ class ExportTests(ExportFixture):
 
 
 REAL_RUN = subprocess.run
+
+
+def jpeg(width=800, height=500, extra=b"", tail=b"picture"):
+    """The bytes of a JPEG's headers, as far as the export reads them: size and segments."""
+    frame = b"\xff\xc0\x00\x11\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big") + b"\x03" + bytes(9)
+    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(9) + extra + frame + b"\xff\xda\x00\x02" + tail
+
+
+FRONT = """
+title = "Anaximander <2>"
+lead = "A map & more."
+hero = {file = "palace.jpg", alt = "A \\"palace\\"", caption = "Aurora", at = "x=256381&y=258941&zoom=2.9&z=45&heading=0&pitch=-32"}
+[[section]]
+title = "Seen <b>whole</b>"
+text = '''
+One paragraph
+on two lines.
+
+<script>alert(1)</script>
+'''
+compare = {before = "old.jpg", after = "new.jpg", before_label = "Viewer", after_label = "Anaximander", alt = "The falls."}
+[[section]]
+title = "From above"
+pictures = [{file = "falls.jpg", alt = "Falls", at2d = "x=259456&y=258432&zoom=1.5"}, {file = "palace.jpg", alt = "Palace"}]
+[[faq]]
+question = "Is it <safe>?"
+answer = '''
+Yes & [no <b>](https://example.org/?a=1&b=2).
+
+See [the update](update-3.1.0.html) & [credits](credits.html), not [this].'''
+"""
+FOUR = """
+[[section]]
+title = "Four ways"
+compare = {before = "old.jpg", after = "new.jpg", before_below = "falls.jpg", after_below = "palace.jpg", before_label = "Viewer", after_label = "Map", above_label = "Wire", below_label = "Done", alt = "A pier."}
+"""
+UPDATE = """
+title = "The 3D update"
+lead = "Now in 3D."
+date = 2026-12-28
+hero = {file = "palace.jpg", alt = "A palace"}
+[[notes]]
+title = "New"
+items = ["A 3D map & more", "Partial updates"]
+"""
+
+
+class PagesTests(ExportFixture):
+    """The publisher's own front page and update pages (ADR 0104, eng/demo_pages.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = Path(self.temp.name) / "pages"
+        (self.folder / "pictures").mkdir(parents=True)
+        (self.folder / "front.toml").write_text(FRONT)
+        (self.folder / "update-3.1.0.toml").write_text(UPDATE)
+        (self.folder / "update-3.0.10.toml").write_text(UPDATE.replace("The 3D update", "An older one"))
+        for name in ("palace", "old", "new", "falls", "unused"):
+            (self.folder / f"pictures/{name}.jpg").write_bytes(jpeg(tail=name.encode()))
+
+    def export_pages(self, **options):
+        import demo_pages
+        pages, pictures = demo_pages.load_pages(self.folder)
+        return self.export(pages=pages, pictures=pictures, **options)
+
+    def test_the_pages_are_written_with_their_pictures_and_the_map_keeps_its_own_page(self):
+        self.export(credits=self.credits)
+        plain = self.files()
+        shutil.rmtree(self.out)
+        self.export_pages(credits=self.credits)
+        self.assertEqual(self.files() - plain, {"pages.json", "pages.css", "pages.js", "update-3.1.0.html", "update-3.0.10.html",
+                                                *(f"pictures/{name}.jpg" for name in ("palace", "old", "new", "falls"))})
+        self.assertEqual((self.out / "map.html").read_bytes(), (self.out / "classic.html").read_bytes())
+        front = (self.out / "index.html").read_text()
+        self.assertNotIn("anaximander-static-site", front)
+        self.assertNotIn("alert(1)</script>", front)
+        self.assertIn("<h2>Seen &lt;b&gt;whole&lt;/b&gt;</h2><p>One paragraph on two lines.</p><p>&lt;script&gt;alert(1)&lt;/script&gt;</p>", front)
+        self.assertIn('alt="A &quot;palace&quot;"', front)
+        self.assertIn("<details><summary>Is it &lt;safe&gt;?</summary><p>Yes &amp; <a href=\"https://example.org/?a=1&amp;b=2\" rel=\"noopener noreferrer\">no &lt;b&gt;</a>.</p>"
+                      "<p>See <a href=\"update-3.1.0.html\">the update</a> &amp; <a href=\"credits.html\">credits</a>, not [this].</p></details>", front)
+        self.assertIn('href="#faq"', front)
+        self.assertIn('href="3d.html#x=256381&amp;y=258941&amp;zoom=2.9&amp;z=45&amp;heading=0&amp;pitch=-32"', front)
+        self.assertIn('href="map.html#x=259456&amp;y=258432&amp;zoom=1.5"', front)
+        self.assertLess(front.index("update-3.1.0.html"), front.index("update-3.0.10.html"), "the newest update is first")
+        update = (self.out / "update-3.1.0.html").read_text()
+        self.assertIn("/releases/tag/v3.1.0", update)
+        self.assertIn("<li>A 3D map &amp; more</li>", update)
+        self.assertIn('href="./#faq"', update)
+        self.assertNotIn("<details>", update, "an update shows only its own questions")
+        for name in ("index.html", "update-3.1.0.html", "update-3.0.10.html"):
+            text = (self.out / name).read_text()
+            policy = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)">', text)[1]
+            self.assertIn("script-src 'self';", policy)
+            self.assertNotIn("unsafe", policy)
+            self.assertIn('href="credits.html"', text)
+            local = {link.split("#")[0] for link in re.findall(r'(?:href|src)="([^"]*)"', text) if not link.startswith(("https://", "data:", "#"))}
+            self.assertLessEqual(local - {"./"}, self.files(), name)
+
+    def test_a_comparison_of_four_pictures_has_a_cut_each_way(self):
+        import demo_pages
+        path = self.folder / "update-3.1.0.toml"
+        path.write_text(UPDATE + FOUR)
+        self.export_pages()
+        page = (self.out / "update-3.1.0.html").read_text()
+        for file, alt in (("old", "Viewer, Wire"), ("new", "Map, Wire"), ("falls", "Viewer, Done"), ("palace", "Map, Done")):
+            self.assertRegex(page, f'<img src="pictures/{file}.jpg" [^>]*alt="A pier. {alt}."')
+        self.assertEqual(page.count('<input type="range"'), 2)
+        raw = (self.out / "pages.json").read_bytes()
+        self.assertEqual(demo_pages.pages_json(demo_pages.parse_pages(raw)), raw)
+        self.assertNotIn('class="pair four"', (self.out / "index.html").read_text())
+        for wrong, message in ((FOUR.replace('below_label = "Done", ', ""), "missing below_label"), (FOUR.replace("falls.jpg", "gone.jpg"), "is not there")):
+            path.write_text(UPDATE + wrong)
+            with self.assertRaisesRegex(demo_pages.PagesError, message):
+                demo_pages.load_pages(self.folder)
+        path.write_text(UPDATE + FOUR)
+        (self.folder / "pictures/falls.jpg").write_bytes(jpeg(801))
+        with self.assertRaisesRegex(demo_pages.PagesError, "differ in size"):
+            demo_pages.load_pages(self.folder)
+
+    def test_a_folder_that_is_not_this_shape_is_refused(self):
+        import demo_pages
+        exif = b"\xff\xe1\x00\x08Exif\x00\x00"
+        cases = [
+            ("front.toml", FRONT.replace("lead =", "leed ="), "unknown fields: leed"),
+            ("front.toml", FRONT.replace("lead = \"A map & more.\"", ""), "missing lead"),
+            ("front.toml", FRONT.replace("Seen", "Se\u202een"), "invisible"),
+            ("front.toml", FRONT.replace("&pitch=-32", "&pitch=javascript"), "part of a map address"),
+            ("front.toml", FRONT.replace("old.jpg", "../old.jpg"), "picture's name"),
+            ("front.toml", FRONT.replace("old.jpg", "gone.jpg"), "is not there"),
+            ("front.toml", "title = ", "is not TOML"),
+            ("front.toml", FRONT.replace("question =", "query ="), "unknown fields: query"),
+            ("front.toml", FRONT.replace("Is it <safe>?", ""), "faq 1: question"),
+            ("front.toml", FRONT.replace("(https://example.org", "(http://example.org"), "must be an https"),
+            ("front.toml", FRONT.replace("(https://example.org/?a=1&b=2)", "(javascript:alert)"), "must be an https"),
+            ("front.toml", FRONT.replace("(https://example.org", "(https://user:word@example.org"), "no user name"),
+            ("front.toml", FRONT.replace("(credits.html)", "(credits.html )"), "not .words..address."),
+            ("front.toml", FRONT.replace("(credits.html)", "(../secret.html)"), "must be an https"),
+            ("front.toml", FRONT.replace("(update-3.1.0.html)", "(update-9.9.9.html)"), "which is not there"),
+            ("update-3.1.0.toml", UPDATE.replace("2026-12-28", "2026"), "date must be"),
+            ("update-3.1.toml", UPDATE, "is not a page's name"),
+            ("pictures/new.jpg", jpeg(801), "differ in size"),
+            ("pictures/new.jpg", jpeg(extra=exif), "metadata"),
+            ("pictures/new.jpg", jpeg(extra=b"\xff\xfe\x00\x06home"), "metadata"),
+            ("pictures/new.jpg", jpeg(200), "pixels a side"),
+            ("pictures/new.jpg", b"\x89PNG", "not a JPEG"),
+        ]
+        for name, content, message in cases:
+            path = self.folder / name
+            before = path.read_bytes() if path.exists() else None
+            path.write_bytes(content if isinstance(content, bytes) else content.encode())
+            with self.subTest(name=name, message=message), self.assertRaisesRegex(demo_pages.PagesError, message):
+                demo_pages.load_pages(self.folder)
+            path.unlink() if before is None else path.write_bytes(before)
+        demo_pages.load_pages(self.folder)
+        (self.folder / "pictures/new.jpg").unlink()
+        (self.folder / "pictures/new.jpg").symlink_to(self.folder / "pictures/old.jpg")
+        with self.assertRaisesRegex(demo_pages.PagesError, "not a regular file"):
+            demo_pages.load_pages(self.folder)
+
+    def test_the_published_text_makes_the_same_pages_again(self):
+        import demo_pages
+        self.export_pages()
+        raw = (self.out / "pages.json").read_bytes()
+        pages = demo_pages.parse_pages(raw)
+        self.assertEqual(demo_pages.pages_json(pages), raw)
+        with self.assertRaises(demo_pages.PagesError):
+            demo_pages.parse_pages(raw.replace(b'"lead"', b'"html"', 1))
 
 
 class FakeDotnet:
@@ -1562,7 +1730,7 @@ class SavedRegionsTests(ExportFixture):
 
     def export_cli(self, *argv, dotnet=None):
         return self.run_main("--export", str(self.out), "--maps", str(self.root), "--render-commit", "3a0c3d6", "--rendered", "2026-12-20",
-                             "--data-only", "--allow-modified", *argv, dotnet=dotnet)
+                             "--allow-modified", *argv, dotnet=dotnet)
 
     def exported_names(self):
         return {(r["x"], r["y"]): (r["name"], r["rating"]) for r in json.loads((self.out / "api/map.json").read_bytes())["regions"]}

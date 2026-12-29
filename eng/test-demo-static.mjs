@@ -66,11 +66,11 @@ async function until(check, label, ms = 15000) {
 // The fixture: two named regions with presence a snapshot must not publish, an ocean ring tile, a hidden manifest, a lookup folder, a small 3D
 // tileset of two flat-coloured ramps (the shape of ADR 0058) and a credits list, exported with the export's own code.
 const FIXTURE = `
-import json, struct, sys
+import base64, json, struct, sys, zlib
 from pathlib import Path
 from unittest.mock import Mock
 sys.path.insert(0, 'eng')
-import demo, demo_export
+import demo, demo_export, demo_pages
 root, out = Path(sys.argv[1]), Path(sys.argv[2])
 root.mkdir(parents=True)
 out.parent.mkdir(parents=True)
@@ -122,7 +122,19 @@ metadata.read.return_value = {'regions': [dict(x=1000, y=1000, name='Harbor', on
                                           dict(x=1001, y=1000, name='Reef', online=False, users=0, rating='Mature')]}
 credits = [{'title': 'Test rock', 'author': 'A. Author', 'authorUrl': 'https://example.org/a', 'sourceUrl': 'https://example.org/rock',
             'licence': 'CC BY 4.0', 'licenceUrl': 'https://creativecommons.org/licenses/by/4.0/'}]
-demo_export.export_site(out, demo.MapSource(root, metadata=metadata), render_commit='3a0c3d6', rendered='2026-12-20', credits=credits,
+# A front page and an update page (ADR 0104): a dark and a light 400-pixel picture, and a slider between them.
+pages = root.parent / 'pages'
+(pages / 'pictures').mkdir(parents=True)
+for name, packed in (('dark', 'eNr7f+P/AwYBLzdPNwZGRgYGRiBk+H+bwZlBgJuHj4dLgI+XT0hQQFhCQ0pCTEzCUFlVVsPK2NbG0tjC3MEjxs/BJdzV3CIgNzA8Pik9I93Ot7CyIKUiJjU9+f8hBm4OxglAyCjI8P8IgyjYfBTA8v8WAwdYlHEKwyggC9QDg1ZEAD1kN0BDlpGVScYfrwo2e0IqGO0VgSpgMSXwn2EUjkK6QvypUwCYOm8CAHnjbYY='),
+                     ('light', 'eNr7f+P/AwYBLzdPNwZGRgYGRiBk+H+bwZlBgJuHj4dLgI+XT0hQQFhCQ0pCTEzCUFlVVsPK2NbG0tjC3MEjxs/BJdzV3CIgNzA8Pik9I93Ot7CyIKUiJjU9+f8hBm4OxglAyCjI8P8IgyjYfBTA+v8WAwdYlHEJwyggC9gDg1ZEAD1kN0BDlpGVScYfrwo2e0IqGO0VgSpgMSUwGuTkAX4CgSwADOSbANmQNZA=')):
+    (pages / 'pictures' / (name + '.jpg')).write_bytes(zlib.decompress(base64.b64decode(packed)))
+hero = 'hero = {file = "dark.jpg", alt = "Harbor", at = "x=256128&y=256128&zoom=0&z=10&heading=0&pitch=-40"}'
+pair = 'compare = {before = "dark.jpg", after = "light.jpg", before_label = "Before", after_label = "After", alt = "Harbor."}'
+(pages / 'front.toml').write_text('title = "Fixture"\\nlead = "A lead."\\n' + hero + '\\n[[section]]\\ntitle = "Compared"\\n' + pair)
+(pages / 'update-3.1.0.toml').write_text('title = "An update"\\nlead = "A lead."\\ndate = 2026-12-28\\n' + hero + '\\n[[notes]]\\ntitle = "New"\\nitems = ["One"]\\n[[section]]\\ntitle = "Four"\\ncompare = {before = "dark.jpg", after = "light.jpg", before_below = "light.jpg", '
+  'after_below = "dark.jpg", before_label = "Before", after_label = "After", above_label = "Above", below_label = "Below", alt = "Harbor."}')
+pages, pictures = demo_pages.load_pages(pages)
+demo_export.export_site(out, demo.MapSource(root, metadata=metadata), render_commit='3a0c3d6', rendered='2026-12-20', credits=credits, pages=pages, pictures=pictures,
                         allow_modified=True)  # a test fixture, from whatever state this checkout is in; never published
 `;
 
@@ -198,9 +210,40 @@ async function checkSite(site, {fixture, credits}, dir, context) {
     for (const value of texts) assert.doesNotMatch(value, /\((?:\d+|—) - |\(offline\)/, `presence shown: ${value}`);
   };
 
-  // Leaflet, at the subpath's index.
-  await go(base.href, leafletReady, 'the Leaflet viewer under the subpath');
-  assert.equal(await evaluate('location.pathname'), base.pathname);
+  // The front page and the updates it lists, when the site has them (ADR 0104): every picture there, the slider moved by its keys, no page wider than the window.
+  const own = await fetch(new URL('pages.json', base)).then(response => response.ok ? response.json() : null);
+  for (const name of Object.keys(own ?? {})) {
+    await go(new URL(name === 'front' ? './' : name + '.html', base).href, `document.querySelector('h1')?.textContent === ${JSON.stringify(own[name].title)}`, `the page ${name}`);
+    await evaluate("document.querySelectorAll('img').forEach(image => { image.loading = 'eager'; })");
+    await until(() => evaluate("[...document.images].every(image => image.complete && image.naturalWidth > 0)"), `the pictures of ${name}`, 60000);
+    assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), `${name} fits the window`);
+    if (await evaluate("!!document.querySelector('.pair input')")) {
+      const cut = () => evaluate("parseFloat(document.querySelector('.pair').style.getPropertyValue('--cut'))");
+      assert.equal(await cut(), 50, 'the slider starts in the middle');
+      await evaluate("document.querySelector('.pair input').focus()");
+      for (const type of ['rawKeyDown', 'keyUp']) await call('Input.dispatchKeyEvent', {type, key: 'End', code: 'End', windowsVirtualKeyCode: 35});
+      await until(async () => await cut() === 100, 'the slider follows its keys');
+    }
+    if (await evaluate("!!document.querySelector('.four')")) {
+      const cuts = () => evaluate("(style => [style.getPropertyValue('--cut'), style.getPropertyValue('--level')].map(parseFloat))(document.querySelector('.four').style)");
+      await evaluate("document.querySelector('.four input').value = 50; document.querySelector('.four input').dispatchEvent(new Event('input'))");
+      for (const key of ['ArrowDown', 'ArrowLeft']) {
+        await evaluate("document.querySelector('.four input').focus()");
+        for (const type of ['rawKeyDown', 'keyUp']) await call('Input.dispatchKeyEvent', {type, key, code: key, windowsVirtualKeyCode: key === 'ArrowDown' ? 40 : 37});
+      }
+      await until(async () => String(await cuts()) === '48,52', 'the arrow keys move both cuts');
+      const box = await evaluate("(async pair => { pair.scrollIntoView({block: 'center', behavior: 'instant'}); for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame); const {left, top, width, height} = pair.getBoundingClientRect(); return {left, top, width, height}; })(document.querySelector('.four'))");
+      const at = (x, y) => ({x: box.left + box.width * x, y: box.top + box.height * y, button: 'left', buttons: 1, clickCount: 1});
+      await call('Input.dispatchMouseEvent', {type: 'mousePressed', ...at(0.5, 0.5)});
+      await call('Input.dispatchMouseEvent', {type: 'mouseMoved', ...at(0.25, 0.75)});
+      await call('Input.dispatchMouseEvent', {type: 'mouseReleased', ...at(0.25, 0.75), buttons: 0});
+      await until(async () => (await cuts()).every((value, axis) => Math.abs(value - [25, 75][axis]) < 1), 'a drag moves both cuts');
+    }
+    if (name === 'front') assert.deepEqual(await evaluate("[...document.querySelectorAll('.updates a')].map(a => a.getAttribute('href'))"), Object.keys(own).slice(1).map(other => other + '.html'));
+  }
+
+  // Leaflet.
+  await go(new URL(own ? 'map.html' : './', base).href, leafletReady, 'the Leaflet viewer under the subpath');
   for (const selector of ['#refresh', '#live-controls']) assert.ok(await hidden(selector), `${selector} is hidden in static mode`);
   assert.equal(await text('#source-badge'), 'SNAPSHOT');
   await checkFooter();
@@ -245,14 +288,14 @@ async function checkSite(site, {fixture, credits}, dir, context) {
   await evaluate(`document.querySelector('#viewer-links a[href^="classic.html"]').click()`);
   await until(async () => { try { return await evaluate(`location.pathname === ${JSON.stringify(base.pathname + 'classic.html')} && document.body.classList.contains('classic-demo') && ${leafletReady}`); } catch { return false; } },
     'the Classic World Map under the subpath', 60000);
-  near(await pose('#viewer-links a[href^="./"]'), fromThree, 'Classic kept the location');
+  near(await pose('#viewer-links a[href^="map.html"]'), fromThree, 'Classic kept the location');
   assert.ok(await hidden('#live-controls'), 'no People switch');
   await checkFooter();
-  const fromClassic = await pose('#viewer-links a[href^="./"]');
+  const fromClassic = await pose('#viewer-links a[href^="map.html"]');
 
-  // Back to Leaflet by Classic's link: the subpath's index, same location.
-  await evaluate(`document.querySelector('#viewer-links a[href^="./"]').click()`);
-  await until(async () => { try { return await evaluate(`location.pathname === ${JSON.stringify(base.pathname)} && location.hash.includes('x=') && ${leafletReady}`); } catch { return false; } },
+  // Back to Leaflet by Classic's link: same location.
+  await evaluate(`document.querySelector('#viewer-links a[href^="map.html"]').click()`);
+  await until(async () => { try { return await evaluate(`location.pathname === ${JSON.stringify(base.pathname + 'map.html')} && location.hash.includes('x=') && ${leafletReady}`); } catch { return false; } },
     'Leaflet again', 60000);
   near(await pose('#viewer-links a[href^="3d.html"]'), fromClassic, 'Leaflet kept the location');
 
@@ -288,7 +331,7 @@ async function checkSite(site, {fixture, credits}, dir, context) {
   for (const name of ['api/demo.json', 'api/map.json', 'build.json', '3d/tileset.json']) {
     assert.ok(requests.some(url => url.startsWith(new URL(name, base).href)), `${name} was read under the subpath`);
   }
-  return {requests: requests.length};
+  return {requests: requests.length, pages: Object.keys(own ?? {}).length};
 }
 
 async function attempt(dir, context, site, options) {
@@ -318,7 +361,7 @@ try {
     const context = {distress: [], page: null, chrome: null};
     try {
       const result = await attempt(dir, context, site, options);
-      console.log(`Static snapshot at ${site}: Leaflet, 3D and Classic loaded under the subpath, the links kept the location, static mode held, ` +
+      console.log(`Static snapshot at ${site}: ${result.pages} pages of its own, Leaflet, 3D and Classic loaded under the subpath, the links kept the location, static mode held, ` +
         `${result.requests} requests with no failure, no WebSocket, no api/regions and no console error${number > 1 ? ` (after ${number - 1} infrastructure retr${number === 2 ? 'y' : 'ies'})` : ''}.`);
       break;
     } catch (error) {
