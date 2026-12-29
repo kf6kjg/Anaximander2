@@ -1,39 +1,82 @@
 # Live map relay
 
-The relay is a separate executable, `LiveMap.Relay`, that receives live map frames from simulators (producers) and fans
-them out to public map pages (subscribers), as the [live map specification](live-map/README.md) defines and
-[ADR 0045](adr/0045-live-map-relay.md) records. It shares no process, configuration file or port with the tile server and
-needs no database, asset server or Halcyon library package. The Halcyon producer is built in Halcyon; this repository's
-simulator-free stand-in producer (`Source/LiveMap.StandIn`) is what the relay is tested against.
+The live map relay shows avatars, vehicles and moving objects on a web map as they move. It is for operators who want a live map, and it is optional:
+Anaximander draws its tiles without it.
 
-Status: version 1.1 of the protocol on both legs (1.0 plus the sprite feature and orientation, [ADR 0088](adr/0088-live-map-orientation-and-the-producer-appearance-snapshot.md)), with the quality ladder policy of
-[ADR 0046](adr/0046-live-map-quality-policy.md): each producer is sent the poorest level its subscribers need and the relay's
-load allows, and a slow subscriber is made coarser before its budget closes it. The CPU and inbound budgets are set from the
-load measurements ([live-map-load.md](live-map-load.md), for a relay on four cores); the other thresholds are the
-specification's and are provisional; see [What is not done yet](#what-is-not-done-yet).
+It is a program of its own, `LiveMap.Relay`. Simulators send it the positions (the *producers*), and it passes them on to every open map page (the
+*subscribers*). It shares no process, configuration file or port with Anaximander, and needs no database or asset server.
+
+Before you plan with it:
+
+- **No Halcyon release sends live positions yet.** Until one does, you can try the relay with made-up activity in the
+  [map demo](map-demo.md#live-activity).
+- **The feed is public.** Anyone who can reach it can read it, without a key. Read the [security and privacy notes](#security-and-privacy-notes).
+- **You need your own map page.** The one in the [map demo](map-demo.md) is demo grade.
+- Linux x64 is the only verified platform. Some limits are still provisional; see [what is not done yet](#what-is-not-done-yet).
+
+**For developers.** The relay speaks version 1.1 of the protocol in the [live map specification](live-map/README.md) on both sides: 1.0 plus sprites and
+orientation ([ADR 0088](adr/0088-live-map-orientation-and-the-producer-appearance-snapshot.md)). [ADR 0045](adr/0045-live-map-relay.md) records its design,
+and [ADR 0046](adr/0046-live-map-quality-policy.md) how it lowers the quality under load: each simulator is asked for no more detail than its viewers need
+and the relay can carry, and a slow viewer gets coarser data before it is disconnected. The tests use a stand-in for the simulator,
+`Source/LiveMap.StandIn`. The CPU and inbound budgets come from [load measurements](live-map-load.md) on four cores.
 
 ## Run
 
-Framework-dependent, Linux x64 verified, needs Microsoft.AspNetCore.App 11.0 (as the tile server). From a release archive
-the relay is in `Anaximander/live-map-relay/`; from source:
+The relay needs the ASP.NET Core 11.0 runtime, as Anaximander does. A release archive has it in `Anaximander/live-map-relay/`.
+
+1. Copy the sample configuration, which lies beside the program, to a private place:
+
+   ```sh
+   cp live-map-relay/LiveMapRelay.sample.toml /private/path/LiveMapRelay.toml
+   ```
+
+2. In the copy, set `APIKeys` under `[Producers]` to a long random key. The simulators send the same key.
+3. Start it:
+
+   ```sh
+   dotnet live-map-relay/LiveMap.Relay.dll --config /private/path/LiveMapRelay.toml
+   ```
+
+4. Check it. The answer is `{"status":"Healthy"}`:
+
+   ```sh
+   curl http://127.0.0.1:6480/health/ready
+   ```
+
+5. To let others reach it, put a reverse proxy with TLS in front, and set `Listener.TrustedProxies` to the proxy's address. The relay has no TLS of its own.
+
+From source, copy `Source/LiveMap.Relay/LiveMapRelay.sample.toml` and start it with:
 
 ```sh
-cp Source/LiveMap.Relay/LiveMapRelay.sample.toml /private/path/LiveMapRelay.toml   # then set [Producers] APIKeys
 mise exec -- dotnet run --project Source/LiveMap.Relay -- --config /private/path/LiveMapRelay.toml
-# or, published:
-dotnet live-map-relay/LiveMap.Relay.dll --config /private/path/LiveMapRelay.toml
 ```
 
-The configuration is found from `--config PATH`, then `ANAX_RELAY_CONFIG`, then `LiveMapRelay.toml` in the working
-directory or beside the executable. Exit codes follow the tile server: 0 success, 1 failure (for example the port is in
-use), 2 invalid configuration, 130 stopped by SIGINT or SIGTERM. Logs go to standard output, one line each, UTC.
+Without `--config`, the relay looks at the file that `ANAX_RELAY_CONFIG` names, then for `LiveMapRelay.toml` in the working directory, then beside the
+program.
+
+It logs to standard output, one line each, in UTC. The exit codes are those of Anaximander:
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Failure, for example the port is in use |
+| 2 | Invalid configuration |
+| 130 | Stopped by SIGINT or SIGTERM |
 
 ## Configuration
 
-TOML with five tables; every key is optional except `Producers.APIKeys`. Precedence: defaults, the file,
-`ANAX_RELAY__Section__Key` environment variables, then `--Section.Key value` options. Unknown keys, wrong types and
-out-of-range values stop the relay with exit 2 and a message that names the setting and its location but never quotes a
-value. The [sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists every key.
+Only `Producers.APIKeys` is required. Everything else has a default that you can keep at first. The
+[sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists every setting.
+
+A later source wins over an earlier one: the defaults, the file, environment variables (`ANAX_RELAY__Section__Key`), then options on the command line
+(`--Section.Key value`).
+
+An unknown key, a wrong type or a value out of range stops the relay with exit code 2. The message names the setting and where it is, but never quotes a
+value.
+
+**Provisional** in the tables below marks a default that comes from the specification and has not been confirmed by a measurement.
+
+**`[Listener]`**: the address it answers on.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -42,31 +85,56 @@ value. The [sample](../Source/LiveMap.Relay/LiveMapRelay.sample.toml) lists ever
 | `Listener.PathBase` | empty | Prefix of the live endpoints, for example `/anax` |
 | `Listener.TrustedProxies` | empty | Proxy IPs whose forwarding header names the client for per-address limits |
 | `Listener.ForwardedHeader` | `X-Forwarded-For` | The one header those proxies set: `X-Forwarded-For` or `Forwarded` (RFC 7239). The other is ignored entirely, so a header a client sends and the proxy passes through never chooses its address. Set it to what the proxy writes |
+
+**`[Producers]`**: the simulators that may send.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
 | `Producers.APIKeys` | required | Comma-separated raw keys, the same model as the tile server's `/updateregion`. In the file or `ANAX_RELAY__Producers__APIKeys` only: refused on the command line (the process list shows it). Behind a reverse proxy also set `Listener.TrustedProxies`, or every producer shares the proxy's address for the failed-key limit |
 | `Producers.AllowedRegions` | empty (any) | Comma-separated region UUIDs allowed to publish (others get 403) |
 | `Producers.MaxConnections` | 4096 | Producer connections, including handshakes |
 | `Producers.AttemptIntervalSeconds` | 5 | **Provisional**: one upgrade per region per address per interval (0 disables) |
 | `Producers.RejectedKeysPerMinute` | 10 | **Provisional**: failed keys per address per minute before further failures get 429; a valid key is never refused by it |
+
+**`[Control]`**: what the relay asks of a simulator.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
 | `Control.SnapshotIntervalFrames` | 25 | **Provisional** control default |
 | `Control.StateMinIntervalMs` | 1000 | **Provisional** per-entity state limit |
 | `Control.MaxEntities` | 1000 | **Provisional** per-region dot cap |
 | `Control.RotationIntervalSeconds` | 900 | **Provisional** index rotation |
+
+**`[Feed]`**: what is held and combined before it goes out.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
 | `Feed.DelayMilliseconds` | 0 | Operator delay before data reaches subscribers |
 | `Feed.StaleGraceSeconds` | 10 | **Provisional**: stale time after a producer drops, before the region is gone |
 | `Feed.TileDotCap` | 2000 | **Provisional**: dots per subscribed tile before that tile's regions are aggregates |
-| `Feed.MaxDelayBufferBytes` | 8388608 | Delayed bytes one region may hold (relay limit, gap C-10) |
+| `Feed.MaxDelayBufferBytes` | 8388608 | Delayed bytes one region may hold |
+
+**`[Subscribers]`**: limits for map pages.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
 | `Subscribers.MaxConnections` | 10000 | **Provisional** total |
 | `Subscribers.MaxConnectionsPerAddress` | 8 | **Provisional**; IPv6 addresses count per /64 |
 | `Subscribers.MaxTiles` | 64 | `SubscriberWelcome.max_tiles` |
 | `Subscribers.MaxRegions` | 4096 | **Provisional** `max_regions` |
 | `Subscribers.FirstSubscribeSeconds` | 10 | **Provisional** first Subscribe deadline (4003) |
 | `Subscribers.PingIntervalSeconds` | 30 | **Provisional** WebSocket ping interval (0 disables) |
-| `Subscribers.PongTimeoutSeconds` | 30 | **Provisional**: no pong in time aborts the connection (gap C-03) |
+| `Subscribers.PongTimeoutSeconds` | 30 | **Provisional**: no pong in time aborts the connection |
 | `Subscribers.OutputBytesPerSecond` | 262144 | **Provisional** output budget, averaged over 10 s |
 | `Subscribers.SlowCloseSeconds` | 30 | **Provisional**: over budget this long, or a send not completed this long, closes (1008) |
 | `Subscribers.StreamStartsPerSecond` | 64 | **Provisional**: stream starts (joins, Resync, a new kinds filter) per connection per second, burst of four seconds; more wait |
 | `Subscribers.MessagesPerSecond` | 100 | **Provisional**: Subscribe and Resync per connection per second, burst of four seconds; beyond it closes (4004) |
 | `Subscribers.MaxTotalRegions` | 1000000 | Region streams across all connections; beyond it new regions are not added to subscriptions |
+
+**`[Quality]`**: when the relay asks for less detail; see the [quality policy](#quality-policy).
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
 | `Quality.EvaluateMilliseconds` | 1000 | One policy round per interval |
 | `Quality.CpuPercent` | 60 | Budget (load tests: 2,000 mixed connections ran at 55% of four cores with a 114 ms age, 4,000 at 72% with 0.5 s): process CPU as a share of all cores (0 disables) |
 | `Quality.InboundBytesPerSecond` | 25165824 | Budget (load tests: the relay costs about 0.1 core per MB/s received; 20 MB/s was carried by four cores, 29 MB/s was not): producer bytes received (0 disables) |
@@ -204,7 +272,7 @@ epoch with a snapshot. The budget close (1008 after `SlowCloseSeconds`) remains 
 
 ## What is provisional
 
-Every value marked provisional above is the specification's default until a measurement or an owner decision sets it; the load tests
+Every value marked provisional above is the specification's default until a measurement sets it; the load tests
 ([live-map-load.md](live-map-load.md)) set `Quality.CpuPercent` and `Quality.InboundBytesPerSecond` and left the rest. The readings the relay implements where the specification is open are in
 [relay-gaps.md](live-map/relay-gaps.md).
 

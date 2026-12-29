@@ -1,88 +1,165 @@
 # Configuration and lifecycle
 
-Use the tracked [TOML sample](../Source/Anaximander/Anaximander.sample.toml).
-The application, database reader and renderers consume typed options from the
-small Configuration project. No Nini dependency, runtime provider discovery,
-simulator reference or implicit exe.config loading remains.
+For operators: how Anaximander finds its settings, how to run it as a service, what it draws and when, what files it
+writes, and how it stops. If you have no map yet, follow [Run the application](../README.md#run-the-application) first.
+For single settings, see the [setting reference](configuration-reference.md).
 
-## Loading, precedence and conversion
+- [Settings](#settings): [the file](#the-configuration-file), [overriding](#override-a-setting), [paths](#paths),
+  [checks](#checks-at-startup), [asset servers](#asset-servers)
+- [Run it as a service](#run-it-as-a-service)
+- What it draws: [partial updates](#partial-updates), [offline and crashed regions](#offline-and-crashed-regions),
+  [region environments](#region-environments)
+- [Output files](#output-files), [private processed data](#private-processed-data)
+- [Stopping, and exit codes](#stopping-and-exit-codes), [logging](#logging)
+- [Convert an old INI file](#convert-an-old-ini-file)
+- [How a run works](#how-a-run-works), for maintainers
+
+## Settings
+
+### The configuration file
+
+The configuration is one [TOML](https://toml.io/) file. A
+[sample with every setting](../Source/Anaximander/Anaximander.sample.toml) comes with the program; you need only the
+settings that you want to differ from their defaults. Name the file when you start the program:
 
 ```sh
-dotnet Anaximander.dll --config /etc/anaximander/Anaximander.toml \
-  --log-config /etc/anaximander/log4net.config --parallelism 4 --server-mode
-
-dotnet Anaximander.dll --convert-ini old.ini --output migrated.toml
+dotnet Anaximander.dll --config /etc/anaximander/Anaximander.toml
 ```
 
-Conversion does not connect to services, validate operational paths, or render.
-It creates a new file exclusively (0600 on Unix), never overwrites even the input,
-and retains effective defaults, values and comments. Comments are collected at
-the top; their original placement and inactive-setting formatting are not kept.
-Inactive legacy Cloud Files sections survive conversion but cannot be activated.
-Compare/review the generated file before use. Credentials remain in the converted
-file; configuration values and the command line are not logged.
+If you leave `--config` out, the program uses the first of these that exists:
 
-For one transition release, `.ini` inputs use an isolated reader and print one
-migration notice. Double-quoted INI strings preserve literal backslashes and
-commas/ampersands. Semicolons outside double quotes start comments, matching the
-previous reader: **quote connection strings**. Single quotes are literal INI
-characters, unlike TOML literal-string syntax. Broken quoted values, duplicate
-keys and unknown settings fail clearly instead of silently truncating or
-ignoring them. TOML syntax/type errors and INI syntax/value errors identify file
-locations without printing the offending value or parser exception. INI boolean
-aliases are on/off, yes/no, true/false and 1/0, case-insensitive. TOML booleans are
-native `true`/`false` values.
+1. the file that the environment variable `ANAX_CONFIG` names;
+2. `Anaximander.toml`, then `Anaximander.ini`, in the working directory (the folder you start it in);
+3. the same two names in the folder the program is installed in.
 
-Effective precedence is **defaults → file → environment → CLI**:
+A file that you named must exist and be valid. The program never falls back to another one.
 
-- `ANAX__Startup__MaxParallelism=4`, `ANAX__Server__APIKeys=...`, and
-  `ANAX__Upstreams__primary__Password=...` override typed settings. Names are
-  case-insensitive. `--Section.Key=value` and `--Upstreams.Name.Key=value`
-  override the same settings. CLI/environment boolean values accept the INI aliases.
-- `--config` (`--inifile`) selects the file; otherwise `ANAX_CONFIG` selects it.
-  With neither, search CWD for Anaximander.toml then Anaximander.ini, then the
-  installation directory for the same names. An explicit missing/broken file
-  fails; it never silently falls back to another file.
-- `--parallelism`, `--MaxParallelism` and `-p` are equivalent. `--server-mode`
-  and `--ServerMode` accept an explicit value or imply true. `--log-config`
-  and `--logconfig` override Startup.LogConfig. Both `--name=value` and
-  `--name value` are accepted.
-- **All relative paths resolve from the working directory**, including paths
-  inside the configuration file, image overlays, PFX files, storage and output.
-  Moving/converting a config does not change its path base. Explicit config/log
-  paths themselves also resolve from CWD. The default logging file is the
-  installation's `AppContext.BaseDirectory/log4net.config`. Its file appender uses
-  `%property{AnaximanderWorkingDirectory}/Anaximander.log` so the destination is
-  CWD. Custom log4net XML follows log4net's own path rules (bare relative file
-  appender paths resolve from the installation); use that explicit property or an
-  absolute path. Choose the service working directory deliberately.
+An `.ini` file from version 2.x is still read, with a notice. [Convert it](#convert-an-old-ini-file): the INI reader is
+there only for the transition and will be removed.
 
-Blank AssetsRead.DatabaseFolderPath disables persistent asset storage. A nonblank
-path must already exist; create it explicitly. MapTilePath is created intentionally
-and tested with an exclusive disposable write probe before rendering. Missing
-images, invalid DB options, dimensions, zoom, enums, parallelism, ports, key/TLS
-policy, provider names and timeouts fail before database reads/rendering. PixelScale
-is even, 2..4096; zoom is 1..24; parallelism is -1 or positive; RGB is 0..255;
-cache/decode capacities are positive. Region grid coordinates must be exact
-nonnegative integers 0..16777215 (the map uses single-precision Vector2).
+### Override a setting
 
-`AssetsRead.Servers = "primary, secondary & third"` preserves serial fallback and
-parallel first-success groups. Definitions live in `[Upstreams.primary]`, etc.
-Only WHIP is supported. Activating Type=CF reports the Cloud Files-to-WHIP migration
-diagnostic. Samples use placeholder credentials and are not deployable server configs.
+Later sources win: **defaults, then the file, then environment variables, then the command line.** Names are not
+case-sensitive.
+
+| Where | Form | Example |
+| --- | --- | --- |
+| Environment | `ANAX__Section__Key` | `ANAX__Startup__MaxParallelism=4` |
+| Environment, asset server | `ANAX__Upstreams__NAME__Key` | `ANAX__Upstreams__main__Password=…` |
+| Command line | `--Section.Key=value` or `--Section.Key value` | `--Startup.Update=full` |
+
+Some settings have a short form on the command line:
+
+| Short form | Setting |
+| --- | --- |
+| `--server-mode` (or `--ServerMode`), alone or with a value | `Startup.ServerMode`; alone it means true |
+| `-p`, `--parallelism`, `--MaxParallelism` | `Startup.MaxParallelism` |
+| `--log-config`, `--logconfig` | `Startup.LogConfig` |
+| `--inifile` | the same as `--config` |
+
+In the environment and on the command line, a yes-or-no setting takes `true`/`false`, `yes`/`no`, `on`/`off` or `1`/`0`.
+In the TOML file only `true` and `false` will do.
+
+Other users of the machine can see a command line. Put passwords and keys in the file or the environment instead.
+
+### Paths
+
+**Every relative path starts from the working directory**, also the paths inside the configuration file. The file's own
+location does not matter. Use absolute paths, or choose the working directory of your service on purpose.
+
+The program creates `Folders.MapTilePath` if needed, and checks that it can write there. `AssetsRead.DatabaseFolderPath`
+is different: if you set it, the folder must already exist. Left blank, no assets are kept on disk.
+
+### Checks at startup
+
+The program checks all settings before it reads the database or draws anything. An unknown setting, a wrong value or a
+missing picture stops it with a message and exit code 2; an output folder it may not write to, with exit code 1. Messages name the setting or the line in
+the file, never the value, so they do not give passwords away.
+
+A setting that was removed on purpose is refused with advice on what to do
+([ADR 0031](adr/0031-removed-settings-fail-loading-but-convert.md)). `MapTileInfo.RenderTechnique` is one: delete it.
+
+### Asset servers
+
+Textures, sculpts and meshes come from the grid's WHIP servers. Describe each in an `[Upstreams.NAME]` table, with a name of your
+choice, then list the names in `AssetsRead.Servers`:
+
+```toml
+[AssetsRead]
+Servers = "primary, second & third"
+
+[Upstreams.primary]
+Host = "whip1.example.net"
+Port = 32700
+Password = "the-whip-password"
+```
+
+A comma means "if that one does not have it, ask the next". An `&` means "ask these at the same time and take the first
+answer". The example asks `primary` first, then `second` and `third` together. A table that is not listed is not used.
+
+WHIP is the only type supported. A Cloud Files server (`Type = "CF"`) from an old configuration may stay in the
+file, but listing it is an error.
+
+## Run it as a service
+
+This is for an [installation from the archive](install-from-archive.md); a [container](containers.md#docker-compose) needs none of it. It is for server mode, in which the program stays running and draws a region when it is
+[told of a change](http-api.md). It needs `ServerMode = true` and an API key, as in
+[step 5 there](install-from-archive.md#5-keep-it-up-to-date).
+
+Save this as `/etc/systemd/system/anaximander.service`. It uses the user and folders from that page; `command -v dotnet`
+tells you the right path for the first word of `ExecStart`.
+
+```ini
+[Unit]
+Description=Anaximander map renderer
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=anaximander
+Group=anaximander
+WorkingDirectory=/var/lib/anaximander
+ExecStart=/usr/bin/dotnet /opt/anaximander/Anaximander.dll --config /etc/anaximander/Anaximander.toml
+Restart=on-failure
+RestartSec=30
+# 130 is a requested stop. 2 is a wrong configuration, which a restart does not mend.
+SuccessExitStatus=130
+RestartPreventExitStatus=2
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now anaximander
+journalctl -u anaximander -f
+curl http://ADDRESS:6473/health/ready
+```
+
+The last command answers `{"status":"Healthy"}` with HTTP 200 once the map is up to date for the first time, which can
+take a while on a first run. Until then it answers 503.
+
+Allow time to stop. The program cancels its work at once, but it waits for a picture that is being compressed or
+a file that is being written. If systemd kills it after `TimeoutStopSec`, no finished file is harmed, and the next start
+draws what is missing.
+
+**To draw on a schedule instead**, use batch mode: leave `ServerMode` out, put `Type=oneshot` in the `[Service]` section
+in place of the two `Restart` lines, leave the `[Install]` section out, and start the service from a systemd timer.
 
 ## Partial updates
 
-A batch run and a server's start draw only the regions that changed since their tiles were
-drawn, and compose only the zoom tiles and 3D ancestors above them
-([ADR 0100](adr/0100-draw-only-the-regions-that-changed.md)). An update notification follows the same rule.
+The program draws only the regions that changed since it last drew them, and then the zoomed-out tiles and 3D tiles that show them
+([ADR 0100](adr/0100-draw-only-the-regions-that-changed.md)). This holds for a batch run, for the start of a server and
+for a change notification.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `[Startup] Update` | `"partial"` | `"full"` draws every region and bakes every 3D tile once at this start, whatever is there. Notifications stay partial |
-| `[Startup] ScriptedRedrawThreshold` | `0.1` | Percent, 0 to 100: how much of a region scripted objects have to change before that alone draws it; 0 draws it for any change |
+| `[Startup] Update` | `"partial"` | `"full"` draws every region and every 3D tile once at this start, whatever is there. Notifications stay partial |
+| `[Startup] ScriptedRedrawThreshold` | `0.1` | How much of a region, in percent (0 to 100), scripted objects have to change before that alone draws it again. 0 draws it for any change |
 
-For one full run without editing the file: `--Startup.Update=full`, or `ANAX__Startup__Update=full`.
+For one full run without editing the file, add `--Startup.Update=full`, or set `ANAX__Startup__Update=full`.
 
 | What changed since the region was drawn | Drawn again |
 | --- | --- |
@@ -94,199 +171,217 @@ For one full run without editing the file: `--Startup.Update=full`, or `ANAX__St
 | Where scripted objects are, or how they look | When the change reaches the threshold; 0.1 % is about 65 m² of the region |
 | Only the lights of scripted objects | No (yes when the threshold is 0) |
 
-An object is scripted when any prim of its linkset holds a script. Small changes by scripts are compared with
-what the tile shows, so a door that opens and closes never adds up to a redraw, while objects that drift away from where they
-were drawn do. Whatever was left out is shown the next time the region is drawn for another reason. The database does
-not say who moved an object, so a builder's small change to a scripted object waits too; a full run or a
-[forced update](http-api.md#forcing-an-update) shows it. Where the region database's `primitems` cannot be read, every object counts as unscripted.
-The 2D tile and the 3D tile of a region always go together: whatever changes one draws both.
-A prim near a border is also drawn on, or casts shadows into, the regions next to it, so those are drawn again as well.
+**Scripted objects.** Scripts open doors and swing signs all day, and a map need not follow each of those. An object
+counts as scripted when any of its prims holds a script. Its changes are compared with what the tile shows:
+a door that opens and closes never adds up to a redraw, while an object that drifts away from where it was drawn does. Whatever was
+left out is shown the next time the region is drawn for another reason.
 
-The log says how many regions were drawn, were unchanged, and had only small changes by scripts, and names each drawn or
-skipped region with its reason and score. The largest changes are drawn first.
+The database does not say who moved an object, so a builder's small change to a scripted object waits too. A full run or
+a [forced update](http-api.md#forcing-an-update) shows it. If the program may not read the region database's
+`primitems` table, every object counts as unscripted.
 
-**Records.** What each region was drawn from is kept in `MapTilePath/.anaximander.regions`, about 31 kB a region. Only the
-owner can read the folder, and the records are encrypted with a key derived from the two
-database connection strings, but a web server has no reason to serve it: leave names that start with a dot out. Changing a
-connection string makes the records unreadable, so everything is drawn once. The same goes for a new version of the application and for the first run
-after an upgrade. Deleting the folder is safe and has the same effect. A record is written after its tiles, and
-one for the whole grid after everything else, so a run that was stopped is completed by the next one.
+**Neighbors.** An object near a border is also drawn on the regions next to it, or casts its shadow there, so those are
+drawn again as well. The 2D tile and the 3D tile of a region always go together.
 
-## Lifetime, diagnostics and exit codes
+**The log** says how many regions were drawn, were unchanged, or had only small changes by scripts. It names each drawn or
+skipped region with the reason. The largest changes are drawn first.
 
-Batch renders then returns 0. Batch and server mode both acquire an exclusive local filesystem
-lease on MapTilePath/.anaximander.server.lock before discovery/rendering and keep
-it until they end. A second process on the same output directory draws nothing and exits with code 2.
-Independent output directories can run concurrently. The
-empty lock file remains deliberately; its existence does not mean a process is
-running. File ownership, rather than file deletion, provides exclusion;
-this is not a distributed network-filesystem lock.
+**The records.** What each region was drawn from is kept in the hidden folder `.anaximander.regions` in `MapTilePath`,
+about 31 kB a region. Only the program's user can read it, and the records are encrypted with a key made from the two database
+connection strings. Even so, do not let your web server publish it.
 
-SIGINT/SIGTERM and console cancellation are installed before startup/database work.
-Shutdown immediately cancels rendering and closes update admission, cancels queued
-and active work, and awaits the owning worker before releasing resources and the
-lease. The listener has an explicit **30-second stop deadline after worker drain**.
-DB reads, texture waits and render scopes receive cancellation immediately; their
-ordinary defaults are respectively 30, 60 and 120 seconds (with a size in `DetailCellSize` a
-drawing or 3D bake has no deadline and ends on cancellation alone). Region probes share
-four slots and a five-second timeout, and include queue-wait cancellation.
-The process tests prove active locked-DB cancellation and exit in under 20 seconds.
-Synchronous native codecs, filesystem calls and WHIP transport disposal cannot be
-forcibly interrupted safely: if they stall, ownership is retained until they return,
-as required by ADR 0018. There is no hard-kill deadline that permits late writes.
-This distinction matters when setting an external service manager's stop timeout.
+Everything is drawn once more when the records are missing or cannot be read. That happens on the first run after an
+upgrade, when a connection string changes (a new database password, say), and when you delete the folder, which is safe.
+A run that was stopped is completed by the next one.
 
-Exit 0 means successful batch/conversion; 1 means operational/render/service failure;
-2 means configuration validation or an output directory in use by another process; 130 means cancellation.
-No Environment.Exit, named EventWaitHandle or thread-priority manipulation remains.
-Decoded images/cache, host and WHIP connectors are disposed, then local logging is
-flushed. Late shared asset reads use SkipWrite and cannot publish cache writes.
+## Offline and crashed regions
 
-The custom Rollbar client/appender/reporter is retired with its projects, token,
-configuration and crash subprocess path. No automatic remote crash reporting is
-provided. Console/stderr and an explicit rolling log4net file remain; capture stderr
-with the service manager for runtime-fatal failures. Operators can configure their
-own external log forwarding independently. Do not reuse the legacy Rollbar appender
-configuration. [ADR 0020](adr/0020-retire-legacy-telemetry.md) records the decision.
+A region is **offline** when it belongs to the grid but its simulator has not registered it (it has no row in the core database's
+`regions` table). It is **crashed** when it is registered but its simulator does not answer. `[DefaultTiles]` decides what the map shows:
 
-## Notification refresh and safe cleanup
+| `OfflineRegion`, `CrashedRegion` | Offline | Crashed |
+| --- | --- | --- |
+| `"ignore"` (default) | The last tile stays. A region that never had one shows ocean | The program does not look: the region is drawn like any other |
+| `"image"` | The picture that `OfflineRegionImage` names | The picture that `CrashedRegionImage` names |
+| `"color"` | The color of `OfflineRegionRed`, `…Green`, `…Blue` | The color of `CrashedRegionRed`, `…Green`, `…Blue` |
 
-Each accepted notification refreshes authoritative estate membership, registration,
-coordinates and RDB routing. Terrain and prim reads occur against that new snapshot
-before image publication. RegionStart, RegionStop, TerrainElevation, TerrainTexture,
-Prim and Environment all use this path. Registration, not the category name alone, determines
-online status; RegionStop does not delete estate membership.
+Only when `CrashedRegion` is `"image"` or `"color"` does the program contact the simulators. It asks each online region's
+`/simstatus/` page, four at a time, and waits five seconds at most.
 
-The coordinator retains last successfully rendered locations separately from the
-latest DB snapshot. New/moved/removed members and notified regions affect both old
-and new neighborhoods because adjacent prim bounds can cross region borders. Each region
-of a neighborhood is compared with its record and drawn only if it [has to be](#partial-updates). The coordinator
-regenerates the union of affected ancestors bottom-up exactly once per coordinate,
-composing all live children onto the ocean (the repeating far tile while environments are enabled). Current child lossless caches avoid another
-JPEG generation in unchanged sibling quadrants; missing/corrupt child caches fall
-back to their public tiles. It never retains a vacated parent raw-cache quadrant.
-Unrelated ancestors are not rewritten. Failed updates retain pending old/intermediate
-coordinates for retry. A start composes only the zoom tiles above what it wrote. It composes all of them
-when the last run or update did not finish, when one is missing or empty, and when the
-ocean tile, the application or a setting they depend on changed.
-
-Offline members use previous or persisted by_uuid coordinates. `ignore` preserves a
-previous tile; a new known-coordinate offline member gets ocean if no tile exists.
-`image` and `color` use the configured placeholder. A member whose position is
-unknown (no `regions` row, no earlier position and no `by_uuid` file) is skipped
-([ADR 0061](adr/0061-skip-members-with-unknown-positions.md)): every other region
-draws and publishes, and each run or refresh logs one warning naming the region IDs.
-Every removal is withheld while any position is unknown. The region is drawn, its
-`by_uuid` file written and cleanup allowed again once it comes online or its lookup
-file is restored. A genuinely empty authoritative grid is a successful batch.
-
-Cleanup happens only after all intended renders/zoom writes succeed and while a
-successful authoritative membership lease is held. DB/read/render failures and
-unknown notifications cannot authorize deletion. Output writes are atomic per file,
-not a transaction spanning the map; earlier successful replacements may remain when
-a later render fails. Retry converges from retained coordinates. Cleanup recognizes
-only the configured public filename/extension, UUID lookup files and the selected
-raw/png-v1/PixelScale numeric PNG names. Filename literals are regex-escaped;
-matching uses Path.GetFileName on all platforms. Other formats, legacy TIFF caches,
-other scales and operator files remain untouched. These reserved filename patterns
-must not be used for unrelated operator data.
-
-## Verification and compatibility
-
-ConfigurationTests prove sample equivalence, conversion/no overwrite, aliases,
-precedence, path policy, validation and secret-safe diagnostics. MySQL-backed
-NotificationProcessTests and UpdateFailureTests prove every category with changed
-rows/images, old/new ancestor pixels, neighbor preservation, new/offline/removed
-members, failed discovery and failed-move retry. ProcessSmokeTests cover batch,
-server, exclusive/released lease, SIGTERM/SIGINT and active DB cancellation; ProbeTests
-cover bounded requests and cancellation. All use disposable data and outputs.
-
-The INI reader and transition CLI aliases remain available for the transition
-release. Removing them requires operator migration evidence. Real WHIP/MySQL and
-published-process coverage is described in [integration tests](integration-tests.md);
-release packaging and CI are described in [delivery](delivery.md).
-
-## Private processed data
-
-`Folders.ProcessedDataPath` optionally retains derived asset summaries between
-restarts; blank disables it. Select a private directory separate from both
-`MapTilePath` and `AssetsRead.DatabaseFolderPath`, with neither containing the
-other. Existing symlink parents are resolved during validation. In containers,
-mount a separate writable volume and set the path to that mount; never mount it
-into a tile webserver. Keep this mount separate from the public map volume.
-
-The process holds an exclusive directory lease until rendering and asset work
-drain. Contention or inaccessible/corrupt data logs a warning and rendering
-continues through asset reads. Region files are disposable performance caches;
-failed/cancelled renders retain the previous file. Membership cleanup removes
-only application-owned region files after an authoritative database snapshot;
-offline members retain their files. See [ADR 0025](adr/0025-private-processed-region-store.md).
-
-With 3D output on, the same directory also holds `.anaximander.look-salt`, a private pinned copy of the secret that keys the jitter of the published
-look values ([ADR 0069](adr/0069-look-jitter-keyed-per-value-under-a-private-salt.md), [ADR 0072](adr/0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md)). The secret is derived from `Database.MasterDatabaseConnectionString`
-and `Database.RDBConnectionStringPartial`, so two renders of one configuration agree (a fresh or disposable store gets the same value). Keep the file private and
-unpublished: it is created on first use with one warning, and a missing or damaged file is restored from the derivation with one warning. While the file exists
-it wins, so changing either string (a new database password, say) does not move it; without the file (no store, `ProcessedDataPath` blank, the default) a changed
-string renames the look files and rebakes the 3D tiles that carry look values once. The strings are never logged or published.
-
-The renderer now uses one geometry path. Remove the obsolete
-`MapTileInfo.RenderTechnique` setting from existing configuration; there is no
-renderer selector. Unknown settings continue to fail validation rather than
-silently selecting a different renderer. Loading fails with an error that names the removal ("`MapTileInfo.RenderTechnique` was removed; ... delete this
-setting"); other unknown settings report only their location. `--convert-ini` instead drops a setting removed on
-purpose, prints a note on standard error, records it in the TOML header and continues; any setting that never
-existed still fails the conversion. See [ADR 0031](adr/0031-removed-settings-fail-loading-but-convert.md).
-The generated TOML is laid out for reading: a header of notes and comments, then each table preceded by a blank
-line, nested tables (such as each upstream under `[Upstreams]`) indented two spaces per level and keys indented
-one level below their table. TOML ignores that whitespace, so the file loads exactly as the INI did;
-text containing a multi-line string is left as serialized because whitespace is part of such a value.
+An offline region is placed by the coordinates from its last run, which the `by_uuid` files keep. A region that is offline and was never
+drawn has no known position. It is skipped, with a warning that names its ID, and everything else is drawn
+([ADR 0061](adr/0061-skip-members-with-unknown-positions.md)). While there is such a region, the program deletes no old tiles,
+because it cannot tell whether one is that region's. Bring the region online once, or put its `by_uuid` file back.
 
 ## Region environments
 
-`[Environment] Enabled` is `true`, `false` or `"auto"`, and the default (also an absent key) is `"auto"`
-([ADR 0048](adr/0048-environment-auto-detects-eep.md); it replaces the earlier default of `false`). It switches
-environment-driven rendering. Off, no environment row is read and tiles are exactly as configured. On,
-each render reads the region's `region_environment` row from its region database and
-resolves one midday frame and draws the region by it: hillshade, prim faces,
-cast shadows, prim lights and projectors, haze, water fog and the viewer's water wavelets, on Halcyon's default environment too, by the default's own values with no
-calibration to it ([ADR 0043](adr/0043-light-and-shadow-every-region.md), [ADR 0049](adr/0049-the-default-environment-follows-eep.md)).
-EEP wins over the classic look with no exceptions: the `MapTileInfo` ocean and beach colours and the `OceanOverlay` and
-`WaterOverlay` images apply only while environments are off, and the void ocean tile is bottomless water under the grid's default
-environment (Halcyon's built-in default day; Halcyon stores no grid-level default to read). When environments resolve to on and any of
-those keys is set to a non-default value, startup logs one info line saying they are ignored. The ocean tile (a repeating wavelet tile), the
-ring of ocean tiles around the regions ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md), written only while enabled) and the empty
-space of zoom tiles follow the resolved value; when a membership refresh changes it, that update redraws them. A
-region database without the table (Halcyon upgrade 2 not run) renders the default with
-one warning; unusable stored text falls back to the default with a warning and never
-fails a tile; a database read failure fails the tile like terrain and prim reads. Every
-update compares the current row with what the tile was drawn with, so an `Environment` notification, or any other update of
-that region, shows a changed environment; the region's parcels' rows are re-read the same way (and not at all when the
-region's `allow_parcel_override` switch hides them). See [rendering](rendering.md#region-environments)
-and [ADR 0033](adr/0033-region-environment-frame-and-water.md).
+Viewers light each region by its environment: the sky, sun, water and day-cycle settings known as EEP. Halcyon stores them in the region
+databases. With environments on, the map lights and shadows each region by its own, as at midday, and colors its water. A
+region without settings of its own gets Halcyon's default environment, which the program reads from the asset server. If that fails, it uses a built-in
+copy and warns ([ADR 0066](adr/0066-default-environment-from-the-grid.md)). [Rendering](rendering.md#region-environments) says exactly what is drawn.
 
-**Auto.** An explicit `true` or `false` is used as written and never probes. `"auto"` is on when the grid is set up for EEP:
-after membership discovery the application asks each **distinct** region database the current regions use (the same
-`RDBConnectionStringPartial`/`RdbHosts` routes the renderer reads through; the table lives in the region databases, never in the core
-database) whether Halcyon's `region_environment` table exists (rdb upgrade 2), read-only (see
-[database compatibility](database-compatibility.md#environment-schema-probe)). It is on if **at least one** of them has the table. On a
-mixed grid, where only some region databases were upgraded, the setting is therefore on, and a region whose database lacks
-the table is still drawn with the default environment and the existing one-per-region warning. The result is resolved once and
-the renderer and the update scheduler both read that one value; neither probes. The log carries one line, for example
-`[Environment] Enabled resolved to true (auto: region database has region_environment).`, or `... false (auto: no EEP schema found).`, or
-`... (explicit).`. If no database could be asked (an outage, a refused connection, a missing grant on the table, the command timeout), auto
-is **false for that run**, one warning names the sanitized cause (an error code, never a connection string), and the question is asked
-again at the next membership refresh in server mode (every update notification, and an `Environment` notification that
-finds auto still off asks first); a batch run resolves once. A table found stays found while a member uses that database; one not
-found, or an unreachable one, is asked again at each refresh, so upgrading a database while the server runs is noticed. When
-the value changes after startup, tiles already written keep their picture until their region renders again.
+`[Environment] Enabled` switches this:
 
-In server mode an `Environment`-only notification is not rendered at once. The first one for a
-region opens a fixed window of `[Server] EnvironmentRenderDelaySeconds` (default 600, 0 to 86400;
-0 renders immediately) and any more during it join the same render rather than extending it, so
-a script or slider that changes the environment continuously still refreshes the map every window.
-The request is answered 204 when it is scheduled. A notification with another category renders
-immediately and cancels the pending window. With `[Environment] Enabled` false (explicit or resolved) the notification
-is accepted and schedules nothing (that is also what `auto` does while it has resolved to false). Windows are held in memory, one per member region, and are
-cancelled and awaited at shutdown before the renderer and output lease are released. A failed
-window render is logged and the next notification starts a new window. See
-[ADR 0037](adr/0037-delayed-environment-renders.md).
+| Value | Meaning |
+| --- | --- |
+| `"auto"` (default) | On if at least one region database that your regions use has Halcyon's `region_environment` table. Off otherwise |
+| `true` | On. A region database without the table draws with the default environment, with one warning |
+| `false` | Off. No environment is read, and tiles have the classic look |
+
+**The classic water settings apply only while environments are off.** Those are the `Ocean…` and `Beach…` colors, `OceanOverlay` and
+`WaterOverlay` in `[MapTileInfo]`. While environments are on, water follows the environment, and the log names the settings
+that are ignored. The open ocean is then deep water under the default environment, with a ring of rippled ocean tiles around the regions
+([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)).
+
+If an environment that is stored cannot be understood, the region is drawn with the default one, with a warning. If the database
+cannot be read, the region is not drawn, as with terrain and objects.
+
+### What "auto" does
+
+At startup the program asks each region database whether the table exists, and logs the answer, for example
+`[Environment] Enabled resolved to true (auto: region database has region_environment).` If only some databases have it, environments
+are on, and the regions of the others use the default environment.
+
+If no database could be asked, because of an outage or a missing permission, environments are **off** for now and one warning gives the
+cause. A server asks again at each update, so it also notices when you upgrade a database while it runs. A batch
+run asks once. When the answer changes, tiles already written keep their picture until their region is drawn again.
+The reasons are in [ADR 0048](adr/0048-environment-auto-detects-eep.md).
+
+### Environment changes wait
+
+A script or a slider can change an environment many times a minute. So a server does not draw at once when it is told
+*only* that an environment changed. It waits `[Server] EnvironmentRenderDelaySeconds` (default 600; 0 draws at
+once), then draws the region once for all changes in that time. Changes that arrive while it waits do not make it wait longer.
+[The HTTP API](http-api.md#change-categories-and-published-rules) has the details.
+
+## Output files
+
+Everything goes into `Folders.MapTilePath`. Names are shown for the default settings.
+
+| Name | What it is | Publish it |
+| --- | --- | --- |
+| `map-1-X-Y-objects.jpg` | The region at grid position X, Y | Yes |
+| `map-Z-X-Y-objects.jpg` | A zoomed-out tile, Z from 2 to `HighestZoomLevel`. It covers 2^(Z-1) regions each way, starting at X, Y | Yes |
+| `ocean.jpg` | The picture for every position without a file | Yes |
+| `by_uuid/REGION-ID` | A text file with the region's position, `X,Y` | Yes, if your page looks regions up by ID |
+| `3d/` | The 3D map: `tileset.json` and the files it names. Only with `[Tiles3D] Enabled` | Yes |
+| `raw/` | Uncompressed zoom pictures that the program reuses | No |
+| Names that start with a dot | A lock file, lists and records of the program | **No** |
+
+Each file is replaced in one step, so a web server never sends half a picture. The map as a whole is not: during a run, some tiles are new and
+others still old.
+
+**Do not keep files of your own in this folder** under names like these. When a region leaves the grid or moves,
+the program deletes the files at its old place. It recognizes them by name: tiles in the current name and picture format,
+`by_uuid` files, and the zoom pictures for the current `PixelScale`. Anything else stays, also tiles in a format you used
+before. The program deletes only after everything else in the run succeeded and the grid's list of regions was read without error.
+
+**Caching.** Tiles keep their names when they change, so let browsers and proxies ask again after a short time. In
+`3d/`, the `.glb` files get a new name with each change and can be cached for long;
+[`Tiles3D.RetainHours`](configuration-reference.md#tiles3d) says how long the old ones stay.
+
+**One program per folder.** A second Anaximander on the same `MapTilePath` draws nothing and exits with code 2. The empty
+file `.anaximander.server.lock` stays behind after a stop. That is normal and does not mean that a program is running. The lock works on a local
+disk; do not rely on it between machines that share a network folder.
+
+## Private processed data
+
+`Folders.ProcessedDataPath` is an optional folder in which the program keeps what it worked out about textures and shapes, so
+that a restart need not read all assets again. Blank, the default, turns it off.
+
+- Choose a folder of its own. It must not be inside `MapTilePath` or `DatabaseFolderPath`, nor contain them.
+- **Never publish it.** In a container, mount it as a separate volume.
+- It is a cache. If it is damaged, unreadable or in use by another process, the program logs a warning and works without it.
+- Files of regions that left the grid are deleted. Those of offline regions stay.
+
+See [ADR 0025](adr/0025-private-processed-region-store.md).
+
+With 3D output on, the folder also holds `.anaximander.look-salt`, a secret. The program adds small random differences to
+the light and water values that it publishes for the 3D page, so that nobody can read a region's exact settings from them; the secret decides
+those differences ([ADR 0069](adr/0069-look-jitter-keyed-per-value-under-a-private-salt.md)). Keep the file private.
+
+- It is made from your two database connection strings, so a lost or damaged file is restored to the same value, with a warning.
+- While the file exists it wins, and a new database password changes nothing.
+- Without the folder there is no file. Then a changed connection string gives new differences, and the 3D tiles that carry
+  such values are made again once ([ADR 0072](adr/0072-skirt-bottoms-follow-the-edge-terrain-and-the-look-salt-comes-from-the-configuration.md)).
+
+Neither the secret nor the connection strings are ever logged or published.
+
+## Stopping, and exit codes
+
+Send SIGTERM or SIGINT, or press Ctrl+C. The program stops taking work, cancels what it is doing, and exits when nothing writes to the
+folder any more. That usually takes seconds. It cannot interrupt a codec, a disk or an asset connection that hangs, and it
+waits for those as long as it takes ([ADR 0018](adr/0018-update-queue-and-output-lease.md)). Take that into account when you set a stop timeout.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Batch run or conversion succeeded |
+| 1 | Something failed while running: a database, a region, a file, the listener. Finished tiles are kept, and the next run completes the rest |
+| 2 | The configuration is wrong, or another process is using the output folder |
+| 130 | Stopped on request |
+
+## Logging
+
+By default the program logs to the screen and to `Anaximander.log` in the working directory. The file starts over at 50 MB, and no
+older ones are kept.
+
+To change that, copy `log4net.config` from the program's folder, edit the copy, and name it with `--log-config` or
+`Startup.LogConfig`. It is a [log4net](https://logging.apache.org/log4net/) file. In it, give log files an absolute path, or start the path with
+`%property{AnaximanderWorkingDirectory}` as the original does: a plain relative path starts from the program's folder.
+
+Passwords, keys and the command line are not logged. Nothing is sent to any outside service
+([ADR 0020](adr/0020-retire-legacy-telemetry.md)). If the runtime itself crashes, the message goes to standard error, so let
+your service manager keep that.
+
+## Convert an old INI file
+
+```sh
+dotnet Anaximander.dll --convert-ini old.ini --output Anaximander.toml
+```
+
+This writes a new TOML file with the same values and exits. It connects to nothing, and it never overwrites a file. Read the result
+before you use it:
+
+- It contains your passwords. On Linux only you can read it at first.
+- Your comments are kept, but collected at the top.
+- A setting that no longer exists is dropped, with a note on the screen and in the file. A setting that never existed stops the
+  conversion.
+- Relative paths are kept as they are, and still start from the working directory.
+
+If the conversion misreads a value, look at the quotes in the INI file. **Put connection strings in double quotes**: outside them, a
+semicolon starts a comment. Backslashes inside double quotes are ordinary characters, and single quotes have no special meaning.
+
+## How a run works
+
+This part is for maintainers. It states what the code guarantees; operators do not need it.
+
+**Settings.** The Configuration project binds settings to typed options, and the application, the database reader and the renderers use
+only those. Region grid coordinates have to be whole numbers from 0 to 16777215, since the map uses single-precision vectors.
+
+**The output lease.** Batch and server mode both take an exclusive lock on `.anaximander.server.lock` before they discover
+regions, and hold it until all work has drained. Holding the open file excludes others, not its existence, so it is never deleted.
+
+**Discovery.** Every accepted notification reads the grid's members, registrations, coordinates and database routes again, and
+reads terrain and prims against that snapshot. Registration decides whether a region is online, not the category of the
+notification: `RegionStop` does not remove a member.
+
+**Neighborhoods.** The coordinator remembers where each region was last drawn, apart from the newest snapshot. New, moved,
+removed and notified regions affect the regions around their old and new positions. Each of those is compared with its record and drawn only
+if it has to be. Positions that a failed update leaves open are kept and tried again.
+
+**Zoom tiles.** The zoom tiles above all written tiles are composed bottom-up, once each, over the ocean. A child is read
+from its lossless cache, or from its public tile when the cache is missing or damaged. A start composes only what lies above the tiles it wrote.
+It composes all zoom tiles when the last run or update did not finish, when one is missing or empty, or when the ocean tile, the application or a
+setting they depend on changed.
+
+**Records and cleanup.** A region's record is written after its tiles, and the record for the whole grid after everything else. Cleanup runs
+only after every render and zoom write succeeded, under a lease on a successfully read member list. A failed read, a failed render or an unknown
+region never leads to a deletion.
+
+**Time limits.** Database reads have 30 s, texture waits 60 s and a region's render 120 s by default. With a size in
+`DetailCellSize`, a drawing or 3D bake has no limit and ends only on cancellation. The listener gets 30 s to stop after the update worker has drained.
+
+**Resources.** Shutdown cancels rendering, closes the update queue and waits for the worker before it releases the images, the asset
+connections and the lease, and then flushes the log. An asset read that finishes late may not write to the cache.
+
+[Integration tests](integration-tests.md) lists the tests that hold these rules in place.

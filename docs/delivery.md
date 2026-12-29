@@ -1,111 +1,97 @@
-# Build and delivery
+# Delivery
 
-The verified distribution is Linux x64 and framework-dependent. Operators need
-Microsoft.NETCore.App and Microsoft.AspNetCore.App 11.0; self-contained output
-and other runtime identifiers require separate verification. Source builds use
-the SDK pinned in [mise.toml](../mise.toml), Python 3.12+ and the NuGet packages
-pinned by the committed lock files ([Halcyon libraries](halcyon-libraries.md)). JPEG2000 textures are decoded by managed CoreJ2K ([ADR 0028](adr/0028-decode-textures-as-stored.md)); the archive has no native decoder and needs no compiler. The 3D tiles' textures are encoded by two WebAssembly modules, run by the native library of the Wasmtime package ([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md)); no toolchain is needed for them either.
+For maintainers: how a release is packaged, checked and published. Operators find what they need in
+[Run the application](../README.md#run-the-application), which uses the image, [install from the archive](install-from-archive.md) and [upgrade and roll back](upgrade.md).
 
-## Package an archive
+A release has two forms, made from the same build:
 
-From committed source (a restore that does not match the lock files fails):
+- an archive for Linux x64, which needs the .NET 11 and ASP.NET Core 11 runtimes;
+- a [container image](containers.md), made from that archive.
+
+Linux x64 is the only platform that is tested. A build for another one, or one that contains the runtime, needs tests of its own first.
+
+## Package a release
+
+This works from what is committed, and refuses to run if a tracked file it needs has uncommitted changes:
 
 ```sh
 mise exec -- python3 eng/release.py --version 1.0.0-candidate --verify
 ```
 
-The script exports tracked HEAD into a disposable clean workspace, publishes
-with version/informational-version metadata, collects resolved package notices,
-nuspecs and applicable SPDX license texts, and adds the application license,
-docs, sanitized samples and source provenance, which records the
-SHA-256 of every `packages.lock.json` (the locked package content hashes). The Halcyon libraries' licence notices (BSD-3-Clause, Apache-2.0 and MIT; the packages carry none) come from the tracked [third-party/Halcyon](../third-party/Halcyon/NOTICE.md) into `dependency-notices/Halcyon/`, and the script fails without them, or without the avatar skeleton the LibreMetaverse package adds to the publish (`linden/character/avatar_skeleton.xml`, [ADR 0092](adr/0092-animated-objects-as-a-still-frame.md)). basis_universal's two modules are taken from this checkout's `third-party/BasisUniversal/modules`, or fetched, by the archived
-source's own `eng/vendor-basis.py`; the script fails unless `basis/` in the publish holds exactly the recorded files, with their notices (Apache-2.0, and BSD for Zstandard) in
-`dependency-notices/BasisUniversal/`, and `libwasmtime.so` is there. It hashes archive files
-and emits `artifacts/releases/Anaximander-VERSION-linux-x64.tar.gz` and its checksum.
-Tracked dirty inputs are refused. Local configuration, maps, logs, caches and
-older bin/ contents are excluded. The archive also carries the separate
-[live map relay](live-map-relay.md) in `Anaximander/live-map-relay/`: its own
-framework-dependent publish, sample configuration, dependency notices and
-`release-provenance.json`. The application's own files are unchanged by it.
+It writes `artifacts/releases/Anaximander-VERSION-linux-x64.tar.gz` and its checksum. The script:
 
-Verification extracts the archive and runs the disposable MySQL/WHIP integration
-suite using its DLL inside the source-isolated runtime container, then the relay's
-process tests against the extracted relay (`LIVEMAP_RELAY_DLL`). SPDX text inputs
-are pinned at `31846481de7ea17d92f2f46fad76abe58b2e9bb0`.
-Archive timestamps are not normalized, so bit-identical tarballs are not promised.
-See [integration tests](integration-tests.md) for native compilation limits.
+1. exports the current commit to an empty folder and publishes the program from there, with a locked restore;
+2. adds the documentation, the sample configurations, the license, and the license texts and notices of every package and component;
+3. adds the [live map relay](live-map-relay.md) in `live-map-relay/`, a program of its own with its sample, notices and records;
+4. writes `release-provenance.json`, with the source commit and the hash of every lock file, and hashes of all files;
+5. with `--verify`, unpacks the archive and runs the [integration tests](integration-tests.md) and the relay's tests against what was in it.
+
+The archive holds no configuration, maps, logs or caches from your machine. Two archives of the same commit are not identical byte for byte, because file times differ.
+
+The script fails if one of these is missing, since a release without them would break or infringe a license:
+
+| Part | Where in the archive |
+| --- | --- |
+| Notices of the [Halcyon libraries](halcyon-libraries.md#licenses-and-notices), which their packages do not carry | `dependency-notices/Halcyon/` |
+| The avatar skeleton from the LibreMetaverse package ([ADR 0092](adr/0092-animated-objects-as-a-still-frame.md)) | `linden/character/avatar_skeleton.xml` |
+| The two [texture modules](building.md#the-texture-modules), exactly as recorded, and their notices | `basis/`, `dependency-notices/BasisUniversal/` |
+| The native library that runs them | `libwasmtime.so` |
+
+License texts by SPDX name come from a pinned commit (`31846481de7ea17d92f2f46fad76abe58b2e9bb0`) of SPDX's list.
 
 ## GitHub Actions
 
-The [build workflow](../.github/workflows/build.yml) runs on every pull request, on every push
-to `master` and on manual dispatch (owner decisions 2026-12-14, [ADR 0062](adr/0062-halcyon-library-packages.md),
-and 2026-12-19, [ADR 0084](adr/0084-release-from-a-version-tag.md)). It
-needs no Halcyon input: the libraries are NuGet packages and every restore runs with
-`RestoreLockedMode` against the committed lock files, from nuget.org. A pull request, from
-a fork too, runs with the read-only `contents: read` token and no secrets, and the
-workflow never uses `pull_request_target`. A newer commit on the same pull request cancels
-the superseded run; a push to `master` never cancels the run in progress, so the commit about
-to be tagged keeps its result; dispatched runs are never cancelled.
-The Docker-based integration steps use the hosted runner's own Docker engine and pull the
-pinned images from public registries, so nothing about them is gated; the job timeout is
-90 minutes because the test suites take most of an hour on a modest runner. Outside a release
-the archive version is `1.0.0-ci`, or the version typed into a dispatch, which is a dry run of
-a release: the same verification, an uploaded candidate artifact and nothing published.
+### The build workflow
 
-The workflow checks the release script's tag rules (`mise run test:release`), builds Debug/Release,
-runs unit and service integration tests, packages and verifies the extracted archive, then builds
-and verifies the [container image](containers.md), including its Compose healthcheck. It has
-read-only repository permissions and uploads the candidate artifact. Actions are pinned to
-commit identities.
+[build.yml](../.github/workflows/build.yml) runs for every pull request, for every push to `master`, and by hand. It publishes nothing. In order, it
 
-The [release workflow](../.github/workflows/release.yml) runs when a tag `vMAJOR.MINOR.PATCH`
-or `vMAJOR.MINOR.PATCH-PRERELEASE` is pushed. It reads the version from the tag
-(`release.py --tag`, which refuses any other shape), runs the build workflow above once on the
-tagged commit with that version, and then promotes exactly the artifact that run verified; nothing
-is rebuilt after verification:
+1. tests the version rules of the release script;
+2. restores with the lock files, and builds Debug and Release;
+3. runs the unit tests and the integration tests;
+4. packages the archive and tests what is in it;
+5. builds the container image from the archive, and tests its health check and the program in it;
+6. keeps the archive and the image as an artifact of the run.
 
-- **A draft GitHub release** named `Anaximander VERSION`, a prerelease when the tag has a suffix,
-  with `Anaximander-VERSION-linux-x64.tar.gz`, its `.sha256` and `SHA256SUMS`. Its text starts as
-  GitHub's generated notes; release notes are not kept in the tree. Only the job that writes the
-  draft has `contents: write`.
-- **The verified image** pushed to `ghcr.io/kf6kjg/anaximander2` as `VERSION` and `sha-COMMIT`,
-  never `latest`, from the only job with `packages: write`. Each push is tried three times.
+It takes most of an hour, and is stopped after 90 minutes. The version is `1.0.0-ci`, or the one you enter when you start it by hand. Doing that is a rehearsal of a release.
 
-A release run is never cancelled part-way; a tag deleted and pushed again waits for the first
-run and then publishes over its draft and image tags.
+**Safety.** The run may only read the repository and gets no secrets, also for a pull request from a fork; never use `pull_request_target`. The actions are pinned to
+commits. The reasons are in [ADR 0062](adr/0062-halcyon-library-packages.md) and [ADR 0084](adr/0084-release-from-a-version-tag.md).
+
+**Several runs.** A new commit on a pull request stops the run of the one before. Runs for `master` are not stopped, so that a commit you want to tag keeps its result.
+
+### The release workflow
+
+[release.yml](../.github/workflows/release.yml) runs when a tag `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-PRERELEASE` is pushed. It takes the version from the tag, runs
+the build workflow once on that commit, and then hands out exactly what was tested. Nothing is built again. The results are:
+
+- **a draft release** on GitHub, named `Anaximander VERSION`, with the archive, its `.sha256` and `SHA256SUMS`. It is marked as a prerelease if the tag has a
+  suffix. Its text starts as GitHub's list of changes. Release notes are not kept in the repository;
+- **the image** at `ghcr.io/kf6kjg/anaximander2`, tagged `VERSION` and `sha-COMMIT`, never `latest`. Each push is tried three times.
+
+A release run is never stopped halfway. If you delete a tag and push it again, the new run waits for the first, and then replaces its draft and its image tags.
 
 ## Publish a release
 
-Publication is an explicit owner action. Branches, commits, documentation and tests may be
-prepared by anyone, a coding agent included; pushing, merging, tagging and publishing the draft
-are the owner's.
+Anyone may prepare a branch, tests and text. **Only the owner pushes, merges, tags and publishes.**
 
-1. **Prepare on a branch.** Review the license inventory and the lock files (a package version
-   change is a reviewed diff). Anything an operator must do or know to upgrade goes into
-   [upgrade and rollback](upgrade.md), which ships in the archive. Merge it to `master` through a
+1. **Prepare.** Check the licenses and the lock files. Write what an operator has to know or do into [upgrade and roll back](upgrade.md), which goes into the archive. Merge to `master` through a
    pull request whose build passed.
-2. **Optionally dry-run.** Dispatch the build workflow on `master` with the intended version
-   (`3.0.0-rc.1`, say) and review its candidate artifact, or tag a candidate (`v3.0.0-rc.1`) to get a
-   draft prerelease and an `rc` image.
-3. **Tag the release.** On the `master` commit whose push run passed, make an annotated tag and push
-   it: `git tag -a v3.0.0 -m "Anaximander 3.0.0" && git push origin v3.0.0`. The release workflow
-   starts. To package the same tag locally, `mise exec -- python3 eng/release.py --tag v3.0.0 --verify`
-   refuses a tag that names another commit than HEAD.
-4. **Review the draft and the image.** Check the extracted-archive tests in the run, the checksum
-   inventory, the source and lock-file identities in `release-provenance.json` and representative
-   live-grid styling; accept the documented platform limits. Write the release notes in the draft:
-   a summary of what changed for an operator, a pointer to [upgrade and rollback](upgrade.md) for
-   anything to act on, and the known limits, above or in place of the generated list. Then publish
-   the draft. The image tags are already pushed when the draft appears; if the draft is abandoned,
-   delete the image's version and `sha-` tags in the package settings.
-5. **Afterwards**, update external wiki/service instructions and review relevant issue/PR
-   dispositions. Keep rollback binaries, configuration and maps until operator acceptance.
+2. **Rehearse, if you like.** Start the build workflow on `master` with the version you have in mind and look at its artifact. Or push a tag such as `v3.1.0-rc.1`, which gives
+   a draft prerelease and an image.
+3. **Tag** the commit on `master` whose own run passed:
 
-Version numbers are SemVer and come only from the tag: a local or CI build that is not a release
-reports `0.0.0-dev`, so it cannot be taken for one. Patches are tagged on `master`; a maintenance
-branch for an older line is cut from that line's last tag only when such a patch is needed.
+   ```sh
+   git tag -a v3.1.0 -m "Anaximander 3.1.0"
+   git push origin v3.1.0
+   ```
 
-Operators migrating from Framework/Mono should follow [upgrade and rollback](upgrade.md).
-It covers TOML/INI conversion, database options, key/TLS policy, PNG caches and
-service shutdown. The [architecture guide](architecture.md) describes rendering
-and output guarantees.
+4. **Check the draft.** Look at the tests in the run, the checksums, the commit and hashes in `release-provenance.json`, and a map of a real grid. The image is already public at this point. If you give the
+   release up, delete the image's two tags in the package's settings.
+5. **Write the release notes** in the draft: what changed for an operator, a pointer to [upgrade and roll back](upgrade.md), and the known limits. Then publish it.
+6. **Afterwards**, update instructions elsewhere, such as the wiki, and the issues that the release settles. Keep what you need to
+   [roll back](upgrade.md#roll-back) until you are satisfied with it.
+
+To package a tagged version on your machine, run `mise exec -- python3 eng/release.py --tag v3.1.0 --verify`. It refuses a tag that is not on the current commit.
+
+**Versions** follow [SemVer](https://semver.org/) and come only from the tag. Any other build calls itself `0.0.0-dev`. Fixes are tagged on `master`. A branch for an older version is made from its last tag only
+when it needs a fix.

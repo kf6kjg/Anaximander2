@@ -381,7 +381,7 @@ records the rejected outbound candidate. Superseded raw results stay in `artifac
 
 ```sh
 mise run load:live-map                       # publish, build, offline matrix, every default scenario (about 2.5 hours)
-mise exec -- dotnet artifacts/live-map-load/build/bin/LiveMap.Load/release/LiveMap.Load.dll run \
+mise exec -- dotnet artifacts/bin/LiveMap.Load/release/LiveMap.Load.dll run \
   --relay-dll artifacts/live-map-load/relay/LiveMap.Relay.dll --only knee-subscribers --self-cpus 0-7,16-23
 mise exec -- dotnet .../LiveMap.Load.dll report --in artifacts/live-map-load/results
 ```

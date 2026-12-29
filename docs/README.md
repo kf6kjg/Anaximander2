@@ -1,40 +1,43 @@
-# Anaximander2 documentation
+# Anaximander documentation
 
-These guides describe the application and its maintained workflows. Tool and
-package versions are pinned in repository configuration; earlier implementation
-reports and test-run logs are available through [Git history](history.md).
+New here? Start with the [README](../README.md): it says what Anaximander is and takes you, step by step, to a first map
+on your web server, with the container image. The pages below go further.
 
-## Operate
+## Run it
 
-| Guide | Use it to |
+For grid operators.
+
+| Page | Read it to |
 | --- | --- |
-| [Configuration and lifecycle](configuration-and-lifecycle.md) | Configure TOML, environment/CLI overrides, paths, shutdown and logging |
-| [Configuration defaults](configuration-reference.md) | Look up setting names, types and defaults |
-| [HTTP API](http-api.md) | Configure the listener and send authenticated change notifications |
-| [Containers](containers.md) | Run the image with Compose or Kubernetes and configure health probes |
-| [Live map relay](live-map-relay.md) | Run and configure the separate live map relay: endpoints, limits, security notes |
-| [Upgrade and rollback](upgrade.md) | Migrate an older installation while preserving its data |
+| [Configuration and lifecycle](configuration-and-lifecycle.md) | Choose and override settings, run it as a service, and learn what it draws, writes and logs |
+| [Setting reference](configuration-reference.md) | Look up a setting: its values, its default and what it does |
+| [Install from the release archive](install-from-archive.md) | Run it without a container |
+| [Containers](containers.md) | Run the image with Docker, Compose or Kubernetes, with health checks |
+| [HTTP API](http-api.md) | Tell a running server that a region changed |
+| [Upgrade and roll back](upgrade.md) | Move from 3.0 or 2.x to a newer version, or back |
+| [Map demo](map-demo.md) | Look at your map with the 2D and 3D demo viewers (demo grade, not for production) |
+| [Live map relay](live-map-relay.md) | Show avatars and vehicles moving on a map, with a separate optional program |
 
-## Develop and release
+## Build and change it
 
-| Guide | Use it to |
+For developers and maintainers.
+
+| Page | Read it to |
 | --- | --- |
-| [Building](building.md) | Install prerequisites, build, test and publish locally |
-| [Developing](developing.md) | Run with hot reload or watched containers against a local grid |
-| [Map demo](map-demo.md) | Explore public 2D tiles with the independent read-only Leaflet viewer |
-| [Halcyon libraries](halcyon-libraries.md) | The published Halcyon library packages, their locked versions and how to update them |
-| [Integration tests](integration-tests.md) | Verify published processes against disposable MySQL/WHIP services |
-| [Delivery](delivery.md) | Package verified archives and run the GitHub Actions workflow |
+| [Architecture](architecture.md) | Learn the parts, the data flow and the rules that hold them together |
+| [Building and testing](building.md) | Install the tools, build, test and publish on your machine |
+| [Developing](developing.md) | Run it from source against a local grid, restarting as you edit |
+| [Rendering](rendering.md) | Know what is drawn, and exactly how |
+| [Database compatibility](database-compatibility.md) | Know which tables are read, and how stored values are interpreted |
+| [Integration tests](integration-tests.md) | Test the published program against real MySQL and WHIP servers |
+| [Halcyon libraries](halcyon-libraries.md) | See which Halcyon packages are used, and update them |
+| [Delivery](delivery.md) | Package, check and publish a release |
+| [Fidelity capture](fidelity-capture.md) | Compare a tile with what a viewer shows |
+| [Live map load tests](live-map-load.md) | Measure how many viewers one relay serves |
+| [Architecture decisions](adr/README.md) | Find out why something is the way it is |
+| [History](history.md) | See where the project comes from, and find removed documents |
 
-## Understand the implementation
+The formats and rules between the live map's programs are specified in [live-map](live-map/README.md).
 
-| Guide | Covers |
-| --- | --- |
-| [Architecture](architecture.md) | Data flow, project boundaries and resource ownership |
-| [Rendering](rendering.md) | Current rendering rules, assets, environments, water and ocean, lights and shadows, plants, image output, zoom caches and pixel verification |
-| [Database compatibility](database-compatibility.md) | Routing, persisted formats and authoritative cleanup |
-| [Architecture decisions](adr/README.md) | Decisions and their rationale, including historical context |
-| [History](history.md) | Project lineage and access to previous documentation |
-
-Keep operational guides aligned with the code. Record architectural reasoning in
-ADRs, and leave superseded progress reports and one-off measurements in Git history.
+When you change the program, change its page here in the same commit. Record a decision and its reasons as an architecture
+decision; leave measurements and progress to the commit message.

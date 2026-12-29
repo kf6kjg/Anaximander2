@@ -1,199 +1,155 @@
 # Building and testing
 
-The solution is [Anaximander.slnx](../Anaximander.slnx), targeting .NET 11.
-Linux x64 is the tested build and runtime platform.
-[mise.toml](../mise.toml) pins the SDK and defines the build/test tasks;
-[Directory.Packages.props](../Directory.Packages.props) owns package versions, including the
-Halcyon libraries, and each project's committed `packages.lock.json` pins what they resolve to.
+For developers who build Anaximander from source or change it. To run a release you need none of this, only a container: see
+[Run the application](../README.md#run-the-application). To run your build against a local grid while you edit, see [developing](developing.md).
 
-## Prerequisites
+## What you need
 
-- mise and the pinned SDK (`mise install`).
-- Python 3.12+ and Git for the release and development tooling.
-- Public NuGet access (nuget.org) or a populated package cache.
-- Access to raw.githubusercontent.com once, for the two texture modules (below). No compiler is needed.
-- Docker accessible to the caller for integration tests and container builds.
+- **Linux x64**, the only platform on which it is built and tested.
+- **[mise](https://mise.jdx.dev/)**, which installs the right .NET SDK and runs the tasks in [mise.toml](../mise.toml).
+- **Python 3.12 or later, and Git.**
+- **Access to nuget.org**, or a filled package cache, and once to raw.githubusercontent.com for two [texture modules](#the-texture-modules).
+- **Docker**, only for the integration tests and for images. Your user must be allowed to use it.
 
-The Halcyon libraries are the published [packages](halcyon-libraries.md) Chattel,
-Chattel-AssetTools and Halcyon.Whip.Client. Builds never build or modify Halcyon, and
-no simulator assemblies or sibling project references are required.
+You need no compiler and no copy of Halcyon.
 
 ## Build
 
-From the repository root:
+From the root of the repository:
 
 ```sh
 mise install
-mise run restore          # locked mode: fails when a package differs from the lock files
-mise run build
-mise run build-release
+mise run restore          # fetch the packages; fails if one differs from the lock files
+mise run build            # Debug
+mise run build-release    # Release
+mise run test             # no Docker, no database
 ```
 
-`mise run restore` restores all 15 projects that have a lock file (the solution's 11 and the four
-outside it: the two demo helpers and the two smoke consumers) in locked mode.
-An ordinary `dotnet restore` (and so `mise run build`) is not locked: it still uses the
-committed lock files and rewrites one only when a project's dependencies changed; any lock-file
-diff that is not a deliberate `mise run restore:update` is a bug to investigate.
-CI, `mise run test:integration`, `eng/release.py`, `eng/test-demo-database.py`, the demo launchers
-(`eng/demo.py`, `eng/demo_live.py`), `eng/dev.py` and `mise run load:live-map` restore with
-`RestoreLockedMode`, so a stale lock file or a package whose content hash differs fails the
-restore (the demo launchers then report that their helper could not be built); after a package change run
-`mise run restore:update` first. To change a
-version, edit [Directory.Packages.props](../Directory.Packages.props), run
-`mise run restore:update` and commit the lock files; see [library notes](halcyon-libraries.md).
+The output goes to `artifacts/`, which Git ignores. To build somewhere else, add `-p:ArtifactsPath=/tmp/your-workspace` to a `dotnet build` or
+`dotnet test` command.
 
-`mise run build`, `build-release` and `test` first run `mise run vendor:textures` (`python3 eng/vendor-basis.py`), which fetches the 3D tiles' texture encoder and
-transcoder: two WebAssembly modules (9.5 MB) of basis_universal 2.50, from one commit, checked against the SHA-256 list in
-[third-party/BasisUniversal](../third-party/BasisUniversal/NOTICE.md) and kept in its git-ignored `modules/` folder
-([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md)). When they are in place it does nothing and needs no network; `--from FOLDER` takes them from a folder. Without
-them the build succeeds with a message, the service writes the 3D tiles' pictures as JPEG and PNG and says so at startup, and the tests of `Ktx2TileTests` fail and name the command.
+**Never build into or clean an old `bin/` folder.** Installations of version 2.x keep configuration, assets and maps there.
 
-Output defaults to ignored `artifacts/`, separated by project and configuration.
-For disposable verification, append `-p:ArtifactsPath=/tmp/your-workspace` to a
-build or `dotnet test` command. Never build into or clean an older `bin/` directory:
-it can contain operator configuration, assets, maps and caches.
+## The projects
 
-All projects participate in Debug and Release:
+The solution is [Anaximander.slnx](../Anaximander.slnx), for .NET 11. It has 11 projects:
 
-| Project | Responsibility |
+| Project | What it is |
 | --- | --- |
-| Source/Anaximander | Executable, rendering, assets, tile output and orchestration |
-| Source/Configuration | Typed options, TOML, INI conversion and validation |
-| Source/DataReader | Read-only MySQL access, discovery and region snapshots |
-| Source/RestApi | Kestrel HTTP API and serialized update scheduling |
-| Source/UnitTests | Unit, rendering, HTTP and service integration tests |
-| Source/LiveMap | Live map wire protocol codec and its normative rules ([specification](live-map/README.md)) |
-| Source/LiveMap.StandIn | Simulator-free live map producer, the relay's test producer |
-| Source/LiveMap.Tests | Live map conformance vectors and stand-in tests |
-| Source/LiveMap.Relay | The live map relay, a separate executable ([operator guide](live-map-relay.md)) |
-| Source/LiveMap.Relay.Tests | Relay tests in process and against the built relay executable |
-| Source/LiveMap.Load | Load harness: launches the published relay as a process and drives it with stand-in producers and subscribers ([results](live-map-load.md)) |
+| Source/Anaximander | The program: drawing, assets, tile output, and what ties them together |
+| Source/Configuration | Settings: TOML, INI conversion and typed options |
+| Source/DataReader | Read-only access to MySQL, and the discovery of regions |
+| Source/RestApi | The HTTP API and the queue of updates |
+| Source/UnitTests | Unit, drawing, HTTP and integration tests. Its assembly is named `IntegrationTests` |
+| Source/LiveMap | The messages of the live map and their rules ([specification](live-map/README.md)) |
+| Source/LiveMap.StandIn | A producer of live map data that needs no simulator, for tests |
+| Source/LiveMap.Tests | Tests of the two above |
+| Source/LiveMap.Relay | The [live map relay](live-map-relay.md), a separate program |
+| Source/LiveMap.Relay.Tests | Tests of the relay, in process and as a program |
+| Source/LiveMap.Load | A load test for the relay ([results](live-map-load.md)) |
 
-The test assembly retains the name `IntegrationTests`; NUnit categories select
-the container-free and service-backed suites.
+## Packages and lock files
 
-For a running development session, use `mise run dev:init` then `mise run dev`.
-`mise run dev:container` runs a watched runtime container. Both require configuring
-local grid endpoints first; see [developing](developing.md) for the full workflow.
+[Directory.Packages.props](../Directory.Packages.props) holds the version of every package, and each project has a committed
+`packages.lock.json` with what those resolve to. The [Halcyon libraries](halcyon-libraries.md) are ordinary packages among them.
+
+To change a package:
+
+1. edit the version in `Directory.Packages.props`;
+2. run `mise run restore:update`, which writes the lock files again;
+3. check the difference, and commit the lock files with the change.
+
+`mise run restore` covers the 15 projects that have a lock file: the 11 above, two helpers of the map demo and two small test programs.
+
+Where a build has to be reproducible, the restore is **locked**: it fails if a lock file is out of date or a package differs from its recorded hash.
+That holds for `mise run restore`, CI, the integration tests, the release script, the demo's helpers, `eng/dev.py` and the relay's load test. `mise run build` is not
+locked. It changes a lock file only when a project's packages changed. If you see such a change and did not mean it, find out why before you commit it.
+
+### The texture modules
+
+The pictures of the 3D map are compressed by two WebAssembly modules (9.5 MB) from basis_universal
+([ADR 0096](adr/0096-ktx2-pictures-and-quantized-structure-meshes.md)). `build`, `build-release` and `test` fetch them the first time, check them
+against [recorded hashes](../third-party/BasisUniversal/NOTICE.md), and keep them in `third-party/BasisUniversal/modules/`, which Git ignores.
+
+Without a network, run `python3 eng/vendor-basis.py --from FOLDER` to take them from a folder. Without the modules the build still succeeds, with a message.
+The program then writes these pictures as JPEG and PNG, and says so when it starts, and the tests in `Ktx2TileTests` fail.
 
 ## Test
 
 ```sh
-mise run test -- -c Release       # container-free unit, native rendering and HTTP
-mise run test:integration         # Docker; fresh Linux publish and real services
-mise run test:all                 # both suites
+mise run test -- -c Release       # units, drawing and HTTP; no Docker
+mise run test:integration         # the published program with real MySQL and WHIP servers in Docker
+mise run test:all                 # both
 ```
 
-Integration fails with a diagnostic when Docker is unavailable. It uses owned
-temporary services and workspaces; see [integration tests](integration-tests.md)
-for prerequisites, pins and output review.
+[Integration tests](integration-tests.md) describes the second. These run a part only:
 
-Focused tasks are `test-foundation` (geometry), `test-rendering`, `test-http`,
-`test-configuration` and `test-relay` (live map codec and relay, including the relay
-executable started from its build output; no Docker). `test-database` aliases the complete integration runner,
-including its fresh publish. The [rendering guide](rendering.md) also describes
-the standalone native-rendering smoke and visual review commands.
+| Task | Tests |
+| --- | --- |
+| `test-foundation` | Prim positions and transforms |
+| `test-rendering` | Assets, drawing and file output |
+| `test-http` | The HTTP API |
+| `test-configuration` | Settings, conversion and checks |
+| `test-relay` | The live map messages and the relay; no Docker |
+| `test-database` | The same as `test:integration` |
+| `test:release` | The version rules of the release script; Python only |
+| `test:demo`, `test:demo:database`, `test:demo:browser` | The [map demo](map-demo.md) |
+| `test:fidelity` | The scripts that compare tiles with [viewer pictures](fidelity-capture.md) |
+
+[Rendering](rendering.md) describes how to check pictures by eye.
 
 ### Writing tests: parallel by default
 
-Each test assembly (IntegrationTests, LiveMap.Tests, LiveMap.Relay.Tests) runs its fixtures in parallel
-(`Parallelism.cs`: `ParallelScope.Fixtures`, with a `LevelOfParallelism`); the tests inside one fixture run one after
-another, so instance fields and `[SetUp]` need no care. A fixture is safe only when it shares nothing with the others
-in the process. Use these rules, and mark a fixture `[NonParallelizable]` (it then runs alone, after the parallel fixtures
-finish, so a long one adds its whole duration to the run) when it:
+In IntegrationTests, LiveMap.Tests and LiveMap.Relay.Tests, fixtures run at the same time as each other (`Parallelism.cs`), and the tests inside a
+fixture one after another. So fields and `[SetUp]` need no care, but fixtures must not share anything.
 
-- captures or reconfigures log4net (the repository is process-wide; a `MemoryAppender` on the root logger sees every test);
-- measures process-wide memory (`GC.GetTotalMemory`, working set) or asserts on a static cache's contents
-  (the `ParametricMesher` shape cache, the J2K deployment probe);
-- asserts a wall-clock bound that other CPU-bound tests could break (latency limits, per-frame cost with busy builder threads);
-- redirects the console, changes the current directory, culture or an environment variable, or uses a fixed port or path;
-- launches a process (the relay executable, the application).
+Mark a fixture `[NonParallelizable]` if it does one of the following. It then runs alone after all others, so keep it short.
 
-`[NonParallelizable]` on a single test method does not make it exclusive: it takes effect on the fixture, so put such a test
-in a fixture of its own. Use `Directory.CreateTempSubdirectory` for files and port 0 for listeners. Prefer test seams on the object under
-test over statics. Rendering tests are memory-bandwidth
-bound: more workers than the configured level do not finish the suite sooner, they only make each test slower.
-`ANAX_RENDER_REVIEW_DIR` writes review images by fixed names; run with `-- NUnit.NumberOfTestWorkers=1` when collecting them.
+- It captures or changes log4net, which is one for the whole process: a `MemoryAppender` on the root logger sees every test.
+- It measures the memory of the process (`GC.GetTotalMemory`, working set), or checks what is in a static cache, such as the
+  `ParametricMesher` shape cache.
+- It checks a time that other busy tests could stretch.
+- It redirects the console; changes the current folder, the culture or an environment variable; or uses a fixed port or path.
+- It starts a program, such as the relay or the application.
 
-## Load test the live map relay
+`[NonParallelizable]` on a single test takes effect on its whole fixture, so give such a test a fixture of its own.
 
-`mise run load:live-map` publishes the relay (Release, linux-x64) into `artifacts/live-map-load/relay`, builds the
-load harness `Source/LiveMap.Load` and runs the offline cost matrix and the default scenario set against the published
-relay as a separate process on loopback (about two hours; results, series and relay logs in `artifacts/live-map-load/results`).
-It needs Linux, `taskset`, and a machine with nothing else busy: the harness records the load average and the busiest
-processes before and after every run and repeats a run during which other processes used more than 3 cores.
-The relay is pinned to CPUs 8-11 (`relay.cpus` in the scenario file or `--relay-cpus`) and the load generator to
-`--self-cpus 0-7,16-23`; both lists are for the 16-core, 32-thread host of [the results](live-map-load.md) and must
-be changed on a different machine. Single scenarios, other scenario files, scaled durations and the report command:
+For files use `Directory.CreateTempSubdirectory`, and for listeners port 0. Prefer something to hook into on the object under test over a static.
+More workers than the configured number do not finish the drawing tests sooner, because memory speed is their limit.
 
-```sh
-dotnet artifacts/live-map-load/build/bin/LiveMap.Load/release/LiveMap.Load.dll list
-dotnet .../LiveMap.Load.dll run --relay-dll artifacts/live-map-load/relay/LiveMap.Relay.dll --only state-rate,pause-resume --reps 1 --scale 0.5
-dotnet .../LiveMap.Load.dll run --relay-dll ... --scenarios my-scenarios.json     # JSON schema: Scenario.cs, defaults: Source/LiveMap.Load/scenarios/default.json
-dotnet .../LiveMap.Load.dll offline --entities 100,1000 --seconds 60 --reps 3
-dotnet .../LiveMap.Load.dll report --in artifacts/live-map-load/results
-```
-
-`mise run test-relay` includes a seconds-long smoke scenario of the harness against the built relay, and the checks
-that every default scenario is valid configuration. The harness has no simulator dependency; what it measures and
-cannot measure is in [live-map-load.md](live-map-load.md).
-
-## Preview 2D map output
-
-```sh
-mise run demo
-# Explicit output, or a built-in synthetic sample:
-mise run demo -- --maps /absolute/path/to/public/maptiles
-mise run demo -- --sample
-mise run demo -- --sample --live
-mise run demo -- --sample-regions 10000 --live
-mise run demo -- --relay-url ws://127.0.0.1:6480/live/v1/subscriber
-mise run demo -- --grid-url http://127.0.0.1:8002/
-```
-
-Open the printed URL (loopback unless `--host ADDRESS` or `ANAX_DEMO_HOST` names another IPv4 address, see the
-[map demo guide](map-demo.md)) to start in Leaflet and use **Demo viewers** to
-switch to Classic World Map. The demos have bundled browser assets and work
-without an application build. The launcher selects
-existing local/dev output or falls back to a labeled sample. See the
-[map demo guide](map-demo.md) for filename overrides, controls and isolation.
-The sample and `--no-database` need only Python. For real region names, user
-counts, ratings and registration status, the launcher uses `--config`,
-`ANAX_CONFIG` or the default dev configuration and automatically builds an
-isolated .NET MySQL reader. The synthetic live mode also builds an isolated
-.NET helper. Both helpers build without the Halcyon libraries. Run
-`mise run test:demo` for Python/Node checks, `mise run test:demo:database`
-for the owned Docker-backed MySQL fixture, or `mise run test:demo:browser` for
-the two viewers and live relay in an owned headless Chrome profile.
+`ANAX_RENDER_REVIEW_DIR=FOLDER` makes the drawing tests write pictures to look at. Their names are fixed, so add
+`-- NUnit.NumberOfTestWorkers=1` when you collect them.
 
 ### Browser check: retries and temp folder
 
-The 3D part of `mise run test:demo:browser` (also `-- --only-3d`) drives Chrome on software WebGL, which on a busy
-machine can lose its GPU process or WebGL context, crash, stop answering or miss a load deadline. These are the
-machine's failures, not the code's, so the 3D check repeats itself on a fresh Chrome, server and folder, at most
-twice (`ANAX_DEMO_BROWSER_RETRIES=0` turns this off), and logs `[3d] INFRASTRUCTURE RETRY n of m` with the cause. The
-last line of a run says how many retries it took.
+`mise run test:demo:browser` drives the demo pages in a headless Chrome. Add `-- --only-3d` for the 3D page alone. Without a graphics card, a busy machine
+can lose Chrome's GPU process, crash it or make it miss a deadline. That says nothing about the code, so the 3D check then starts over with a
+fresh Chrome, server and folder.
 
-What counts as infrastructure (`eng/browser-check-infra.mjs`, tested in `eng/browser-check-infra.test.mjs`):
-Chrome's lost-GPU lines ("GPU state invalid after WaitForGetOffsetInRange"), a lost WebGL context, a crashed or
-closed Chrome, a Chrome call unanswered for 30 s (stretched up to 3x when the speed probe below shows the machine is
-slow), a Chrome that did not start, a page or tile load of 30 s or more that ran out while the page raised no error,
-and any other failure that follows one of those signs in the same attempt. An assertion failure is never
-infrastructure and is never retried, whatever Chrome reported, and neither is a short wait that ran out or an
-exception without such a sign: they fail the run at once, as before. A retry repeats the whole 3D check, because its
-blocks share the page's state and the tileset on disk; a block cannot be re-run alone.
+- It starts over at most twice. `ANAX_DEMO_BROWSER_RETRIES=0` turns that off.
+- Each time it logs `[3d] INFRASTRUCTURE RETRY n of m` with the cause, and the last line of the run gives the number.
+- **A failed assertion is never retried.** If Chrome had lost its GPU in the same attempt, a `[3d] note:` line says so.
+- The whole 3D check is repeated, since its parts build on each other.
 
-To make these less likely, that Chrome runs with its GPU watchdog and background throttling off, and the check starts by
-timing a fixed loop in the page, then stretches its waits and Chrome's answer time by how much slower than idle the
-machine is (at most 3x). Assertion failures that remain under heavy load are the check's own and are not retried; a
-`[3d] note:` line says when Chrome had reported a lost GPU during the failed attempt. Retrying an assertion failure that
-comes with such a lost-GPU sign was considered and declined (owner, 2026-12-18): a real GPU loss under load is rare, and
-the note makes it plain; revisit if it starts costing runs.
+These count as the machine's fault (`eng/browser-check-infra.mjs`): a lost GPU or WebGL context; a Chrome that crashed, closed or did not start; a
+call to Chrome without an answer for 30 s; a load of 30 s or more that ran out without an error in the page; and any failure, other than an assertion, that
+follows one of these in the same attempt. A short wait that ran out does not count.
 
-The run's files live in one folder, `$TMPDIR/anax-demo-browser-<pid>-<random>`, removed on success, failure and
-SIGINT, SIGTERM or SIGHUP. `--keep-temp` or `ANAX_DEMO_KEEP_TEMP=1` keeps it for debugging and prints its path.
-(Node's `mkdtemp` here left a literal `XXXXXX` in the name; the folder is now named by the check itself.) A run that
-was killed with SIGKILL cannot clean up; delete its `anax-demo-browser-*` folder by hand.
+The check measures the machine's speed first and stretches its waits by up to three times.
+
+Its files are in `$TMPDIR/anax-demo-browser-<pid>-<random>`, and are removed at the end, also after a failure or Ctrl+C.
+`--keep-temp` or `ANAX_DEMO_KEEP_TEMP=1` keeps them and prints the path. After a `kill -9`, delete the folder yourself.
+
+## Look at a map
+
+```sh
+mise run demo                                         # your development output, or a sample
+mise run demo -- --maps /absolute/path/to/maptiles    # a map folder of your choice
+mise run demo -- --sample                             # an invented map; needs only Python
+```
+
+Open the address it prints. The [map demo guide](map-demo.md) has the other options, such as region names from the database and live
+avatars.
 
 ## Publish locally
 
@@ -203,16 +159,39 @@ mise exec -- dotnet publish Source/Anaximander/Anaximander.csproj \
   -p:ArtifactsPath=/tmp/anax-publish-build -o /tmp/anax-published
 ```
 
-The target directory must be disposable. This framework-dependent publish needs
-both Microsoft.NETCore.App and Microsoft.AspNetCore.App 11.0 at runtime. Samples
-and log4net configuration accompany the application; the Halcyon libraries and the
-native SkiaSharp asset (`libSkiaSharp.so`) arrive as the packages' own files.
-Use a private operator configuration and separate output when running it.
+Use an output folder that you can throw away. The result needs the .NET 11 and ASP.NET Core 11 runtimes, and contains everything else, the native
+SkiaSharp library included. Run it with a configuration and a map folder of its own.
 
-SDK-generated assembly metadata takes `Version` and `InformationalVersion` build
-properties; a build that is not a release is Version 0.0.0-dev, so it cannot be taken
-for one (the release version comes only from the tag, [ADR 0084](adr/0084-release-from-a-version-tag.md)),
-and AssemblyVersion is 1.0.0.0.
-For distribution, use [release packaging](delivery.md), which exports committed
-source, collects notices and verifies the extracted archive. A local publish alone
-does not perform those release checks.
+Such a build calls itself version 0.0.0-dev, so that nobody takes it for a release: a release gets its version only from its tag
+([ADR 0084](adr/0084-release-from-a-version-tag.md)). To make something to hand out, use [release packaging](delivery.md). It builds from committed
+source, collects the licenses and tests the archive, which a local publish does not.
+
+## Load test the live map relay
+
+```sh
+mise run load:live-map
+```
+
+This publishes the relay and loads it with invented producers and subscribers, as separate programs on this machine. It takes about two hours. The results go to
+`artifacts/live-map-load/results`.
+
+It needs Linux, `taskset` and **a machine that does nothing else**. It records the load before and after each run, and repeats a run during which
+other programs used more than three cores.
+
+The CPU numbers are for the 16-core machine of [the published results](live-map-load.md): the relay runs on CPUs 8–11 (`relay.cpus` in the scenario file, or
+`--relay-cpus`), and the load generator on 0–7 and 16–23 (`--self-cpus`). Change both for another machine.
+
+After the task has built it, you can run parts of it:
+
+```sh
+LOAD=artifacts/bin/LiveMap.Load/release/LiveMap.Load.dll
+RELAY=artifacts/live-map-load/relay/LiveMap.Relay.dll
+dotnet $LOAD list
+dotnet $LOAD run --relay-dll $RELAY --only state-rate,pause-resume --reps 1 --scale 0.5
+dotnet $LOAD run --relay-dll $RELAY --scenarios my-scenarios.json
+dotnet $LOAD offline --entities 100,1000 --seconds 60 --reps 3
+dotnet $LOAD report --in artifacts/live-map-load/results
+```
+
+Scenario files follow `Source/LiveMap.Load/Scenario.cs`; the defaults are in `Source/LiveMap.Load/scenarios/default.json`. `mise run test-relay` includes a
+version that takes seconds. [The results page](live-map-load.md) says what the test can and cannot measure.

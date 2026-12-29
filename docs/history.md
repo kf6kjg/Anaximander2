@@ -1,42 +1,33 @@
-# Project history
+# History
 
-Anaximander2 is an independent Halcyon grid cartographer. Its predecessor is
-[Anaximander](https://github.com/kf6kjg/Anaximander), an archived repository.
-Halcyon remains a separate simulator and library repository.
+For anyone who wonders where Anaximander comes from, or looks for a document that is gone.
 
-The 2016 implementation established direct database reads, coordinate tiles and
-change notifications. The 2017 batch/server split made a persistent listener
-optional. Raw intermediate zoom images preserved unchanged child pixels during
-partial updates; [ADR 0017](adr/0017-skia-ownership-and-png-zoom-caches.md)
-records why that requirement now uses versioned lossless PNG caches.
+This program is called Anaximander. Its repository and container image are named Anaximander2, to tell them from the first one:
 
-The 2019 same-host RDB routing fix retained separate region credentials and schema
-while deriving an omitted host from the core connection. The current routing
-preserves that boundary without a database schema migration. Terrain remains
-little-endian doubles, and legacy texture-entry bytes remain readable.
+- **The first Anaximander**, an [archived repository](https://github.com/kf6kjg/Anaximander), came first.
+- **2016.** Anaximander2 began as a program that reads a Halcyon grid's databases directly, draws tiles named by coordinates and accepts notifications of
+  changes.
+- **2017.** Batch mode and server mode were separated, so that a listener is optional. Zoomed-out tiles were made from uncompressed copies, so that updating one part
+  left the rest untouched. Those copies are lossless PNG today ([ADR 0017](adr/0017-skia-ownership-and-png-zoom-caches.md)).
+- **2019.** Region databases on the same host as the core database were routed correctly. They keep an account and a schema of their own.
+- **3.0, 2026.** The program moved to .NET 11: from Mono, GDI+, MySql.Data and Nancy to SkiaSharp and CoreJ2K, MySqlConnector and Kestrel. It got TOML
+  settings, a clean stop, safe cleanup, tests against real servers, and releases from GitHub Actions in place of AppVeyor.
+- **3.1** adds the 3D map and draws only the regions that changed.
 
-The .NET 11 work replaced Framework/Mono, GDI+, MySql.Data and Nancy with SDK
-projects, Skia/CoreJ2K, MySqlConnector and Kestrel. It added typed TOML configuration,
-cooperative shutdown, authoritative refresh/cleanup and isolated real-service
-tests. GitHub Actions and verified source archives replaced AppVeyor delivery.
-The [ADRs](adr/README.md) retain the reasoning and implementation evidence.
+The renderer grew out of an earlier one that drew each object as a box. It now draws the objects' real shapes with their textures, light and shadows; see
+[rendering](rendering.md). The branches `realrender` and `dotnet5` were experiments that were not continued.
 
-Historical `realrender` and `dotnet5` branches were experiments. OBB terrain and
-prim-bound rendering remains the supported path. Full geometry, depth intersection,
-alpha and shadows require separate feature work.
+Halcyon is a separate project, with its own repository.
 
-## Previous documentation
+## Old documents
 
-The old wiki's INI/exe.config, Mono and AppVeyor/Travis instructions describe earlier
-deployments. Use the [documentation index](README.md) for maintained instructions.
+The project's old wiki describes versions on Mono, with INI and `exe.config` files. Use the [current documentation](README.md) instead.
 
-The baseline inventory and one-off checkpoint counts/timings are preserved in Git rather than maintained alongside current guides:
+Reports from the move to .NET 11 are kept in Git, not here. For example:
 
 ```sh
 git show 9e8f236:docs/modernization/baseline.md
 git show 9e8f236:docs/modernization/sdk-projects.md
 ```
 
-That revision also contains the original rendering, database, integration and
-snapshot verification reports. Dated ADR evidence links point to those historical
-files when their original checkpoint context matters.
+That commit also has the first reports on drawing, databases, integration tests and library packages. Older architecture decisions refer to them.

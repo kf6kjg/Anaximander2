@@ -1,112 +1,112 @@
-# Running while you edit
+# Developing against a local grid
 
-Development uses the pinned SDK and the locked NuGet packages from
-[building](building.md). Linux x64 is the verified platform. Start your local
-grid's MySQL and WHIP services separately; Anaximander does not provision a grid.
+For developers who want to see a change to Anaximander in a map while they work on it. The program runs from source, against the MySQL and WHIP servers of
+a grid on your machine, and restarts when you change the code. You need the tools from [building](building.md), Linux x64, and a grid.
+
+## Start a grid
+
+Any Halcyon grid will do whose databases and WHIP server you can reach. Halcyon has one for developers. In a checkout of
+[Halcyon](https://github.com/HalcyonGrid/halcyon):
+
+```sh
+mise run grid:dev
+```
+
+Its test regions come with things to draw. Halcyon's `docs/developing.md` describes it. This grid, and its passwords below, are for your own machine only.
+
+## Set up
+
+In the Anaximander checkout:
 
 ```sh
 mise install
 mise run dev:init
 ```
 
-Edit `artifacts/dev/config/Anaximander.toml`: set the core database connection,
-region database credentials/schema, and the WHIP upstream host, port and password.
-The generated file has a random notification API key and loopback database host;
-database/WHIP credentials remain placeholders until you supply them. Initialization
-creates a private file (0600 on Unix) and refuses to overwrite any existing file.
-Use a database account with SELECT access to the core and region schemas.
+This writes `artifacts/dev/config/Anaximander.toml` for you alone to read, with a random API key. It never overwrites a file. Now fill in the
+databases and the WHIP server. For Halcyon's developer grid:
 
-`ANAX_CONFIG=/absolute/private/Anaximander.toml` or `--config PATH` selects a different
-file for either launcher. Existing `ANAX__Section__Key` overrides are supported in
-both modes. The container launcher snapshots those overrides into a private ignored
-Compose file; rerun it after changing environment values. Do not commit that file.
+```toml
+[Database]
+MasterDatabaseConnectionString = "Data Source=127.0.0.1;Port=3306;Database=halcyon;User ID=halcyon;Password=halcyon-test-db;"
+RDBConnectionStringPartial = "Database=halcyon_rdb;User ID=halcyon;Password=halcyon-test-db;"
 
-## Host: automatic hot reload
+[AssetsRead]
+Servers = "WHIPExample"
+
+[Upstreams.WHIPExample]
+Host = "127.0.0.1"
+Port = 32700
+Password = "halcyon-test-whip"
+```
+
+With a grid of your own, make sure that the database hosts it names for its regions (`RdbHosts.host_name`) can be reached from your machine.
+
+Change these values where they are in the file. TOML allows each table only once, so do not paste them at the end.
+
+To use another file, set `ANAX_CONFIG=/absolute/path/Anaximander.toml` or add `--config PATH`. [Overrides](configuration-and-lifecycle.md#override-a-setting) in the
+environment work too.
+
+## Run it with hot reload
 
 ```sh
 mise run dev
-# Application arguments are forwarded, for example:
-mise run dev -- --parallelism 2
+mise run dev -- --parallelism 2     # what follows -- goes to the program
 ```
 
-`dotnet watch` builds Debug and watches the executable and referenced projects.
-Supported edits, usually method bodies, apply live; unsupported edits rebuild and
-restart automatically without an input prompt. A rebuilt
-application draws every region again when it starts. Hot reload does not itself schedule a render, and the running process does not count it as
-new code: send an authenticated region notification with `?force=true` to exercise a changed renderer, or restart after a rebuild.
-See [the .NET watch contract](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-watch).
+This is `dotnet watch`. Small edits, mostly inside methods, are applied while the program runs. After others it builds and starts again by itself.
 
-The launcher always runs in server mode, listening on `127.0.0.1:6473`. Set
-`ANAX_DEV_PORT` to change that port. These dev tasks force maps to `maps/`, local
-asset storage to `assets/`, and stdout logging, relative to their private working
-directory. Other relative settings (overlays, certificates, placeholder images)
-also resolve there; copy those files into that directory or use accessible paths.
-The config's API keys and advertised URI still apply. Local readiness is
-`http://127.0.0.1:6473/health/ready` and becomes 200 after initial rendering.
-Press Ctrl-C and allow resource draining to finish before starting another writer.
+- **After a restart with new code, every region is drawn again**, because the program itself changed.
+- **After an edit that was applied while running, nothing is drawn.** Send a notification with
+  [`?force=true`](http-api.md#forcing-an-update) to see its effect.
 
-## Container: watched Debug output
+The program runs in server mode at `http://127.0.0.1:6473`. `/health/ready` answers 200 when the map has been drawn. `ANAX_DEV_PORT` changes the port. Stop it with
+Ctrl+C, and wait until it has exited before you start another.
 
-Requires Docker and **Compose 2.32.0+**, the minimum for
-[`develop.watch` with `action: restart`](https://docs.docker.com/reference/compose-file/develop/).
-The launcher checks the version before publishing.
+These settings are fixed by the task, whatever the file says: server mode, the address and port, the map folder (`maps/`), the asset folder
+(`assets/`) and logging to the screen. Relative paths in the file, for example to an overlay, start from `artifacts/dev/host/data/`.
+
+To look at the result, run `mise run demo` in another terminal. See the [map demo](map-demo.md).
+
+## Run it in a container
+
+Use this to try your code with the runtime image, the read-only file system and the health check of the release image. It needs Docker with **Compose 2.32.0 or later**
+and works on Linux only.
 
 ```sh
-mise run dev:container
-# In another terminal, after editing code:
-mise run dev:build
-# Follow logs separately, or stop/remove the development container:
-mise run dev:logs
-mise run dev:down
+mise run dev:container     # build, start, and watch
 ```
 
-The first command publishes current working source in Debug, then starts Compose
-in the foreground with watch enabled. Each successful `dev:build` publishes again
-and updates a completion marker; Compose restarts the process only after that
-publish succeeds. Failed compilation leaves the running container alone. This loop
-uses no application image build or release archive. Ctrl-C stops the attached
-container; `dev:down` removes it. Configuration, caches and maps survive both.
-Config edits need a process restart; rerun `dev:container` after changing config.
+In another terminal:
 
-The container uses the same pinned ASP.NET runtime as the release image, a read-only
-root and app/config mounts, temporary `/tmp`, stdout logging and the real readiness
-probe. It runs with your UID/GID so private config and generated files need no chown.
-This differs from the release image's UID 1654. No image is published. See
-[containers](containers.md) for the release workflow.
+```sh
+mise run dev:build         # after an edit: build again, then restart the container
+mise run dev:logs          # follow the log
+mise run dev:down          # remove the container
+```
 
-Host and container modes use separate state under `artifacts/dev/host/` and
-`artifacts/dev/container/`; builds, maps and assets never use legacy `bin/`.
-`ANAX_DEV_ROOT=/absolute/path` relocates the entire workspace. Stop the existing
-mode before switching: both intentionally use the same port, but independent maps
-avoid accidental output sharing. The Compose project is `anaximander-dev` and owns
-only the Anaximander service. Set `ANAX_DEV_PROJECT` with a separate workspace and
-port to run an independent instance. No task stops or resets the grid's services
-or volumes.
+If the build fails, the running container is left alone. Ctrl+C stops the container. Configuration, assets and maps survive both. After a change to
+the configuration, run `dev:container` again.
 
-## Connecting to Halcyon's developer grid
+It differs from the [release image](containers.md) in two ways: your build is mounted rather than built in, and it runs as your user
+rather than user 1654. It uses the host's network, so the addresses in your configuration stay the same.
 
-Halcyon's design of 2026-11-14 specifies a developer Compose overlay
-using host networking, loopback MySQL/WHIP at fixed ports, watched build-output
-containers, and optional host processes. That is a planned integration contract;
-the inspected Halcyon checkout does not yet provide those launch tasks/configs.
+Your `ANAX__…` variables are copied to a private file in `artifacts/dev/` when the container starts. Do not commit or share it.
 
-When available, start the grid with its `mise run grid:dev`, then point the private
-Anaximander config at its documented loopback MySQL and WHIP endpoints. Copy the
-actual schema names, ports and credentials from that grid's configuration; this
-repository supplies no guessed grid defaults. `RdbHosts.host_name` must be reachable
-from the host namespace too (optional `host:port` routing is supported). The dev
-container's host networking lets those endpoints and simulator probes work the same
-as host mode, without Docker service-name translation or joining another Compose
-project. No Halcyon source, simulator assembly or grid volume is mounted here.
+## Where things are
 
-For simulator notifications, configure its Anaximander endpoint/key using the
-grid's supported settings and this dev config's `Server.APIKeys`; see the
-[HTTP contract](http-api.md). This launcher does not change simulator configuration
-or auto-register a sender. Choose `Server.AdvertisedBaseUri` if notifications must
-use an address other than the local listener. Health checks require no API key.
+| | |
+| --- | --- |
+| `artifacts/dev/config/` | The configuration |
+| `artifacts/dev/host/data/` | Maps and assets of `mise run dev` |
+| `artifacts/dev/container/data/` | Maps and assets of `mise run dev:container` |
 
-Native Linux host networking is verified. Docker Desktop host networking is an
-opt-in feature on supported Desktop versions; this launcher currently requires
-Linux, and Desktop/macOS/Windows execution and an actual hookup to that grid remain
-unverified. The isolated integration suite verifies real MySQL/WHIP behavior
-independently of that future grid.
+`ANAX_DEV_ROOT=/absolute/path` moves all of this. The two ways of running keep separate maps, but use the same port, so stop one before you start the other. For a second,
+independent container, set `ANAX_DEV_ROOT`, `ANAX_DEV_PORT` and `ANAX_DEV_PROJECT` (default `anaximander-dev`).
+
+These tasks never stop the grid or touch its data.
+
+## Let the grid report changes
+
+Halcyon simulators tell Anaximander about changes when their `[MapNotices]` section has its address and the API key from your configuration. Halcyon's
+`docs/map-change-notices.md` describes that side, and the [HTTP API](http-api.md) this one. Without it, send notifications yourself.

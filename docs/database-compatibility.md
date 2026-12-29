@@ -1,120 +1,120 @@
 # Halcyon database compatibility
 
-DataReader uses MySqlConnector. It issues SELECTs only; schemas are neither
-migrated nor written by the application. Schema/table/column names and terrain/
-texture bytes come from the recorded Halcyon writers and dumps, not a simulator
-assembly. The [fixture provenance](../tests/fixtures/database/provenance.json)
-records source file hashes, observed HEAD, legacy texture package and MySQL digest.
-Use the recorded file hashes when comparing schema/writer revisions.
+For operators who set up the database account, and for developers who change a query: what Anaximander reads from a Halcyon grid's databases, and how it understands
+what it finds.
 
-## Connections and operations
+It only sends `SELECT`. It creates, changes and migrates nothing.
 
-MasterDatabaseConnectionString selects the core schema.
-RDBConnectionStringPartial selects region credentials/schema/options. An unmapped
-region uses the core server, including its nondefault port unless the partial
-explicitly configures a port. Mapped RdbHosts.host_name selects the host; an optional
-host:port endpoint is supported (including bracketed IPv6). The partial's Server
-or legacy {0} placeholder is replaced through MySqlConnectionStringBuilder, not
-string splitting/concatenation. Empty partial selects the core connection for
-collocated tables. Server/Host/Data Source aliases work through the driver builder.
+## Accounts and permissions
 
-GUID parameters are explicit D-format strings for Halcyon's varchar/char UUID
-columns. GuidFormat defaults to Char36 unless explicitly configured or OldGuids
-is supplied; no binary-GUID storage migration is performed. PersistSecurityInfo is
-false. Each operation owns and asynchronously disposes its connection/reader;
-pooling follows the configured driver options, without sharing active readers.
-Errors expose a sanitized operation/code, with no raw connection string or nested
-driver exception. Optional fields only accept DBNull; missing columns/conversion
-failures no longer silently become zero or an empty successful result.
+A Halcyon grid has one **core database** with the list of regions, and one or more **region databases** with their contents. They may be the same.
+`SELECT` on the whole of each is the simplest:
 
-Review old MySql.Data options against the official
-[connection options](https://mysqlconnector.net/connection-options/) and
-[migration guide](https://mysqlconnector.net/tutorials/migrating-from-connector-net/).
-Do not transplant provider-specific options blindly. Review OldGuids versus
-GuidFormat, SSL mode/certificates, zero-date handling, connection reset and pooling
-against the actual database. No SSL bypass or authentication change is introduced.
-The cartographer's read-only schema requires no zero-date conversion for selected
-fields. Unsupported connection options fail with migration guidance.
+```sql
+GRANT SELECT ON halcyon.* TO 'anaximander'@'maps.example.net';
+GRANT SELECT ON halcyon_rdb.* TO 'anaximander'@'maps.example.net';
+```
 
-Database.CommandTimeoutSeconds defaults to 30, validated 1..3600. Each refresh,
-terrain or prim read has a linked cancellation deadline spanning the operation;
-commands also use that timeout and cancellation tokens. Caller shutdown/render
-tokens propagate through real DB reads. Scalar results and fully parsed rows are
-checked before acceptance, including cancellation racing a successful driver
-return. [Driver cancellation](https://mysqlconnector.net/overview/command-cancellation/)
-can involve a separate cancellation connection; network failure still needs the
-driver's connection/cancellation timeouts. There is no blind retry on a partially
-consumed/shared reader. A later refresh can reconnect.
+If you would rather name the tables, these are all that are read:
 
-## Authoritative discovery and safe cleanup
+| Database | Table | If the table or the permission is missing |
+| --- | --- | --- |
+| Core | `estate_map`, `RegionRdbMapping`, `RdbHosts`, `regions` | Nothing can be drawn |
+| Region | `prims`, `primshapes`, `terrain`, `regionsettings` | The region is not drawn |
+| Region | `region_terrain_materials` | No table: older terrain textures are used. No permission: **the region is not drawn** |
+| Region | `primitems` | A warning. Every object counts as unscripted, and animated objects are drawn at rest |
+| Region | `region_environment` | No table: the default environment, with a warning. No permission: `"auto"` counts it as not answered; with environments on, the region is not drawn |
+| Region | `parcel_environment` | No table: no parcel environments, with a warning. No permission: the region is not drawn |
+| Region | `land` | The region is not drawn, if it has parcel environments to place |
 
-Discovery starts from estate_map.RegionID and LEFT JOINs RegionRdbMapping,
-RdbHosts and online regions. Absence of a registration row means offline, not
-removed estate membership. An unresolved mapped host, malformed ID, incomplete
-coordinates, duplicate coordinates or lost RDB route fails the refresh. Before
-publication, every discovered distinct RDB route must answer a read-only probe.
-The removal path uses the same authoritative query and RegionID spelling; the
-old SELECT regionID / ORDER BY region_id / reader region_id mismatch is gone.
+The last three are read only while [environments](configuration-and-lifecycle.md#region-environments) are on.
 
-Refreshes stage dictionaries and adjacency off to the side, then atomically swap
-one snapshot. Failure/cancellation retains the previous region objects/indexes.
-Online changes replace old coordinates correctly. Offline coordinates reuse the
-last snapshot or valid by_uuid/<id> X,Y text. Unknown offline coordinates retain
-membership and withhold cleanup authority, rather than proving a public tile dead.
-The application skips such members, logs one warning naming them per run or refresh
-and still renders and publishes every known region ([ADR 0061](adr/0061-skip-members-with-unknown-positions.md)).
+## Connection strings
 
-Cleanup requires a lease over a successful, complete snapshot. Starting/failing a
-refresh or failing a terrain/prim read revokes authority. Publication cannot race
-an active cleanup lease. Genuine successful empty membership permits removal;
-a failed read does not. No local raw-cache miss creates this authority. Source DB
-outage tests retain existing public files and assert cleanup refusal. A later
-successful complete refresh restores authority. Notification refresh uses the same authoritative snapshot and cleanup lease.
+- `Database.MasterDatabaseConnectionString` leads to the core database.
+- `Database.RDBConnectionStringPartial` gives the schema, account and options for the region databases. Leave the server out.
 
-## Persisted terrain and prims
+For each region, the grid's own tables decide which server it is on:
 
-Halcyon's MySQLRegionData.SerializeTerrain writes 256x256 BinaryWriter doubles,
-x outer/y inner, replacing exact zero with double.Epsilon. Terrain.Heightfield
-is read explicitly as 524288 little-endian bytes alongside regionsettings through
-an explicit join. Truncated/oversized/non-finite heightfields fail without replacing
-existing data. Bilinear interpolation accepts finite coordinates in [0,255] and
-handles the last row/column correctly. No Thoosa/protobuf terrain decoder is used.
+- **The region is mapped to a host** (`RegionRdbMapping`, `RdbHosts`). That host is used. `host_name` may include a port, as in `db2.example.net:3307`, and an IPv6 address in brackets.
+- **The region is not mapped.** The core database's server is used, with its port, unless the partial string gives a port.
+- **The partial string is empty.** The core connection is used for everything.
 
-The prim query retains prims whose largest axis exceeds 1 m (`GREATEST(ScaleX, ScaleY, ScaleZ) > 1.0`; until ADR 0044 all three axes had to, which dropped flat plates and thin poles) and a nonempty texture for every PCode but the Linden plants, exclusion of moving prims (Physics, TemporaryOnRez and Temporary, 0x60000001, on the prim or its root; ADR 0038, replacing the earlier 0x40000/0x20000 test),
-a non-NULL PCode and GroupPositionZ <766. Linden plants (PCode 255 Tree, 111 NewTree and 95 Grass, ADR 0039) are selected
-whatever their scale and texture entry: the viewer ignores a plant's texture entry and sizes it from its species, so the renderer (not the SQL) tests
-a tree's rendered size, and an empty or NULL `Texture` of a plant reads as an empty entry instead of failing the region read. The moving-prim flags, GroupPositionZ and
-the region apply to plants unchanged. A plant's species is `primshapes.State` (read as `Prim.State`, NULL when the column is NULL), and `Prim.PCode` is read on its own
-so that a row whose packed shape does not parse (`Shape` null) is still recognised as a plant. Grass rows are drawn by the renderer since ADR 0039 (their `State` is the grass species), and
-rows of PCode 9 and every other PCode still pass or fail exactly the earlier tests (a NULL PCode stays excluded). Unverified: all of this was exercised on synthetic rows in
-the pinned MySQL image, not on a live Halcyon database, and how many plant rows a real region returns (and so the extra transfer) is unmeasured. Ordering is
-GroupPositionZ, PositionZ, then UUID for deterministic ties. Root transforms are
-joined independently of render filters: a child of a tiny filtered root still
-rotates correctly. This deliberately fixes the old filtered-root lookup loss.
-A missing root or malformed transform aborts the region read instead of silently
-rendering at an incorrect origin. Adjacent regions keep their original offset
-semantics. Texture-entry bytes remain unchanged and LibreMetaverse 3 decodes a
-fixture generated by the actual legacy 1.2.5.188 library, including face overrides.
+A `Server` in the partial string, or the old placeholder `{0}` there, is replaced by the host found this way.
 
-With `[Environment] Enabled` (every region's environment, the default's included since ADR 0043), a separate read-only light query (ADR 0034) selects prims whose ExtraParams
-hold a light, ignoring the geometry filters above (scale, texture, phantom) but not moving prims (0x60000001, ADR 0038): PCode 9, State 0, GroupPositionZ <766, ExtraParams
-of 23-1024 bytes, at most 4096 rows per region database in UUID order. A child whose root row is missing is skipped. The geometry query is
-unchanged by it. Plants are not light sources: the light query selects PCode 9 only. The query also reads the prim's own `prims.Rotation*`
-and `primshapes.Scale*` for a projector's frustum (ADR 0047): a NULL or out-of-range value (the rotation columns are nullable) leaves them
-unknown, so that projector gives no light while a point light on the same row still shines and the read never fails for it. A projector's blob
-holds the light parameter beside the light-image parameter (`0x40`), so the byte pattern finds it unchanged; a `0x40` parameter alone is not
-returned and is no light. Halcyon's `PrimitiveBaseShape.ReadProjectionData` stores a `0x40` entry only as exactly 28 bytes, once per prim, with the
-FOV clamped to 0-3 and the ambiance to at least 0; the map reads any length the way the viewer does.
+The driver is [MySqlConnector](https://mysqlconnector.net/). Its options differ from those of MySql.Data, which version 2.x used. An option it does not know stops the program with
+advice. Go through old strings with its [list of options](https://mysqlconnector.net/connection-options/) and
+[migration guide](https://mysqlconnector.net/tutorials/migrating-from-connector-net/), and look closely at TLS and certificates, connection reset, pooling, and `OldGuids` and
+`GuidFormat`. UUIDs are read as text of 36 characters unless you set one of the last two. Zero dates do not matter, since no date is read.
 
-## Animated objects
+Each query may take `Database.CommandTimeoutSeconds` (default 30). When the program is stopped, it cancels queries that are running, for which the driver may open
+[another connection](https://mysqlconnector.net/overview/command-cancellation/). A failed query is not repeated at once; the next update connects again. Error messages give a
+code, never the connection string.
 
-The geometry query ([ADR 0092](adr/0092-animated-objects-as-a-still-frame.md)) also joins each prim's root row in `primshapes` (by its primary key) for the animated mark, extra
-parameter `0x70` of four bytes, bit 0, which counts on the root only. When the root's `ExtraParams` hold the bytes `70 00 04 00 00 00` they come with each prim of the linkset
-(`RootExtraParams`, NULL for every other linkset, and for a blob over 64 KiB), and mesh prims of that linkset (PCode 9, with a sculpt parameter) are returned even when
-they are 1 m or less on every axis, because a skeleton can draw them larger. The renderer drops them unless it poses them. The bytes can match by chance and never miss; the parse in C# decides.
-A region without a marked linkset gets the rows it got before.
+---
 
-If a marked linkset was read, and only then, one more SELECT asks that region database for the linksets' animations, on a connection of its own after the prims are read:
+The rest of this page is for developers.
+
+## Regions, and when files may be deleted
+
+The list of regions starts from `estate_map.RegionID` and joins the routing and the registrations to it. **A region without a row in `regions` is offline, not gone.**
+
+A read of the list fails as a whole if a mapped host is not found, an ID is malformed, coordinates are incomplete or used twice, or a route is lost. Before the new list
+counts, every region database has to answer a small query. The new list then replaces the old one in one step. If the read fails or is canceled, the old list stays.
+
+An offline region's position comes from the last list, or from its `by_uuid` file. A region without either stays a member, and is skipped with a warning
+([ADR 0061](adr/0061-skip-members-with-unknown-positions.md)).
+
+Files may be deleted only under a lease on a complete, successful list. Starting or failing a refresh, a failed read of terrain or objects, and a region with an unknown position each
+take that right away, until a later refresh succeeds. An empty list that was read without error is valid, and removes all regions.
+
+## Terrain
+
+`terrain.Heightfield` holds 256 × 256 heights as little-endian doubles, 524288 bytes, x in the outer loop and y in the inner. Halcyon writes `double.Epsilon` for zero. A field
+of another length, or with a value that is not a finite number, fails the read. `regionsettings` is joined to it for the water height and the terrain textures.
+
+`region_terrain_materials` (Halcyon's region upgrade 4) names four PBR materials and their overrides. They count only if all four IDs are there. No row, no table or an incomplete set mean the textures
+of `regionsettings`. Overrides over 64 KiB are not transferred ([ADR 0086](adr/0086-pbr-terrain.md)).
+
+## Objects
+
+The main query returns a region's prims with their shapes (`Prim.Query` in `Source/DataReader/Entities/Prim.cs`). A prim is returned when all of these hold:
+
+- its largest side is over 1 m, and it has a texture entry (plants are exempt, see below);
+- neither it nor its root is physical or temporary (flags `0x60000001`, [ADR 0038](adr/0038-exclude-moving-prims-by-real-flags.md));
+- its root is below 766 m (`GroupPositionZ`);
+- it has a PCode, and that is not 111, a kind of tree that no viewer draws ([ADR 0081](adr/0081-pcode-111-is-not-drawn.md)).
+
+They come in the order `GroupPositionZ`, `PositionZ`, UUID, so that ties are always broken alike. A root's position and rotation are joined without these conditions, so that a child of a
+small root is still placed right. A missing root or a malformed position fails the region's read.
+
+Texture entries are kept as Halcyon stores them. LibreMetaverse 3 decodes them, checked against an entry that the old library 1.2.5.188 wrote.
+
+**Plants.** Linden trees (PCode 255) and grass (95) are returned whatever their size and texture, because viewers draw them by species
+([ADR 0039](adr/0039-linden-plants-as-top-down-templates.md)). The species is `primshapes.State`. The PCode is read on its own, so that a plant whose other shape columns make no sense is still a plant. The renderer, not
+the query, leaves out plants that are too small.
+
+### Scripts
+
+Partial updates need to know which objects hold a script. One query looks in `primitems` for items of asset type 10, and returns the prims of those objects
+([ADR 0100](adr/0100-draw-only-the-regions-that-changed.md)). If it fails for any reason, a warning is logged and nothing counts as scripted. That costs extra drawing, but no change is missed.
+
+### Lights
+
+With environments on, a second query finds prims that are lights, whatever their size or texture ([ADR 0034](adr/0034-environment-light-and-haze.md)). It takes PCode 9 with State 0, below 766 m and not moving,
+whose `ExtraParams` is 23 to 1024 bytes and holds a light parameter; at most 4096 for each region, by UUID. A child without a root is skipped.
+
+A projector also has a light-image parameter (`0x40`), and needs the prim's own rotation and size ([ADR 0047](adr/0047-projectors-as-textured-frustum-lights.md)). If one of those is missing or out of range, that projector gives no
+light, and nothing else fails.
+
+### Animated objects
+
+An animated object has the mark `0x70` in its root's `ExtraParams` ([ADR 0092](adr/0092-animated-objects-as-a-still-frame.md)). For such objects the main query also returns:
+
+- the root's `ExtraParams`, up to 64 KiB (`RootExtraParams`);
+- mesh prims of 1 m or less, since a skeleton can draw them larger. The renderer drops those that it does not pose.
+
+The search for the mark's bytes can match by chance, but never misses one; the C# code decides. If there is such an object, one more query asks for its animations:
 
 ```sql
 SELECT pr.SceneGroupID AS linkset, MIN(item.assetID) AS first_asset, MAX(item.assetID) AS last_asset
@@ -124,68 +124,50 @@ AND item.assetID IS NOT NULL AND item.assetID NOT IN ('','00000000-0000-0000-000
 GROUP BY pr.SceneGroupID
 ```
 
-It returns at most one row a linkset, however full the inventories are, and no name, owner or item id; 200 linksets go into one statement. Equal ids mean one distinct animation. It needs SELECT
-on `primitems`, which no other read of this application does. **An account without that grant still renders**: a missing table (1146), a refused grant (1142, 1143), any other
-database error and the read's deadline (`Database.CommandTimeoutSeconds`) mean rest poses and one warning with the sanitized cause, never a failed render or revoked cleanup
-authority. Only the caller's cancellation throws.
-
-The container-free tests cover the texts, the rows and refusals through the real driver against a stand-in server; `DatabaseTests.AnAnimatedLinksetIsReadWithItsRootsMarkItsSmallMeshesAndItsAnimations`
-runs both statements against MySQL with the fixture `primitems.sql` (the base dump's table). It passed with the container suite (`mise run test:integration`, 62 tests) on 2026-12-22.
+It returns at most one row for each object, for up to 200 objects at a time, and no names, owners or item IDs. The first and last ID being equal means one animation. If it fails or takes
+too long, the objects are drawn at rest with one warning. It never fails a region or takes away the right to delete files.
 
 ## Parcel environments
 
-With `[Environment] Enabled`, and only when the region allows parcel overrides (no `region_environment` row, or `allow_parcel_override` = 1, Halcyon's
-default; a missing table or `script_overrides` column also shows none), a read-only, parameterised read (ADR 0036) takes the region's `parcel_environment`
-rows that have a non-NULL `day_cycle` (`parcel_id` = `land.UUID`; a NULL cycle means no environment of its own) and their `land` rows
-(`RegionUUID` = the region, `Bitmap` longblob). Phase one reads sizes only (`OCTET_LENGTH`), at most 128 rows in `parcel_id` order; phase two reads the text of the
-chosen parcels, each column bounded in SQL by the length phase one measured for that parcel and column (an oversized one, over 512 KiB, by 0: measured, not
-transferred), so the transfer cannot exceed the 4 MiB phase one budgeted over all parcels (in phase one the first parcel past it, in id order, and the rest are
-skipped; a column that grew in between comes back NULL and only its parcel is left out; the received text is totalled again and the first parcel past the budget
-ends the list); phase three reads each parcel's `Bitmap` only when it is exactly 512 bytes (NULL is the whole region; other lengths are reported and
-the parcel is ignored). A missing `parcel_environment` table or `script_overrides` column is no parcel environments with one warning per region, as for the
-region row; a missing `land` table, any other error, cancellation or the deadline fails the read and revokes cleanup authority. Parcels, bitmaps and
-text are untrusted: nothing fails a tile or is echoed in a warning. The fixtures are `region-environment.sql` and `land.sql` (the base dump's statement),
-with the Halcyon sources and hashes in `provenance.json`.
+A parcel can have an environment of its own ([ADR 0036](adr/0036-parcel-environments-as-a-per-pixel-frame-field.md)). They are read only while environments are on and the region allows them: it has no `region_environment` row, or
+`allow_parcel_override` is 1, Halcyon's default. A missing `script_overrides` column counts as a missing table: no parcel environments, with a warning.
+
+What parcels hold is not trusted, so the read is bounded, in three steps:
+
+1. **Sizes only.** Up to 128 rows with a day cycle, in the order of `parcel_id`. Texts over 512 KiB are left out. Together they may have 4 MiB; the first parcel that
+   passes that and all after it are skipped.
+2. **Texts** of the chosen parcels, each limited in SQL to the size from step 1. If a text grew in between, only its parcel is left out. The total is checked once more.
+3. **Shapes.** `land.Bitmap`, only if it is exactly 512 bytes. NULL means the whole region. With any other length the parcel is ignored, with a report.
+
+Nothing in a parcel can fail a tile, and no warning repeats its text. A database error or a timeout does fail the region's read.
 
 ## Environment schema probe
 
-`[Environment] Enabled = "auto"` (the default, [ADR 0048](adr/0048-environment-auto-detects-eep.md)) needs to know whether the grid is set
-up for EEP. `DataReader.EnvironmentSchema` answers it read-only: for each **distinct region database endpoint** (server, port and schema)
-that the current members' routes use, the same routes the renderer reads through (`RDBConnectionStringPartial` and `RdbHosts`, or the core
-connection when the partial is empty; the table is created by the region database upgrades 0002 and 0003, never in the core database), it
-runs `SELECT 1 FROM region_environment LIMIT 0` on a connection owned for that call. That reads no row and writes nothing, and takes the
-account's existing SELECT privilege on the table, the one the environment read of that region needs anyway, so no extra grant is
-required. Error 1146 (no such table) means absent. Every other error, a missing grant (1142) included, is a failure and never "absent". It
-deliberately does not read `information_schema`, which lists only the objects the account holds a privilege on, so a table the account cannot read
-would look absent there. A sanitized cause is logged, such as `MySQL operation failed (code 1142)`, never a connection string. The check obeys
-`Database.CommandTimeoutSeconds` as a deadline per endpoint and the caller's cancellation.
+`[Environment] Enabled = "auto"` has to know whether the grid stores environments ([ADR 0048](adr/0048-environment-auto-detects-eep.md)). `DataReader.EnvironmentSchema` asks each different region database
+that the current regions use, over the same connections as the renderer:
 
-Endpoints are asked in a fixed order and the probe stops at the first that has the table, so a grid is EEP when **any** region database has it
-(a mixed grid, where only some databases ran upgrade 2, is on; a region of an older database keeps the existing per-region default-environment
-warning). A table found is remembered per endpoint for the life of the process while a current member uses that endpoint; a table not found, or
-an endpoint that failed, is asked again at the next membership refresh in server mode. If no endpoint answered, the setting resolves to false for that run with
-one warning. The tests are `EnvironmentSwitchTests` (container-free, a fake per-endpoint answer) and `DatabaseTests.EnvironmentSchema*` against the
-disposable MySQL fixtures, which also show the 1142 versus `information_schema` difference, the unreachable-database message and that the probe writes nothing.
-
-## Checks
-
-```sh
-mise run test-database -- -c Release
+```sql
+SELECT 1 FROM region_environment LIMIT 0
 ```
 
-Docker must already be available; no unit test installs it. Integration cases use
-two disposable Testcontainers MySQL servers pinned to
-mysql@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902,
-with exact core/region CREATE TABLE fixtures. Existing containers and grid databases
-are not used. Schemas use the legacy dumps' non-strict SQL mode for implicit
-nonselected defaults, matching Halcyon's own compatibility fixtures.
+This returns no row. It needs only the permission that reading environments needs anyway.
 
-Cases cover actual local/remote routing, offline membership/coordinates, estate
-removal/empty success, failed core queries, remote outage/reconnect, moved/duplicate
-locations, malformed routing/null coordinates, missing settings/root, real terrain
-bytes and interpolation, all prim filters, legacy texture overrides, query
-cancellation and sanitized authentication failure. A database-backed terrain and
-rotated child are rendered through the actual Skia path; malformed later terrain
-retains the written tile and revokes cleanup authority. Real WHIP services, notifications and repeated process lifecycles are covered by
-[integration tests](integration-tests.md). Representative live-grid styling remains
-an operator acceptance check.
+- **No error:** the table is there. The program stops asking, since one database is enough.
+- **Error 1146:** there is no such table (Halcyon's region upgrade 2 has not run).
+- **Any other error**, a missing permission (1142) included, is a failure and does not mean "no table". It is logged with its code.
+
+`information_schema` is not used, because it hides tables that the account may not read: they would look absent.
+
+A table that was found is remembered while a region uses that database. One that was not found, or a database that failed, is asked again at the next refresh of a running server. If no
+database answers, environments are off for now, with one warning.
+
+## Tests
+
+The database tests are part of the [integration tests](integration-tests.md):
+
+```sh
+mise run test-database
+```
+
+They create tables with Halcyon's own `CREATE TABLE` statements in MySQL 8.4, in the lenient SQL mode that Halcyon's old dumps need. The
+[record](../tests/fixtures/database/provenance.json) lists the source files with their hashes: compare against those when Halcyon's schema changes. All rows in them are made up.

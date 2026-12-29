@@ -1,149 +1,187 @@
-# Configuration defaults
+# Setting reference
 
-Generated from Source/Configuration/AppConfiguration.cs. TOML sample values may intentionally override these defaults.
-See [binding, validation, aliases and precedence](configuration-and-lifecycle.md). Upstreams.NAME uses UpstreamOptions; unsupported Cloud Files is rejected.
+For operators: every setting, with its values, its default and what it does. [Configuration and
+lifecycle](configuration-and-lifecycle.md) explains where settings go, how to override one, and how paths work. The
+[sample file](../Source/Anaximander/Anaximander.sample.toml) shows every setting in place; a few of its values are examples, not defaults.
 
-| Section | Key | Type | Default |
+The headings below are the tables of the TOML file: `Port` under [Server](#server) is `Port = 6473` below a `[Server]` line.
+The program refuses a setting it does not know and a value outside the range given here. Text values that are choices, such as `"partial"`, may be written in any case.
+
+Most grids need to set only the connection strings, the output folder and an asset server.
+
+## Startup
+
+| Key | Values | Default | What it does |
 | --- | --- | --- | --- |
-| Startup | ServerMode | bool | `false` |
-| Startup | MaxParallelism | int | `-1` |
-| Startup | LogConfig | string | `""` |
-| Startup | Update | string | `"partial"` |
-| Startup | ScriptedRedrawThreshold | double | `0.1` |
-| Database | MasterDatabaseConnectionString | string | `""` |
-| Database | RDBConnectionStringPartial | string | `""` |
-| Database | CommandTimeoutSeconds | int | `30` |
-| Server | Domain | string | `"localhost"` |
-| Server | ListenAddress | string | `""` |
-| Server | Port | int | `6473` |
-| Server | UseSSL | bool | `false` |
-| Server | CertificatePath | string | `""` |
-| Server | CertificatePassword | string | `""` |
-| Server | AdvertisedBaseUri | string | `""` |
-| Server | APIKeys | string | `""` |
-| Server | UpdateQueueCapacity | int | `32` |
-| Server | MaxRequestBodyBytes | int | `16384` |
-| Server | EnvironmentRenderDelaySeconds | int | `600` |
-| Folders | MapTilePath | string | `"./maptiles"` |
-| MapTileInfo | PixelScale | int | `256` |
-| MapTileInfo | ImageFormat | string | `"JPEG"` |
-| MapTileInfo | TileNameFormat | string | `"map-{Z}-{X}-{Y}-objects"` |
-| MapTileInfo | OceanTileName | string | `"ocean"` |
-| MapTileInfo | OceanColorRed | int | `0` |
-| MapTileInfo | OceanColorGreen | int | `0` |
-| MapTileInfo | OceanColorBlue | int | `255` |
-| MapTileInfo | BeachColorRed | int | `0` |
-| MapTileInfo | BeachColorGreen | int | `255` |
-| MapTileInfo | BeachColorBlue | int | `255` |
-| MapTileInfo | OceanOverlay | string | `""` |
-| MapTileInfo | WaterOverlay | string | `""` |
-| MapTileInfo | RenderTimeoutSeconds | int | `120` |
-| MapTileInfo | DetailCellSize | `"auto"`, or `0.25`, `0.5`, `1`, `2`, `4` or `8` (metres) | `"auto"` |
-| TileZooming | HighestZoomLevel | int | `8` |
-| DefaultTiles | OfflineRegion | string | `"ignore"` |
-| DefaultTiles | OfflineRegionImage | string | `"./images/offline.jpg"` |
-| DefaultTiles | OfflineRegionRed | int | `0` |
-| DefaultTiles | OfflineRegionGreen | int | `0` |
-| DefaultTiles | OfflineRegionBlue | int | `0` |
-| DefaultTiles | CrashedRegion | string | `"ignore"` |
-| DefaultTiles | CrashedRegionImage | string | `"./images/crashed.jpg"` |
-| DefaultTiles | CrashedRegionRed | int | `0` |
-| DefaultTiles | CrashedRegionGreen | int | `0` |
-| DefaultTiles | CrashedRegionBlue | int | `0` |
-| AssetsRead | DatabaseFolderPath | string | `""` |
-| AssetsRead | Servers | string | `""` |
-| AssetsRead | DecodedColorCacheEntries | int | `4096` |
-| AssetsRead | ReadTimeoutSeconds | int | `60` |
-| AssetsRead | ReadGroupTimeoutSeconds | int | `30` |
-| AssetsRead | MaxConcurrentTextureDecodes | int | `4` |
-| Environment | Enabled | `true`, `false` or `"auto"` | `"auto"` |
-| Tiles3D | Enabled | bool | `true` |
-| Tiles3D | RetainHours | int | `24` |
-| Upstreams.NAME | Type | string | `"WHIP"` |
-| Upstreams.NAME | Host | string | `""` |
-| Upstreams.NAME | Port | int | `32700` |
-| Upstreams.NAME | Password | string | `"changeme"` |
-| Upstreams.NAME | Username | string | `""` |
-| Upstreams.NAME | APIKey | string | `""` |
-| Upstreams.NAME | UseInternalURL | bool | `true` |
-| Upstreams.NAME | DefaultRegion | string | `""` |
-| Upstreams.NAME | ContainerPrefix | string | `""` |
+| `ServerMode` | true, false | `false` | False draws the map once and exits. True keeps running and draws on [notification](http-api.md) |
+| `MaxParallelism` | -1, or 1 and up | `-1` | How much is drawn at the same time. -1 uses every processor; a smaller number leaves room for other programs |
+| `LogConfig` | path | `""` | A log4net file to use in place of the one supplied. See [logging](configuration-and-lifecycle.md#logging) |
+| `Update` | `"partial"`, `"full"` | `"partial"` | `"full"` draws every region at this start. See [partial updates](configuration-and-lifecycle.md#partial-updates) |
+| `ScriptedRedrawThreshold` | 0 to 100 | `0.1` | How much of a region, in percent, scripted objects have to change before that alone draws it again |
 
-`MapTileInfo.DetailCellSize` ([ADR 0093](adr/0093-a-cell-size-instead-of-unlimited-detail.md)) is the size of the smallest cells of the 3D structures, in metres. It takes `auto` in any
-case, or one of the sizes, as a number or as text in TOML (`DetailCellSize = 0.5`), `ANAX__MapTileInfo__DetailCellSize=0.5` in the environment or
-`--MapTileInfo.DetailCellSize=0.5` on the command line. The decimal sign is a point whatever the system's language is. Other values are rejected, and the value is logged at start.
+## Database
 
-- `auto` (the default): 0.25 m, inside fixed budgets. A crowded region's 3D structures are made with 0.5 m or coarser voxels, which meet only neighbours made
-  with the same voxels exactly; its 2D tile leaves out sculpts and meshes past its triangle share, and very large meshes are never drawn. The log names each case.
-- a size: every region's 3D structures have exactly that voxel and texel, however crowded or empty the region is, and each coarser map level twice the one below. No budget leaves
-  anything out or makes it coarser, in 2D or 3D. Round prims get the viewer's finest 24 sides where 12 would show, and pictures on large faces are read as sharp as the size needs, at
-  most at their own resolution. Whatever cannot be drawn at the size is named in the log.
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `MasterDatabaseConnectionString` | connection string | `""` | The grid's core database. **Required** |
+| `RDBConnectionStringPartial` | connection string without a server | `""` | Schema and account for the region databases. The server comes from the grid's own routing. See [database compatibility](database-compatibility.md) |
+| `CommandTimeoutSeconds` | 1 to 3600 | `30` | The longest one query may take |
 
-At every size, paths, floors and other surfaces within 0.25 m of the ground are painted into the ground's picture, which always has 0.25 m texels, and are not cells
-([ADR 0097](adr/0097-ground-hugging-surfaces-painted-into-the-ground.md)). There is no setting for that height.
+Connection strings are those of [MySqlConnector](https://mysqlconnector.net/connection-options/). An account that may only read is enough.
 
-What to expect of the sizes:
+## Server
+
+Used in server mode only. See the [HTTP API](http-api.md).
+
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `APIKeys` | keys, separated by commas | `""` | The keys that callers may present. Server mode needs at least one |
+| `ListenAddress` | an IP address or `localhost` | `""` | Where the server listens. Blank uses `Domain`, which then has to be an address or `localhost` too |
+| `Port` | 0 to 65535 | `6473` | The port. 0 takes any free one and logs it |
+| `Domain` | host name | `"localhost"` | The name in the address that the server gives out for itself |
+| `AdvertisedBaseUri` | http or https address | `""` | The full address to give out instead, for use behind a proxy |
+| `UseSSL` | true, false | `false` | Serve HTTPS. Needs a certificate |
+| `CertificatePath` | path | `""` | The certificate with its key, a PFX file |
+| `CertificatePassword` | text | `""` | The password of that file, if it has one |
+| `UpdateQueueCapacity` | 1 and up | `32` | How many updates may wait. Beyond that, callers get 429 |
+| `MaxRequestBodyBytes` | 1 and up | `16384` | The largest request accepted. Beyond that, callers get 413 |
+| `EnvironmentRenderDelaySeconds` | 0 to 86400 | `600` | How long to collect changes that are only to an environment before drawing the region. 0 draws at once. See [ADR 0037](adr/0037-delayed-environment-renders.md) |
+
+## Folders
+
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `MapTilePath` | path | `"./maptiles"` | Where the map is written. Created if needed. See [output files](configuration-and-lifecycle.md#output-files) |
+| `ProcessedDataPath` | path | `""` | A private folder that makes restarts faster. Blank turns it off. See [private processed data](configuration-and-lifecycle.md#private-processed-data) |
+
+## MapTileInfo
+
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `PixelScale` | even, 2 to 4096 | `256` | The width and height of a tile in pixels. A region is 256 m wide, so 256 is 1 m a pixel and 1024 is 0.25 m |
+| `ImageFormat` | `"JPEG"`, `"PNG"` | `"JPEG"` | The format of the tiles. Viewers ask for JPEG |
+| `TileNameFormat` | file name with `{X}`, `{Y}` and `{Z}` once each | `"map-{Z}-{X}-{Y}-objects"` | The name of a tile, without its extension. Viewers ask for the default |
+| `OceanTileName` | file name | `"ocean"` | The name of the ocean picture, without its extension |
+| `RenderTimeoutSeconds` | 1 to 3600 | `120` | The longest a region may take to draw. Not used for drawing when `DetailCellSize` is a size |
+| `DetailCellSize` | `"auto"`, or 0.25, 0.5, 1, 2, 4 or 8 | `"auto"` | The size in meters of the smallest details in 3D. See [below](#detailcellsize) |
+| `OceanColorRed`, `OceanColorGreen`, `OceanColorBlue` | 0 to 255 | `0`, `0`, `255` | The color of water (classic water) |
+| `BeachColorRed`, `BeachColorGreen`, `BeachColorBlue` | 0 to 255 | `0`, `255`, `255` | The color of shallow water at a shore (classic water) |
+| `OceanOverlay` | path | `""` | A picture to lay over the ocean tile (classic water) |
+| `WaterOverlay` | path | `""` | A picture to lay over the water of regions (classic water) |
+
+**Classic water** is the look with environments off. The settings marked so apply **only while
+[`Environment.Enabled`](#environment) is false**, or `"auto"` came out as false. Otherwise the water follows each region's
+environment, these settings are ignored, and the log names those that differ from their defaults
+([ADR 0049](adr/0049-the-default-environment-follows-eep.md)).
+
+### DetailCellSize
+
+The 3D map builds objects from cells. This setting is the size of the smallest, in meters. Give a size as a number or as
+text (`DetailCellSize = 0.5`), always with a decimal point. The log states the value at each start.
+
+- **`auto`** uses 0.25 m, within a fixed budget for each region. In a crowded region the 3D objects get cells of 0.5 m or more, and may then not
+  meet those of the next region exactly. The 2D tile leaves out some sculpts and meshes, and very large meshes are never drawn. The
+  log names each case.
+- **A size** gives every region exactly that size, however crowded it is, and each zoomed-out level twice the one below. Nothing is left out or made
+  coarser to save effort, in 2D or 3D. Round prims and large pictures are drawn as finely as the size needs. The log names whatever cannot
+  be drawn at that size.
 
 | Size | For |
 | --- | --- |
 | `0.25` | The finest there is. It costs the most, see below |
-| `0.5`, `1` | A quarter and a sixteenth of the texels; what is thinner than a cell, such as a railing, is thickened to about one or merges with its neighbours |
-| `2`, `4`, `8` | Massing only: a prim smaller than a cell is drawn about a cell large |
+| `0.5`, `1` | A quarter and a sixteenth of the picture data. What is thinner than a cell, such as a railing, is thickened to about one or merges with its neighbors |
+| `2`, `4`, `8` | Building masses only. A prim smaller than a cell is drawn about a cell large |
 
-**`0.25` costs:**
+**What `0.25` costs:**
 
-- **memory**: a crowded region's 3D bake can need many GiB (4.5 GiB for a region that `auto` bakes in 1.5 GiB). Work waits until its estimated memory fits in three quarters
-  of what is available, a container's limit included, so large bakes run one at a time. A region whose 3D bake needs more than three quarters of all the memory of the machine (56 percent of a
-  container's limit) is skipped with a warning that names the region, the need and the limit: it keeps its published 3D tile, or shows its ground and water without structures when it has none
-  with structures, and is tried again at its next update and at the next start. A coarser size, or more memory, brings it back;
-- **time**: several times as long for a crowded region. With any size `RenderTimeoutSeconds` stops no drawing and no bake; it still bounds the reads before a 3D bake, and stopping the
-  program still works at once;
-- **output**: larger 3D files, and a 3D page that loads and draws more.
+- **Memory.** One crowded region needed 4.5 GiB, where `auto` needed 1.5 GiB. The program waits until a region's estimated need fits in three quarters of the
+  memory available, also in a container with a limit, so large regions are done one at a time.
+- **Regions that do not fit.** A region that needs more than three quarters of all the machine's memory (56 percent of a container's limit) is skipped in 3D,
+  with a warning that gives the need and the limit. It keeps its 3D tile, or shows only ground and water if it had none with objects. It is tried again
+  at its next update and at the next start. A coarser size or more memory brings it back.
+- **Time.** Several times as long for a crowded region. `RenderTimeoutSeconds` then stops no drawing. It still limits the reads before a 3D tile is made, and
+  stopping the program works at once as always.
+- **Output.** Larger 3D files, and a 3D page that loads and draws more.
 
-The 2D tile's own resolution is `PixelScale`, whatever this setting is: 1024 is 0.25 m a pixel. With any size the 2D budgets are lifted, and its round prims and textures are drawn as finely as
-its pixels need. The ground of the 3D map stays at 0.25 m a texel. Limits that guard against damaged or hostile assets stay.
+**What it does not change.** The 2D tile's resolution stays `PixelScale`. The ground of the 3D map always has 0.25 m detail, and paths, floors and
+other surfaces within 0.25 m of the ground are painted into it
+([ADR 0097](adr/0097-ground-hugging-surfaces-painted-into-the-ground.md)). Limits that guard against damaged or hostile assets stay.
 
-Changing the value draws the 2D tiles and the 3D parents again and bakes **almost every region with objects** again: only regions without any, and between `auto` and `0.25` uncrowded ones
-of plain untextured shapes, keep their 3D tiles.
+**Changing it** draws all 2D tiles again, and the 3D tiles of almost every region with objects. The reasons for this setting are in
+[ADR 0093](adr/0093-a-cell-size-instead-of-unlimited-detail.md).
 
-`Environment.Enabled` controls region environments (EEP); see
-[region environments](configuration-and-lifecycle.md#region-environments). With it on every region, the default
-environment included, is lit, shadowed, hazed and its water fogged and given the viewer's wavelets by its own environment, and the void
-ocean tile is the grid's default water and sky ([ADR 0043](adr/0043-light-and-shadow-every-region.md), [ADR 0049](adr/0049-the-default-environment-follows-eep.md),
-[ADR 0050](adr/0050-water-surface-wavelets.md)); a water normal map is read through the texture cache like any texture;
-with it off tiles are as `MapTileInfo` describes. It takes `true`, `false` or the string `"auto"` (any case), and its default, also an absent
-key, is `"auto"`: on when the grid is set up for EEP, that is when at least one region database the current regions use has
-Halcyon's `region_environment` table, off otherwise ([ADR 0048](adr/0048-environment-auto-detects-eep.md)). An explicit
-`true` or `false` is never probed. Other values are rejected. The environment variable and command line forms
-(`ANAX__Environment__Enabled=auto`, `--Environment.Enabled=false`) take the same three values, and the boolean aliases for the two booleans.
+## TileZooming
 
-The `MapTileInfo` water keys `OceanColorRed`, `OceanColorGreen`, `OceanColorBlue`, `BeachColorRed`, `BeachColorGreen`,
-`BeachColorBlue`, `OceanOverlay` and `WaterOverlay` describe the classic water and apply **only when `Environment.Enabled` is false**
-(explicit, or `"auto"` resolved to false). When it is true they are ignored: region water, beaches and the void ocean tile follow
-the environment (EEP) instead ([ADR 0049](adr/0049-the-default-environment-follows-eep.md)), and startup logs one info line naming
-the keys that are set to something other than their defaults. They stay valid settings and are not converted or removed. Zoomed-out
-tiles follow the same rule for empty grid space.
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `HighestZoomLevel` | 1 to 24 | `8` | How far out the map zooms. Level 1 is one tile for each region; each level up covers twice the width. It also sets the depth of the 3D map |
 
-The ocean around the grid ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)) has **no keys of its own**: with
-`Environment.Enabled` true, the ocean tile (`OceanTileName`) is a repeating wavelet tile and the empty positions next to a region get ring
-tiles named by `TileNameFormat` and `ImageFormat` like any tile; the ring's width (one tile) and its ceiling (2048 ring tiles, above which the
-ring is not drawn and the repeating tile serves all ocean, with one warning) are fixed constants. With it false nothing of the ring is written and
-any ring tiles an earlier run wrote are removed. Textured water compresses poorly: as PNG a ring tile is about 2.2 bytes per pixel (about 2 MB at
-`PixelScale = 1024`), as JPEG about eight times less, so `ImageFormat = "JPEG"` is the cheaper choice for grids with much ocean.
+## DefaultTiles
 
-`Tiles3D.Enabled` (default `true`) writes a 3D Tiles 1.1 tileset of terrain and water into MapTilePath's `3d/` folder next to the 2D
-tiles: `3d/tileset.json` and content-addressed `3d/<z>-<x>-<y>-<hash>.glb` tiles in grid metres, one per region and one per 2D zoom tile above
-it, each draped with the region's ground as the 2D tile draws it before any prim ([ADR 0058](adr/0058-terrain-and-water-3d-tiles.md),
-[rendering](rendering.md#3d-tiles-terrain-and-water)). A region tile's drape is a constant 0.25 m per texel (1024 px) KTX2 picture whatever `PixelScale` is ([ADR 0067](adr/0067-constant-quarter-metre-region-drape-stored-as-jpeg.md)); a parent's drape follows `PixelScale`, and `HighestZoomLevel` sets the tree depth. A region tile is about 0.1 to 0.7 MB. With it `false` no 3D work is done and an existing `3d/` folder is left
-as it is; delete it to remove the output. A `3d` that is a symbolic link or not a directory is the operator's: 3D output is skipped with a warning.
+What to show for regions that are [offline or crashed](configuration-and-lifecycle.md#offline-and-crashed-regions).
 
-`Tiles3D.RetainHours` (default `24`, 1..720) is how long a superseded 3D content file stays on disk after `3d/tileset.json` stopped naming it.
-A viewer that reloads `tileset.json` at least once per that many hours never meets a missing file. The clock is kept in memory and restarts
-when the process starts, so nothing is removed sooner than that after a start. A cache or CDN in front should serve `3d/tileset.json` with a
-max-age (or revalidation) well below it; the `.glb` files may be served as immutable with a long max-age, because their names change with
-their content. The cost is disk: roughly one region tile plus its ancestor chain per region edit within the period.
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `OfflineRegion` | `"ignore"`, `"image"`, `"color"` | `"ignore"` | Keep the last tile, show a picture, or show a color |
+| `OfflineRegionImage` | path | `"./images/offline.jpg"` | The picture for `"image"`. It must exist then |
+| `OfflineRegionRed`, `OfflineRegionGreen`, `OfflineRegionBlue` | 0 to 255 | `0`, `0`, `0` | The color for `"color"` |
+| `CrashedRegion` | `"ignore"`, `"image"`, `"color"` | `"ignore"` | The same for a region that is registered but does not answer. With `"ignore"`, simulators are not asked |
+| `CrashedRegionImage` | path | `"./images/crashed.jpg"` | The picture for `"image"`. It must exist then |
+| `CrashedRegionRed`, `CrashedRegionGreen`, `CrashedRegionBlue` | 0 to 255 | `0`, `0`, `0` | The color for `"color"` |
 
-`Server.EnvironmentRenderDelaySeconds` (0..86400, server mode) is the fixed window after which
-an `Environment`-only change notification re-renders its region; further such notifications in
-the window join it, and 0 renders immediately. See [HTTP API](http-api.md#change-categories-and-published-rules)
-and [ADR 0037](adr/0037-delayed-environment-renders.md).
+## AssetsRead
+
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `Servers` | names of `[Upstreams.NAME]` tables | `""` | The asset servers, in order. See [asset servers](configuration-and-lifecycle.md#asset-servers). Blank uses none |
+| `DatabaseFolderPath` | path to an existing folder | `""` | Where to keep a copy of each asset read, so that it is not fetched again. Blank keeps none |
+| `ReadTimeoutSeconds` | 1 to 3600 | `60` | The longest to wait for one asset, decoding included |
+| `ReadGroupTimeoutSeconds` | 1 to 3600 | `30` | The longest to wait for a group of servers asked at the same time |
+| `MaxConcurrentTextureDecodes` | 1 and up | `4` | How many textures are decoded at the same time. Each can take up to about 250 MB of memory while it is |
+| `DecodedColorCacheEntries` | 1 and up | `4096` | How many decoded textures are kept in memory, each in small sizes only |
+
+## Environment
+
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `Enabled` | true, false, `"auto"` | `"auto"` | Draw each region by its environment (EEP): light, shadows, haze and water. `"auto"` turns it on when the grid stores environments |
+
+[Region environments](configuration-and-lifecycle.md#region-environments) explains the choice.
+
+With environments on, the empty places around your regions get ring tiles with rippled water, named like any other tile. The ring is one
+tile wide. If it would need more than 2048 tiles it is left out, with a warning. There are no settings for it. With environments off, ring
+tiles from earlier runs are removed ([ADR 0051](adr/0051-ocean-ripples-near-the-coast-and-a-repeating-far-tile.md)).
+
+Water with ripples compresses poorly. A ring tile takes about 2.2 bytes a pixel as PNG (about 2 MB at `PixelScale = 1024`), and about an eighth of that as JPEG. For a
+grid with much ocean, JPEG is the cheaper choice.
+
+## Tiles3D
+
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `Enabled` | true, false | `true` | Write the 3D map to `3d/` in the output folder. False does no 3D work and leaves an existing folder as it is; delete that to remove the 3D map |
+| `RetainHours` | 1 to 720 | `24` | How long a replaced 3D file stays, for pages that still use it |
+
+The 3D map is a set of [3D Tiles](rendering.md#3d-tiles-terrain-and-water): `3d/tileset.json`, and `.glb` files with the ground, the water
+and the objects of each region and each zoomed-out tile. A region's ground file is about 0.1 to 0.7 MB, and its objects come on top. Its ground picture is always
+1024 pixels wide, whatever `PixelScale` is; those of zoomed-out tiles follow `PixelScale`.
+
+**Caching.** A page that loads `tileset.json` again at least once every `RetainHours` never misses a file. So let caches in front of it keep `tileset.json` for
+much less than that. The `.glb` files may be cached for long, since a changed one has a new name. The clock starts again when the program starts, so a
+file may stay longer. The price is disk space: about one region tile and the zoomed-out tiles above it for each change in that time.
+
+If `3d` is a symbolic link or not a folder, the program leaves it alone and writes no 3D map, with a warning.
+
+## Upstreams.NAME
+
+One table for each asset server, with a name of your choice. See [asset servers](configuration-and-lifecycle.md#asset-servers).
+
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `Host` | host name or address | `""` | The WHIP server. Required if the table is used |
+| `Port` | 1 to 65535 | `32700` | Its port |
+| `Password` | text | `"changeme"` | Its password |
+| `Type` | `"WHIP"` | `"WHIP"` | The kind of server. `"CF"` (Cloud Files) is accepted only in a table that is not used |
+
+`Username`, `APIKey`, `UseInternalURL` (default `true`), `DefaultRegion` and `ContainerPrefix` belonged to Cloud Files. They are accepted so
+that old configurations load, and do nothing.

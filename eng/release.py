@@ -92,7 +92,7 @@ def main():
         modules=ROOT/'third-party/BasisUniversal/modules'
         run('python3','eng/vendor-basis.py',*(['--from',str(modules)] if modules.is_dir() else []),cwd=src)
         run('dotnet','publish','Source/Anaximander/Anaximander.csproj','-c','Release','-r','linux-x64','--self-contained','false','-p:RestoreLockedMode=true',f'-p:ArtifactsPath={build}',f'-p:Version={a.version}',f'-p:InformationalVersion={a.version}+{identity}','-o',str(pub),cwd=src)
-        shutil.copy2(src/'LICENSE',pub/'LICENSE');shutil.copytree(src/'docs',pub/'docs')
+        shutil.copy2(src/'LICENSE',pub/'LICENSE');shutil.copy2(src/'README.md',pub/'README.md');shutil.copytree(src/'docs',pub/'docs')  # the docs link to the README
         packages=collect_notices(build/'obj/Anaximander/project.assets.json',pub/'dependency-notices')
         # The Halcyon packages carry no licence files; their notices (BSD-3-Clause StratusAsset, Apache-2.0 WHIP client, MIT Chattel and LibLog) are
         # tracked in third-party/Halcyon (ADR 0062) and must be in the archive, beside the other notices and in the publish's third-party-notices.

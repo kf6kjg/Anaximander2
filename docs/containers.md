@@ -1,140 +1,157 @@
-# Standard OCI image and server probes
+# Containers
 
-For source development with a local grid, use `mise run dev:container` and
-`mise run dev:build`; see [developing](developing.md). That workflow uses the
-pinned runtime with mounted Debug output and requires no release archive.
+For operators who run Anaximander with Docker, Docker Compose or Kubernetes. The image contains the program and its runtime. It does not
+contain a database, an asset server, or a web server for the map files.
 
-The image contract is `ghcr.io/kf6kjg/anaximander2:VERSION` and
-`:sha-COMMIT`, Linux amd64, built from the verified framework-dependent release
-archive and pinned ASP.NET 11 base. Version tags identify release candidates;
-use a registry digest for immutable deployment. No `latest` tag is maintained.
-Published versions are listed on the [package page](https://github.com/kf6kjg/Anaximander2/pkgs/container/anaximander2); the package is
-public, so pulling needs no login.
+To run the source in a container while you change it, see [developing](developing.md).
 
-Build locally after source packaging:
+## The image
+
+```text
+ghcr.io/kf6kjg/anaximander2:VERSION
+```
+
+- It is for Linux on amd64 (x64). Pulling needs no login.
+- Versions are on the [package page](https://github.com/kf6kjg/Anaximander2/pkgs/container/anaximander2). There is no `latest` tag, so name a version.
+  Each image also has a tag `sha-COMMIT`. To be sure that you always run the same image, use its digest.
+
+What the image sets up:
+
+| | |
+| --- | --- |
+| User | UID and GID 1654, not root |
+| Configuration | `/config/Anaximander.toml`, which you mount |
+| Working directory | `/data`, a volume that you mount. User 1654 must be able to write to it |
+| Map files | `/data/maps` |
+| Mode | Server mode, listening on `0.0.0.0:8080` |
+| Log | Standard output, from level INFO up |
+
+The mode, the address, the port and the map folder are set as environment variables, and **those win over your TOML file**. To change one, set
+the variable (`ANAX__Server__Port`, say) or use the command line.
+
+## Docker Compose
+
+[Run the application](../README.md#run-the-application) sets this up step by step: the folders, the configuration and the
+[Compose file](../deploy/compose.yaml). More about that file:
+
+- It takes the image and the two folders from the variables `ANAX_IMAGE`, `ANAX_CONFIG_DIR` and `ANAX_DATA_DIR`, which the README puts in a `.env` file beside it.
+  The data folder has to belong to user 1654, who also needs to be able to read the configuration.
+- The container has a read-only file system and gets 120 seconds to stop.
+- Docker starts it again after a crash and after the machine restarts, until you stop it yourself. With a wrong configuration it therefore keeps
+  *restarting*: read `docker compose logs`, correct the file, and run `docker compose up -d --force-recreate`.
+- It is *starting* until the map has been drawn once, and then *healthy*. Compose shows when a container is unhealthy, but does not restart it for that.
+- It publishes port 8080 on every address of the machine. If only programs on the same machine send notifications, change the port
+  line to `"127.0.0.1:8080:8080"`.
+
+Credentials belong in the configuration file, or in your platform's secrets. Never build them into an image.
+
+Another service in the same file can wait for the first map:
+
+```yaml
+depends_on:
+  anax: { condition: service_healthy }
+```
+
+## Draw once and exit
+
+For batch mode, turn server mode off. With the Compose file of the README:
+
+```sh
+docker compose run --rm -T anax --config /config/Anaximander.toml \
+  --log-config /app/container-log4net.config --server-mode false
+```
+
+With Docker alone, turn the health check off too. A batch run has no listener, so the check would fail.
+
+```sh
+docker run --rm --no-healthcheck \
+  --mount type=bind,src=/srv/anaximander/config,dst=/config,readonly \
+  --mount type=bind,src=/srv/anaximander/data,dst=/data \
+  ghcr.io/kf6kjg/anaximander2:VERSION \
+  --config /config/Anaximander.toml --server-mode false \
+  --log-config /app/container-log4net.config
+```
+
+Do not run either while a server uses the same data
+folder: it would draw nothing and exit with [code 2](configuration-and-lifecycle.md#stopping-and-exit-codes).
+
+## Kubernetes
+
+[kubernetes.yaml](../deploy/kubernetes.yaml) is an example to adapt. It has not been tried on a real cluster. Before you apply it:
+
+1. create a Secret `anax-config` that holds `Anaximander.toml`, and a PersistentVolumeClaim `anax-maps`;
+2. replace the image tag with a published version or a digest;
+3. adjust the time limits to your grid.
+
+It runs **one** replica, and stops the old one before it starts a new one, because two programs must not write to the same folder. It allows 30
+minutes for the first map. Allow for a start that draws everything, as the first one and every new version do. It gives 120
+seconds to stop, which is an example too: a slow disk may need more.
+
+Serving the map files is up to you, as with the other ways.
+
+## Health checks
+
+In server mode, these addresses need no key. They answer 200 with `{"status":"Healthy"}`, or 503 with `{"status":"Unhealthy"}`.
+
+| Address | 200 means |
+| --- | --- |
+| `/health/live` | The listener answers, and the worker that draws updates has not ended |
+| `/health/startup` | The map has been brought up to date once. Stays so from then on |
+| `/health/ready` | The same, and the program is not stopping. Change notifications are accepted |
+
+The listener starts after the configuration was checked, before anything is drawn. Until the first map is done, `live` answers 200 and the other two answer
+503, and so do the map rules and change notifications. While the program stops, `ready` answers 503 and `live` can still answer 200.
+
+The checks say whether the program runs, not whether the map is fresh. It stays ready while it is busy, and also when an update fails because
+a database is down: the map then keeps its last good tiles. Look at the log for that.
+
+### The check in the image
+
+The image checks itself every 30 seconds with
+
+```sh
+dotnet /app/Anaximander.dll --health-check
+```
+
+This asks `http://127.0.0.1:8080/health/ready`, waits at most three seconds, and exits with 0 only for an answer of 200. It reads no
+configuration and connects to nothing else. It allows 30 minutes for the start, and calls the container unhealthy after three
+failures.
+
+If you change the port or turn on TLS, set `ANAX_HEALTHCHECK_URL` to the new address, or give the address after `--health-check`. Use an address that can be connected
+to, not `0.0.0.0`. With HTTPS the certificate has to be valid for that address. Proxy settings and redirects are ignored.
+
+See also the references for [HEALTHCHECK](https://docs.docker.com/reference/dockerfile/#healthcheck),
+[Compose services](https://docs.docker.com/reference/compose-file/services/) and
+[Kubernetes probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/).
+
+## Build and test the image
+
+For maintainers. The image is made from a [release archive](delivery.md#package-a-release), not from the source folder, so
+make and check that first:
 
 ```sh
 mise exec -- python3 eng/release.py --version 1.0.0-candidate --verify
 python3 eng/container-image.py \
   --archive artifacts/releases/Anaximander-1.0.0-candidate-linux-x64.tar.gz \
   --sha256 INDEPENDENTLY_VERIFIED_ARCHIVE_SHA256 \
-  --tag ghcr.io/kf6kjg/anaximander2:1.0.0-candidate
+  --tag anaximander:local
 ```
 
-The context contains only the archive, Dockerfile and console log configuration;
-no owner data or source folders are sent to Docker. Notices and provenance
-are retained. Build/push credentials are never image arguments. The build
-workflow (pull requests, pushes to master, dry-run dispatch) builds/saves the image and tests real MySQL/WHIP integration using its
-installed application with no publish-directory mount; it never publishes. Only the
-[release workflow](../.github/workflows/release.yml), started by the owner pushing a
-version tag, pushes the image that verification saved ([ADR 0084](adr/0084-release-from-a-version-tag.md),
-[delivery](delivery.md#publish-a-release)). No local script pushes images. The workflow grants packages:write only to that
-publishing job. It publishes version and full source-SHA tags, without `latest`, and
-retries a push up to three times. A push that fails all three times usually means the
-GHCR package does not grant this repository's workflows write access (package settings,
-"Manage Actions access"), which the owner sets once.
+Docker receives only the archive, the Dockerfile and the log configuration: no source, no configuration, no credentials. The license notices and the
+build record stay in the image. The base image is pinned by digest.
 
-The image runs as app UID/GID 1654, working directory /data. Mount private TOML
-at /config/Anaximander.toml read-only and a writable /data volume owned by that
-account. Default server bind is 0.0.0.0:8080 and maps /data/maps, supplied through
-ANAX__ overrides. Default server mode is true; explicit CLI options override it.
-The configured API keys, databases and WHIP credentials belong in the mounted
-Secret/config, not the image. Logging defaults to stdout. Batch mode can use:
+Then test it. The first command runs the [integration tests](integration-tests.md) against the program inside the image. The second checks
+the health check and a `service_healthy` dependency with a small stand-in server, and removes only what it created.
 
 ```sh
-docker run --rm --no-healthcheck --mount type=bind,src=/absolute/config,dst=/config,readonly \
-  --mount type=bind,src=/absolute/data,dst=/data \
-  ghcr.io/kf6kjg/anaximander2:VERSION \
-  --config /config/Anaximander.toml --server-mode false \
-  --log-config /app/container-log4net.config
+ANAX_PROCESS_CONTAINER_IMAGE=anaximander:local mise run test:integration
+python3 eng/test-compose-health.py --image anaximander:local
 ```
 
-Server mode exposes unauthenticated, sanitized JSON `{ "status": "Healthy" }`
-(or Unhealthy) with HTTP 200 or 503:
+The integration tests check the start, the drawing and the stop, the health answers before and after the first map, the user ID, the writable data
+folder, the read-only program folder and the build record.
 
-| Endpoint | Meaning |
-| --- | --- |
-| /health/live | Listener responds and update worker has not terminated. |
-| /health/startup | The map was brought up to date once: changed regions, zoom tiles, cleanup; latched success. |
-| /health/ready | Initialized, update worker running, and not shutting down. |
-
-Kestrel starts after configuration validation and output lease acquisition,
-before initial DB/render work. Mutations and rules return 503 until ready.
-Health calls bypass authentication and the update queue. Busy updates remain
-ready; failed dependency reads retain last-good output and do not poison liveness
-or readiness. These probes measure lifecycle, not data freshness, arbitrary worker
-hangs or real-time external dependency availability. /test remains compatible.
-During drain readiness is 503 while liveness can remain 200 until the worker exits;
-then listener connections close. Batch mode has no probes/listener.
-
-[Kubernetes example](../deploy/kubernetes.yaml) uses a single Recreate replica
-and persistent data because independent map writers must not share output.
-Its startup budget is 30 minutes; tune to grid size and render speed. Allow for a start that
-draws everything, as the first one and every new version do. Its
-120-second termination budget is an operator example, not a guarantee that
-arbitrary native/disk work can always finish; increase it for your workload.
-No actual Kubernetes cluster deployment is claimed. The PVC and Secret must
-already exist; static tile serving remains separate.
-
-References: [Kubernetes probe semantics](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
-and [GitHub GHCR publishing](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).
-
-## Verify the image
-
-Run the real-service suite against the installed image application:
-
-```sh
-ANAX_PROCESS_CONTAINER_IMAGE=anaximander:container-verified mise run test:integration
-```
-
-Use the image tag you built, with the locked packages as described
-in [building](building.md). The suite checks startup/render/drain behavior,
-including live=200 with startup/ready=503 during blocked initial database work,
-followed by all three returning 200 after rendering. Image filesystem checks cover
-UID 1654, writable mounted data, read-only installation and retained provenance.
-
-## Docker Compose health
-
-The Dockerfile includes an exec-form HEALTHCHECK. It runs
-`dotnet /app/Anaximander.dll --health-check`, which exits 0 only for HTTP 200
-from http://127.0.0.1:8080/health/ready. The probe uses the existing .NET runtime;
-curl/wget and a shell are unnecessary. It loads no operator configuration,
-opens no DB connection and writes no files. Requests time out after three seconds,
-ignore proxy environment settings, reject redirects and retain normal HTTPS
-certificate validation. Only exit status is emitted, without credentials/errors.
-
-Docker defaults are interval 30s, timeout 5s, retries 3 and startup grace 30m.
-A successful check can mark the container healthy during that grace period.
-Set ANAX_HEALTHCHECK_URL when changing the bind port or enabling TLS, or supply
-an explicit URL to --health-check. Do not use 0.0.0.0 as the probe destination.
-For batch runs disable the healthcheck (`docker run --no-healthcheck`, or Compose
-`healthcheck: { disable: true }`) because batch mode has no listener.
-
-[Compose example](../deploy/compose.yaml) inherits the image's check command:
-
-```sh
-ANAX_IMAGE=anaximander:compose-verified \
-ANAX_CONFIG_DIR=/absolute/private/config ANAX_DATA_DIR=/absolute/data \
-  docker compose -f deploy/compose.yaml up -d
-```
-
-The data directory must be writable by UID/GID 1654. Add other dependent services
-with `depends_on: { anax: { condition: service_healthy } }` when they should wait
-for the initial render. Compose health marks status; it does not automatically
-restart an otherwise-running unhealthy process. Tune startup/shutdown budgets
-for actual grid size. See the [Docker HEALTHCHECK reference](https://docs.docker.com/reference/dockerfile/#healthcheck)
-and [Compose health/dependency semantics](https://docs.docker.com/reference/compose-file/services/).
-
-To verify the inherited probe and Compose dependency gate locally after building:
-
-```sh
-python3 eng/test-compose-health.py --image anaximander:compose-verified
-```
-
-This disposable test uses a controlled HTTP endpoint to drive starting, healthy,
-unhealthy and recovered states and checks a `service_healthy` dependent starts.
-It tests the image's actual .NET probe command; application startup/render/drain
-behavior is covered by the separate real HTTP and MySQL process suites.
-
-The fixture cleans only its unique project and shortens healthcheck intervals for
-testing. The GitHub image verification workflow runs this check before publishing.
+The build workflow does the same on GitHub for pull requests and for `master`, and never publishes. Only the
+[release workflow](../.github/workflows/release.yml) pushes an image, the one it has tested, when the owner pushes a version tag
+([publish a release](delivery.md#publish-a-release)). It tries each push three times. If all three fail, the package probably does not give this
+repository's workflows write access: the owner sets that once, in the package's settings under "Manage Actions access".
