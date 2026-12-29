@@ -10,7 +10,7 @@ import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {WaitTimeout, classify, createWorkspace, guardWorkspace, keepTemp, signOf} from './browser-check-infra.mjs';
-import {clearExpression, edgeFault, groundExpression, lineExpression} from './coast-seam.mjs';
+import {clearExpression, edgeFault, groundExpression, lineExpression, pitExpression} from './coast-seam.mjs';
 
 // Everything this run makes is under one folder, removed on every way out (success, failure, a signal) unless --keep-temp or
 // ANAX_DEMO_KEEP_TEMP=1 asks for it to stay (eng/browser-check-infra.mjs).
@@ -3082,6 +3082,30 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
         assert.ok(through.first > 0 && Math.abs(through.last - through.first + 1 - wide) <= 3 && Math.abs(through.first + through.last - through.w) <= 4,
           `the building behind the column shows through both its sides, ${wide.toFixed(1)} pixels wide: ` + JSON.stringify(through));
       }
+      // The pit (ADR 0101 amended): the ocean's own side stands round it. From above, from low outside, and from inside: every pixel of the side, and of all that stands round it, is
+      // drawn by the page, none is the clear colour or the sky, and the side stands where it should. So it does with refraction off, and with the water pass off, flat.
+      const pits = {};
+      for (const [name, camera, query = ''] of [['the pit from the ocean', '1006,1000,226,128,50,90,40'], ['across the pit from low outside', '1006,1000,200,100,24,85,10'], ['a corner of the pit from inside', '1007,1000,128,128,16,45,0'],
+        ['the pit\'s side from close', '1007,1000,236,128,18,90,5'], ['down over the pit\'s corner', '1007,1000,4,4,60,225,80'], ['the same with refraction off', '1007,1000,128,128,16,45,0', '&refraction=off'],
+        ['the same without the water pass', '1007,1000,128,128,16,45,0', '&water=off']]) {
+        if (query.includes('water=off')) {
+          await goto(base + `/3d?reload=600&camera=${camera}${query}`, "document.body?.dataset.preset === 'custom'");
+          await until(async () => await field('allTilesLoaded') === 'true', 'the pit without the water pass');
+          await delay(300);
+        } else await coastView(camera, query);
+        await keep(name.replaceAll(/[ ,']+/g, '-'));
+        pits[name] = JSON.parse(await evaluate(pitExpression({regions: stands, smoothed: query.includes('water=off')})));
+      }
+      assert.ok(Object.values(pits).every(seen => seen.side > 3000 && seen.probed === 40), 'the ocean\'s side is in each view: ' + JSON.stringify(pits));
+      for (const [name, seen] of Object.entries(pits)) assert.ok(seen.bare === 0 && seen.off < 0.5, `${name}: the ocean's side has no hole and stands in its place: ` + JSON.stringify(seen));
+      // The pit's water reflects the side, in place of the sky: seen low over the water, the side fills the mirror up to its height.
+      await coastView('1007,1000,60,128,12,90,2', '&reflections=best');
+      const reflected = JSON.parse(await evaluate(`JSON.stringify((() => { anax3d.setAerial(false); anax3d.setWater('mirror'); anax3d.bench(6); const gl = anax3d.renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, b = new Uint8Array(4);
+        const v = anax3d.gridToWorld(1008 * 256, 1000 * 256 + 128, 2 * 10 - 13).project(anax3d.camera); gl.readPixels(Math.round((v.x + 1) / 2 * w), Math.round((v.y + 1) / 2 * h), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        anax3d.setWater(true); anax3d.setAerial(true); return {share: b[0], plane: b[2], panes: anax3d.stats.paneMirrors}; })())`));
+      assert.ok(reflected.share > 240 && reflected.plane > 250, 'the pit\'s water mirrors the ocean\'s side 3 m up on it: ' + JSON.stringify(reflected));
+      assert.equal(reflected.panes, 0, 'the side takes no mirror of its own');
+      assert.equal((await evaluate('anax3d.skirts')).sides, 1, 'the pit alone has sides');
       // After rebuilds the GL resources are what they were.
       await coastView('1000,1000,0,128,90,0,89', '', 1);
       const coastMemory = async () => JSON.parse(await evaluate('(() => { anax3d.bench(2); const m = anax3d.renderer.info.memory; return JSON.stringify({textures: m.textures, geometries: m.geometries}); })()'));
@@ -3096,6 +3120,7 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       console.log('Region water met the ocean at its level as one water over a pillar: ' + Object.entries(measured).map(([name, {line, ground}]) =>
         `${name} ${ground.ground} pixels of ground, ${ground.cliff} of cliff and ${ground.nothing} of the deep within ${ground.worst.toFixed(1)} levels${line ? `, the line ${line.line.toFixed(1)} (${line.beside.toFixed(1)} beside it)` : ''}, ` +
         'the clear colour nowhere').join('; ') + '.');
+      console.log('The ocean had its own side over a pit: ' + Object.entries(pits).map(([name, seen]) => `${name} ${seen.side} pixels, within ${seen.off.toFixed(2)} % of its place`).join('; ') + '; no pixel of the clear colour, and the pit\'s water mirrors it.');
     }
     {
       // Reflections (ADR 0076): the water mirrors what stands above it. Region 1000 is water at 20 m over a bed at 10 m with a flat normal map (no
@@ -3560,8 +3585,8 @@ with listen(MapSource(root, metadata=Details()), 0, None) as server:
       // The rule: bottom = ocean height - fade depth(kd 2) = 20 - 140.
       const skirts = await until(async () => { const state = await evaluate('anax3d.skirts'); return state.built === 2 && state; }, 'both walls built');
       const {boxesLowered, ...wallCounts} = skirts;
-      assert.deepEqual(wallCounts, {bottom: -120, built: 2, triangles: 16, dropped: 2},
-        'two tiles, each wall of four edges and two triangles an edge; both servers\' skirts left out');
+      assert.deepEqual(wallCounts, {bottom: -120, built: 2, triangles: 16, dropped: 2, sides: 1},
+        'two tiles, each wall of four edges and two triangles an edge; both servers\' skirts left out; the lower one lies under the ocean, whose side stands round it');
       // The boxes the renderer culls by reach the walls' bottom: the fixture's boxes start near the terrain, as the server's do once it
       // ships no skirts, and a box that stops there would let a coastal tile, walls and all, be culled from a low view over the void. Every node read so far.
       const boxes = JSON.parse(await evaluate(`JSON.stringify((() => {

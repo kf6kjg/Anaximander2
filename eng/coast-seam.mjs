@@ -4,8 +4,23 @@
 // The browser check (eng/test-demo-browser.mjs) holds fixtures to it.
 
 // The camera of the drawn frame (grid metres), its rays, and where they meet the plane at the ocean's height.
+// `recoloured()` is a frame with another colour behind the opaque scene. The refraction planes set a copy of the page's background as their clear colour before the opaque pass
+// sets the background itself, so every colour a target is cleared to at alpha 0 is changed (but a mirror's black), and all are put back.
 const FRAME = `const {renderer, camera} = anax3d, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   const grab = () => { anax3d.bench(1); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+  const recoloured = () => {
+    const own = renderer.setClearColor, was = new Map();
+    renderer.setClearColor = function (colour, alpha) {
+      if (alpha === 0 && colour.r + colour.g + colour.b > 0) { if (!was.has(colour)) was.set(colour, [colour.r, colour.g, colour.b]); colour.setRGB(1, 0, 1); }
+      return own.call(this, colour, alpha);
+    };
+    anax3d.bench(1);
+    const data = grab();
+    delete renderer.setClearColor;
+    if (renderer.setClearColor !== own) renderer.setClearColor = own;
+    for (const [colour, rgb] of was) colour.setRGB(...rgb);
+    return {data, tried: was.size > 0};
+  };
   camera.updateMatrixWorld();
   const shift = anax3d.gridToWorld(0, 0, 0), m = camera.matrixWorld.elements, eye = [m[12] - shift.x, m[13] - shift.y, m[14] - shift.z];
   const tanY = Math.tan(camera.fov * Math.PI / 360), tanX = tanY * camera.aspect, unit = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
@@ -94,25 +109,68 @@ export const groundExpression = ({regions, wave, ocean = 20, look}) => `(async (
 
 /** How many pixels show the colour the scene is cleared to: those that change with it. In a view all of water none may. */
 export const clearExpression = `(async () => { ${FRAME}
-  const haze = anax3d.aerial.requested, own = renderer.setClearColor;
+  const haze = anax3d.aerial.requested;
   anax3d.setAerial(false);
   const as = grab();
-  // The opaque scene alone is cleared at alpha 0, with the page's own background, which the water's shaders are told too: the colour itself is changed, and put back.
-  let background = null, was = null;
-  renderer.setClearColor = function (colour, alpha) {
-    if (alpha === 0 && !background && colour.r + colour.g + colour.b > 0) { // (a mirror is cleared to black)
-      background = colour; was = [colour.r, colour.g, colour.b]; colour.setRGB(1, 0, 1);
-    }
-    return own.call(this, colour, alpha);
-  };
-  const other = grab();
-  delete renderer.setClearColor;
-  if (renderer.setClearColor !== own) renderer.setClearColor = own;
-  background?.setRGB(...was);
+  const {data: other, tried} = recoloured();
   anax3d.setAerial(haze);
   let changed = 0;
   for (let k = 0; k < as.length; k += 4) if ([0, 1, 2].some(c => Math.abs(as[k + c] - other[k + c]) > 1)) changed++;
-  return JSON.stringify({changed, tried: background !== null, pixels: w * h});
+  return JSON.stringify({changed, tried, pixels: w * h});
+})()`;
+
+/**
+ * A pit in the ocean (ADR 0101 amended): the pixels whose view ray comes first to the ocean's side over a region that lies below it, from the higher of the pit's water and its ground
+ * up to the ocean, or to water, ground or a cliff. `regions` as groundExpression's. Returns {side, other} how many of each are in view, `bare` how many of them
+ * show the colour the scene is cleared to (where the page draws nothing, as the sky is seen; land's outline against the sky aside), `sideBare` those among the side's, and `off` the greatest distance
+ * between where a side stands and where the page drew something, as a percentage of the way there, over `probes` pixels of it.
+ * `smoothed`: the sides are drawn in the multisampled opaque pass (the water pass is off).
+ */
+export const pitExpression = ({regions, ocean = 20, probes = 40, smoothed = false}) => `(async () => { ${FRAME}
+  const regions = ${JSON.stringify(regions)}, at = (x, y) => regions.find(r => r.x === x && r.y === y) ?? null, height = (r, x) => r.bed + r.slope * (x - r.x * 256);
+  const meets = d => {
+    let t = Infinity, what = 'nothing';
+    const take = (s, name) => { if (s > 1e-9 && s < t) { t = s; what = name; } }, onward = s => eye.map((c, k) => c + d[k] * s), cellOf = q => [0, 1].map(k => Math.floor(q[k] / 256));
+    for (const r of regions) {
+      const lo = [r.x * 256, r.y * 256], within = (q, k) => q[k] >= lo[k] && q[k] <= lo[k] + 256, climb = d[2] - r.slope * d[0];
+      if (climb < 0) { const s = (height(r, eye[0]) - eye[2]) / climb, q = onward(s); if (within(q, 0) && within(q, 1)) take(s, 'other'); }
+      if (d[2] < 0) { const s = (r.water - eye[2]) / d[2], q = onward(s); if (within(q, 0) && within(q, 1)) take(s, 'other'); }
+      for (const k of [0, 1]) {
+        if (d[k] === 0) continue;
+        const east = d[k] > 0, s = (lo[k] + (east ? 256 : 0) - eye[k]) / d[k], q = onward(s), next = [r.x, r.y];
+        next[k] += east ? 1 : -1;
+        if (within(q, 1 - k) && !at(...next) && q[2] <= ${ocean} && q[2] >= Math.max(r.water, height(r, q[0]))) take(s, 'side');
+      }
+    }
+    if (d[2] < 0) { const s = (${ocean} - eye[2]) / d[2]; if (s > 0 && !at(...cellOf(onward(s)))) take(s, 'other'); }
+    return {t, what};
+  };
+  const haze = anax3d.aerial.requested;
+  anax3d.setAerial(false);
+  const as = grab();
+  const {data: other} = recoloured();
+  anax3d.setAerial(haze);
+  const out = {side: 0, other: 0, bare: 0, sideBare: 0, off: 0, probed: 0}, sides = [];
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const d = rayOf(i, j), {t, what} = meets(d);
+    if (what === 'nothing') continue;
+    out[what]++;
+    const p = (j * w + i) * 4;
+    if ([0, 1, 2].some(c => Math.abs(as[p + c] - other[p + c]) > 1)) {
+      // (The outline of land against the sky is smoothed into it, as it should be; so is a side's where it is drawn with the land.)
+      if ((what === 'side' && !${smoothed}) || ![-1, 0, 1].some(a => [-1, 0, 1].some(b => meets(rayOf(i + a, j + b)).what === 'nothing'))) { out.bare++; if (what === 'side') out.sideBare++; }
+    }
+    // Probed away from the side's own edges, over which a pixel's middle may lie on either.
+    if (what === 'side' && [[2, 0], [-2, 0], [0, 2], [0, -2]].every(([a, b]) => meets(rayOf(i + a, j + b)).what === 'side')) sides.push({i, j, t, d});
+  }
+  const css = renderer.domElement.clientWidth / w;
+  for (let k = 0; k < Math.min(${probes}, sides.length); k++) {
+    const {i, j, t, d} = sides[Math.floor((k + 0.5) * sides.length / Math.min(${probes}, sides.length))], seen = anax3d.pick((i + 0.5) * css, (h - j - 0.5) * css);
+    out.probed++;
+    out.off = Math.max(out.off, seen ? Math.hypot(...seen.map((c, n) => c - eye[n] - d[n] * t)) / t * 100 : Infinity);
+  }
+  if (out.off === Infinity) out.off = 'nothing drawn';
+  return JSON.stringify(out);
 })()`;
 
 /** What is wrong with an edge by those measures, or null. `line` null where the pillar's own edge lies on the line (straight down). */

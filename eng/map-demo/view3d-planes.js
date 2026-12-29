@@ -9,6 +9,7 @@
 // At most MAX_PLANES planes get a source in a frame, the nearest first; a plane beyond the cap bends nothing (the unbent ray). A plane's share of the
 // bend eases in and out over PLANE_EASE_MS as it gains or loses its source, so the change is smooth; a plane that has just come into view starts at
 // its share at once (it was not on the screen to change). The logic (`choosePlanes`, `easeShares`) is engine-free for Node tests.
+import {SIDE_MIRROR_LAYER} from './view3d-ocean-sides.js';
 
 /** The most planes given a clipped source in a frame. */
 export const MAX_PLANES = 4;
@@ -111,6 +112,7 @@ export function createPlanePasses({THREE, engine, keep = 'below', mirror = false
     if (!mirror) return camera;
     mirrorCamera ??= new THREE.PerspectiveCamera();
     mirrorCamera.layers.set(0);
+    mirrorCamera.layers.enable(SIDE_MIRROR_LAYER); // the ocean's sides over pits, as the flat deep colour: the water pass that draws them itself reads the mirror
     mirrorCamera.fov = camera.fov;
     mirrorCamera.aspect = camera.aspect;
     mirrorCamera.near = camera.near;

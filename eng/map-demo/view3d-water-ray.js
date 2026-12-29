@@ -186,7 +186,9 @@ export function waterRay(input, scene) {
     let m = {kind: 'nothing'};
     // Nothing stands in the void but what hangs out over a region's edge: a ray is marched from where it comes to a region, or from its start near one.
     const from = leg === 0 && land > OVERHANG ? Math.max(b.s, walk.land - 1) : b.s;
-    const span = from < walk.s ? Math.min(walk.s - from, clear - path - from, d[2] < 0 ? (o[2] + d[2] * from - bottom) / -d[2] : Infinity, WALK_COLUMNS * 256) : 0;
+    // An open side stands in the plane of the cliff under it: a ray that comes to that plane at the cliff has met the cliff.
+    const past = walk.exit === 'face' ? planeTolerance(distance + path + walk.s) : 0;
+    const span = from < walk.s ? Math.min(walk.s + past - from, clear - path - from, d[2] < 0 ? (o[2] + d[2] * from - bottom) / -d[2] : Infinity, WALK_COLUMNS * 256) : 0;
     if (b.kind === 'exit' && span > 0) m = marchSeen(along(o, d, from), d, span, {eye, forward, sceneAlong: sceneBelow, regionAt, hi: walk.h});
     // The structures of the field as far as that; one the camera sees too is taken from the field, unless something stands clearly before it.
     const f = field ? traceField(o, d, field, Math.min(limit, walk.s, m.kind === 'hit' ? from + m.s + marchThickness(distance) : Infinity), sound) : {kind: 'none'};

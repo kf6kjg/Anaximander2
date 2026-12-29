@@ -153,6 +153,7 @@ export function createOcean({THREE, haze, water, makeMaterial}) {
     setMode(next) { requested = Boolean(next); mode = OCEAN_MODES[next] ?? 0; own.u_oceanMode.value = mode; },
     /** Before each frame (after the water pass's own update): the square follows the view's region, and the mesh goes to the layer of the pass in force. */
     update(view, waterActive) {
+      water.showSides?.(drawable());
       if (!drawable()) { mesh.visible = false; drawn = 'none'; return; }
       const cx = Math.floor(view[0] / 256), cy = Math.floor(view[1] / 256);
       if (needsRebuild(origin, cx, cy)) rebuild(cx, cy);

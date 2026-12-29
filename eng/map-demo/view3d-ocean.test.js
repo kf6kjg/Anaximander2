@@ -117,8 +117,8 @@ test('the ocean\'s GLSL is the water shader with a plane for its surface: the sa
     assert.ok(text.includes('(rn * rf / fragZ - rn) / (rf - rn)') && text.includes('((rf + rn) - 2.0 * rn * rf / fragZ) / (rf - rn) * 0.5 + 0.5'));
     // The ocean is excluded from region cells, the coast fade reads the nine cells around the fragment and the waves flatten with it.
     assert.ok(text.includes(kind === 'flat' ? 'if (occupied(u_camRegion + floor(p.xy / 256.0))) discard;' : 'if (occupied(u_camRegion + floor(p.xy / 256.0))) {'));
-    // Only the pixel the line crosses is filled inside a region, behind its water, and only where that stands at the ocean's level (ADR 0098).
-    if (kind === 'ocean') assert.ok(text.includes('if (!any(rim)) discard;') && text.includes('if (own.z < -1.5 || abs(own.y - u_oceanHeight) > 0.25) discard;') && text.includes('float back = fragZ + 3.0 * depthTolerance('));
+    // Only the pixel the line crosses is filled inside a region, behind its water, where that stands at the ocean's level (ADR 0098), or a hair of it over a pit, at the top of the ocean's side (ADR 0101 amended).
+    if (kind === 'ocean') assert.ok(text.includes('if (!any(rim)) discard;') && text.includes('if (own.z < -1.5 || own.y - u_oceanHeight > 0.25) discard;') && text.includes('if (u_oceanHeight - own.y > 0.25) {') && text.includes('float back = fragZ + 3.0 * depthTolerance('));
     assert.ok(text.includes('for (int j = -1; j <= 1; j++)') && text.includes(`1.0 - smoothstep(0.0, ${COAST_METRES}.0, coast)`));
     assert.ok(text.includes(`float keep = ${FAR_RIPPLE} + ${1 - FAR_RIPPLE} * ripple;`) && text.includes('vec3 w1 = flatten(r1, keep), w2 = flatten(r2, keep), w3 = flatten(r3, keep);'));
     for (const name of ['u_occ', 'u_occOrigin', 'u_oceanHeight', 'u_oceanMode']) assert.match(text, new RegExp(`uniform [A-Za-z0-9]+ ${name};`), name);

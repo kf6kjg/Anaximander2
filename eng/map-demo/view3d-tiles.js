@@ -11,6 +11,7 @@ import {isOceanNode, oceanSkipPlugin} from './view3d-ocean.js';
 import {PERIOD} from './view3d-skirt.js';
 import {FRAGMENT_SHADER as SKIRT_FRAGMENT, VERTEX_SHADER as SKIRT_VERTEX} from './view3d-skirt-glsl.js';
 import {OLD_FLOOR, buildWalls, wallBoxPlugin} from './view3d-wall.js';
+import {SIDE_LAP, SIDE_MIRROR_LAYER, buildOceanSides} from './view3d-ocean-sides.js';
 import {STRUCTURE_LAYER, isPlant} from './view3d-field.js';
 import {fitToBudget, modelBytes, tileWeights} from './view3d-budget.js';
 import {prepareSunPage, sunTextureOf} from './view3d-structure-caustics.js';
@@ -92,6 +93,39 @@ function buildWallMesh(terrain, bottom) {
   return mesh;
 }
 
+/**
+ * The ocean's sides at a terrain mesh's border (view3d-ocean-sides.js), beside it as its walls are: [the side, which the water pass draws, and the same flat, which the
+ * mirrors draw], or null where the tile has none. `sides` {ocean, waterIn, holds, colour}; the model is not in the scene yet, so its matrix is the tile's on the grid.
+ */
+function buildSideMeshes(terrain, sides) {
+  const position = terrain.geometry.getAttribute('position'), index = terrain.geometry.getIndex();
+  if (!position || !index || position.itemSize !== 3 || !terrain.parent) return null;
+  terrain.updateWorldMatrix(true, false);
+  // y up in the tile, turned upright on the grid and shifted: nothing else is a server's tile.
+  const e = terrain.matrixWorld.elements;
+  if (![1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0].every((c, i) => Math.abs(e[i] - c) < 1e-6)) return null;
+  const built = buildOceanSides({positions: flat(position, 3), indices: index.array, offset: [e[12], e[13], e[14]], ocean: sides.ocean, waterIn: sides.waterIn, lap: SIDE_LAP});
+  if (built.pieces === 0) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
+  geometry.setIndex(new THREE.BufferAttribute(built.indices, 1));
+  const material = new THREE.MeshBasicMaterial({color: new THREE.Color(...sides.colour), side: THREE.FrontSide, toneMapped: false});
+  material.name = 'anax-ocean-side-flat';
+  const [side, mirrored] = ['side', 'side-mirrored'].map(kind => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = `anax-ocean-${kind}`;
+    mesh.position.copy(terrain.position);
+    mesh.quaternion.copy(terrain.quaternion);
+    mesh.scale.copy(terrain.scale);
+    mesh.userData.anaxKind = kind;
+    mesh.visible = false; // until the water pass knows whether the ocean is drawn
+    return mesh;
+  });
+  mirrored.layers.set(SIDE_MIRROR_LAYER);
+  side.userData.anaxMirrored = mirrored;
+  return [side, mirrored];
+}
+
 /** The display value (0..1) of a linear one: the server writes a flat colour as a glTF `baseColorFactor`, which is linear, and the page's materials hold display values. */
 const toDisplay = c => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
 
@@ -101,7 +135,8 @@ const toDisplay = c => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.
  * passes, the server's skirt primitive (the one with `_ANAXSKIRT`) is dropped, and the terrain gets the page's own walls (ADR 0077). The terrain is the
  * first mesh of a tile's first content (the first primitive of the glb), when nothing marks it as water, a pane or the ocean; a tile with no content of
  * its own terrain (the ocean's, a structure's) gets no walls. `options.bottom` is the height the walls hang to (view3d-wall.js `wallBottom`) and
- * `options.walls` an object whose `built`, `dropped` and `triangles` counts the call adds to.
+ * `options.walls` an object whose `built`, `dropped` and `triangles` counts the call adds to. With `options.sides` (buildSideMeshes) the terrain also gets the ocean's sides
+ * where it lies in a pit, counted in `walls.sides`.
  */
 export function prepareModel(root, options = {}, tile = null) {
   const bottom = options.bottom ?? OLD_FLOOR, counts = options.walls ?? {built: 0, dropped: 0, triangles: 0};
@@ -165,6 +200,11 @@ export function prepareModel(root, options = {}, tile = null) {
       counts.built++;
       counts.triangles += wall.geometry.getIndex().count / 3;
     }
+    const sides = options.sides ? buildSideMeshes(terrain, options.sides) : null;
+    if (sides) {
+      terrain.parent.add(...sides);
+      counts.sides++;
+    }
   }
 }
 
@@ -178,12 +218,12 @@ const measures = {geometryBytes: estimateBytesUsed, textureBytes: ({image, forma
  * renderer recorded the tile's own geometries, materials and textures for disposal: the water pass adopts its meshes there), and
  * `onDispose(root)` when a loaded tile's model is disposed. A parse that is aborted (a tile dropped while it decodes) is never adopted.
  * With `skipOcean` (ADR 0076) the server's ocean nodes (ring, far and plain tiles) keep no content and are never fetched: the page draws the ocean.
- * `wallBottom` is the height the page's skirt walls hang to (ADR 0077; view3d-wall.js `wallBottom`). `budget` is the most the view's tiles may
+ * `wallBottom` is the height the page's skirt walls hang to (ADR 0077; view3d-wall.js `wallBottom`), `sides` what the ocean's sides over pits are built from (`oceanSidesOf`), or null. `budget` is the most the view's tiles may
  * take (bytes, view3d-budget.js): a view that needs more is drawn with less detail. `pictures` (view3d-pictures.js) decodes and uploads the tiles' pictures, and
  * `prepare(root, alive)` makes a model's programs: a tile counts as loaded, and so takes its parent's place, only once both are done (ADR 0095); `alive()` turns
  * false when the tile is dropped meanwhile.
  */
-export function createTileset({url, origin, budget, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, pictures, prepare = async () => {}, onModel = null, onDispose = null}) {
+export function createTileset({url, origin, budget, rootText = null, loadSiblings = false, loadAncestors = true, skipOcean = false, wallBottom = OLD_FLOOR, sides = null, pictures, prepare = async () => {}, onModel = null, onDispose = null}) {
   const tiles = new TilesRenderer(url);
   const oceanSkip = skipOcean ? oceanSkipPlugin() : null;
   if (oceanSkip) tiles.registerPlugin(oceanSkip);
@@ -200,15 +240,15 @@ export function createTileset({url, origin, budget, rootText = null, loadSibling
     return {name: 'ANAX_IMAGE_LOADER'};
   }, plantLightPlugin(THREE, plantLight)]}));
   // The walls (ADR 0077) hang to `wallBottom`, one height for the whole tileset; `walls` counts what the page built and the server's skirts it dropped.
-  const walls = {built: 0, dropped: 0, triangles: 0};
+  const walls = {built: 0, dropped: 0, triangles: 0, sides: 0};
   // Every node's box reaches down to the walls' bottom: the server's boxes start at the surface since ADR 0078 stopped shipping skirts, and a box
   // that stops there would let the renderer cull a coastal tile whose walls are in view.
-  const boxes = wallBoxPlugin(wallBottom);
+  const boxes = wallBoxPlugin(wallBottom, sides ? {top: sides.ocean, holds: sides.holds} : {});
   tiles.registerPlugin(boxes);
   // Each time a tile is dropped its number goes up, so what still works on an earlier load of it can tell.
   const drops = new WeakMap(), dropsOf = tile => drops.get(tile) ?? 0;
   tiles.registerPlugin({name: 'ANAX_MATERIALS', disposeTile: tile => { drops.set(tile, dropsOf(tile) + 1); }, async processTileModel(root, tile) {
-    prepareModel(root, {bottom: wallBottom, walls}, tile);
+    prepareModel(root, {bottom: wallBottom, walls, sides}, tile);
     const loaded = dropsOf(tile), alive = () => dropsOf(tile) === loaded;
     if (!fitting.arrive(tile, modelBytes(root, measures))) return;
     try {

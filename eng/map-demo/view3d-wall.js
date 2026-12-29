@@ -62,27 +62,48 @@ export function lowerBoxBottom(box, bottom) {
   return lowered;
 }
 
+/** The same box with its top raised to `top` (m, its frame) when it lies lower and its bottom kept, or `box` itself (as lowerBoxBottom). */
+export function raiseBoxTop(box, top) {
+  if (!Array.isArray(box) || box.length !== 12 || !box.every(Number.isFinite) || !Number.isFinite(top)) return box;
+  if (box[5] !== 0 || box[8] !== 0 || box[9] !== 0 || box[10] !== 0) return box;
+  const half = Math.abs(box[11]), low = box[2] - half;
+  if (!(box[2] + half < top)) return box;
+  const raised = [...box];
+  raised[2] = (top + low) / 2;
+  raised[11] = (top - low) / 2;
+  return raised;
+}
+
 /**
  * The tileset plugin that lowers every node's box (and a content's own box) to the walls' `bottom` as the renderer reads the node, before it builds
  * the volume it culls by (3DTilesRendererJS runs a plugin's `preprocessNode` inside its own, before the three.js renderer reads the box). A node under
  * a `transform` that is not a pure translation is left as it is; a translation's height is taken off `bottom`. `lowered` counts the boxes changed.
+ * Where the ocean has sides (view3d-ocean-sides.js), the box of a node over a pit goes up to them for the same reason: `top` is the ocean's height and `holds(x0, y0, x1, y1)` says
+ * whether that square of the grid holds a pit; `raised` counts those.
  */
-export function wallBoxPlugin(bottom) {
+export function wallBoxPlugin(bottom, {top = null, holds = () => false} = {}) {
   const plugin = {
     name: 'ANAX_WALL_BOXES',
     lowered: 0,
+    raised: 0,
     preprocessNode(tile, base, parent) {
       const t = tile.transform;
       // Column-major: a pure translation is the identity with (t[12], t[13], t[14]) added.
       const translation = Array.isArray(t) && t.length === 16 && t.every((c, i) => i >= 12 && i < 15 ? Number.isFinite(c) : c === (i % 5 === 0 ? 1 : 0));
       const own = !Array.isArray(t) ? 0 : translation ? t[14] : NaN;
       const lift = (parent?.internal?.anaxLift ?? 0) + own;
+      const shift = [12, 13].map((i, k) => (parent?.internal?.anaxShift?.[k] ?? 0) + (translation ? t[i] : 0));
       tile.internal.anaxLift = lift;
+      tile.internal.anaxShift = shift;
       if (!Number.isFinite(lift)) return;
       for (const volume of [tile.boundingVolume, tile.content?.boundingVolume]) {
         if (!volume?.box) continue;
         const lowered = lowerBoxBottom(volume.box, bottom - lift);
         if (lowered !== volume.box) { volume.box = lowered; plugin.lowered++; }
+        if (top === null) continue;
+        const [x, y] = [0, 1].map(k => volume.box[k] + shift[k]), [rx, ry] = [0, 1].map(k => Math.abs(volume.box[3 + k]) + Math.abs(volume.box[6 + k]));
+        const raised = holds(x - rx, y - ry, x + rx, y + ry) ? raiseBoxTop(volume.box, top - lift) : volume.box;
+        if (raised !== volume.box) { volume.box = raised; plugin.raised++; }
       }
     },
   };

@@ -12,6 +12,7 @@ import {bindControls} from './view3d-input.js';
 import {MAX_REGIONS, boundsFaces, createBounds, regionHeights} from './view3d-bounds.js';
 import {LIFT, MAX_LABELS, createLabels} from './view3d-labels.js';
 import {createOcean} from './view3d-ocean.js';
+import {oceanSidesOf} from './view3d-ocean-sides.js';
 import {createPictures} from './view3d-pictures.js';
 import {createPrograms, createPulse, drawnSignature} from './view3d-programs.js';
 import {createTileset, skirtUniforms} from './view3d-tiles.js';
@@ -92,7 +93,7 @@ const opaque = new Map();
 function opaqueOf(root, ownWater = false) {
   const list = [];
   root.traverse(mesh => {
-    if (!mesh.isMesh || !ownWater && ['water', 'pane'].includes(mesh.userData.anaxKind)) return;
+    if (!mesh.isMesh || !ownWater && ['water', 'pane', 'side'].includes(mesh.userData.anaxKind)) return;
     for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) list.push({mesh, material, signature: drawnSignature(mesh, material)});
   });
   return list;
@@ -864,7 +865,7 @@ async function buildTileset(wait, rootText) {
   // The server's ocean nodes (ring and far tiles) are not fetched when the page draws the ocean: the index names an ocean height and the look file has water values.
   const skipOcean = Boolean(look.parsed?.water && look.parsed.ocean !== null);
   const layer = createTileset({url: TILESET_URL, origin, budget: tileBudget.bytes, rootText, loadAncestors: params.get('load') !== 'lean', loadSiblings: params.get('load') === 'full', skipOcean,
-    wallBottom: wallBottom(look.parsed),
+    wallBottom: wallBottom(look.parsed), sides: oceanSidesOf(look.parsed),
     pictures, prepare: prepareTile,
     onModel(root) {
       structureCaustics.adopt(root);
@@ -1177,8 +1178,9 @@ window.anax3d = Object.freeze({
   /** The directory: how many regions the catalog holds, and the destination the links carry (`{x, y, localX, localY, z}` or null). */
   get directory() { return {regions: directory.regions.length, target: target && {...target}}; },
   // ADR 0077: the skirt walls the page builds under every terrain tile's border. `bottom` is the height they hang to (the ocean's height less the
-  // fade depth, or 0 with no water look or ocean), `built` the walls made, `triangles` their triangles and `dropped` the server's skirt primitives it left out.
-  get skirts() { return (current ?? building)?.walls ?? {bottom: wallBottom(look.parsed), built: 0, dropped: 0, triangles: 0}; },
+  // fade depth, or 0 with no water look or ocean), `built` the walls made, `triangles` their triangles and `dropped` the server's skirt primitives it left out; `sides` the tiles
+  // with a side of the ocean over a pit (ADR 0101 amended).
+  get skirts() { return (current ?? building)?.walls ?? {bottom: wallBottom(look.parsed), built: 0, dropped: 0, triangles: 0, sides: 0}; },
 });
 
 // A snapshot's index never changes, so it is read once (a failed read is still retried).

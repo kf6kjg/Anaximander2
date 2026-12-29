@@ -182,8 +182,8 @@ void main() {
 
 /**
  * The fragment shader of a water surface (`false` or 'surface'), of a side pane (`true` or 'pane'), of the page's ocean drawn over the scene in the
- * water pass ('ocean') or of the ocean drawn flat into the opaque pass when the water pass is off ('flat'): the water's deep colour, no
- * waves and no read of the scene, which the opaque pass is drawing into.
+ * water pass ('ocean'), of the ocean's own side over a pit ('side': a pane whose water has no tile, view3d-ocean-sides.js) or of the ocean drawn flat into
+ * the opaque pass when the water pass is off ('flat'): the water's deep colour, no waves and no read of the scene, which the opaque pass is drawing into.
  */
 export function fragmentShader(kind) {
   // The fog over the path lw at the look's terms t0 and t1.
@@ -192,7 +192,8 @@ export function fragmentShader(kind) {
   float inScatter = pow(min(kd / (kd + ks) * (1.0 - pow(0.98, (kd + ks) * lw)), 1.0), 1.0 / 1.7);
   float transmittance = pow(0.98, lw * kd);
 `;
-  const pane = kind === true || kind === 'pane', ocean = kind === 'ocean' || kind === 'flat', flat = kind === 'flat';
+  const side = kind === 'side', pane = side || kind === true || kind === 'pane', ocean = kind === 'ocean' || kind === 'flat', flat = kind === 'flat';
+  const tiled = !ocean && !side; // the water has a tile: a bed picture, a depth, shares and a structure field
   return `
 precision highp float;
 precision highp int;
@@ -207,8 +208,8 @@ uniform sampler2D refrDepth;` : ''}
 ${!ocean ? `// A region's water reads A in the water too (its structures come from the structure field, not a clipped source's march), which keeps
 // the shader's samplers within WebGL's 16.
 #define refrColor sceneColor
-#define refrDepth sceneDepth
-// The structure field of this water's plane (view3d-field.js), up to two solids a texel (ADR 0076 amended 2026-12-22): each one's colour seen
+#define refrDepth sceneDepth` : ''}
+${tiled ? `// The structure field of this water's plane (view3d-field.js), up to two solids a texel (ADR 0076 amended 2026-12-22): each one's colour seen
 // from above (its alpha says how far it is doubted: stands), the second's picture north of the first's, and their heights under the plane.
 uniform sampler2D u_fieldTop;
 uniform sampler2D u_fieldColumns; // the first solid's top and bottom (red, green), then the second's under it (blue, alpha; top under bottom: none)
@@ -243,7 +244,7 @@ uniform sampler2D u_normal;
 ${ocean ? `uniform sampler2D u_occ;       // the regions around the view: red 1 in a cell that holds a region (R8, ${OCCUPANCY_SIDE} x ${OCCUPANCY_SIDE})
 uniform vec2 u_occOrigin;      // the absolute region index of the texture's texel (0, 0)
 uniform float u_oceanHeight;   // the ocean's height (grid metres)
-uniform float u_oceanMode;     // 0 the ocean; 1 its coast diagnostic (red the ripple strength, green the distance to the coast / ${COAST_METRES} m, blue 1 where a region is near)` : `uniform sampler2D u_propTex;   // the tile's depth codes (red)
+uniform float u_oceanMode;     // 0 the ocean; 1 its coast diagnostic (red the ripple strength, green the distance to the coast / ${COAST_METRES} m, blue 1 where a region is near)` : side ? '' : `uniform sampler2D u_propTex;   // the tile's depth codes (red)
 uniform sampler2D u_shareTex;  // the picture of its lit share and its bed's sun share (ADR 0094; in a tile from before it, u_propTex's own), read through
 uniform vec4 u_litMask;        // the mask of each: one channel, or the share itself on alpha, which is 1, where the tile states it for the whole tile
 uniform vec4 u_sunMask;
@@ -440,8 +441,11 @@ vec3 coveredColour(vec4 c) { return partlyCovered(c.a) ? clamp((c.rgb - (1.0 - c
 float edgeFade(vec2 s) { return smoothstep(0.0, EDGE_FADE, min(min(s.x, 1.0 - s.x), min(s.y, 1.0 - s.y))); }
 float planeTolerance(float z) { return max(PLANE_TOLERANCE, PLANE_TOLERANCE_SHARE * z); }
 // waterSeen: the displayed colour of the next water a ray in the air meets, at the grid point x along the unit dir: flat, lit, under its own look, over behind (what was drawn path metres on under its surface; NODEPTH: nothing).
+// Water that stands higher is met at its open side, which is seen as a pane is: Fresnel about the face's normal, no glitter.
 vec3 waterSeen(vec3 x, vec3 dir, float path, vec3 behind) {
-  int s = w_lookAt(x), voidLook = int(u_void + 0.5);
+  vec3 into = x + dir * PANE_STEP;
+  bool open_ = x.z < waterOf(columnAt(floor(into.xy / 256.0))) - 0.01;
+  int s = w_lookAt(open_ ? into : x), voidLook = int(u_void + 0.5);
   vec4 o0 = w_water(s, 0), o1 = w_water(s, 1), o2 = w_water(s, 2), o3 = w_water(s, 3);
   vec3 fog = vec3(w_s2l(o0.r), w_s2l(o0.g), w_s2l(o0.b));
   float l = clamp(path, MIN_THICKNESS, MAX_PATH), kd = o0.a, ks = 1.0 / max(o1.x, 0.3);
@@ -452,8 +456,16 @@ vec3 waterSeen(vec3 x, vec3 dir, float path, vec3 behind) {
   // Its waves are too far to be told apart: the glitter's lobe takes the whole of their slope (w_glintVariance at the map's last level).
   float lost = u_glintLevels < 0.5 ? 0.0 : u_glintVar[int(u_glintLevels - 0.5)] * GLINT_SLOPE * GLINT_SLOPE * 0.38;
   vec3 glint = w_glitter(up, -dir, o1.xyz, o2.rgb, o1.w, sqrt(o1.w * o1.w + lost)) * o3.rgb * u_sun;
-  vec3 extra = fog * (inScatter * (1.0 - k)) + w_radiance(voidLook, reflect(dir, up)) * (k * g) + glint;
-  float through = path < NODEPTH * 0.5 ? transmittance * (1.0 - k) : 0.0;
+  float kept = 1.0 - k, back = k * g;
+  if (open_) {
+    vec2 off = abs(x.xy - 256.0 * floor(x.xy / 256.0 + 0.5));
+    up = off.x < off.y ? vec3(-sign(dir.x), 0.0, 0.0) : vec3(0.0, -sign(dir.y), 0.0);
+    back = min(w_fresnel(-dot(dir, up)), PANE_REFLECT_CAP);
+    kept = 1.0 - back;
+    glint = vec3(0.0);
+  }
+  vec3 extra = fog * (inScatter * kept) + w_radiance(voidLook, reflect(dir, up)) * back + glint;
+  float through = path < NODEPTH * 0.5 ? transmittance * kept : 0.0;
   return vec3(w_displayed(s, through, behind.r, extra.r), w_displayed(s, through, behind.g, extra.g), w_displayed(s, through, behind.b, extra.b));
 }
 // The surface's upward normal the ray leaving through the top plane at e is bent at (the waves there under that column's look, at REFRACT_SLOPE);
@@ -719,7 +731,7 @@ vec3 w_linearOf(int s, vec3 shown) {
   return vec3(w_s2l(w_toneInverse(s, shown.r)), w_s2l(w_toneInverse(s, shown.g)), w_s2l(w_toneInverse(s, shown.b)));
 }
 `}
-${ocean ? '' : `// The bed trace: traceBed of view3d-water.js. The tile's drape coordinate of a grid point (the square's nearest point outside it), and the
+${!tiled ? '' : `// The bed trace: traceBed of view3d-water.js. The tile's drape coordinate of a grid point (the square's nearest point outside it), and the
 // bed's height there: the water's top less the property texture's depth (bedDepth: in the range the tile states, u_depthRange; 0: it states none, its codes
 // reach DEPTH_RANGE and a saturated one is of unknown depth).
 vec2 bedUv(vec2 xy) { return clamp(vec2((xy.x - u_tile.x) / u_tile.z, 1.0 - (xy.y - u_tile.y) / u_tile.z), 0.0, 1.0); }
@@ -1101,7 +1113,9 @@ void followStraight(vec3 p, vec3 v, float top, vec2 uv, float unbent) {
   r_share = 1.0;
   r_shows = SHOW_NONE;
   if (exitKind == X_SCENE) { r_shows = SHOW_SAMPLE; r_point = p + v * l; }
-  else if (exitKind != X_DEEP) inAir(p + v * l, v, unbent < NODEPTH * 0.5 ? unbent - l : NODEPTH);
+${side ? `  // What has come in through the ocean's side is always reflected whole at its surface (its rise in the water is at most 0.75), so unbent too it does not leave there: the deep.
+  else if (exitKind == X_TOP) return;
+` : ''}  else if (exitKind != X_DEEP) inAir(p + v * l, v, unbent < NODEPTH * 0.5 ? unbent - l : NODEPTH);
 }
 // waterRay of view3d-water-ray.js: the path of the view ray v behind the fragment at p, dist metres from the eye, bent at the normal bentAt into the water that stands
 // at top; unbent is how far along v the scene is drawn, clearLength how far the water shows anything, and land how far from p, across, the nearest
@@ -1119,9 +1133,9 @@ void followRay(vec3 p, vec3 v, vec3 bentAt, float dist, float top, vec2 uv, floa
     float left = 0.0, walked = NODEPTH, from = 0.0, span;
     int exitKind = X_DEEP, axis = 0;
     bool march = true;
-${ocean ? '' : '    float limit = NODEPTH;\n'}    if (wet) {
+${!tiled ? '' : '    float limit = NODEPTH;\n'}    if (wet) {
       float landAt, bed = NODEPTH;
-${ocean ? '' : `      limit = u_tile.z > 0.0 ? bedLimit(o, d, h) : NODEPTH;
+${!tiled ? '' : `      limit = u_tile.z > 0.0 ? bedLimit(o, d, h) : NODEPTH;
       if (u_tile.z > 0.0 && o.x >= u_tile.x - 0.01 && o.y >= u_tile.y - 0.01 && o.x <= u_tile.x + u_tile.z + 0.01 && o.y <= u_tile.y + u_tile.z + 0.01) {
         vec3 q;
         int kind = traceBed(o, d, h, limit, left, q);
@@ -1133,7 +1147,8 @@ ${ocean ? '' : `      limit = u_tile.z > 0.0 ? bedLimit(o, d, h) : NODEPTH;
 `}      walked = waterWalk(o, d, h, bed, exitKind, axis, h, landAt);
       // Nothing stands in the void but what hangs out over a region's edge: a ray is marched from where it comes to a region, or from its start near one.
       from = leg == 0 && land > ${f(OVERHANG)} ? max(left, landAt - 1.0) : left;
-      span = min(min(walked - from, clearLength - length_ - from), ${f(256)} * float(WALK_COLUMNS));
+      // An open side stands in the plane of the cliff under it: a ray that comes to that plane at the cliff has met the cliff.
+      span = min(min(walked + (exitKind == X_FACE ? planeTolerance(dist + length_ + walked) : 0.0) - from, clearLength - length_ - from), ${f(256)} * float(WALK_COLUMNS));
       if (d.z < 0.0) span = min(span, (o.z + d.z * from - u_bottom) / -d.z);
       march = march && from < walked && span > 0.0;
     } else {
@@ -1156,7 +1171,7 @@ ${ocean ? '' : `      limit = u_tile.z > 0.0 ? bedLimit(o, d, h) : NODEPTH;
       return;
     }
     r_top = h;
-${ocean ? '' : `    // The structures of the field as far as that; one the camera sees too is taken from the field, unless something stands clearly before it.
+${!tiled ? '' : `    // The structures of the field as far as that; one the camera sees too is taken from the field, unless something stands clearly before it.
     float s_;
     vec3 n_;
     ivec4 t_;
@@ -1223,7 +1238,7 @@ ${ocean ? '' : `    // The structures of the field as far as that; one the camer
 // met there stands on it, and has its caustics from the opaque pass); elsewhere it is not known and taken as whole, on ground inside a region (groundShare: none at its edge, where the cliff stands).
 float sunShareAt(vec3 x, float top, bool onBed, out float depth) {
   depth = top - x.z;
-${ocean ? '' : `  if (u_tile.z > 0.0 && x.x >= u_tile.x && x.y >= u_tile.y && x.x <= u_tile.x + u_tile.z && x.y <= u_tile.y + u_tile.z) {
+${!tiled ? '' : `  if (u_tile.z > 0.0 && x.x >= u_tile.x && x.y >= u_tile.y && x.x <= u_tile.x + u_tile.z && x.y <= u_tile.y + u_tile.z) {
     if (!onBed) return 0.0;
     depth = bedDepthAt(x.xy);
     return clamp(dot(textureLod(u_shareTex, bedUv(x.xy), 0.0), u_sunMask), 0.0, 1.0);
@@ -1313,7 +1328,14 @@ ${flat ? '  if (occupied(u_camRegion + floor(p.xy / 256.0))) discard;' : `  vec2
     vec2 past = p.xy + side + sign(side) * 0.5; // just over them
     if (!(rim.x && !occupied(u_camRegion + floor(vec2(past.x, p.y) / 256.0)) || rim.y && !occupied(u_camRegion + floor(vec2(p.x, past.y) / 256.0)))) discard;
     vec4 own = columnAt(floor(p.xy / 256.0));
-    if (own.z < -1.5 || abs(own.y - u_oceanHeight) > ${f(LEVEL_STEP)}) discard;
+    if (own.z < -1.5 || own.y - u_oceanHeight > ${f(LEVEL_STEP)}) discard;
+    if (u_oceanHeight - own.y > ${f(LEVEL_STEP)}) {
+      // Over a pit the ocean ends at its side (view3d-ocean-sides.js), whose top edge the card draws: only the hair by which the two may miss each other is filled, as the ocean just over the line.
+      rim.x = rim.x && abs(side.x) <= 0.1 * pixel.x + 1.0e-3;
+      rim.y = rim.y && abs(side.y) <= 0.1 * pixel.y + 1.0e-3;
+      if (!any(rim)) discard;
+      p.xy += vec2(rim) * (side + sign(side) * PANE_STEP);
+    }
     float back = fragZ + 3.0 * depthTolerance(fragZ, u_nearFar, u_reversed);
     gl_FragDepth = clamp(u_reversed > 0.5 ? (rn * rf / back - rn) / (rf - rn) : ((rf + rn) - 2.0 * rn * rf / back) / (rf - rn) * 0.5 + 0.5, 0.0, 1.0);
   }`}
@@ -1347,13 +1369,24 @@ ${flat ? '' : `  // What the opaque pass drew in front of the ocean stays: the o
 #endif
   // The position's screen derivatives, for the wave reads at a ray's exit from the top plane (taken here, in uniform control flow).
   vec2 gx = dFdx(p.xy), gy = dFdy(p.xy);
-${ocean ? '' : `  // What the opaque pass drew in front of the water (a bank, a post) stays: the engine set this target's depth to the opaque depth pushed back by
+${side ? '  float tall = abs(dFdx(p.z)) + abs(dFdy(p.z)); // the heights a pixel covers of the side' : ''}
+${side ? `  // What the opaque pass drew in front stays, but for a pixel it covered only in part (the edge of the ground the side stands on, a post): there, as the ocean does,
+  // the side takes the place of the clear colour in the share left uncovered.
+  float sceneRaw = texture(sceneDepth, uv).r, sceneZ = depthOf(sceneRaw);
+  vec4 sceneSeen = texture(sceneColor, uv);
+  bool drawn = sceneZ < NODEPTH * 0.5;
+  if (!drawn) { float zs = silhouetteDepth(sceneDepth, sceneColor, uv, fragZ); if (zs < NODEPTH * 0.5) { sceneZ = zs; drawn = true; } }
+  bool front = drawn && sceneZ < fragZ - depthTolerance(fragZ, u_nearFar, u_reversed);
+  if (front && sceneSeen.a > 254.5 / 255.0) discard;
+  gl_FragDepth = front ? sceneRaw : gl_FragCoord.z;
+  if (front) drawn = false;
+  bool bare = !drawn;` : ocean ? '' : `  // What the opaque pass drew in front of the water (a bank, a post) stays: the engine set this target's depth to the opaque depth pushed back by
   // depthTolerance, so the hardware depth test drops those fragments before they are shaded (this shader kills no fragment, which would stop that).
   // Where the 24-bit buffer's quantisation still lets through a fragment lying farther behind than that, A's colour passes through.
   float sceneZ = depthOf(texture(sceneDepth, uv).r);
   bool drawn = sceneZ < NODEPTH * 0.5;
   if (drawn && sceneZ < fragZ - depthTolerance(fragZ, u_nearFar, u_reversed)) { fragColor = vec4(texture(sceneColor, uv).rgb, 1.0); return; }`}
-  vec3 q = p + v * PANE_STEP;
+${side ? '  vec3 q = p - face * PANE_STEP;' : '  vec3 q = p + v * PANE_STEP;'}
   int voidLook = int(u_void + 0.5);
 ${ocean || pane ? '' : `  // A surface's look is that of its own column also on the last centimetres before the tile's edge, from where the step along the ray lands
   // in the next (ADR 0098).
@@ -1384,7 +1417,7 @@ ${flat ? '  float coast = coastDistance(p.xy);\n' : ''}  float ripple = coast >=
   vec3 r3 = w_wave(p.xy, u_layer2, vec2(${LAYERS[2][0]}, ${LAYERS[2][1]}));
   vec3 w1 = flatten(r1, keep), w2 = flatten(r2, keep), w3 = flatten(r3, keep);
   float top = u_oceanHeight;
-` : `  float code = texture(u_propTex, vUv).r;
+` : side ? '  float depth = 0.0, lit = 0.0, top = p.z;\n  vec3 w1 = vec3(0.0), w2 = w1, w3 = w1;\n' : `  float code = texture(u_propTex, vUv).r;
   float depth = bedRange() * code * code, lit = clamp(dot(texture(u_shareTex, vUv), u_litMask), 0.0, 1.0);
   vec3 w1 = w_wave(p.xy, u_layer0, vec2(${LAYERS[0][0]}, ${LAYERS[0][1]}));
   vec3 w2 = w_wave(p.xy, u_layer1, vec2(${LAYERS[1][0]}, ${LAYERS[1][1]}));
@@ -1408,7 +1441,7 @@ ${flat ? `  // Drawn flat into the opaque pass (the water pass is off): bottomle
   // refraction source (refrColor, refrDepth: the opaque scene, or for the ocean under ?refractionPlanes that scene clipped at its plane), in the air the opaque scene.
   float zW = depthAt(refrDepth, uv);
   if (!(zW < NODEPTH * 0.5)) zW = silhouetteDepth(refrDepth, refrColor, uv, fragZ); // a silhouette behind the water
-  bool drawnW = zW < NODEPTH * 0.5${ocean ? ' && !front' : ''};
+  bool drawnW = zW < NODEPTH * 0.5${ocean || side ? ' && !front' : ''};
   float unbent = drawnW ? max(dist * (zW / max(fragZ, 1.0e-6) - 1.0), 0.0) : NODEPTH;
   // The water hides everything after this many metres (clearLength).
   float clearLength = ${f(Math.log(255) / -Math.log(FALLOFF))} / max(${ocean ? 'min(w_water(looks[0], 0).a, min(w_water(looks[lookCount > 1 ? 1 : 0], 0).a, w_water(looks[lookCount > 2 ? 2 : 0], 0).a))' : 't0.a'}, 1.0e-3);
@@ -1427,7 +1460,9 @@ ${ocean ? '' : FOG}  // Where what is seen under the water is a pixel the opaque
   float cover = (r_shows == SHOW_SAMPLE && !r_air && partlyCovered(sampled.a) ? sampled.a : 1.0) * r_share;
   vec3 behind = r_shows == SHOW_SKY ? w_skyOf(r_dir) : r_shows == SHOW_WATER ? waterSeen(r_point, r_dir, r_waterPath, coveredColour(sampled))
     : cover < 1.0 ? coveredColour(sampled) : sampled.rgb;
-${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fragment's own footprint grown along the path.
+  // An outline against the sky, seen in the air: the sky in the share left uncovered, not the clear colour.
+  if (r_shows == SHOW_SAMPLE && r_air && partlyCovered(sampled.a)) behind = mix(w_skyOf(r_dir), coveredColour(sampled), sampled.a);
+${!tiled ? '' : `  // The bed seen: the tile's drape at the hit, read with the fragment's own footprint grown along the path.
   if (r_shows == SHOW_BED) {
     float grow = (dist + path) / max(dist, 1.0e-3) / u_tile.z;
 #ifdef PANE
@@ -1471,8 +1506,11 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
   vec3 glint = w_punctual(face, -v, t1.xyz, t2.rgb, t1.w) * t3.rgb * (PANE_GLINT * u_sun);
   vec3 rf = reflect(v, face);
   float footprint = 2.0 * fragZ * u_tan.y / u_res.y;
-  float m = MENISCUS * (1.0 - smoothstep(0.0, max(MENISCUS_WIDTH, MENISCUS_PIXELS * footprint), top - p.z));
-  vec3 lipNormal = normalize(face + vec3(0.0, 0.0, 1.0));
+${side ? `  // The line is seen from above, foreshortened, as often as from the front: thinner than a pixel it would be a row of dots, so it is spread over the heights the pixel covers.
+  float width = max(MENISCUS_WIDTH, MENISCUS_PIXELS * footprint);
+  float m = MENISCUS * width / (width + tall) * (1.0 - smoothstep(0.0, width + tall, top - p.z));
+` : `  float m = MENISCUS * (1.0 - smoothstep(0.0, max(MENISCUS_WIDTH, MENISCUS_PIXELS * footprint), top - p.z));
+`}  vec3 lipNormal = normalize(face + vec3(0.0, 0.0, 1.0));
   vec3 rl = reflect(v, lipNormal);
   vec4 mirrorSeen = vec4(0.0), lip = vec4(0.0);
   float mirrorAlong = 0.0, lipAlong = 0.0, mirrorShare = 0.0;
@@ -1499,7 +1537,10 @@ ${ocean ? '' : `  // The bed seen: the tile's drape at the hit, read with the fr
     int seenLook = w_lookAt(p + rf * mirrorAlong);
     faceSky = mix(faceSky, legHazed(w_linearOf(seenLook, mirrorSeen.rgb), Tn, An, seenLook), mirrorSeen.a * mirrorShare);
   }
-  // The meniscus (a line a few pixels high) takes the face's leg: one walk a fragment, which keeps the shader's size and SwiftShader's cost down.
+${side ? `  // A side faces a pit, all of it under the ocean, and has no mirror of its own: a reflected ray that falls comes to the pit's ground or water, and one that rises too little to
+  // clear the pit to the ocean's side across it. The deep colour stands for them; only over the sides is there the sky.
+  if (rf.z < 0.0 || waterAhead(p + face * PANE_STEP, rf) < NODEPTH * 0.5) faceSky = fogLinear * pow(min(kd / (kd + ks) * (1.0 - pow(0.98, (kd + ks) * MAX_PATH)), 1.0), 1.0 / 1.7);
+` : ''}  // The meniscus (a line a few pixels high) takes the face's leg: one walk a fragment, which keeps the shader's size and SwiftShader's cost down.
   vec3 lipSky = vec3(0.0);
   if (m > 0.0) {
     lipSky = legHazed(w_radiance(voidLook, rl), Tf, Af, voidLook);
@@ -1568,7 +1609,7 @@ ${FOG}` : ''}  float g1 = w_reflectAt(look, dot(v, w1)), g2 = w_reflectAt(look, 
 #endif
   if (u_mode > 1.5) {
     // Mode 2 ('terms'): red the path and green the depth, over the tile's depth range (64 m where it states none, and for the ocean), blue the lit share.
-    float whole = ${ocean ? '64.0' : 'bedRange()'};
+    float whole = ${!tiled ? '64.0' : 'bedRange()'};
     fragColor = vec4(seen ? min(lw / whole, 1.0) : 1.0, depth / whole, lit, 1.0);
     return;
   }
@@ -1588,9 +1629,9 @@ ${flat ? '' : `  if (cover < 1.0) {
 ${ocean ? `  mixed += weights[s] * fragColor.rgb;
   }
   fragColor.rgb = mixed;
-` : ''}`}${ocean ? '' : `#ifdef CAUSTICS
+` : ''}`}${!tiled ? '' : `#ifdef CAUSTICS
   // B's alpha (read by nothing else) marks a region's water fragment: 253 with a bed hit, 254 without (anax3d.caustics counts them).
   fragColor.a = r_shows == SHOW_BED ? 253.0 / 255.0 : 254.0 / 255.0;
 #endif
-`}${ocean && !flat ? '  if (bare) fragColor.rgb = clamp(sceneSeen.rgb + (1.0 - sceneSeen.a) * (fragColor.rgb - u_background), 0.0, 1.0);\n' : ''}}`;
+`}${(ocean && !flat) || side ? '  if (bare) fragColor.rgb = clamp(sceneSeen.rgb + (1.0 - sceneSeen.a) * (fragColor.rgb - u_background), 0.0, 1.0);\n' : ''}}`;
 }

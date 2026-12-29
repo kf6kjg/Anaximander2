@@ -537,6 +537,7 @@ The modules, in `eng/map-demo/`. The ones marked "engine-free" do not use three.
 | `view3d-aerial.js`, `view3d-haze.js`, `view3d-aerial-glsl.js` | Haze and sky: the arithmetic (engine-free), the pass, and its GLSL (engine-free) |
 | `view3d-water.js`, `view3d-water-pass.js`, `view3d-water-glsl.js` | Water: the arithmetic (engine-free), the pass, and its GLSL (engine-free) |
 | `view3d-water-ray.js` | The path of a view ray in and out of water (engine-free) |
+| `view3d-ocean-sides.js` | The ocean's open sides around regions that lie below it (engine-free) |
 | `view3d-caustics.js` | The bed caustics' photon patterns and tiers (engine-free; tested against a photon count) |
 | `view3d-structure-caustics.js` | Caustics on structures and plants: patches their materials with the same GLSL |
 | `view3d-ocean.js`, `view3d-ocean-looks.js` | The ocean's arithmetic, node rule and controller (golden vectors), and its water look near land (engine-free) |
@@ -612,7 +613,7 @@ meter to a few meters thick, plus fine grain, at most plus or minus 12 %; period
 
 `/3d?strata=off` or `anax3d.setStrata(false)` draws the plain edge color and gradient (`anax3d.strata` reports it).
 
-`anax3d.skirts` reports `bottom` (the wall bottom, meters), `built` (walls made), `triangles`, `dropped` (server skirts left out) and `boxesLowered`.
+`anax3d.skirts` reports `bottom` (the wall bottom, meters), `built` (walls made), `triangles`, `dropped` (server skirts left out), `sides` (tiles with an open side of the [ocean](#ocean)) and `boxesLowered`.
 
 Every node's bounding box, and a content's own box, is lowered to the wall bottom as the renderer reads the node (`wallBoxPlugin`), so a coastal tile
 is not culled while its walls are in view: the server's boxes start at the surface once it ships no skirts.
@@ -803,7 +804,7 @@ share of the mirror). The mirror's render targets are released whenever the tier
 through the region columns and fog boxes as the haze pass (which hazes the eye's leg to the water), so a far shore fades and a fog box between the
 water and what it reflects fogs it; with the haze off (`?aerial=off` or a haze diagnostic) the leg is not hazed.
 
-On `best` and `full` the panes (the open sides of raised or lowered water) get mirrors of their own: the vertical plane of each pane side the eye is
+On `best` and `full` the panes (the open sides of raised water, not the ocean's own sides) get mirrors of their own: the vertical plane of each pane side the eye is
 outside of, at most two (the sides of a box seen from outside), drawn side by side into one target at the tier's resolution, each keeping only what
 lies on the side the pane faces and, with the ocean drawn, above the ocean; on `reduced` and `off` a pane reflects the hazed sky (or, where its
 water's mirror is drawn, reads that for the direction).
@@ -870,6 +871,14 @@ shallow water, as it should.
 look), and the browser check holds fixtures to it (`ANAX_DEMO_SHOTS=DIR` keeps their pictures).
 
 The ocean is also the camera's floor over the void.
+
+**The ocean's sides** ([ADR 0101](adr/0101-a-ray-in-water-ends-at-what-is-there.md)). A region can lie below the ocean, like a pit in it. Along each edge
+that faces the void the page then draws the ocean's own open side, from the region's water or ground (whichever is higher) up to the ocean's `height`.
+It follows the ground and ends where the land rises through that height. There is none where the levels are within 0.25 m, and none between two
+regions, where the higher region's tile has the pane.
+
+A side is drawn as a pane is, with the ocean's look, but it has no mirror of its own: it reflects the sky or the deep color, never land. The mirrors of
+other water show it as flat deep color. `?ocean=off` draws no sides. A grid without such pits makes nothing for them.
 
 ### KTX2 pictures
 

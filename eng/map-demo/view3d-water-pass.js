@@ -8,13 +8,15 @@
 // and disposes them with the tile; the pass adopts a tile's meshes only afterwards (on `load-model`), so what the renderer records is the tile's own
 // baked water and pane materials and their pictures, and those go with the tile whether or not the pass ever drew them. What the pass makes is its
 // own: a surface's material (one per mesh, disposed when its tile's model is) and the one pane material all panes share, which the renderer never sees
-// and which lives as long as the pass, so it is compiled once. `THREE` is passed in, so Node can test the bookkeeping with stand-ins.
+// and which lives as long as the pass, so it is compiled once. The ocean's sides over pits (`anaxKind` 'side', view3d-ocean-sides.js) share one more, made only for a
+// grid that can have them. `THREE` is passed in, so Node can test the bookkeeping with stand-ins.
 import {DEPTH_RANGE, GLINT_LEVELS, MAX_DEPTH_RANGE, REFRACTION_ON, lostVariance, waterTable, wavePhases} from './view3d-water.js';
 import {OCEAN_VERTEX_SHADER, VERTEX_SHADER, fragmentShader} from './view3d-water-glsl.js';
 import {CAUSTIC_ARRAY_LAYERS, CAUSTIC_BRACKETS, CAUSTIC_CODES, CAUSTIC_TIERS, causticArrayBytes, causticArrayLayer, causticUniforms, ladderCaustics} from './view3d-caustics.js';
 import {planeKey} from './view3d-planes.js';
 import {PANE_SLOTS, paneKey, panePlanesOf, viewShare} from './view3d-reflect.js';
 import {wallBottom} from './view3d-wall.js';
+import {hasOceanSides} from './view3d-ocean-sides.js';
 
 /** The camera layer the water and panes are drawn on while the pass is on (the opaque pass draws layer 0). */
 export const WATER_LAYER = 1;
@@ -264,6 +266,7 @@ export function createWaterPass({haze, THREE, gate = null}) {
     u_zRange: U(new THREE.Vector2(1, -1)), u_rect: U(new THREE.Vector4(1, 1, 0, 0)), u_legRect: U(new THREE.Vector4(1, 1, 0, 0)),
   };
   const meshes = new Set();
+  let sideMaterial = null, sidesShown = false; // the shared material of the ocean's sides over pits (`sides`), and whether they show
   let frustum = null, matrix, box, sphere; // made at the first `candidates` (the Node tests' stand-in THREE has none of them)
   // Drawn: visible up to a scene root (a mesh of a tile the renderer has detached is not in view, whatever its flags).
   const shown = object => {
@@ -284,6 +287,8 @@ export function createWaterPass({haze, THREE, gate = null}) {
   // Kept in this order: it is part of the key three.js finds a program by.
   const definesOf = (config, fielded = false) => ({...(config.refract ? {REFRACT: 1} : {}), ...(config.mirroring ? {MIRROR: 1} : {}), ...(config.legs ? {LEGS: 1} : {}),
     ...(fielded && config.refract ? {FIELD: 1} : {}), ...(config.tier === 'off' ? {} : {CAUSTICS: CAUSTIC_CODES[config.tier]})});
+  // The ocean's sides reflect no mirror: a plane of its own for each would cost more than all the rest of the frame.
+  const sideDefines = config => definesOf({...config, mirroring: false});
   const flatDefines = config => (config.tier === 'off' ? {} : {CAUSTICS: CAUSTIC_CODES[config.tier]});
   // Whoever else compiles the caustic code (the structure and plant materials, the structure fields' top pass) hears of each change of tier.
   const causticListeners = [];
@@ -297,7 +302,7 @@ export function createWaterPass({haze, THREE, gate = null}) {
   // The structure field's trace likewise only in a material whose plane has a field this frame (FIELD; `anaxFielded`, set by bindField):
   // three.js keeps each variant's program, so a plane gaining or losing its field switches programs without compiling again.
   const bends = material => {
-    material.defines = definesOf(drawn, Boolean(material.userData?.anaxFielded));
+    material.defines = material.userData?.anaxSide ? sideDefines(drawn) : definesOf(drawn, Boolean(material.userData?.anaxFielded));
     return material;
   };
   /**
@@ -354,7 +359,7 @@ export function createWaterPass({haze, THREE, gate = null}) {
   };
   /** Every material of the pass that shades water, for a change of its defines. */
   const shaders = () => {
-    const all = new Set([paneMaterial, ...oceans]);
+    const all = new Set([paneMaterial, ...(sideMaterial ? [sideMaterial] : []), ...oceans]);
     for (const mesh of meshes) if (mesh.userData.anaxWaterShader) all.add(mesh.userData.anaxWaterShader);
     return all;
   };
@@ -398,6 +403,17 @@ export function createWaterPass({haze, THREE, gate = null}) {
     return material;
   };
   const paneMaterial = make(true);
+  // The ocean's own sides over pits: a pane whose water has no tile. Made when the look file first names a pit, or the first side arrives.
+  const sides = () => {
+    if (sideMaterial) return sideMaterial;
+    sideMaterial = new THREE.RawShaderMaterial({glslVersion: THREE.GLSL3, vertexShader: VERTEX_SHADER, fragmentShader: fragmentShader('side'),
+      side: THREE.FrontSide, depthTest: true, depthWrite: true, transparent: false, uniforms: {...shared}});
+    sideMaterial.userData = {anaxSide: true};
+    bends(sideMaterial);
+    sideMaterial.name = 'anax-ocean-side';
+    sideMaterial.toneMapped = false;
+    return sideMaterial;
+  };
   // What programs are made for (`programEntries`): a surface's material that no tile owns, and a mesh with the attribute the shaders read.
   let probe = null, stand = null;
   function entry(key, defines, material = probe ??= make(false)) {
@@ -462,6 +478,7 @@ export function createWaterPass({haze, THREE, gate = null}) {
       }
       shared.u_void.value = parsed?.void ?? 0;
       shared.u_bottom.value = wallBottom(parsed);
+      if (parsed?.water && hasOceanSides(parsed)) sides();
     }
     shared.u_waterTex.value = waterTexture;
     shared.u_lookTex.value = textures?.look ?? null;
@@ -480,7 +497,8 @@ export function createWaterPass({haze, THREE, gate = null}) {
     const want = on ? mesh.userData.anaxWaterShader : mesh.userData.anaxBaked;
     if (want && mesh.material !== want) mesh.material = want;
     mesh.layers.set(on ? WATER_LAYER : 0);
-    mesh.visible = !hidden;
+    mesh.visible = mesh.userData.anaxKind === 'side' ? sidesShown : !hidden;
+    if (mesh.userData.anaxMirrored) mesh.userData.anaxMirrored.visible = mesh.visible;
   }
   function apply() { for (const mesh of meshes) place(mesh); }
 
@@ -511,16 +529,16 @@ export function createWaterPass({haze, THREE, gate = null}) {
     adopt(root) {
       root.traverse(mesh => {
         const kind = mesh.isMesh ? mesh.userData.anaxKind : null;
-        if ((kind !== 'water' && kind !== 'pane') || meshes.has(mesh)) return;
+        if (!['water', 'pane', 'side'].includes(kind) || meshes.has(mesh)) return;
         // The tile's own material (the renderer disposes it, and its picture, with the tile), kept as the fallback.
         mesh.userData.anaxBaked = mesh.material;
-        mesh.userData.anaxWaterShader = kind === 'pane' ? paneMaterial : make(false, propertyPictures(mesh));
+        mesh.userData.anaxWaterShader = kind === 'pane' ? paneMaterial : kind === 'side' ? sides() : make(false, propertyPictures(mesh));
         if (kind === 'water') {
           mesh.userData.anaxBed = bedOf(mesh);
           mesh.userData.anaxWaterShader.uniforms.u_bedTex.value = mesh.userData.anaxBed?.drape ?? null;
           mesh.userData.anaxRange = statedRange(mesh);
           mesh.userData.anaxWaterShader.uniforms.u_depthRange.value = mesh.userData.anaxRange;
-        } else {
+        } else if (kind === 'pane') {
           // A pane's bed is its tile's: the water mesh beside it in the glb.
           mesh.userData.anaxWaterOf = (mesh.parent?.children ?? []).find(m => m.isMesh && m.userData.anaxKind === 'water') ?? null;
           mesh.userData.anaxPaneHook = mesh.onBeforeRender;
@@ -535,15 +553,21 @@ export function createWaterPass({haze, THREE, gate = null}) {
       root?.traverse(mesh => {
         if (!meshes.delete(mesh)) return;
         const shader = mesh.userData.anaxWaterShader;
-        if (shader && shader !== paneMaterial) shader.dispose();
+        if (shader && shader !== paneMaterial && shader !== sideMaterial) shader.dispose();
         if (mesh.userData.anaxBaked) mesh.material = mesh.userData.anaxBaked;
         mesh.visible = true;
         if (mesh.userData.anaxPaneHook) mesh.onBeforeRender = mesh.userData.anaxPaneHook;
         for (const key of ['anaxWaterShader', 'anaxBed', 'anaxRange', 'anaxTile', 'anaxTileLocal', 'anaxWaterOf', 'anaxPaneHook', 'anaxMirror', 'anaxTop', 'anaxPlanes', 'anaxShare', 'anaxPanePlanes', 'anaxField']) delete mesh.userData[key];
       });
     },
-    /** The materials the pass made that are alive: the shared pane material and one per adopted surface (for the leak check). */
-    get materials() { let n = 1; for (const mesh of meshes) if (mesh.userData.anaxWaterShader !== paneMaterial) n++; return n; },
+    /** The materials the pass made that are alive: the shared ones of the panes and of the ocean's sides, and one per adopted surface (for the leak check). */
+    get materials() { let n = sideMaterial ? 2 : 1; for (const mesh of meshes) if (mesh.userData.anaxKind === 'water') n++; return n; },
+    /** Show the ocean's sides, or not: they are the ocean's, and drawn while it is. */
+    showSides(on) {
+      if (on === sidesShown) return;
+      sidesShown = on;
+      for (const mesh of meshes) if (mesh.userData.anaxKind === 'side') place(mesh);
+    },
     /**
      * The water normal map and the slope variance its mip levels lose (`table`, from `normalVariance`; none: no widening). The caller owns the texture.
      */
@@ -589,6 +613,7 @@ export function createWaterPass({haze, THREE, gate = null}) {
      */
     programEntries(config, both = false) {
       return [entry('water', definesOf(config, true)), ...[...oceans].map(material => entry('ocean', definesOf(config), material)), entry('pane', definesOf(config, true), paneMaterial),
+        ...(sideMaterial ? [entry('side', sideDefines(config), sideMaterial)] : []),
         ...(both && config.refract ? [entry('water', definesOf(config)), entry('pane', definesOf(config), paneMaterial)] : [])];
     },
     /** The flat ocean's program, drawn while the pass is off. */

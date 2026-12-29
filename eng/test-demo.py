@@ -573,7 +573,7 @@ class DemoTests(unittest.TestCase):
             self.assertNotIn("eval", strict, path)
             self.assertNotIn("blob:", strict, path)
         for path in ("/view3d-app.js", "/view3d-page.js", "/view3d-engine.js", "/view3d-input.js", "/view3d-tiles.js", "/view3d-multicontent.js", "/view3d-logic.js",
-                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-wall.js", "/view3d-water-ray.js", "/view3d-ocean-looks.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js", "/view3d-stats.js",
+                     "/view3d-controls.js", "/view3d-aerial.js", "/view3d-aerial-glsl.js", "/view3d-haze.js", "/view3d-skirt.js", "/view3d-skirt-glsl.js", "/view3d-wall.js", "/view3d-water-ray.js", "/view3d-ocean-looks.js", "/view3d-ocean-sides.js", "/view3d-water.js", "/view3d.css", "/view3d-presets.js", "/view3d-presets-page.js", "/view3d-stats.js",
                      "/view3d-programs.js", "/view3d-pictures.js", "/view3d-caustics.js", "/view3d-caustics-trace.js", "/view3d-caustics-worker.js", "/view3d-ktx2.js"):
             self.assertEqual(self.request(path)[0], 200, path)
             self.assertNotIn("eval", self.request(path)[1]["Content-Security-Policy"], path)

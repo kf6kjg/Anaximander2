@@ -45,7 +45,7 @@ function world(list, {boxes = [], ocean = OCEAN} = {}) {
       const sceneAlong = ray => { if (narrow && dot(ray, forward) < narrow) return NaN; const {t} = meets(eye, ray); return t * dot(ray, forward); };
       const own = point.map((c, k) => (k < 2 ? Math.floor((c + view[k] * 0.05) / 256) : 0)), region = at(own[0], own[1]);
       const bed = tile && region ? {x0: own[0] * 256, y0: own[1] * 256, size: 256, heightAt: () => region.bed, range: Math.max(DEPTH_RANGE, region.water - region.bed)} : null;
-      return waterRay({view, distance, forward, eye, normal: face ?? UP, pane: Boolean(face), top: face ? region.water : point[2], sceneZ: sceneAlong(view), ...input},
+      return waterRay({view, distance, forward, eye, normal: face ?? UP, pane: Boolean(face), top: face ? region?.water : point[2], sceneZ: sceneAlong(view), ...input},
         {sceneAlong, waterIn, regionAt: (cx, cy) => at(cx, cy) !== null, exitNormal: () => UP, bed, ocean, bottom: BOTTOM, land: region ? 0 : coastDistance(point[0], point[1], (cx, cy) => at(cx, cy) !== null)});
     },
     /** What stands where a followed ray ends: the kind, and the point of it. */
@@ -184,6 +184,40 @@ test('the ocean over a pit leaves through its side into the pit\'s air and meets
   const low = world([{x: 0, y: 0, bed: 4, water: 10}]).follow([-200, 128, 25], [-1, 128, OCEAN]);
   assert.equal(low.ends, 'water');
   near(low.behind.water.point[2], 10, 1e-9);
+});
+
+test('through the ocean\'s side over a pit, both ways, by the one path (ADR 0101 amended)', () => {
+  // A pit: ground at 4 m under water at 10 m, in the ocean at 20 m.
+  const pit = {x: 1, y: 0, bed: 4, water: 10}, west = [1, 0, 0], sea = (w, eye, point, face) => w.follow(eye, point, {face, tile: false, top: OCEAN});
+  // From inside, looking level at the west side: into the ocean, where there is nothing.
+  const eye = [300, 128, 16], into = sea(world([pit]), eye, [256, 128, 15], west);
+  assert.deepEqual([into.ends, into.path, into.legs.length], ['nothing', Infinity, 1]);
+  near(into.legs[0].dir[2], unit([-44, 0, -1])[2] / IOR, 1e-9, 'Snell at the side');
+  // Land in the ocean behind it is met through the water: its cliff.
+  const gap = world([pit, {x: -1, y: 0, bed: 18, water: OCEAN}]);
+  const cliff = sea(gap, eye, [256, 128, 15], west);
+  assert.deepEqual([cliff.ends, gap.met(eye, cliff).what], ['scene', 'cliff']);
+  near(cliff.path, 256 / -into.legs[0].dir[0], 0.6);
+  // Looking up through it the ocean's surface is seen from below, and sends the ray down again whole.
+  const up = sea(world([pit]), [270, 128, 12], [256, 128, 17], west);
+  assert.ok(up.legs.length === 2 && up.bend.reflected && up.bend.dir[2] < 0 && up.ends === 'nothing');
+  near(up.legs[1].from[2], OCEAN, 1e-9);
+  // From the ocean into the pit's air: over its water to the ocean's side beyond, or down onto the water; the eye is low, or the side would send the ray back.
+  const low = [-250, 128, 21.5], across = world([pit]).follow(low, [254, 128, OCEAN]);
+  assert.ok(!across.bend.reflected && across.air);
+  assert.equal(across.air.from[0], 256);
+  assert.equal(across.ends, 'water');
+  // Out of the ocean at the pit's side, under the ground there, is the cliff: nothing leaves through it.
+  const dry = world([{x: 1, y: 0, bed: 16, water: 0}]), foot = dry.follow([150, 128, 40], [246, 128, OCEAN]);
+  assert.deepEqual([foot.ends, foot.bend, dry.met([150, 128, 40], foot).what], ['scene', null, 'cliff']);
+  near(dry.met([150, 128, 40], foot).point[0], 256, 0.05);
+  // In the pit's air a ray meets the side at its face, between the pit's water and the ocean's height, and over it the sky.
+  const {waterIn} = world([pit]);
+  near(waterAhead([400, 128, 15], unit([1, 0, 0.01]), waterIn, OCEAN), 112 * Math.hypot(1, 0.01), 1e-9);
+  assert.equal(waterAhead([400, 128, 15], unit([1, 0, 0.1]), waterIn, OCEAN), Infinity);
+  // The pit's own water goes on into the ocean under its foot: no side between them there.
+  const under = world([pit]).follow([490, 128, 30], [505, 128, 10]);
+  assert.ok(under.legs.every(l => l.wet) && ['bed', 'nothing', 'scene'].includes(under.ends));
 });
 
 test('where the camera cannot see, a first leg among regions shows the unbent ray\'s pixel, and one that heads into the open ocean nothing', () => {
